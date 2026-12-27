@@ -99,8 +99,7 @@ func TestNewReadinessCheck_TextForEachID(t *testing.T) {
 
 func TestBuildUpgradeReadinessChecks_MissingConfig(t *testing.T) {
 	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -131,8 +130,7 @@ func TestBuildUpgradeReadinessChecks_UnrecognizedConfigKeys(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -180,8 +178,7 @@ func TestBuildUpgradeReadinessChecks_VSCodeNoSyncStaleByMTime(t *testing.T) {
 		t.Fatalf("chtime config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -221,8 +218,7 @@ func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -236,55 +232,60 @@ func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.
 	}
 }
 
-func TestBuildUpgradeReadinessChecks_DisabledAgentArtifacts(t *testing.T) {
+func TestBuildUpgradePlan_ReadinessForDisabledClientsAndLegacySkills(t *testing.T) {
 	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
+	for rel, content := range map[string]string{
+		".agent-layer/config.toml": `unknown = true
+[agents.claude]
+enabled = false
+[[mcp.servers]]
+id = "sample"
+enabled = true
+transport = "stdio"
+command = "${AL_REPO_ROOT}/missing"
+args = ["tool@latest"]
+`,
+		".agy/antigravity-cli/mcp_config.json":  `{"mcpServers":{}}`,
+		".agy/antigravity-cli/settings.json":    `{"permissions":{"allow":["command(git)"]}}`, // Shared, so never reported.
+		".claude/skills/alpha/SKILL.md":         "skill",
+		".codex/skills/.system/native/SKILL.md": "GENERATED FILE",
+		".codex/skills/old/SKILL.md":            "GENERATED FILE",
+		".vscode/prompts/old.prompt.md":         "GENERATED FILE",
+		".vscode/prompts/manual.prompt.md":      "manual",
+	} {
+		writeTransitionFile(t, root, rel, []byte(content))
 	}
 
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	sys := newFaultSystem(RealSystem{})
+	plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
 	if err != nil {
-		t.Fatalf("read config: %v", err)
+		t.Fatalf("BuildUpgradePlan: %v", err)
 	}
-	updated := string(cfg)
-	if strings.Contains(updated, "[agents.antigravity]\nenabled = true") {
-		updated = strings.Replace(updated, "[agents.antigravity]\nenabled = true", "[agents.antigravity]\nenabled = false", 1)
-	} else if !strings.Contains(updated, "[agents.antigravity]\nenabled = false") {
-		t.Fatal("seeded config is missing agents.antigravity.enabled")
+	got := make([]string, 0)
+	for _, check := range plan.ReadinessChecks {
+		for _, detail := range check.Details {
+			got = append(got, check.ID+": "+detail)
+		}
 	}
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
+	want := []string{
+		`floating_external_dependency_specs: mcp.servers[0] id="sample" args[0]="tool@latest"`,
+		"missing_required_config_fields: .agent-layer/config.toml: approvals.mode must be one of all, mcp, commands, none, yolo",
+		`path_expansion_anomalies: mcp.servers[0] id="sample" command expands to missing path "` + filepath.Join(root, "missing") + `"`,
+		"stale_disabled_agent_artifacts: antigravity: .agy/antigravity-cli/mcp_config.json",
+		"stale_disabled_agent_artifacts: claude: .claude/skills",
+		"stale_disabled_agent_artifacts: legacy-skills: .codex/skills/old/SKILL.md",
+		"stale_disabled_agent_artifacts: legacy-skills: .vscode/prompts/old.prompt.md",
+		"unrecognized_config_keys: strict mode: fields in the document are missing in the target struct",
 	}
-
-	settingsPath := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatalf("mkdir antigravity dir: %v", err)
-	}
-	if err := os.WriteFile(settingsPath, []byte("{\"permissions\":{\"allow\":[\"command(git)\"]}}\n"), 0o600); err != nil {
-		t.Fatalf("write antigravity settings: %v", err)
-	}
-
-	mcpPath := filepath.Join(root, ".agy", "antigravity-cli", "mcp_config.json")
-	if err := os.WriteFile(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600); err != nil {
-		t.Fatalf("write antigravity MCP config: %v", err)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("readiness details =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckDisabledArtifacts)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckDisabledArtifacts)
-	}
-	joined := strings.Join(check.Details, "\n")
-	if strings.Contains(joined, ".agy/antigravity-cli/settings.json") {
-		t.Fatalf("shared Antigravity settings must not be reported as disposable, got %q", joined)
-	}
-	if !strings.Contains(joined, ".agy/antigravity-cli/mcp_config.json") {
-		t.Fatalf("expected managed MCP artifact detail, got %q", joined)
+	artifact := filepath.Join(root, ".agy", "antigravity-cli", "mcp_config.json")
+	sys.lstatErrs[artifact] = os.ErrPermission
+	_, err = BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
+	if want := "readiness check failed to lstat " + artifact + ": permission denied"; err == nil || err.Error() != want {
+		t.Fatalf("BuildUpgradePlan error = %v, want %s", err, want)
 	}
 }
 
@@ -310,8 +311,7 @@ func TestBuildUpgradeReadinessChecks_UnresolvedConfigPlaceholders(t *testing.T) 
 
 	t.Setenv("AL_CONTEXT7_API_KEY", "")
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -351,8 +351,7 @@ func TestBuildUpgradeReadinessChecks_ProcessEnvOverridesDotenv_UsesSystemLookupE
 	processValue := "from-process"
 	sys.lookupEnvs["AL_CONTEXT7_API_KEY"] = &processValue
 
-	inst := &installer{root: root, sys: sys}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, sys)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -392,8 +391,7 @@ func TestBuildUpgradeReadinessChecks_IgnoredEmptyDotenvAssignments_UsesSystemLoo
 	processValue := "from-process"
 	sys.lookupEnvs["AL_CONTEXT7_API_KEY"] = &processValue
 
-	inst := &installer{root: root, sys: sys}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, sys)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -432,8 +430,7 @@ func TestBuildUpgradeReadinessChecks_PathExpansionAnomalies(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}
@@ -473,8 +470,7 @@ enabled = false
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
+	checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
 	}

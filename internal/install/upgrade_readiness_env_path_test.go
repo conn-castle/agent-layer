@@ -38,8 +38,7 @@ func TestDetectFloatingDependencies_EnvAndURL(t *testing.T) {
 
 func TestReadAgentLayerEnvForReadiness_Branches(t *testing.T) {
 	t.Run("missing env file returns empty map", func(t *testing.T) {
-		inst := &installer{root: t.TempDir(), sys: RealSystem{}}
-		values, err := readAgentLayerEnvForReadiness(inst)
+		values, err := readAgentLayerEnvForReadiness(t.TempDir(), RealSystem{})
 		if err != nil {
 			t.Fatalf("readAgentLayerEnvForReadiness: %v", err)
 		}
@@ -60,8 +59,7 @@ func TestReadAgentLayerEnvForReadiness_Branches(t *testing.T) {
 
 		sys := newFaultSystem(RealSystem{})
 		sys.readErrs[normalizePath(envPath)] = errors.New("read boom")
-		inst := &installer{root: root, sys: sys}
-		_, err := readAgentLayerEnvForReadiness(inst)
+		_, err := readAgentLayerEnvForReadiness(root, sys)
 		if err == nil || !strings.Contains(err.Error(), "read boom") {
 			t.Fatalf("expected read error, got %v", err)
 		}
@@ -77,8 +75,7 @@ func TestReadAgentLayerEnvForReadiness_Branches(t *testing.T) {
 			t.Fatalf("write invalid env file: %v", err)
 		}
 
-		inst := &installer{root: root, sys: RealSystem{}}
-		_, err := readAgentLayerEnvForReadiness(inst)
+		_, err := readAgentLayerEnvForReadiness(root, RealSystem{})
 		if err == nil || !strings.Contains(err.Error(), "parse") {
 			t.Fatalf("expected parse error, got %v", err)
 		}
@@ -94,8 +91,7 @@ func TestReadAgentLayerEnvForReadiness_Branches(t *testing.T) {
 			t.Fatalf("write env file: %v", err)
 		}
 
-		inst := &installer{root: root, sys: RealSystem{}}
-		values, err := readAgentLayerEnvForReadiness(inst)
+		values, err := readAgentLayerEnvForReadiness(root, RealSystem{})
 		if err != nil {
 			t.Fatalf("readAgentLayerEnvForReadiness: %v", err)
 		}
@@ -153,8 +149,7 @@ func TestReadinessEnvHelpers_Branches(t *testing.T) {
 		t.Fatal("expected processEnvValue to return missing for unset key")
 	}
 
-	inst := &installer{root: "/repo", sys: sys}
-	subst := readinessSubstitutionEnv("${AL_REPO_ROOT}/${AL_TOKEN}/${AL_MISSING}", map[string]string{"AL_MISSING": ""}, inst.root, inst.sys)
+	subst := readinessSubstitutionEnv("${AL_REPO_ROOT}/${AL_TOKEN}/${AL_MISSING}", map[string]string{"AL_MISSING": ""}, "/repo", sys)
 	if subst["AL_REPO_ROOT"] != "/repo" || subst["AL_TOKEN"] != "from-process" {
 		t.Fatalf("unexpected substitution env values: %#v", subst)
 	}
@@ -165,13 +160,12 @@ func TestReadinessEnvHelpers_Branches(t *testing.T) {
 
 func TestCheckPathExpansionValue_Branches(t *testing.T) {
 	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
 
-	if detail, err := checkPathExpansionValue(inst, map[string]string{}, 0, "s1", "command", "npx -y mcp-server", true); err != nil || detail != "" {
+	if detail, err := checkPathExpansionValue(root, RealSystem{}, map[string]string{}, 0, "s1", "command", "npx -y mcp-server", true); err != nil || detail != "" {
 		t.Fatalf("expected non-path value to produce no readiness detail, detail=%q err=%v", detail, err)
 	}
 
-	detail, err := checkPathExpansionValue(inst, map[string]string{}, 0, "s1", "command", "${AL_REPO_ROOT}/${AL_MISSING}/tool", true)
+	detail, err := checkPathExpansionValue(root, RealSystem{}, map[string]string{}, 0, "s1", "command", "${AL_REPO_ROOT}/${AL_MISSING}/tool", true)
 	if err != nil {
 		t.Fatalf("checkPathExpansionValue unresolved placeholder: %v", err)
 	}
@@ -179,7 +173,7 @@ func TestCheckPathExpansionValue_Branches(t *testing.T) {
 		t.Fatalf("expected unresolved-placeholder detail, got %q", detail)
 	}
 
-	weirdDetail, weirdErr := checkPathExpansionValue(inst, map[string]string{"AL_WEIRD": "${UNEXPANDED}"}, 0, "s1", "command", "~/${AL_WEIRD}", false)
+	weirdDetail, weirdErr := checkPathExpansionValue(root, RealSystem{}, map[string]string{"AL_WEIRD": "${UNEXPANDED}"}, 0, "s1", "command", "~/${AL_WEIRD}", false)
 	if weirdErr != nil {
 		t.Fatalf("checkPathExpansionValue weird expansion: %v", weirdErr)
 	}
@@ -191,7 +185,7 @@ func TestCheckPathExpansionValue_Branches(t *testing.T) {
 	if err := os.MkdirAll(commandDir, 0o700); err != nil {
 		t.Fatalf("mkdir command dir: %v", err)
 	}
-	detail, err = checkPathExpansionValue(inst, map[string]string{}, 1, "s2", "command", "${AL_REPO_ROOT}/bin", true)
+	detail, err = checkPathExpansionValue(root, RealSystem{}, map[string]string{}, 1, "s2", "command", "${AL_REPO_ROOT}/bin", true)
 	if err != nil {
 		t.Fatalf("checkPathExpansionValue directory command: %v", err)
 	}
@@ -203,22 +197,20 @@ func TestCheckPathExpansionValue_Branches(t *testing.T) {
 	if err := os.WriteFile(commandPath, []byte("#!/bin/sh\n"), 0o755); err != nil { // #nosec G306 -- test writes an executable shell stub (PATH-shadowed) for subprocess invocation.
 		t.Fatalf("write command path: %v", err)
 	}
-	if detail, err = checkPathExpansionValue(inst, map[string]string{}, 2, "s3", "command", "${AL_REPO_ROOT}/bin/tool", true); err != nil || detail != "" {
+	if detail, err = checkPathExpansionValue(root, RealSystem{}, map[string]string{}, 2, "s3", "command", "${AL_REPO_ROOT}/bin/tool", true); err != nil || detail != "" {
 		t.Fatalf("expected clean command path, detail=%q err=%v", detail, err)
 	}
 
 	statFault := newFaultSystem(RealSystem{})
 	statTarget := filepath.Join(root, "broken", "tool")
 	statFault.statErrs[normalizePath(statTarget)] = errors.New("stat boom")
-	instWithFault := &installer{root: root, sys: statFault}
-	if _, err = checkPathExpansionValue(instWithFault, map[string]string{}, 3, "s4", "command", "${AL_REPO_ROOT}/broken/tool", true); err == nil || !strings.Contains(err.Error(), "stat boom") {
+	if _, err = checkPathExpansionValue(root, statFault, map[string]string{}, 3, "s4", "command", "${AL_REPO_ROOT}/broken/tool", true); err == nil || !strings.Contains(err.Error(), "stat boom") {
 		t.Fatalf("expected stat error, got %v", err)
 	}
 }
 
 func TestDetectPathExpansionAnomalies_AdditionalBranches(t *testing.T) {
 	t.Run("ignores disabled and non-stdio servers", func(t *testing.T) {
-		inst := &installer{root: t.TempDir(), sys: RealSystem{}}
 		cfg := config.Config{
 			MCP: config.MCPConfig{
 				Servers: []config.MCPServer{
@@ -238,7 +230,7 @@ func TestDetectPathExpansionAnomalies_AdditionalBranches(t *testing.T) {
 				},
 			},
 		}
-		check, err := detectPathExpansionAnomalies(inst, &cfg, map[string]string{})
+		check, err := detectPathExpansionAnomalies(t.TempDir(), RealSystem{}, &cfg, map[string]string{})
 		if err != nil {
 			t.Fatalf("detectPathExpansionAnomalies: %v", err)
 		}
@@ -252,7 +244,6 @@ func TestDetectPathExpansionAnomalies_AdditionalBranches(t *testing.T) {
 		target := filepath.Join(root, "broken", "tool")
 		faults := newFaultSystem(RealSystem{})
 		faults.statErrs[normalizePath(target)] = errors.New("stat boom")
-		inst := &installer{root: root, sys: faults}
 		cfg := config.Config{
 			MCP: config.MCPConfig{
 				Servers: []config.MCPServer{
@@ -266,7 +257,7 @@ func TestDetectPathExpansionAnomalies_AdditionalBranches(t *testing.T) {
 				},
 			},
 		}
-		_, err := detectPathExpansionAnomalies(inst, &cfg, map[string]string{})
+		_, err := detectPathExpansionAnomalies(root, faults, &cfg, map[string]string{})
 		if err == nil || !strings.Contains(err.Error(), "stat boom") {
 			t.Fatalf("expected stat error, got %v", err)
 		}

@@ -24,9 +24,8 @@ func TestDetectDisabledAgentArtifacts_IgnoresUserFileWithoutEvidence(t *testing.
 		t.Fatalf("write gemini settings: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{Enabled: testutil.BoolPtr(true)}, Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}, ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}, VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}, Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}, CopilotCLI: config.AgentConfig{Enabled: testutil.BoolPtr(true)}}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -42,7 +41,6 @@ func TestDetectDisabledAgentArtifacts_IgnoresDirectories(t *testing.T) {
 		t.Fatalf("mkdir codex config directory: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
@@ -51,7 +49,7 @@ func TestDetectDisabledAgentArtifacts_IgnoresDirectories(t *testing.T) {
 		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -70,7 +68,6 @@ func TestDetectDisabledAgentArtifacts_FlagsClaudeSettings(t *testing.T) {
 		t.Fatalf("write claude settings: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
@@ -79,7 +76,7 @@ func TestDetectDisabledAgentArtifacts_FlagsClaudeSettings(t *testing.T) {
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
 		Codex:        config.CodexConfig{Enabled: testutil.BoolPtr(true)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -108,7 +105,6 @@ func TestDetectDisabledAgentArtifacts_FlagsClaudeAndGeminiSkillDirs(t *testing.T
 		}
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(false)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
@@ -117,7 +113,7 @@ func TestDetectDisabledAgentArtifacts_FlagsClaudeAndGeminiSkillDirs(t *testing.T
 		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -188,8 +184,7 @@ func TestDetectDisabledAgentArtifacts_FindsManagedArtifacts(t *testing.T) {
 			CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(false)},
 		},
 	}
-	inst := &installer{root: root, sys: RealSystem{}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -237,7 +232,6 @@ func TestDetectDisabledAgentArtifacts_SharedSkillsEnabledByAnyConsumer(t *testin
 		t.Fatalf("write shared skill: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(false)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
@@ -246,7 +240,7 @@ func TestDetectDisabledAgentArtifacts_SharedSkillsEnabledByAnyConsumer(t *testin
 		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(false)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -277,7 +271,6 @@ func TestDetectDisabledAgentArtifacts_FlagsGeneratedGrokConfig(t *testing.T) {
 		t.Fatalf("write grok chime hook: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
@@ -287,7 +280,7 @@ func TestDetectDisabledAgentArtifacts_FlagsGeneratedGrokConfig(t *testing.T) {
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
 		Grok:         config.GrokConfig{Enabled: testutil.BoolPtr(false)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -322,7 +315,6 @@ func TestDetectDisabledAgentArtifacts_IgnoresUserOwnedGrokConfig(t *testing.T) {
 		t.Fatalf("write user grok chime hook: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
@@ -332,7 +324,7 @@ func TestDetectDisabledAgentArtifacts_IgnoresUserOwnedGrokConfig(t *testing.T) {
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(true)},
 		Grok:         config.GrokConfig{Enabled: testutil.BoolPtr(false)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -347,7 +339,6 @@ func TestDetectDisabledAgentArtifacts_FlagsManagedMuseSettings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
 		t.Fatalf("mkdir Muse settings: %v", err)
 	}
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: testutil.BoolPtr(false)}}}
 	for marker, want := range map[string]bool{
 		`["agent-layer"]`:      true,
@@ -361,7 +352,7 @@ func TestDetectDisabledAgentArtifacts_FlagsManagedMuseSettings(t *testing.T) {
 		if err := os.WriteFile(settingsPath, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		check, err := detectDisabledAgentArtifacts(inst, &cfg)
+		check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -381,7 +372,6 @@ func TestDetectDisabledAgentArtifacts_FlagsSharedSkillsWhenNoConsumerEnabled(t *
 		t.Fatalf("write shared skill: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{
 		Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(false)},
 		Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
@@ -390,7 +380,7 @@ func TestDetectDisabledAgentArtifacts_FlagsSharedSkillsWhenNoConsumerEnabled(t *
 		VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
 		CopilotCLI:   config.AgentConfig{Enabled: testutil.BoolPtr(false)},
 	}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
 	}
@@ -405,7 +395,7 @@ func TestMuseProjectMCPIsNotDisabledClaudeArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: testutil.BoolPtr(true)}}}
-	check, err := detectDisabledAgentArtifacts(&installer{root: root, sys: RealSystem{}}, &cfg)
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +413,7 @@ func TestDetectDisabledAgentArtifactsPreservesHandwrittenMuseDispatch(t *testing
 	if err := os.WriteFile(path, []byte(`{"schema_version":1,"mcpServers":{"agent-layer":{"command":"al","args":["mcp","serve"]}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	check, err := detectDisabledAgentArtifacts(&installer{root: root, sys: RealSystem{}}, &config.Config{})
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,13 +450,12 @@ func TestDetectDisabledAgentArtifacts_ClaudeOwnedSkillRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			inst := &installer{root: root, sys: RealSystem{}}
 			cfg := config.Config{Agents: config.AgentsConfig{
 				Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
 				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
 				Muse:         config.MuseConfig{Enabled: testutil.BoolPtr(true)},
 			}}
-			check, err := detectDisabledAgentArtifacts(inst, &cfg)
+			check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -480,7 +469,7 @@ func TestDetectDisabledAgentArtifacts_ClaudeOwnedSkillRoot(t *testing.T) {
 				t.Fatalf("owned Claude root not reported: %+v", check)
 			}
 			cfg.Agents.ClaudeVSCode.Enabled = testutil.BoolPtr(true)
-			check, err = detectDisabledAgentArtifacts(inst, &cfg)
+			check, err = detectDisabledAgentArtifacts(root, RealSystem{}, &cfg)
 			if err != nil || check != nil {
 				t.Fatalf("enabled Claude root reported: %+v, %v", check, err)
 			}

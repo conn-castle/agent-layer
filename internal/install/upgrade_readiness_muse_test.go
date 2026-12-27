@@ -33,7 +33,7 @@ func TestReadinessMuseVSCodeSharedMCPWithoutClaude(t *testing.T) {
 					require.NoError(t, os.Chtimes(path, base.Add(-time.Hour), base.Add(-time.Hour)))
 				}
 			}
-			checks, err := buildUpgradeReadinessChecks(&installer{root: root, sys: RealSystem{}})
+			checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 			require.NoError(t, err)
 			check := findReadinessCheckByID(checks, readinessCheckVSCodeNoSyncStaleOutput)
 			if state == "missing" {
@@ -69,7 +69,7 @@ func TestReadinessSharedSkillsDoNotRequireGeneratedMarker(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(root, ".vscode"), 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "settings.json"), []byte("// >>> agent-layer\n// <<< agent-layer\n"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "mcp.json"), []byte("{}"), 0o600))
-			checks, err := buildUpgradeReadinessChecks(&installer{root: root, sys: RealSystem{}})
+			checks, err := buildUpgradeReadinessChecks(root, RealSystem{})
 			require.NoError(t, err)
 			check := findReadinessCheckByID(checks, readinessCheckVSCodeNoSyncStaleOutput)
 			if state != "missing" {

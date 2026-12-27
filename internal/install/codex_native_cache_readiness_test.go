@@ -20,8 +20,7 @@ func TestDisabledArtifactsExcludeNativeCodexCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inst := &installer{root: root, sys: RealSystem{}}
-	check, err := detectDisabledAgentArtifacts(inst, &config.Config{})
+	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
