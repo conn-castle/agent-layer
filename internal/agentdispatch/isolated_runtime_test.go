@@ -1622,17 +1622,20 @@ esac
 		stage := tc.stage
 		t.Run(stage+"/"+tc.fault, func(t *testing.T) {
 			run, cmd := prepare(t, start("hello"), dispatchModeFresh, "sess-fail")
+			fault, failCreate := filepath.Join(stateDir, tc.fault), filepath.Join(stateDir, "fail-create")
+			// The cases share one fake daemon, so restore it even after a failed assertion.
+			restore := func() { _, _ = os.Remove(fault), os.Remove(failCreate) }
+			t.Cleanup(restore)
 			var factory CommandFactory
 			var wantID string
 			if stage == "create" {
-				writeTestFile(t, filepath.Join(stateDir, "fail-create"), "1", 0o600)
+				writeTestFile(t, failCreate, "1", 0o600)
 			} else {
 				wantID = "cid-" + run.Record.ID
 				factory = func(_ string, args ...string) *exec.Cmd {
 					return exec.Command(filepath.Join(fakeDir, "no-such-docker"), args...)
 				}
 			}
-			fault := filepath.Join(stateDir, tc.fault)
 			writeTestFile(t, fault, "1", 0o600)
 			_, err := executeProvider(cmd, []byte("hello"), run, root, factory, func(string) error { return nil })
 			var unproven *unprovenProviderTerminationError
@@ -1652,10 +1655,7 @@ esac
 			mustNoErr(t, err)
 			require.Equal(t, failed.ID, claimed.ActiveRunID)
 			require.FileExists(t, filepath.Join(stateDir, "cid-"+failed.ID+".run"))
-			mustNoErr(t, os.Remove(fault))
-			if stage == "create" {
-				mustNoErr(t, os.Remove(filepath.Join(stateDir, "fail-create")))
-			}
+			restore()
 			if result := cancel(t, failed.ID); stage == "start" && result.PromptDelivery != promptNotDelivered {
 				t.Fatalf("unexpected prompt delivery: %+v", result)
 			}
