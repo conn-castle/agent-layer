@@ -200,7 +200,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 	}
 
 	regularUpdates, sectionUpdates := splitSectionAwareUpdates(updates)
-	readinessChecks, err := buildUpgradeReadinessChecks(root, opts.System)
+	readinessChecks, err := buildUpgradeReadinessChecks(readinessProject{root, opts.System})
 	if err != nil {
 		return UpgradePlan{}, err
 	}

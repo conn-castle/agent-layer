@@ -20,7 +20,8 @@ func TestDisabledArtifactsExcludeNativeCodexCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &config.Config{})
+	inst := readinessProject{root, RealSystem{}}
+	check, err := detectDisabledAgentArtifacts(inst, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

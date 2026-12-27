@@ -44,9 +44,9 @@ func TestLegacyReadinessUsesOpenParent(t *testing.T) {
 	require.NoError(t, os.Rename(parent, parent+".moved"))
 	require.NoError(t, os.Symlink(outside, parent))
 	var details []string
-	require.NoError(t, scanLegacySkills(root, dir, "prompts", ".prompt.md", nil, &details))
+	require.NoError(t, scanLegacySkills(dir, ".vscode", "prompts", ".prompt.md", nil, &details))
 	require.Equal(t, []string{"legacy-skills: .vscode/prompts/local.prompt.md"}, details)
-	check, err := detectDisabledAgentArtifacts(root, RealSystem{}, &config.Config{})
+	check, err := detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &config.Config{})
 	require.NoError(t, err)
 	require.Nil(t, check)
 }

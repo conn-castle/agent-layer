@@ -24,6 +24,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
+const configRelPath = agentLayerDirName + "/" + configFileName
+
 const (
 	readinessCheckUnrecognizedConfigKeys        = "unrecognized_config_keys"
 	readinessCheckUnresolvedPlaceholders        = "unresolved_config_placeholders"
@@ -61,6 +63,11 @@ type readinessSystem interface {
 	WalkDir(root string, fn fs.WalkDirFunc) error
 }
 
+type readinessProject struct {
+	root string
+	sys  readinessSystem
+}
+
 // UpgradeReadinessCheck captures a non-fatal pre-upgrade readiness finding for text output.
 type UpgradeReadinessCheck struct {
 	ID      string   `json:"id"`
@@ -84,19 +91,19 @@ func readinessErr(action string, path string, err error) error {
 	return fmt.Errorf("readiness check failed to %s %s: %w", action, path, err)
 }
 
-func buildUpgradeReadinessChecks(root string, sys readinessSystem) ([]UpgradeReadinessCheck, error) {
-	configPath := filepath.Join(root, ".agent-layer", configFileName)
-	configInfo, err := sys.Stat(configPath)
+func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCheck, error) {
+	configPath := filepath.Join(project.root, configRelPath)
+	configInfo, err := project.sys.Stat(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return []UpgradeReadinessCheck{
-				*newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{filepath.ToSlash(relativePath(root, configPath))}),
+				*newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{configRelPath}),
 			}, nil
 		}
 		return nil, readinessErr("stat", configPath, err)
 	}
 
-	configBytes, err := sys.ReadFile(configPath)
+	configBytes, err := project.sys.ReadFile(configPath)
 	if err != nil {
 		return nil, readinessErr("read", configPath, err)
 	}
@@ -113,34 +120,34 @@ func buildUpgradeReadinessChecks(root string, sys readinessSystem) ([]UpgradeRea
 		return checks, nil
 	}
 
-	if validateErr := cfg.Validate(filepath.ToSlash(relativePath(root, configPath))); validateErr != nil {
+	if validateErr := cfg.Validate(configRelPath); validateErr != nil {
 		checks = append(checks, *newReadinessCheck(readinessCheckMissingRequiredConfigFields, []string{validateErr.Error()}))
 	}
 
-	envValues, err := readAgentLayerEnvForReadiness(root, sys)
+	envValues, err := readAgentLayerEnvForReadiness(project)
 	if err != nil {
 		return nil, err
 	}
 
-	if check := detectUnresolvedConfigPlaceholders(&cfg, envValues, root, sys); check != nil {
+	if check := detectUnresolvedConfigPlaceholders(&cfg, envValues, project.root, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectProcessEnvOverridesDotenv(&cfg, envValues, sys); check != nil {
+	if check := detectProcessEnvOverridesDotenv(&cfg, envValues, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectIgnoredEmptyDotenvAssignments(&cfg, envValues, sys); check != nil {
+	if check := detectIgnoredEmptyDotenvAssignments(&cfg, envValues, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectPathExpansionAnomalies(root, sys, &cfg, envValues); err != nil {
+	if check, err := detectPathExpansionAnomalies(project, &cfg, envValues); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectVSCodeNoSyncStaleness(root, sys, &cfg, configPath, configInfo.ModTime()); err != nil {
+	if check, err := detectVSCodeNoSyncStaleness(project, &cfg, configInfo.ModTime()); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
@@ -150,7 +157,7 @@ func buildUpgradeReadinessChecks(root string, sys readinessSystem) ([]UpgradeRea
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectDisabledAgentArtifacts(root, sys, &cfg); err != nil {
+	if check, err := detectDisabledAgentArtifacts(project, &cfg); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
@@ -160,9 +167,9 @@ func buildUpgradeReadinessChecks(root string, sys readinessSystem) ([]UpgradeRea
 	return checks, nil
 }
 
-func readAgentLayerEnvForReadiness(root string, sys readinessSystem) (map[string]string, error) {
-	envPath := filepath.Join(root, ".agent-layer", ".env")
-	data, err := sys.ReadFile(envPath)
+func readAgentLayerEnvForReadiness(project readinessProject) (map[string]string, error) {
+	envPath := filepath.Join(project.root, ".agent-layer", ".env")
+	data, err := project.sys.ReadFile(envPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return map[string]string{}, nil
@@ -239,13 +246,13 @@ func detectIgnoredEmptyDotenvAssignments(cfg *config.Config, env map[string]stri
 	return newReadinessCheck(readinessCheckIgnoredEmptyDotenvAssignments, details)
 }
 
-func detectPathExpansionAnomalies(root string, sys readinessSystem, cfg *config.Config, env map[string]string) (*UpgradeReadinessCheck, error) {
+func detectPathExpansionAnomalies(project readinessProject, cfg *config.Config, env map[string]string) (*UpgradeReadinessCheck, error) {
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
 		if server.Enabled == nil || !*server.Enabled || server.Transport != config.TransportStdio {
 			continue
 		}
-		commandDetail, err := checkPathExpansionValue(root, sys, env, i, server.ID, "command", server.Command, true)
+		commandDetail, err := checkPathExpansionValue(project, env, i, server.ID, "command", server.Command, true)
 		if err != nil {
 			return nil, err
 		}
@@ -253,7 +260,7 @@ func detectPathExpansionAnomalies(root string, sys readinessSystem, cfg *config.
 			details = append(details, commandDetail)
 		}
 		for argIdx, arg := range server.Args {
-			detail, err := checkPathExpansionValue(root, sys, env, i, server.ID, fmt.Sprintf("args[%d]", argIdx), arg, false)
+			detail, err := checkPathExpansionValue(project, env, i, server.ID, fmt.Sprintf("args[%d]", argIdx), arg, false)
 			if err != nil {
 				return nil, err
 			}
@@ -265,23 +272,23 @@ func detectPathExpansionAnomalies(root string, sys readinessSystem, cfg *config.
 	return newReadinessCheck(readinessCheckPathExpansionAnomalies, details), nil
 }
 
-func checkPathExpansionValue(root string, sys readinessSystem, env map[string]string, serverIndex int, serverID string, field string, rawValue string, commandField bool) (string, error) {
+func checkPathExpansionValue(project readinessProject, env map[string]string, serverIndex int, serverID string, field string, rawValue string, commandField bool) (string, error) {
 	if !config.ShouldExpandPath(rawValue) {
 		return "", nil
 	}
-	substEnv := readinessSubstitutionEnv(rawValue, env, root, sys)
+	substEnv := readinessSubstitutionEnv(rawValue, env, project.root, project.sys)
 	resolved, err := config.SubstituteEnvVars(rawValue, substEnv)
 	if err != nil {
 		return fmt.Sprintf("mcp.servers[%d] id=%q %s has unresolved path placeholder: %v", serverIndex, serverID, field, err), nil
 	}
-	expanded, err := config.ExpandPathIfNeeded(rawValue, resolved, root)
+	expanded, err := config.ExpandPathIfNeeded(rawValue, resolved, project.root)
 	if err != nil {
 		return fmt.Sprintf("mcp.servers[%d] id=%q %s failed to expand path %q: %v", serverIndex, serverID, field, rawValue, err), nil
 	}
 	if !filepath.IsAbs(expanded) || strings.Contains(expanded, "${") || strings.HasPrefix(strings.TrimSpace(expanded), "~") {
 		return fmt.Sprintf("mcp.servers[%d] id=%q %s did not expand cleanly: raw=%q expanded=%q", serverIndex, serverID, field, rawValue, expanded), nil
 	}
-	info, statErr := sys.Stat(expanded)
+	info, statErr := project.sys.Stat(expanded)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			return fmt.Sprintf("mcp.servers[%d] id=%q %s expands to missing path %q", serverIndex, serverID, field, expanded), nil
@@ -365,7 +372,7 @@ func decodeConfigLoose(data []byte) (config.Config, string) {
 	return cfg, ""
 }
 
-func detectVSCodeNoSyncStaleness(root string, sys readinessSystem, cfg *config.Config, configPath string, configMTime time.Time) (*UpgradeReadinessCheck, error) {
+func detectVSCodeNoSyncStaleness(project readinessProject, cfg *config.Config, configMTime time.Time) (*UpgradeReadinessCheck, error) {
 	vscodeEnabled := config.IsAgentEnabled(cfg.Agents.VSCode.Enabled)
 	if !projection.VSCodeSettingsEnabled(cfg.Agents) {
 		return nil, nil
@@ -377,11 +384,11 @@ func detectVSCodeNoSyncStaleness(root string, sys readinessSystem, cfg *config.C
 	// noteGeneratedOutput records a missing generated file as a detail, or
 	// tracks the modification time of an existing one.
 	noteGeneratedOutput := func(relPath string) error {
-		path := filepath.Join(root, relPath)
-		info, err := sys.Stat(path)
+		path := filepath.Join(project.root, relPath)
+		info, err := project.sys.Stat(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				details = append(details, fmt.Sprintf("missing %s", filepath.ToSlash(relativePath(root, path))))
+				details = append(details, "missing "+relPath)
 				return nil
 			}
 			return readinessErr("stat", path, err)
@@ -400,23 +407,23 @@ func detectVSCodeNoSyncStaleness(root string, sys readinessSystem, cfg *config.C
 	}
 
 	// .vscode/settings.json managed block is generated when either agent is enabled.
-	settingsPath := filepath.Join(root, projection.VSCodeSettingsPath)
-	settingsInfo, err := sys.Stat(settingsPath)
+	settingsPath := filepath.Join(project.root, projection.VSCodeSettingsPath)
+	settingsInfo, err := project.sys.Stat(settingsPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			details = append(details, fmt.Sprintf("missing %s", filepath.ToSlash(relativePath(root, settingsPath))))
+			details = append(details, "missing "+projection.VSCodeSettingsPath)
 		} else {
 			return nil, readinessErr("stat", settingsPath, err)
 		}
 	} else if !settingsInfo.IsDir() {
-		settingsData, readErr := sys.ReadFile(settingsPath)
+		settingsData, readErr := project.sys.ReadFile(settingsPath)
 		if readErr != nil {
 			return nil, readinessErr("read", settingsPath, readErr)
 		}
 		if projection.HasVSCodeManagedBlock(settingsData) {
 			latestGenerated = maxModTime(latestGenerated, settingsInfo.ModTime())
 		} else {
-			details = append(details, fmt.Sprintf("missing Agent Layer managed block in %s", filepath.ToSlash(relativePath(root, settingsPath))))
+			details = append(details, "missing Agent Layer managed block in "+projection.VSCodeSettingsPath)
 		}
 	}
 
@@ -424,14 +431,14 @@ func detectVSCodeNoSyncStaleness(root string, sys readinessSystem, cfg *config.C
 	// (Codex, Antigravity, VS Code, or Copilot CLI). claude_vscode alone
 	// does not trigger generation, so gate on the canonical shared predicate.
 	if config.SharedAgentSkillsEnabled(cfg.Agents) {
-		skillCount, err := countMarkdownFiles(sys, filepath.Join(root, ".agent-layer", "skills"))
+		skillCount, err := countMarkdownFiles(project.sys, filepath.Join(project.root, ".agent-layer", "skills"))
 		if err != nil {
 			return nil, err
 		}
 		if skillCount > 0 {
 			// Current skill projections preserve source bytes without a generated marker.
-			sharedSkillsDir := filepath.Join(root, projection.SharedSkillsDir)
-			newestSkill, skillsErr := newestSharedSkill(sys, sharedSkillsDir)
+			sharedSkillsDir := filepath.Join(project.root, projection.SharedSkillsDir)
+			newestSkill, skillsErr := newestSharedSkill(project.sys, sharedSkillsDir)
 			if skillsErr != nil {
 				return nil, skillsErr
 			}
@@ -459,7 +466,7 @@ func detectVSCodeNoSyncStaleness(root string, sys readinessSystem, cfg *config.C
 	if !latestGenerated.IsZero() && configMTime.After(latestGenerated) {
 		details = append(details, fmt.Sprintf(
 			"%s is newer than generated VS Code outputs (config=%s, outputs=%s)",
-			filepath.ToSlash(relativePath(root, configPath)),
+			configRelPath,
 			configMTime.UTC().Format(time.RFC3339),
 			latestGenerated.UTC().Format(time.RFC3339),
 		))
@@ -495,10 +502,10 @@ func floatingDetails(serverIndex int, serverID string, field string, value strin
 	return []string{fmt.Sprintf("mcp.servers[%d] id=%q %s=%q", serverIndex, serverID, field, value)}
 }
 
-func detectDisabledAgentArtifacts(root string, sys readinessSystem, cfg *config.Config) (*UpgradeReadinessCheck, error) {
+func detectDisabledAgentArtifacts(project readinessProject, cfg *config.Config) (*UpgradeReadinessCheck, error) {
 	details := make([]string, 0)
 	for _, artifact := range projection.DisabledClientArtifacts(cfg.Agents) {
-		found, err := hasDisabledArtifact(root, sys, artifact)
+		found, err := hasDisabledArtifact(project, artifact)
 		if err != nil {
 			return nil, err
 		}
@@ -506,9 +513,9 @@ func detectDisabledAgentArtifacts(root string, sys readinessSystem, cfg *config.
 			details = append(details, fmt.Sprintf("%s: %s", artifact.Client, artifact.RelPath))
 		}
 	}
-	workspace, err := os.Open(root) // #nosec G304 -- root is the project root selected by the caller.
+	workspace, err := os.Open(project.root)
 	if err != nil {
-		return nil, readinessErr("open", root, err)
+		return nil, readinessErr("open", project.root, err)
 	}
 	defer func() { _ = workspace.Close() }()
 	for _, legacy := range config.LegacySkillProjections {
@@ -519,7 +526,7 @@ func detectDisabledAgentArtifacts(root string, sys readinessSystem, cfg *config.
 		if err != nil {
 			return nil, readinessErr("open", legacy.Parent, err)
 		}
-		err = scanLegacySkills(root, parent, legacy.Name, legacy.Suffix, legacy.PreservedEntries, &details)
+		err = scanLegacySkills(parent, legacy.Parent, legacy.Name, legacy.Suffix, legacy.PreservedEntries, &details)
 		_ = parent.Close()
 		if err != nil {
 			return nil, err
@@ -530,10 +537,10 @@ func detectDisabledAgentArtifacts(root string, sys readinessSystem, cfg *config.
 
 // Exclusive skill roots need only an Lstat. Read file contents only through
 // real directories and only for regular files, never symlinks or FIFOs.
-func hasDisabledArtifact(root string, sys readinessSystem, artifact projection.ClientArtifact) (bool, error) {
+func hasDisabledArtifact(project readinessProject, artifact projection.ClientArtifact) (bool, error) {
 	if artifact.Evidence == nil {
-		path := filepath.Join(root, artifact.RelPath)
-		_, err := sys.Lstat(path)
+		path := filepath.Join(project.root, artifact.RelPath)
+		_, err := project.sys.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
@@ -542,11 +549,11 @@ func hasDisabledArtifact(root string, sys readinessSystem, artifact projection.C
 		}
 		return true, nil
 	}
-	current := root
+	current := project.root
 	parts := strings.Split(artifact.RelPath, "/")
 	for i, part := range parts {
 		current = filepath.Join(current, part)
-		info, err := sys.Lstat(current)
+		info, err := project.sys.Lstat(current)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return false, nil
@@ -557,7 +564,7 @@ func hasDisabledArtifact(root string, sys readinessSystem, artifact projection.C
 			return false, nil
 		}
 	}
-	data, err := sys.ReadFile(current)
+	data, err := project.sys.ReadFile(current)
 	if err != nil {
 		return false, readinessErr("read", current, err)
 	}
@@ -603,7 +610,7 @@ func countMarkdownFiles(sys readinessSystem, root string) (int, error) {
 
 // scanLegacySkills follows only opened directories. Entry types are hints:
 // both the directory and the marker file can change after ReadDir.
-func scanLegacySkills(root string, parent *os.File, name, suffix string, preserved []string, details *[]string) error {
+func scanLegacySkills(parent *os.File, parentRel, name, suffix string, preserved []string, details *[]string) error {
 	dir, err := fsutil.OpenDirAt(parent, name)
 	if errors.Is(err, os.ErrNotExist) || fsutil.IsNoFollowTypeError(err) {
 		return nil
@@ -616,12 +623,13 @@ func scanLegacySkills(root string, parent *os.File, name, suffix string, preserv
 	if err != nil {
 		return readinessErr("list", dir.Name(), err)
 	}
+	relDir := parentRel + "/" + name
 	for _, entry := range entries {
 		if slices.Contains(preserved, entry.Name()) {
 			continue
 		}
 		if entry.IsDir() {
-			if err := scanLegacySkills(root, dir, entry.Name(), suffix, nil, details); err != nil {
+			if err := scanLegacySkills(dir, relDir, entry.Name(), suffix, nil, details); err != nil {
 				return err
 			}
 			continue
@@ -638,7 +646,7 @@ func scanLegacySkills(root string, parent *os.File, name, suffix string, preserv
 			return readinessErr("read", path, err)
 		}
 		if projection.HasGeneratedFileMarker(data) {
-			*details = append(*details, "legacy-skills: "+filepath.ToSlash(relativePath(root, path)))
+			*details = append(*details, "legacy-skills: "+relDir+"/"+entry.Name())
 		}
 	}
 	return nil
