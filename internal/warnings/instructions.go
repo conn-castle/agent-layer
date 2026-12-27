@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -57,12 +58,12 @@ func getInstructionPayloadForWorkspace(ctx context.Context, configRoot, workspac
 
 	// Generated instructions take precedence over the source files.
 	agentsPath := filepath.Join(workspaceRoot, "AGENTS.md")
-	if _, err := os.Stat(agentsPath); err == nil {
-		content, err := os.ReadFile(agentsPath) // #nosec G304 -- path is workspaceRoot/AGENTS.md, joined from caller-resolved workspace root.
-		if err != nil {
-			return "", "", err
-		}
+	content, err := fsutil.ReadRegularFile(agentsPath)
+	if err == nil {
 		return string(content), "AGENTS.md", nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
 	}
 
 	if fallback != nil {
