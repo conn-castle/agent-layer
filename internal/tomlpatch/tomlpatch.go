@@ -188,28 +188,21 @@ func StateInMultiline(state StringState) bool {
 }
 
 // WalkLinesOutsideMultiline walks lines while skipping callbacks inside
-// multiline TOML string bodies.
+// multiline strings and inline tables.
 func WalkLinesOutsideMultiline(lines []string, fn func(i int, line string, state StringState) LineWalkResult) {
 	state := StateNone
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if StateInMultiline(state) {
-			_, state = ScanLineForComment(line, state)
-			continue
+	tableDepth, skipThrough := 0, -1
+	for i, line := range lines {
+		if i > skipThrough && !StateInMultiline(state) && tableDepth == 0 {
+			result := fn(i, line, state)
+			if result.Stop {
+				return
+			}
+			skipThrough = result.AdvanceTo
 		}
-
-		result := fn(i, line, state)
-		if result.AdvanceTo < i {
-			result.AdvanceTo = i
-		}
-
-		for j := i; j <= result.AdvanceTo && j < len(lines); j++ {
-			_, state = ScanLineForComment(lines[j], state)
-		}
-		if result.Stop {
-			return
-		}
-		i = result.AdvanceTo
+		_, delta, next := scanLine(line, state, '#', '{', '}')
+		tableDepth += delta
+		state = next
 	}
 }
 
@@ -826,11 +819,12 @@ func parseKeyPathSegment(input string) (string, string, bool) {
 		if !ok {
 			return "", "", false
 		}
-		value, err := strconv.Unquote(input[:idx+1])
-		if err != nil {
+		// TOML hex escapes denote Unicode code points, not Go string bytes.
+		var decoded struct{ Key string }
+		if err := toml.Unmarshal([]byte("Key = "+input[:idx+1]), &decoded); err != nil {
 			return "", "", false
 		}
-		return value, input[idx+1:], true
+		return decoded.Key, input[idx+1:], true
 	case '\'':
 		idx := strings.Index(input[1:], "'")
 		if idx < 0 {

@@ -113,20 +113,24 @@ func TestPatchConfig_Catalog_PreservesCustomServerThroughEnableDisable(t *testin
 id = """
 context\u0037"""`
 	const custom = `[[mcp . servers]] # local
-id = "my\u002dcustom-server"`
+id = """
+my\u002dcustom-server"""`
 	const unrelated = `[["mcp.servers"]]
 id = "my-custom-server"
 enabled = true`
 	const content = catalog + `
 transport = "stdio"
 command = "npx"
+[mcp.servers.env]
+TOKEN = "keep"
 
 ` + custom + `
 enabled = true
 transport = "stdio"
 command = "my-custom-cli"
-[mcp.servers.env]
-TOKEN = "keep"
+env = {
+  enabled = "keep"
+}
 
 ` + unrelated
 
@@ -152,7 +156,8 @@ TOKEN = "keep"
 		assert.Equal(t, &tc.enableDefault, first.Enabled)
 		keepCustom := !tc.disableCustom
 		assert.Equal(t, &keepCustom, second.Enabled)
-		assert.Equal(t, "keep", second.Env["TOKEN"])
+		assert.Equal(t, "keep", first.Env["TOKEN"])
+		assert.Equal(t, "keep", second.Env["enabled"])
 		for _, original := range []string{catalog, custom, unrelated, `command = "my-custom-cli"`} {
 			assert.Contains(t, out, original)
 		}
