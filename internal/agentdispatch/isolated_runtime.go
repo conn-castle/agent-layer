@@ -133,6 +133,13 @@ type isolatedProviderLaunch struct {
 	CodexInstructions  string
 }
 
+func (launch *isolatedProviderLaunch) mcpCommand(serverName string) *exec.Cmd {
+	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
+	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
+	cmd.Env = launch.HostMCPEnv
+	return cmd
+}
+
 func normalizeSandbox(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", SandboxHost:
