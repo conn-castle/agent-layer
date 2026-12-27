@@ -135,44 +135,6 @@ func replacePierArtifactDestination(stage, destination string) error {
 	return nil
 }
 
-func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
-	if err := preserveReplayPatch(stage); err != nil {
-		return err
-	}
-	lookup := benchmarkCredentialValues
-	if request.PreflightOnly {
-		// Launch values are already in artifactSecrets. Include replacements
-		// as well, even if another credential has since been removed.
-		lookup = availableBenchmarkCredentialValues
-	}
-	values, err := lookup(request.RepoRoot, request.Bundle)
-	if err != nil {
-		return err
-	}
-	secrets, err := pierArtifactSecrets(request, stage, values)
-	if err != nil {
-		return err
-	}
-	if request.PreflightOnly {
-		// If a rotated credential contains the launch value, replacing the
-		// shorter value first would leave part of the longer one visible.
-		sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
-	}
-	paths := []string{request.RepoRoot}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, home)
-	}
-	if err := sanitizeArtifacts(stage, secrets, paths); err != nil {
-		return err
-	}
-	if request.executionCheckpointed {
-		if err := markPierArtifactsSanitized(request, stage, time.Now().UTC()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func pierArtifactSecrets(request ExecutionRequest, stage string, values map[string]string) ([][]byte, error) {
 	secrets := append([][]byte(nil), request.artifactSecrets...)
 	for _, value := range values {
@@ -205,6 +167,38 @@ func pierArtifactSecrets(request ExecutionRequest, stage string, values map[stri
 		}
 	}
 	return secrets, nil
+}
+
+func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
+	if err := preserveReplayPatch(stage); err != nil {
+		return err
+	}
+	values, err := benchmarkCredentialValues(request.RepoRoot, request.Bundle)
+	if err != nil {
+		return err
+	}
+	secrets, err := pierArtifactSecrets(request, stage, values)
+	if err != nil {
+		return err
+	}
+	if request.PreflightOnly {
+		// A changed credential can contain its launch value, and replacing the
+		// shorter one first would leave the rest of the longer one visible.
+		sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	}
+	paths := []string{request.RepoRoot}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, home)
+	}
+	if err := sanitizeArtifacts(stage, secrets, paths); err != nil {
+		return err
+	}
+	if request.executionCheckpointed {
+		if err := markPierArtifactsSanitized(request, stage, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func artifactDestination(request ExecutionRequest) (string, error) {

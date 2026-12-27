@@ -23,7 +23,7 @@ func writeReadinessTaskFixture(t *testing.T, checkout, task, image, verifier str
 	if err := os.MkdirAll(filepath.Join(root, "tests"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, taskTOMLFile), []byte("[environment]\ndocker_image = \""+image+"\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, taskTOMLFile), []byte("[environment]\ndocker_image = \""+image+"\"\nbuild_timeout_sec = 10\n[agent]\ntimeout_sec = 10\n[verifier]\ntimeout_sec = 10\n[verifier.environment]\nbuild_timeout_sec = 10\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "tests", "test.sh"), []byte(verifier), 0o600); err != nil {
