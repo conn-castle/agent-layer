@@ -19,6 +19,12 @@ func TestDisabledMuseCleanupPreservesNativeSettings(t *testing.T) {
 		{"empty", ``, false},
 		{"managed MCP in newer schema", `{"schema_version":2,"theme":"dark","mcpServers":{"muse-agent-layer":{}},"agentLayerManagedMcpServers":["muse-agent-layer"]}`, true},
 		{"untracked MCP preserved", `{"schema_version":2,"theme":"dark","mcpServers":{"muse-agent-layer":{}}}`, false},
+		{"mixed list", `{"mcpServers":{"user-srv":{}},"agentLayerManagedMcpServers":["user-srv",42]}`, false},
+		{"null entry", `{"mcpServers":{"user-srv":{}},"agentLayerManagedMcpServers":["user-srv",null]}`, false},
+		{"empty name", `{"mcpServers":{"user-srv":{}},"agentLayerManagedMcpServers":["user-srv",""]}`, false},
+		{"whitespace key", `{"theme":"dark","mcpServers":{" ":{},"muse-agent-layer":{}},"agentLayerManagedMcpServers":[" ","muse-agent-layer"]}`, true},
+		{"empty list", `{"agentLayerManagedMcpServers":[]}`, false},
+		{"wrong marker type", `{"agentLayerManagedMcpServers":"user-srv"}`, false},
 		{"legacy MCP", `{"schema_version":1,"theme":"dark","mcp_servers":{"old":{}}}`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

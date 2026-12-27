@@ -347,18 +347,27 @@ func TestDetectDisabledAgentArtifacts_FlagsManagedMuseSettings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
 		t.Fatalf("mkdir Muse settings: %v", err)
 	}
-	if err := os.WriteFile(settingsPath, []byte(`{"schema_version":1,"agentLayerManagedMcpServers":["agent-layer"],"mcpServers":{"agent-layer":{"type":"stdio"}}}`), 0o600); err != nil {
-		t.Fatalf("write Muse settings: %v", err)
-	}
-
 	inst := &installer{root: root, sys: RealSystem{}}
 	cfg := config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: testutil.BoolPtr(false)}}}
-	check, err := detectDisabledAgentArtifacts(inst, &cfg)
-	if err != nil {
-		t.Fatalf("detectDisabledAgentArtifacts: %v", err)
-	}
-	if check == nil || !strings.Contains(strings.Join(check.Details, "\n"), ".muse-config/muse/settings.json") {
-		t.Fatalf("expected disabled Muse settings finding, got %#v", check)
+	for marker, want := range map[string]bool{
+		`["agent-layer"]`:      true,
+		`["agent-layer",42]`:   false,
+		`["agent-layer",null]`: false,
+		`["agent-layer",""]`:   false,
+		`[" ","agent-layer"]`:  true,
+		`[]`:                   false,
+	} {
+		data := `{"schema_version":1,"agentLayerManagedMcpServers":` + marker + `,"mcpServers":{"agent-layer":{"type":"stdio"}}}`
+		if err := os.WriteFile(settingsPath, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check, err := detectDisabledAgentArtifacts(inst, &cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := check != nil && strings.Contains(strings.Join(check.Details, "\n"), ".muse-config/muse/settings.json"); got != want {
+			t.Errorf("marker %s: expected Muse finding %t, got %#v", marker, want, check)
+		}
 	}
 }
 

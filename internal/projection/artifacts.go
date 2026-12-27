@@ -93,16 +93,33 @@ func hasMuseApprovalHook(data []byte) bool {
 	return strings.Contains(content, MuseApprovalHookCommandPrefix) && strings.Contains(content, MuseApprovalHookMarker)
 }
 
-// hasMuseManagedMCP reports whether data is a JSON object with a non-empty
-// Agent Layer-managed Muse MCP server tracking list.
+// MuseManagedMCPNames returns the exact server names from a decoded legacy
+// marker. Legacy sync copied project keys verbatim, including whitespace.
+// A single invalid entry invalidates the entire ownership record.
+func MuseManagedMCPNames(marker any) []string {
+	entries, ok := marker.([]any)
+	if !ok || len(entries) == 0 {
+		return nil
+	}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		name, ok := entry.(string)
+		if !ok || name == "" {
+			return nil
+		}
+		names[i] = name
+	}
+	return names
+}
+
 func hasMuseManagedMCP(data []byte) bool {
 	var document map[string]json.RawMessage
 	if json.Unmarshal(data, &document) != nil {
 		return false
 	}
-	var names []string
-	marker, present := document[MuseManagedMCPKey]
-	return present && json.Unmarshal(marker, &names) == nil && len(names) > 0
+	var marker any
+	raw, present := document[MuseManagedMCPKey]
+	return present && json.Unmarshal(raw, &marker) == nil && len(MuseManagedMCPNames(marker)) > 0
 }
 
 // isJSONObject reports whether trimmed data starts with '{'.
