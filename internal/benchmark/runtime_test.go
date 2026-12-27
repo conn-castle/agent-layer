@@ -744,6 +744,8 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 }
 
 func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
+	const partial = `{"type":"response_item","payload":{`
+	const retry = `{"type":"response_item","payload":{"text":"\"}..."}}`
 	table, err := pricing.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -753,25 +755,44 @@ func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "session.jsonl")
-	interrupted := []byte(`{"timestamp":"2026-08-03T20:00:03Z","type":"response_item","payload":{"type":"reasoning","encrypted_content":"partial` + "\n")
-	if err := os.WriteFile(path, append(interrupted, fixture...), 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
-		t.Fatal(err)
-	}
-	usage, err := parseCodexSessionCost(path, table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if usage.id != "shared-cost-session" {
-		t.Fatalf("usage = %#v", usage)
-	}
-
-	interruptedBilling := []byte(`{"timestamp":"2026-08-03T20:00:03Z","type":"event_msg","payload":{"type":"token_count"` + "\n")
-	if err := os.WriteFile(path, append(interruptedBilling, fixture...), 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
-		t.Fatal(err)
-	}
-	if _, err := parseCodexSessionCost(path, table); err == nil ||
-		!strings.Contains(err.Error(), "decode codex session") {
-		t.Fatalf("interrupted billing error = %v", err)
+	for _, tc := range []struct {
+		line      string
+		tolerated bool
+	}{
+		{`{"timestamp":"2026-08-03T20:00:03Z","type":"response_item","payload":{"type":"reasoning","encrypted_content":"partial`, true},
+		{`{ "type" : "response_item", "payload" : {`, true},
+		{partial + retry, true},
+		{retry + retry, true},
+		{retry + `{"type":"event_msg"}`, false},
+		{partial + `"type":"event_msg","payload":{"type":"token_count","info":{"type":"response_item"}`, false},
+		{partial + `"type":"event_msg","payload":{"type":"token_count","info":{"type":"response_item"`, false},
+		{partial + `"type":"session_meta","payload":{"id":"partial`, false},
+		{partial + "\x00" + retry, false},
+		{`{"type":"response_item","payload":` + `{"type":"event_msg","payload":{"type":"token_count"}}`, false},
+		{partial + `"encrypted_content":"partial` + retry, true},
+		{partial + `"info":"text"}}`, true},
+		{partial + `{"type":"event_msg","payload":{"type":"token_count"}}`, false},
+		{partial + `{"type":"session_meta"}`, false},
+		{partial + `{"payload":{"type":"response_item"}}`, false},
+		{partial + `{"type":"response_item","type":"event_msg"}`, false},
+		{`{"type":"event_msg","payload":{` + retry, false},
+		{`{"type":"event_msg","payload":{"type":"token_count"`, false},
+		{`{"type":"event_msg","payload":{"type":"token_count","info":{"type":"response_item"}`, false},
+		{`{"type":"session_meta","payload":{"type":"response_item"`, false},
+		{`{"payload":{"type":"response_item"}`, false},
+		{`{"type":"response_item","type":"event_msg","payload":{`, false},
+	} {
+		if err := os.WriteFile(path, append([]byte(tc.line+"\n"), fixture...), 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
+			t.Fatal(err)
+		}
+		usage, err := parseCodexSessionCost(path, table)
+		if tc.tolerated {
+			if err != nil || usage.id != "shared-cost-session" || !usage.hasCompleteUsage {
+				t.Errorf("%s: usage = %#v, err = %v", tc.line, usage, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "decode codex session") {
+			t.Errorf("%s: expected decode error, got %v", tc.line, err)
+		}
 	}
 }
 

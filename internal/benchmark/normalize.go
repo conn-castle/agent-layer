@@ -1414,6 +1414,100 @@ func dispatchRecordsProveCallerCancellation(records []dispatchcontract.RunEviden
 	return true
 }
 
+// Codex can retry a partial write without inserting a newline. Locate the
+// final object from the end because the prefix may stop inside a string.
+// Both pieces must independently identify a response item.
+func codexResponseItemLine(line []byte) bool {
+	line = bytes.Trim(line, " \t\r\n")
+	if len(line) == 0 || line[0] != '{' {
+		return false
+	}
+	if line[len(line)-1] != '}' {
+		return codexResponseItem(line, false)
+	}
+	depth := 0
+	quoted := false
+	for i := len(line) - 1; i >= 0; i-- {
+		if line[i] == '"' {
+			end := i
+			for i > 0 && line[i-1] == '\\' {
+				i--
+			}
+			if (end-i)%2 == 0 {
+				quoted = !quoted
+			}
+		} else if !quoted {
+			switch line[i] {
+			case '}':
+				depth++
+			case '{':
+				depth--
+				if depth == 0 {
+					return codexResponseItem(line[i:], true) && (i == 0 || codexResponseItem(line[:i], false))
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Skip whole values so only an unambiguous top-level type counts, regardless
+// of whether the payload matches the billing schema.
+func codexResponseItem(line []byte, requireComplete bool) bool {
+	line = bytes.TrimRight(line, " \t\r\n")
+	dec := json.NewDecoder(bytes.NewReader(line))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	response := false
+	key, err := dec.Token()
+	for ; err == nil; key, err = dec.Token() {
+		if key == json.Delim('}') {
+			return response && dec.InputOffset() == int64(len(line))
+		}
+		name, ok := key.(string)
+		if !ok {
+			return false
+		}
+		if strings.EqualFold(name, "type") {
+			var kind string
+			if response || name != "type" || dec.Decode(&kind) != nil || kind != "response_item" {
+				return false
+			}
+			response = true
+			continue
+		}
+		var value json.RawMessage
+		if err = dec.Decode(&value); err != nil {
+			break
+		}
+	}
+	return !requireComplete && response && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) &&
+		!containsCodexBillingEvent(line)
+}
+
+// A retry can start where a nested value was expected. Check the truncated
+// prefix for billing and identity types that could belong to another record.
+func containsCodexBillingEvent(line []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	var typeKey bool
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)
+		}
+		if typeKey {
+			switch token {
+			case "event_msg", "session_meta", "turn_context", "token_count":
+				return true
+			}
+		}
+		name, ok := token.(string)
+		typeKey = ok && strings.EqualFold(name, "type") &&
+			bytes.HasPrefix(bytes.TrimLeft(line[dec.InputOffset():], " \t\r\n"), []byte(":"))
+	}
+}
+
 func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
@@ -1427,11 +1521,7 @@ func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage,
 	for scanner.Scan() {
 		event, err := scanner.Event()
 		if err != nil {
-			// Codex can leave an interrupted response-item append before writing
-			// the complete replacement event. Response items never carry billing
-			// identity or token usage, so their malformed copies are irrelevant to
-			// cost reconstruction. Billing-bearing event types remain strict.
-			if bytes.Contains(scanner.Bytes(), []byte(`"type":"response_item"`)) {
+			if codexResponseItemLine(scanner.Bytes()) {
 				continue
 			}
 			return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
