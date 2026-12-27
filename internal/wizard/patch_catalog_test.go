@@ -38,6 +38,7 @@ func TestPatchConfig_Catalog_EnableInsertsBlockFromCatalog(t *testing.T) {
 	content := `[mcp]
 `
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{id: true}
 
@@ -63,6 +64,7 @@ transport = "stdio"
 command = "npx"
 `, id)
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{id: false}
 
@@ -76,6 +78,7 @@ command = "npx"
 // for hand-customized default-catalog blocks: disabling preserves the block and
 // its customization, only flipping enabled to false.
 func TestPatchConfig_Catalog_DisableKeepsCustomizedDefault(t *testing.T) {
+	defaults := catalogTestDefaults(t)
 	id := "context7"
 
 	content := fmt.Sprintf(`[mcp]
@@ -89,6 +92,7 @@ args = ["--my-flag", "--enterprise"]
 env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
 `, id)
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{id: false}
 
@@ -104,6 +108,7 @@ env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
 // that user-defined non-catalog server blocks survive enable and disable
 // wizard passes (their id is outside the catalog, so prune does not apply).
 func TestPatchConfig_Catalog_PreservesCustomServerThroughEnableDisable(t *testing.T) {
+	defaults := catalogTestDefaults(t)
 	const catalog = `[["mcp".'servers']]
 id = """
 context\u0037"""`
@@ -134,6 +139,7 @@ env = {
 		{enableDefault: false, disableCustom: false},
 	} {
 		choices := NewChoices()
+		choices.DefaultMCPServers = defaults
 		choices.EnabledMCPServersTouched = true
 		choices.EnabledMCPServers["context7"] = tc.enableDefault
 		choices.CustomMCPServersTouched = tc.disableCustom
@@ -181,6 +187,7 @@ TOKEN = "keep"
 `, id)
 	content = strings.ReplaceAll(content, "\n", "\r\n")
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = false
 	choices.EnabledMCPServers = map[string]bool{id: false}
 
@@ -209,6 +216,7 @@ func TestLoadDefaultMCPServers_UnparseableCatalogErrors(t *testing.T) {
 // a config that contains two [[mcp.servers]] blocks with the same default-catalog
 // id must collapse to exactly one block on both enable and disable.
 func TestPatchConfig_Catalog_DuplicateIDLegacyState(t *testing.T) {
+	defaults := catalogTestDefaults(t)
 	id := "context7"
 
 	content := fmt.Sprintf(`[mcp]
@@ -228,6 +236,7 @@ command = "/usr/local/bin/context7-alt"
 
 	t.Run("disable collapses duplicates to one disabled block", func(t *testing.T) {
 		choices := NewChoices()
+		choices.DefaultMCPServers = defaults
 		choices.EnabledMCPServersTouched = true
 		choices.EnabledMCPServers = map[string]bool{id: false}
 
@@ -240,6 +249,7 @@ command = "/usr/local/bin/context7-alt"
 
 	t.Run("enable keeps exactly one block", func(t *testing.T) {
 		choices := NewChoices()
+		choices.DefaultMCPServers = defaults
 		choices.EnabledMCPServersTouched = true
 		choices.EnabledMCPServers = map[string]bool{id: true}
 
@@ -254,6 +264,7 @@ command = "/usr/local/bin/context7-alt"
 // block missing the transport field. Disable-in-place must keep it with
 // enabled = false without errors.
 func TestPatchConfig_Catalog_MalformedDefaultBlockDisablesCleanly(t *testing.T) {
+	defaults := catalogTestDefaults(t)
 	id := "context7"
 
 	content := fmt.Sprintf(`[mcp]
@@ -264,6 +275,7 @@ enabled = true
 command = "npx"
 `, id)
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{id: false}
 

@@ -35,9 +35,8 @@ func TestAgentModelPromptTitlesMatchSupportedOptions(t *testing.T) {
 }
 
 func TestPromptAgentModel_ReasoningErrorPreservesModelAnswer(t *testing.T) {
-	choices := &Choices{AgentModels: map[string]AgentModelChoice{
-		AgentClaude: {Model: "old-model", Reasoning: "high"},
-	}}
+	choices := NewChoices()
+	choices.AgentModels[AgentClaude] = AgentModelChoice{Model: "old-model", Reasoning: "high"}
 	ui := &ScriptedUI{answers: scriptedAnswers{Select: map[string]string{
 		messages.WizardClaudeModelTitle: "new-model",
 	}}, used: map[string]struct{}{}}
@@ -52,9 +51,9 @@ func TestBuildSummaryIncludesDisabledMCPServers(t *testing.T) {
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
 	choices.DisabledMCPServers["github"] = true
-	inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}}}
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}}
 
-	summary := buildSummary(inputs, choices)
+	summary := buildSummary(choices)
 
 	assert.Contains(t, summary, "Disabled MCP Servers (missing secrets):")
 	assert.Contains(t, summary, "- github")
@@ -66,7 +65,7 @@ func TestBuildSummaryIncludesAntigravityModel(t *testing.T) {
 	choices.EnabledAgents[AgentAntigravity] = true
 	choices.AgentModels[AgentAntigravity] = AgentModelChoice{Model: "Gemini 3.5 Flash (High)"}
 
-	summary := buildSummary(wizardInputs{}, choices)
+	summary := buildSummary(choices)
 
 	assert.Contains(t, summary, "- antigravity: Gemini 3.5 Flash (High)")
 }
@@ -78,7 +77,7 @@ func TestBuildSummaryIncludesCodexLocalConfigDir(t *testing.T) {
 	choices.CodexLocalConfigDir = true
 	choices.CodexLocalConfigDirTouched = true
 
-	summary := buildSummary(wizardInputs{}, choices)
+	summary := buildSummary(choices)
 
 	assert.Contains(t, summary, "Codex local home: enabled")
 }

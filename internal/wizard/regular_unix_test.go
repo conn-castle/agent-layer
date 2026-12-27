@@ -55,7 +55,6 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 				case "statusline", "legacy-statusline", "catalog-skill-ownership":
 					require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
 					choices := NewChoices()
-					var catalog []templates.CLISkillCatalogEntry
 					choices.EnabledAgents[AgentClaude] = true
 					choices.EnabledAgentsTouched = true
 					choices.Statusline = true
@@ -69,13 +68,13 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 						skillDir := filepath.Join(root, ".agent-layer", "skills", "skill-sync")
 						require.NoError(t, os.MkdirAll(skillDir, 0o750))
 						path = filepath.Join(skillDir, "SKILL.md")
-						var catErr error
-						catalog, catErr = templates.LoadCLISkillCatalog()
+						catalog, catErr := templates.LoadCLISkillCatalog()
 						require.NoError(t, catErr)
+						choices.CLISkillsCatalog = catalog
 						choices.EnabledCLISkills["skill-sync"] = true
 					}
 					read = func() error {
-						return applyChanges(context.Background(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), catalog, choices, func(context.Context, string) (*alsync.Result, error) {
+						return applyChanges(context.Background(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
 							return nil, errors.New("sync must not run after FIFO rejection")
 						}, io.Discard)
 					}

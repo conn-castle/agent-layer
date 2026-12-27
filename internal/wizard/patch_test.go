@@ -20,6 +20,25 @@ func TestPatchConfig_Errors(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "parse config")
 	})
+
+	t.Run("no default servers for mcp toggle", func(t *testing.T) {
+		choices := NewChoices()
+		choices.EnabledMCPServersTouched = true
+		_, err := PatchConfig("[mcp]", choices)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "default MCP servers are required")
+	})
+
+	t.Run("missing default server selected without template block", func(t *testing.T) {
+		choices := NewChoices()
+		choices.EnabledMCPServersTouched = true
+		choices.EnabledMCPServers = map[string]bool{"does-not-exist": true}
+		choices.DefaultMCPServers = []DefaultMCPServer{{ID: "does-not-exist"}}
+
+		_, err := PatchConfig("", choices)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "missing default MCP server template")
+	})
 }
 
 func TestPatchConfig_CanonicalOrder(t *testing.T) {
@@ -139,6 +158,7 @@ enabled = true
 `, secondID, firstID)
 
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
@@ -497,7 +517,11 @@ command = "no-id-server"
 id = "has-id"
 enabled = false
 `
+	defaults, err := loadDefaultMCPServers()
+	require.NoError(t, err)
+
 	choices := NewChoices()
+	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{"has-id": true}
 
@@ -625,12 +649,14 @@ func TestPatchConfig_Idempotent(t *testing.T) {
 	mcpToggle := NewChoices()
 	mcpToggle.EnabledMCPServersTouched = true
 	mcpToggle.EnabledMCPServers = map[string]bool{defaults[0].ID: true}
+	mcpToggle.DefaultMCPServers = defaults
 
 	// A default the user disabled keeps its block with enabled = false; re-applying
 	// must not drift (no prune, no re-enable).
 	mcpDisable := NewChoices()
 	mcpDisable.EnabledMCPServersTouched = true
 	mcpDisable.EnabledMCPServers = map[string]bool{defaults[0].ID: false}
+	mcpDisable.DefaultMCPServers = defaults
 
 	cases := []struct {
 		name    string
@@ -841,6 +867,14 @@ func TestExtraArrayBlocks(t *testing.T) {
 	}), "extra arrays should be sorted by name")
 }
 
+func TestDefaultServerIDs_SkipsEmptyIDs(t *testing.T) {
+	choices := NewChoices()
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: ""}, {ID: "github"}}
+
+	ids := defaultServerIDs(choices, nil)
+	assert.Equal(t, []string{"github"}, ids)
+}
+
 func TestSanitizeMCPServerBlock_StdioRemovesHeaders(t *testing.T) {
 	block := &tomlpatch.Block{
 		Name: "mcp.servers",
@@ -1015,6 +1049,7 @@ args = [
 ]
 `
 	choices := NewChoices()
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "myhttp"}}
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{"myhttp": true}
 
@@ -1047,6 +1082,7 @@ args = ["-y", "@upstash/context7-mcp@2.1.1"]
 headers = { Authorization = "Bearer ${TOKEN}" }
 `
 	choices := NewChoices()
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "context7"}}
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{"context7": true}
 
@@ -1075,6 +1111,7 @@ headers.Authorization = "Bearer ${TOKEN}"
 headers."X-Tools" = "action_list"
 `
 	choices := NewChoices()
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "context7"}}
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{"context7": true}
 
@@ -1106,6 +1143,7 @@ env.TOKEN = "secret"
 env.PATH = "/usr/bin"
 `
 	choices := NewChoices()
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "myhttp"}}
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{"myhttp": true}
 
@@ -1268,6 +1306,7 @@ Authorization = "Bearer ${AL_BETA}"
 `,
 			choices: func() *Choices {
 				choices := NewChoices()
+				choices.DefaultMCPServers = []DefaultMCPServer{{ID: "tavily"}}
 				choices.EnabledMCPServersTouched = true
 				choices.EnabledMCPServers = map[string]bool{"tavily": false}
 				return choices
@@ -2510,6 +2549,7 @@ Old = "remove"
 	choices.EnabledAgents[AgentClaude] = true
 	choices.AgentModels[AgentClaude] = AgentModelChoice{ModelTouched: true, Model: "updated"}
 	choices.WarningsEnabledTouched, choices.WarningsEnabled = true, false
+	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "default"}, {ID: "missing"}}
 	choices.EnabledMCPServersTouched = true
 	choices.EnabledMCPServers = map[string]bool{"default": false, "missing": true}
 	choices.CustomMCPServersTouched = true

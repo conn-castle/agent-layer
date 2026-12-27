@@ -30,10 +30,10 @@ type skillsChangeSet struct {
 }
 
 // computeSkillsChangeSet sorts changes for a deterministic preview.
-func computeSkillsChangeSet(root string, catalog []templates.CLISkillCatalogEntry, choices *Choices) (skillsChangeSet, error) {
+func computeSkillsChangeSet(root string, choices *Choices) (skillsChangeSet, error) {
 	var out skillsChangeSet
 
-	for _, entry := range catalog {
+	for _, entry := range choices.CLISkillsCatalog {
 		selected := choices.EnabledCLISkills[entry.ID]
 		exists := catalogSkillExistsOnDisk(root, entry.ID)
 		managed := catalogSkillIsManagedOnDisk(root, entry)

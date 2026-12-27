@@ -79,6 +79,10 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 	}
 	applyClaudeAgentSpecificUpdate(&currentDoc, choices)
 
+	if choices.EnabledMCPServersTouched && len(choices.DefaultMCPServers) == 0 {
+		return "", fmt.Errorf(messages.WizardDefaultMCPServersRequired)
+	}
+
 	output, err := assembleCanonicalConfig(currentDoc, templateDoc, catalogDoc, choices)
 	if err != nil {
 		return "", err
@@ -340,11 +344,21 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		}
 	}
 
-	defaultSet := make(map[string]struct{}, len(catalogBlocks))
-	var ordered []*tomlpatch.Block
-	for _, catalogBlock := range catalogBlocks {
-		id := catalogBlock.id
+	catalogByID := make(map[string]mcpBlock, len(catalogBlocks))
+	for _, block := range catalogBlocks {
+		if block.id != "" {
+			catalogByID[block.id] = block
+		}
+	}
+
+	defaultIDs := defaultServerIDs(choices, catalogBlocks)
+	defaultSet := make(map[string]struct{}, len(defaultIDs))
+	for _, id := range defaultIDs {
 		defaultSet[id] = struct{}{}
+	}
+
+	var ordered []*tomlpatch.Block
+	for _, id := range defaultIDs {
 		block, ok := currentByID[id]
 		if !ok {
 			// Missing default: insert from the catalog only when the MCP step was
@@ -354,13 +368,17 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 			if !choices.EnabledMCPServersTouched || !choices.EnabledMCPServers[id] {
 				continue
 			}
-			block = catalogBlock
+			tpl, exists := catalogByID[id]
+			if !exists {
+				return nil, fmt.Errorf(messages.WizardMissingDefaultMCPServerTemplateFmt, id)
+			}
+			block = tpl
 		}
 		// Keep the block and set enabled to the user's choice. Disabling sets
 		// enabled = false rather than deleting the entry.
 		tb := block.Clone()
 		if choices.EnabledMCPServersTouched {
-			tomlpatch.SetKeyValue(tb, catalogBlock.Block, "enabled", tomlpatch.FormatValue(choices.EnabledMCPServers[id]), "id")
+			tomlpatch.SetKeyValue(tb, catalogByID[id].Block, "enabled", tomlpatch.FormatValue(choices.EnabledMCPServers[id]), "id")
 		}
 		sanitizeMCPServerBlock(tb)
 		ordered = append(ordered, tb)
@@ -438,6 +456,28 @@ func trailingCommentLines(lines []string) []string {
 		end--
 	}
 	return lines[end:]
+}
+
+// defaultServerIDs returns default MCP server IDs in template order.
+// choices provides explicit defaults; templateBlocks are used as a fallback.
+func defaultServerIDs(choices *Choices, templateBlocks []mcpBlock) []string {
+	if len(choices.DefaultMCPServers) > 0 {
+		ids := make([]string, 0, len(choices.DefaultMCPServers))
+		for _, server := range choices.DefaultMCPServers {
+			if server.ID == "" {
+				continue
+			}
+			ids = append(ids, server.ID)
+		}
+		return ids
+	}
+	ids := make([]string, 0, len(templateBlocks))
+	for _, block := range templateBlocks {
+		if block.id != "" {
+			ids = append(ids, block.id)
+		}
+	}
+	return ids
 }
 
 // parseMCPBlocks extracts MCP server IDs and block lines from parsed array blocks.

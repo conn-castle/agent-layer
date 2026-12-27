@@ -117,7 +117,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 		cfg = &config.ProjectConfig{Config: *lenientCfg, Root: root}
 	}
 
-	inputs, choices, err := initializeWizard(ctx, cfg)
+	choices, err := initializeChoicesWithCatalog(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -126,9 +126,9 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 		applyFreshSetupDefaults(choices)
 	}
 
-	err = promptWizardFlow(root, ui, inputs, choices)
+	err = promptWizardFlow(root, ui, choices)
 	if err == nil {
-		err = confirmAndApply(ctx, root, configPath, envPath, ui, inputs, choices, runSync, out, freshInstall, pinVersion)
+		err = confirmAndApply(ctx, root, configPath, envPath, ui, choices, runSync, out, freshInstall, pinVersion)
 	}
 	if errors.Is(err, errWizardCancelled) || errors.Is(err, errWizardBack) {
 		if !freshInstall {
@@ -186,36 +186,34 @@ func installWizardConfig(ctx context.Context, root, pinVersion string, out io.Wr
 	return nil
 }
 
-// initializeWizard loads the fixed prompt inputs and the choices preselected from cfg.
-func initializeWizard(ctx context.Context, cfg *config.ProjectConfig) (wizardInputs, *Choices, error) {
-	var inputs wizardInputs
+func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig) (*Choices, error) {
 	choices := NewChoices()
 
 	defaultServers, err := loadDefaultMCPServers()
 	if err != nil {
-		return wizardInputs{}, nil, fmt.Errorf(messages.WizardLoadDefaultMCPServersFailedFmt, err)
+		return nil, fmt.Errorf(messages.WizardLoadDefaultMCPServersFailedFmt, err)
 	}
-	inputs.DefaultMCPServers = defaultServers
+	choices.DefaultMCPServers = defaultServers
 
 	cliSkills, err := templates.LoadCLISkillCatalog()
 	if err != nil {
-		return wizardInputs{}, nil, err
+		return nil, err
 	}
-	inputs.CLISkillsCatalog = cliSkills
+	choices.CLISkillsCatalog = cliSkills
 	userSkills, err := effectiveUserSkills(ctx, cfg)
 	if err != nil {
-		return wizardInputs{}, nil, err
+		return nil, err
 	}
 	for _, entry := range cliSkills {
 		managed := catalogSkillIsManagedOnDisk(cfg.Root, entry)
 		choices.EnabledCLISkills[entry.ID] = managed
 		if !managed && userSkills[skilltree.NormalizeName(entry.ID)] {
-			inputs.CLISkillStatus += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
+			choices.CLISkillStatus += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
 		}
 	}
 	warningDefaults, err := loadWarningDefaults()
 	if err != nil {
-		return wizardInputs{}, nil, fmt.Errorf(messages.WizardLoadWarningDefaultsFailedFmt, err)
+		return nil, fmt.Errorf(messages.WizardLoadWarningDefaultsFailedFmt, err)
 	}
 	choices.InstructionTokenThreshold = warningDefaults.InstructionTokenThreshold
 	choices.MCPServerThreshold = warningDefaults.MCPServerThreshold
@@ -287,8 +285,8 @@ func initializeWizard(ctx context.Context, cfg *config.ProjectConfig) (wizardInp
 		}
 	}
 
-	for _, srv := range customMCPServers(inputs.DefaultMCPServers, cfg.Config.MCP.Servers) {
-		inputs.CustomMCPServers = append(inputs.CustomMCPServers, srv.ID)
+	for _, srv := range customMCPServers(choices.DefaultMCPServers, cfg.Config.MCP.Servers) {
+		choices.CustomMCPServers = append(choices.CustomMCPServers, srv.ID)
 		choices.CustomMCPServersEnabled[srv.ID] = config.IsAgentEnabled(srv.Enabled)
 	}
 
@@ -317,7 +315,7 @@ func initializeWizard(ctx context.Context, cfg *config.ProjectConfig) (wizardInp
 		choices.MCPSchemaTokensServerThreshold = *cfg.Config.Warnings.MCPSchemaTokensServerThreshold
 	}
 
-	return inputs, choices, nil
+	return choices, nil
 }
 
 // readCodexFeatureValueOr returns agents.codex.agent_specific.features.<key>,
@@ -431,14 +429,15 @@ const (
 )
 
 // promptWizardFlow drives the step-by-step prompt loop.
-func promptWizardFlow(root string, ui UI, inputs wizardInputs, choices *Choices) error {
+func promptWizardFlow(root string, ui UI, choices *Choices) error {
 	// The custom-MCP step has nothing to ask when config.toml has no non-catalog
-	// servers. Skip the step in both directions to avoid trapping back-navigation
-	// on a no-op screen (the same pattern as the skippable secrets step).
-	skipCustomMCPStep := len(inputs.CustomMCPServers) == 0
+	// servers. CustomMCPServers is set before the flow and never mutated by it, so
+	// skip the step in both directions to avoid trapping back-navigation on a
+	// no-op screen (the same pattern as the skippable secrets step).
+	skipCustomMCPStep := len(choices.CustomMCPServers) == 0
 	step := wizardFlowStepApproval
 	for {
-		snapshot := choices.Clone()
+		snapshot := choices.snapshotAnswers()
 		var err error
 
 		switch step {
@@ -452,13 +451,13 @@ func promptWizardFlow(root string, ui UI, inputs wizardInputs, choices *Choices)
 			err = ui.Confirm(messages.WizardStatuslinePrompt, &choices.Statusline)
 			choices.StatuslineTouched = err == nil
 		case wizardFlowStepCLISkills:
-			err = promptCLISkills(ui, inputs, choices)
+			err = promptCLISkills(ui, choices)
 		case wizardFlowStepMCPDefaults:
-			err = promptDefaultMCPServers(ui, inputs.DefaultMCPServers, choices)
+			err = promptDefaultMCPServers(ui, choices)
 		case wizardFlowStepCustomMCP:
-			err = promptCustomMCPServers(ui, inputs.CustomMCPServers, choices)
+			err = promptCustomMCPServers(ui, choices)
 		case wizardFlowStepSecrets:
-			err = promptSecrets(root, ui, inputs.DefaultMCPServers, choices)
+			err = promptSecrets(root, ui, choices)
 		case wizardFlowStepWarnings:
 			err = promptWarnings(ui, choices)
 		default:
@@ -473,7 +472,7 @@ func promptWizardFlow(root string, ui UI, inputs wizardInputs, choices *Choices)
 			if skipCustomMCPStep && step == wizardFlowStepCustomMCP {
 				step++
 			}
-			if step == wizardFlowStepSecrets && !secretsStepHasPrompts(inputs.DefaultMCPServers, choices) {
+			if step == wizardFlowStepSecrets && !secretsStepHasPrompts(choices) {
 				step++
 			}
 			continue
@@ -483,9 +482,7 @@ func promptWizardFlow(root string, ui UI, inputs wizardInputs, choices *Choices)
 			return err
 		}
 
-		if snapshot != nil {
-			*choices = *snapshot
-		}
+		choices.wizardAnswers = snapshot
 
 		if step == wizardFlowStepApproval {
 			exit, confirmErr := confirmWizardExitOnFirstStepEscape(ui)
@@ -499,7 +496,7 @@ func promptWizardFlow(root string, ui UI, inputs wizardInputs, choices *Choices)
 		}
 
 		step--
-		if step == wizardFlowStepSecrets && !secretsStepHasPrompts(inputs.DefaultMCPServers, choices) {
+		if step == wizardFlowStepSecrets && !secretsStepHasPrompts(choices) {
 			step--
 		}
 		if skipCustomMCPStep && step == wizardFlowStepCustomMCP {
@@ -509,8 +506,8 @@ func promptWizardFlow(root string, ui UI, inputs wizardInputs, choices *Choices)
 }
 
 // Skip an empty secrets step in both directions so Esc reaches the previous prompt.
-func secretsStepHasPrompts(defaults []DefaultMCPServer, choices *Choices) bool {
-	for _, server := range defaults {
+func secretsStepHasPrompts(choices *Choices) bool {
+	for _, server := range choices.DefaultMCPServers {
 		if choices.EnabledMCPServers[server.ID] && slices.ContainsFunc(server.RequiredEnv, choices.needsSecret) {
 			return true
 		}
@@ -524,8 +521,8 @@ const cliSkillsStatusHeading = "\n\nCurrent status:"
 // is the catalog entry's user-facing Name, while EnabledCLISkills keys use the
 // catalog id. The mapping between names and ids is rebuilt from the catalog so
 // renaming a label in the TOML does not corrupt the selection.
-func promptCLISkills(ui UI, inputs wizardInputs, choices *Choices) error {
-	catalog := inputs.CLISkillsCatalog
+func promptCLISkills(ui UI, choices *Choices) error {
+	catalog := choices.CLISkillsCatalog
 	labels := make([]string, 0, len(catalog))
 	labelToID := make(map[string]string, len(catalog))
 	enabledLabels := make([]string, 0, len(catalog))
@@ -537,8 +534,8 @@ func promptCLISkills(ui UI, inputs wizardInputs, choices *Choices) error {
 		}
 	}
 	title := messages.WizardEnableCLISkillsTitle
-	if inputs.CLISkillStatus != "" {
-		title += cliSkillsStatusHeading + inputs.CLISkillStatus
+	if choices.CLISkillStatus != "" {
+		title += cliSkillsStatusHeading + choices.CLISkillStatus
 	}
 	if err := ui.MultiSelect(title, labels, &enabledLabels); err != nil {
 		return err
@@ -778,10 +775,10 @@ func promptModels(ui UI, choices *Choices) error {
 	return nil
 }
 
-func promptDefaultMCPServers(ui UI, defaults []DefaultMCPServer, choices *Choices) error {
-	defaultServerIDs := make([]string, 0, len(defaults))
-	enabledDefaultServers := make([]string, 0, len(defaults))
-	for _, server := range defaults {
+func promptDefaultMCPServers(ui UI, choices *Choices) error {
+	defaultServerIDs := make([]string, 0, len(choices.DefaultMCPServers))
+	enabledDefaultServers := make([]string, 0, len(choices.DefaultMCPServers))
+	for _, server := range choices.DefaultMCPServers {
 		defaultServerIDs = append(defaultServerIDs, server.ID)
 		if choices.EnabledMCPServers[server.ID] {
 			enabledDefaultServers = append(enabledDefaultServers, server.ID)
@@ -791,7 +788,7 @@ func promptDefaultMCPServers(ui UI, defaults []DefaultMCPServer, choices *Choice
 		return err
 	}
 
-	for _, server := range defaults {
+	for _, server := range choices.DefaultMCPServers {
 		choices.EnabledMCPServers[server.ID] = false
 	}
 	for _, id := range enabledDefaultServers {
@@ -812,18 +809,18 @@ func promptDefaultMCPServers(ui UI, defaults []DefaultMCPServer, choices *Choice
 // unselected servers are set to enabled = false with their definition preserved
 // (a custom server has no catalog template to restore from, so it is never
 // deleted). The caller (promptWizardFlow) skips this step when there are no
-// custom servers, so customServers is non-empty here.
-func promptCustomMCPServers(ui UI, customServers []string, choices *Choices) error {
-	keptServers := make([]string, 0, len(customServers))
-	for _, id := range customServers {
+// custom servers, so CustomMCPServers is non-empty here.
+func promptCustomMCPServers(ui UI, choices *Choices) error {
+	keptServers := make([]string, 0, len(choices.CustomMCPServers))
+	for _, id := range choices.CustomMCPServers {
 		if choices.CustomMCPServersEnabled[id] {
 			keptServers = append(keptServers, id)
 		}
 	}
-	if err := ui.MultiSelect(messages.WizardKeepCustomMCPServersTitle, customServers, &keptServers); err != nil {
+	if err := ui.MultiSelect(messages.WizardKeepCustomMCPServersTitle, choices.CustomMCPServers, &keptServers); err != nil {
 		return err
 	}
-	for _, id := range customServers {
+	for _, id := range choices.CustomMCPServers {
 		choices.CustomMCPServersEnabled[id] = false
 	}
 	for _, id := range keptServers {
@@ -842,7 +839,7 @@ func appendPreviewSection(preview, section string) string {
 	return preview + "\n\n" + section
 }
 
-func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui UI, inputs wizardInputs, choices *Choices, runSync SyncFunc, out io.Writer, freshInstall bool, pinVersion string) error {
+func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui UI, choices *Choices, runSync SyncFunc, out io.Writer, freshInstall bool, pinVersion string) error {
 	confirmApply := true
 	script := ui.Script()
 	if script != nil {
@@ -869,7 +866,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	if err != nil {
 		return err
 	}
-	summary := buildSummary(inputs, choices) + buildStatuslineSummary(proposed)
+	summary := buildSummary(choices) + buildStatuslineSummary(proposed)
 	if err := ui.Note(messages.WizardSummaryTitle, summary); err != nil {
 		return err
 	}
@@ -877,7 +874,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	if err != nil {
 		return err
 	}
-	skillsChangeSet, err := computeSkillsChangeSet(root, inputs.CLISkillsCatalog, choices)
+	skillsChangeSet, err := computeSkillsChangeSet(root, choices)
 	if err != nil {
 		return err
 	}
@@ -906,7 +903,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 		return nil
 	}
 
-	if err := applyChanges(ctx, root, configPath, envPath, inputs.CLISkillsCatalog, choices, runSync, out); err != nil {
+	if err := applyChanges(ctx, root, configPath, envPath, choices, runSync, out); err != nil {
 		return err
 	}
 
@@ -914,7 +911,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	return nil
 }
 
-func promptSecrets(root string, ui UI, defaults []DefaultMCPServer, choices *Choices) error {
+func promptSecrets(root string, ui UI, choices *Choices) error {
 	envPath := filepath.Join(root, ".agent-layer", ".env")
 	envValues := make(map[string]string)
 	if b, err := os.ReadFile(envPath); err == nil { // #nosec G304 -- envPath is the caller-resolved .agent-layer/.env path used by wizard prompts.
@@ -927,7 +924,7 @@ func promptSecrets(root string, ui UI, defaults []DefaultMCPServer, choices *Cho
 		return err
 	}
 
-	for _, server := range defaults {
+	for _, server := range choices.DefaultMCPServers {
 		if !choices.EnabledMCPServers[server.ID] || len(server.RequiredEnv) == 0 {
 			continue
 		}

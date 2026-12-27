@@ -64,8 +64,8 @@ func TestWizardRecognizesUserConfigSkills(t *testing.T) {
 	cfg, err := config.LoadTemplateConfig()
 	require.NoError(t, err)
 
-	inputs, choices, err := initializeWizard(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root})
+	choices, err := initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root})
 	require.NoError(t, err)
 	assert.False(t, choices.EnabledCLISkills["dispatch-agent"])
-	assert.Contains(t, inputs.CLISkillStatus, "provided by User Config")
+	assert.Contains(t, choices.CLISkillStatus, "provided by User Config")
 }

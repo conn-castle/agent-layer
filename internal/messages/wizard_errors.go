@@ -25,6 +25,7 @@ const (
 	WizardCustomValueRequiredFmt          = "custom value required for %s"
 	WizardParseConfigFailedFmt            = "parse config: %w"
 	WizardCodexInlineFeaturesUnsupported  = "agents.codex.agent_specific.features uses inline table syntax; expand it to [agents.codex.agent_specific.features] before changing Codex features with al wizard"
+	WizardDefaultMCPServersRequired       = "default MCP servers are required to patch config"
 	WizardRenderConfigFailedFmt           = "render config: %w"
 	WizardApplySkillsFailedFmt            = "failed to apply skill changes: %w"
 	WizardSyncCanceledAfterWritesFmt      = "sync was canceled after wizard changes were written; run al sync to finish: %w"

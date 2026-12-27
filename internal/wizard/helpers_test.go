@@ -65,9 +65,12 @@ func TestAgentModelSummary(t *testing.T) {
 }
 
 func TestGrokHelpers(t *testing.T) {
-	assert.True(t, grokToggleVisible(&Choices{}))
-	assert.True(t, grokToggleVisible(&Choices{EnabledAgentsTouched: true, EnabledAgents: map[string]bool{AgentGrok: true}}))
-	assert.False(t, grokToggleVisible(&Choices{EnabledAgentsTouched: true, EnabledAgents: map[string]bool{}}))
+	c := NewChoices()
+	assert.True(t, grokToggleVisible(c))
+	c.EnabledAgentsTouched = true
+	assert.False(t, grokToggleVisible(c))
+	c.EnabledAgents[AgentGrok] = true
+	assert.True(t, grokToggleVisible(c))
 }
 
 func TestSelectOptionalValue_Custom(t *testing.T) {
@@ -158,10 +161,10 @@ func TestBuildSummary(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "all"
 		c.EnabledAgents["antigravity"] = true
-		inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}, {ID: "tavily"}}}
+		c.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}, {ID: "tavily"}}
 		c.EnabledMCPServers["github"] = true
 
-		summary := buildSummary(inputs, c)
+		summary := buildSummary(c)
 		assert.Contains(t, summary, "Approval mode: all")
 		assert.Contains(t, summary, "Enabled Agents:")
 		assert.Contains(t, summary, "Enabled MCP Servers:")
@@ -171,30 +174,30 @@ func TestBuildSummary(t *testing.T) {
 	t.Run("no MCP servers loaded", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "none"
-		inputs := wizardInputs{}
+		c.DefaultMCPServers = nil
 
-		summary := buildSummary(inputs, c)
+		summary := buildSummary(c)
 		assert.Contains(t, summary, "(none loaded)")
 	})
 
 	t.Run("no MCP servers enabled", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "mcp"
-		inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}}}
+		c.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}}
 		c.EnabledMCPServers["github"] = false
 
-		summary := buildSummary(inputs, c)
+		summary := buildSummary(c)
 		assert.Contains(t, summary, "(none)")
 	})
 
 	t.Run("with secrets to update", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "all"
-		inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}}}
+		c.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}}
 		c.Secrets["GITHUB_TOKEN"] = "secret"
 		c.Secrets["OTHER_TOKEN"] = "other"
 
-		summary := buildSummary(inputs, c)
+		summary := buildSummary(c)
 		assert.Contains(t, summary, "Secrets to Update:")
 		assert.Contains(t, summary, "- GITHUB_TOKEN")
 		assert.Contains(t, summary, "- OTHER_TOKEN")
@@ -225,7 +228,7 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 		*value = true
 	}
 
-	summary := buildSummary(wizardInputs{}, disabled)
+	summary := buildSummary(disabled)
 	for _, line := range []string{
 		messages.WizardSummaryClaudeIDEReadingDisabled,
 		messages.WizardSummaryClaudeMemoryDisabled,
@@ -243,7 +246,7 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 	kept.EnabledAgents[AgentClaude] = true
 	kept.ClaudeDisableIDEReadingTouched = true
 	kept.ClaudeDisableMemoryTouched = true
-	keptSummary := buildSummary(wizardInputs{}, kept)
+	keptSummary := buildSummary(kept)
 	assert.NotContains(t, keptSummary, strings.TrimSpace(messages.WizardSummaryClaudeIDEReadingDisabled))
 	assert.NotContains(t, keptSummary, strings.TrimSpace(messages.WizardSummaryClaudeMemoryDisabled))
 
@@ -252,5 +255,5 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 	reasoningOnly.ApprovalMode = "none"
 	reasoningOnly.EnabledAgents[AgentClaude] = true
 	reasoningOnly.AgentModels[AgentClaude] = AgentModelChoice{Reasoning: "high"}
-	assert.Contains(t, buildSummary(wizardInputs{}, reasoningOnly), "reasoning: high")
+	assert.Contains(t, buildSummary(reasoningOnly), "reasoning: high")
 }
