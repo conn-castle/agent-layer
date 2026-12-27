@@ -496,8 +496,17 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 
 	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
 	if codexEnabled || vscodeEnabled {
+		if err := preflightCodexDirs(sys, workspaceRoot, codexEnabled); err != nil {
+			return nil, err
+		}
+		writeMain := shouldWriteMainCodexHome(sys, configRoot, workspaceRoot, project, vscodeEnabled)
+		if writeMain {
+			if err := preflightCodexDirs(sys, configRoot, codexEnabled); err != nil {
+				return nil, err
+			}
+		}
 		projectFiles(func() error {
-			warning, err := p.writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
+			warning, err := p.writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, writeMain)
 			if err != nil {
 				return err
 			}
