@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,52 +11,39 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/gitrepo"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
-
-var linkedWorktreeSharedDirs = []string{projectpaths.Working, projectpaths.Cache}
-
-func isLinkedWorktreeRoots(configRoot, workspaceRoot string) bool {
-	return configRoot != "" && workspaceRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-}
 
 // preflightLinkedWorktreeSharedStorage verifies that linked-worktree shared
 // storage paths have no conflicts before sync writes any workspace files.
 // It returns the empty directories sync can replace with symlinks.
 func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) ([]string, error) {
 	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
-	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
+	_, wsExists, wsErr := fsutil.InspectRealDirectory(sys.Lstat, wsAgentLayer)
 	if wsErr != nil {
 		return nil, fmt.Errorf("prepare worktree .agent-layer: %w", wsErr)
 	}
 	var emptyDirs []string
-	for _, relPath := range linkedWorktreeSharedDirs {
+	for _, relPath := range linkedworktree.SharedDirs() {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		if _, _, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
+		if _, _, mainErr := fsutil.InspectRealDirectory(sys.Lstat, mainDir); mainErr != nil {
 			return nil, fmt.Errorf("prepare main shared storage %s: %w", mainDir, mainErr)
 		}
 		if !wsExists {
 			continue
 		}
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
-			return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
-		})
+		state, err := linkedworktree.InspectEntry(sys, linkPath, mainDir, true)
 		if err != nil {
 			return nil, err
 		}
-		if message, fix, conflict := sharedStorageConflict(state, linkPath, mainDir); conflict {
-			return nil, fmt.Errorf("%s %s", message, fix)
-		}
-		if state == sharedStorageEmptyDir {
+		if state == linkedworktree.EmptyDir {
 			emptyDirs = append(emptyDirs, linkPath)
 		}
 	}
@@ -81,11 +67,11 @@ func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool,
 	if sys == nil {
 		return false, fmt.Errorf(messages.SyncSystemRequired)
 	}
-	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) {
+	if !linkedworktree.IsLinked(configRoot, workspaceRoot) {
 		return false, nil
 	}
 	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
-	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
+	_, wsExists, wsErr := fsutil.InspectRealDirectory(sys.Lstat, wsAgentLayer)
 	if wsErr != nil {
 		if wsExists {
 			return false, nil
@@ -95,9 +81,9 @@ func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool,
 	if !wsExists {
 		return false, nil
 	}
-	for _, relPath := range linkedWorktreeSharedDirs {
+	for _, relPath := range linkedworktree.SharedDirs() {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		mainInfo, mainExists, mainErr := inspectRealDirectory(sys, mainDir)
+		_, mainExists, mainErr := fsutil.InspectRealDirectory(sys.Lstat, mainDir)
 		if mainErr != nil {
 			if mainExists {
 				return false, nil
@@ -108,14 +94,14 @@ func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool,
 			return false, nil
 		}
 		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
-			targetInfo, statErr := sys.Stat(linkPath)
-			return statErr == nil && os.SameFile(targetInfo, mainInfo)
-		})
+		state, err := linkedworktree.InspectEntry(sys, linkPath, mainDir, false)
+		if _, conflict := errors.AsType[*linkedworktree.Conflict](err); conflict {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
-		if state != sharedStorageLinked {
+		if state != linkedworktree.Linked {
 			return false, nil
 		}
 	}
@@ -368,42 +354,6 @@ func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, 
 	}
 }
 
-func checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot string, emptyDirs ...string) *warnings.Warning {
-	runner, err := gitrepo.NewRunner(nil)
-	if err != nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	ignored, err := runner.IgnoredWorktreePaths(ctx, workspaceRoot, linkedWorktreeSharedDirs)
-	if err != nil {
-		return nil
-	}
-	if ignored {
-		for _, path := range emptyDirs {
-			pattern, err := runner.WorktreeIgnorePattern(ctx, workspaceRoot, path)
-			if err == nil && strings.HasSuffix(pattern, "/") {
-				// An ignored parent covers the future link as well. A rule
-				// that only matches the storage directory cannot confirm that.
-				pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
-			}
-			if err != nil || pattern == "" {
-				ignored = false
-				break
-			}
-		}
-	}
-	if ignored {
-		return nil
-	}
-	return &warnings.Warning{
-		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".gitignore",
-		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
-		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
-		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
-	}
-}
-
 // syncLinkedWorktreeSharedStorage links <workspaceRoot>/.agent-layer/working
 // and <workspaceRoot>/.agent-layer/cache to main's directories, refusing to
 // overwrite non-empty local directories or unexpected files/symlinks.
@@ -411,39 +361,24 @@ func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot strin
 	if _, err := ensureRealDirectory(sys, filepath.Join(workspaceRoot, ".agent-layer")); err != nil {
 		return fmt.Errorf("prepare worktree .agent-layer: %w", err)
 	}
-	for _, relPath := range linkedWorktreeSharedDirs {
+	for _, relPath := range linkedworktree.SharedDirs() {
 		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		mainInfo, err := ensureRealDirectory(sys, mainDir)
-		if err != nil {
+		if _, err := ensureRealDirectory(sys, mainDir); err != nil {
 			return fmt.Errorf("prepare main shared storage %s: %w", mainDir, err)
 		}
 		canonicalTarget, err := filepath.EvalSymlinks(mainDir)
 		if err != nil {
 			return fmt.Errorf("resolve main shared storage %s: %w", mainDir, err)
 		}
-		if err := publishLinkedWorktreeSharedLink(sys, filepath.Join(workspaceRoot, filepath.FromSlash(relPath)), filepath.Clean(canonicalTarget), mainInfo); err != nil {
+		if err := publishLinkedWorktreeSharedLink(sys, filepath.Join(workspaceRoot, filepath.FromSlash(relPath)), filepath.Clean(canonicalTarget)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func inspectRealDirectory(sys System, dir string) (os.FileInfo, bool, error) {
-	info, err := sys.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, true, fmt.Errorf("%s must be a real directory, not a symlink or file", dir)
-	}
-	return info, true, nil
-}
-
 func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
-	info, exists, err := inspectRealDirectory(sys, dir)
+	info, exists, err := fsutil.InspectRealDirectory(sys.Lstat, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -453,83 +388,19 @@ func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
 	if mkErr := sys.MkdirAll(dir, 0o755); mkErr != nil {
 		return nil, mkErr
 	}
-	info, _, err = inspectRealDirectory(sys, dir)
+	info, _, err = fsutil.InspectRealDirectory(sys.Lstat, dir)
 	return info, err
 }
 
-// sharedStorageState classifies what occupies a linked worktree's
-// .agent-layer/working or .agent-layer/cache path.
-type sharedStorageState int
-
-const (
-	sharedStorageMissing        sharedStorageState = iota // nothing there; sync creates the link
-	sharedStorageLinked                                   // symlink that resolves to main's directory
-	sharedStorageEmptyDir                                 // empty real directory; sync replaces it with the link
-	sharedStorageForeignSymlink                           // dangling symlink, or one that points elsewhere
-	sharedStorageFile                                     // regular or other non-directory file
-	sharedStorageNonEmptyDir                              // real directory holding local files
-)
-
-// classifyLinkedWorktreeSharedEntry is the single definition of which entries
-// `al sync` accepts, replaces, or refuses, so `al doctor` reports exactly the
-// conflicts sync fails closed on. pointsAtMain is consulted only for symlinks.
-func classifyLinkedWorktreeSharedEntry(sys System, linkPath string, pointsAtMain func() bool) (sharedStorageState, error) {
-	info, err := sys.Lstat(linkPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return sharedStorageMissing, nil
-	}
-	if err != nil {
-		return sharedStorageMissing, fmt.Errorf("inspect linked worktree shared storage %s: %w", linkPath, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		if pointsAtMain() {
-			return sharedStorageLinked, nil
-		}
-		return sharedStorageForeignSymlink, nil
-	}
-	if !info.IsDir() {
-		return sharedStorageFile, nil
-	}
-	entries, err := sys.ReadDir(linkPath)
-	if err != nil {
-		return sharedStorageMissing, fmt.Errorf("read linked worktree directory %s: %w", linkPath, err)
-	}
-	if len(entries) > 0 {
-		return sharedStorageNonEmptyDir, nil
-	}
-	return sharedStorageEmptyDir, nil
-}
-
-// sharedStorageConflict returns the message and remediation for a state sync
-// refuses to overwrite, and ok=false for states sync accepts or repairs.
-func sharedStorageConflict(state sharedStorageState, linkPath, mainDir string) (message, fix string, ok bool) {
-	switch state {
-	case sharedStorageNonEmptyDir:
-		return fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageConflictFmt, linkPath, mainDir), messages.WarningsLinkedWorktreeSharedStorageConflictFix, true
-	case sharedStorageForeignSymlink:
-		return fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageSymlinkFmt, linkPath, mainDir), messages.WarningsLinkedWorktreeSharedStorageReplaceFix, true
-	case sharedStorageFile:
-		return fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageFileFmt, linkPath, mainDir), messages.WarningsLinkedWorktreeSharedStorageReplaceFix, true
-	default:
-		return "", "", false
-	}
-}
-
-func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget string, mainInfo os.FileInfo) error {
-	state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
-		targetInfo, statErr := sys.Stat(linkPath)
-		return statErr == nil && os.SameFile(targetInfo, mainInfo)
-	})
+func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget string) error {
+	state, err := linkedworktree.InspectEntry(sys, linkPath, canonicalTarget, false)
 	if err != nil {
 		return err
 	}
-	if message, fix, conflict := sharedStorageConflict(state, linkPath, canonicalTarget); conflict {
-		return fmt.Errorf("%s %s", message, fix)
-	}
 	switch state {
-	case sharedStorageLinked:
+	case linkedworktree.Linked:
 		return nil
-	case sharedStorageEmptyDir:
+	case linkedworktree.EmptyDir:
 		if err := removeEmptySharedStorageDir(sys, linkPath); err != nil {
 			return err
 		}
@@ -538,7 +409,7 @@ func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget strin
 }
 
 func removeEmptySharedStorageDir(sys System, path string) error {
-	_, exists, err := inspectRealDirectory(sys, path)
+	_, exists, err := fsutil.InspectRealDirectory(sys.Lstat, path)
 	if err != nil || !exists {
 		return err
 	}
@@ -546,90 +417,4 @@ func removeEmptySharedStorageDir(sys System, path string) error {
 		return fmt.Errorf("remove empty directory %s before linking shared storage: %w", path, err)
 	}
 	return nil
-}
-
-// InspectLinkedWorktreeWarnings checks read-only linked-worktree health
-// conditions for al doctor: every working/cache entry `al sync` would refuse to
-// overwrite (non-empty local directories, unmanaged files, and dangling or
-// misdirected symlinks) and missing ignore coverage for shared storage.
-func InspectLinkedWorktreeWarnings(configRoot, workspaceRoot string) []warnings.Warning {
-	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) {
-		return nil
-	}
-	sys := RealSystem{}
-	conflict := func(relPath, message, fix string) warnings.Warning {
-		return warnings.Warning{
-			Code: warnings.CodeLinkedWorktreeSharedStorageConflict, Subject: relPath,
-			Message: message, Fix: fix,
-			Source: warnings.SourceInternal, Severity: warnings.SeverityWarning,
-		}
-	}
-	var out []warnings.Warning
-	var emptyDirs []string
-	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
-	_, wsExists, wsErr := inspectRealDirectory(sys, wsAgentLayer)
-	wsValid := wsErr == nil
-	if !wsValid {
-		if wsExists {
-			out = append(out, conflict(".agent-layer", fmt.Sprintf(messages.WarningsLinkedWorktreeAgentLayerInvalidFmt, wsAgentLayer), messages.WarningsLinkedWorktreeSharedStorageReplaceFix))
-		} else {
-			out = append(out, conflict(".agent-layer", fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, wsAgentLayer, wsErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
-		}
-	}
-	for _, relPath := range linkedWorktreeSharedDirs {
-		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		if _, mainExists, mainErr := inspectRealDirectory(sys, mainDir); mainErr != nil {
-			if mainExists {
-				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, mainDir), messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix))
-			} else {
-				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, mainDir, mainErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
-			}
-			continue
-		}
-		if !wsValid {
-			continue
-		}
-		state, err := classifyLinkedWorktreeSharedEntry(sys, linkPath, func() bool {
-			return linkedWorktreeSharedLinkTargetsMain(sys, linkPath, mainDir)
-		})
-		if err != nil {
-			out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, linkPath, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
-			continue
-		}
-		if message, fix, ok := sharedStorageConflict(state, linkPath, mainDir); ok {
-			out = append(out, conflict(relPath, message, fix))
-		}
-		if state == sharedStorageEmptyDir {
-			emptyDirs = append(emptyDirs, relPath)
-		}
-	}
-	if w := checkLinkedWorktreeGitignoreOutdated(configRoot, workspaceRoot, emptyDirs...); w != nil {
-		out = append(out, *w)
-	}
-	return out
-}
-
-// linkedWorktreeSharedLinkTargetsMain reports whether the symlink at linkPath
-// is the link `al sync` manages. Sync requires mainDir to be a real directory
-// (rejecting symlinks and non-directories) and creates it when missing, so a
-// link targeting a missing mainDir is accepted while a symlink or non-directory
-// at mainDir is rejected.
-func linkedWorktreeSharedLinkTargetsMain(sys System, linkPath, mainDir string) bool {
-	mainInfo, mainExists, err := inspectRealDirectory(sys, mainDir)
-	if err != nil {
-		return false
-	}
-	if mainExists {
-		targetInfo, statErr := sys.Stat(linkPath)
-		return statErr == nil && os.SameFile(targetInfo, mainInfo)
-	}
-	target, err := sys.Readlink(linkPath)
-	if err != nil || target == "" {
-		return false
-	}
-	if !filepath.IsAbs(target) {
-		target = strings.TrimRight(filepath.Dir(linkPath), string(os.PathSeparator)) + string(os.PathSeparator) + target
-	}
-	return providerhome.SamePath(target, mainDir)
 }

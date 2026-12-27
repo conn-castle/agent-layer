@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/herdr"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
@@ -61,7 +62,7 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 
 func shouldWriteMainCodexHome(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
 	cfg := project.Config.Agents.Codex
-	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
+	if !linkedworktree.IsLinked(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
 		return false
 	}
 	_, err := sys.Stat(filepath.Join(configRoot, ".codex"))

@@ -14,7 +14,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
-	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 const antigravityStatuslineKey = "statusLine"
@@ -409,34 +408,6 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 		cfg.Servers[server.ID] = entry
 	}
 	return cfg, nil
-}
-
-// AntigravityHTTPMCPWorktreeWarnings reports any enabled Antigravity HTTP MCP
-// servers that reference ${AL_REPO_ROOT} when running in a linked Git worktree,
-// since Antigravity's shared .agy/mcp_config.json cannot vary HTTP URLs or
-// headers per worktree.
-func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warnings.Warning {
-	if project == nil || !project.IsLinkedWorktree() || !config.IsAgentEnabled(project.Config.Agents.Antigravity.Enabled) {
-		return nil
-	}
-	var out []warnings.Warning
-	for _, server := range project.Config.MCP.Servers {
-		if !server.EnabledOnHost() || !server.AppliesToClient(projection.ClientAntigravity) {
-			continue
-		}
-		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
-			continue
-		}
-		out = append(out, warnings.Warning{
-			Code:     warnings.CodeLinkedWorktreeAntigravityHTTPMCP,
-			Subject:  server.ID,
-			Message:  fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, server.ID),
-			Fix:      messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix,
-			Source:   warnings.SourceInternal,
-			Severity: warnings.SeverityWarning,
-		})
-	}
-	return out
 }
 
 // cleanAntigravityOutputs removes Agent Layer-managed Antigravity files.

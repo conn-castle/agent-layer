@@ -18,12 +18,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/skillvalidator"
-	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/version"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -134,7 +134,7 @@ func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
 	}
 	results := []Result{result}
 	if filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
-		for _, w := range alsync.InspectLinkedWorktreeWarnings(configRoot, workspaceRoot) {
+		for _, w := range linkedworktree.InspectWarnings(configRoot, workspaceRoot) {
 			status := StatusWarn
 			if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
 				status = StatusFail
@@ -269,7 +269,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 }
 
 func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectConfig, configRoot, workspaceRoot string) []Result {
-	for _, w := range alsync.AntigravityHTTPMCPWorktreeWarnings(cfg) {
+	for _, w := range linkedworktree.AntigravityHTTPMCPWarnings(cfg) {
 		results = append(results, Result{
 			Status:         StatusWarn,
 			CheckName:      messages.DoctorCheckNameConfig,

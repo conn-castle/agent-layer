@@ -59,7 +59,7 @@ func withSharedSkills(sys System, workspace string, create bool, run func(skillF
 	if create {
 		info, err = ensureRealDirectory(sys, parent)
 	} else {
-		info, _, err = inspectRealDirectory(sys, parent)
+		info, _, err = fsutil.InspectRealDirectory(sys.Lstat, parent)
 	}
 	if err != nil {
 		return fmt.Errorf("prepare %s: %w", path, err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,12 +14,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/install"
+	"github.com/conn-castle/agent-layer/internal/messages"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-func setupWorktreeCLIRepo(t *testing.T) (mainDir, wtDir string) {
+func setupWorktreeCLIRepo(t *testing.T, extraConfig ...string) (mainDir, wtDir string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
@@ -65,7 +69,7 @@ clients = ["antigravity"]
 transport = "stdio"
 command = "/bin/ls"
 args = ["-d", "${AL_REPO_ROOT}"]
-`
+` + strings.Join(extraConfig, "\n")
 	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +90,57 @@ func runCLICmd(t *testing.T, dir string, args ...string) (string, string, error)
 		err = execute(context.Background(), append([]string{"al"}, args...), &stdout, &stderr)
 	})
 	return stdout.String(), stderr.String(), err
+}
+
+func TestLinkedWorktreeChecksMatchSyncWithoutWriting(t *testing.T) {
+	main, wt := setupWorktreeCLIRepo(t, `[[mcp.servers]]
+id = "repo-http"
+enabled = true
+transport = "http"
+url = "https://example.test/${AL_REPO_ROOT}"
+`)
+
+	check := func(want ...doctor.Status) {
+		t.Helper()
+		before := testutil.SnapshotEvidence(t, main, wt)
+		results := doctor.CheckStructureForWorkspace(main, wt)
+		configResults, _ := doctor.CheckConfigForWorkspace(main, wt)
+		require.Equal(t, before, testutil.SnapshotEvidence(t, main, wt))
+		require.Contains(t, configResults, doctor.Result{
+			Status: doctor.StatusWarn, CheckName: messages.DoctorCheckNameConfig,
+			Message:        fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, "repo-http"),
+			Recommendation: messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix,
+		})
+		require.Len(t, results, len(want))
+		for i, status := range want {
+			require.Equal(t, status, results[i].Status)
+		}
+		last := results[len(results)-1]
+		_, err := alsync.RunForWorkspaceContext(t.Context(), main, wt)
+		if last.Status == doctor.StatusFail {
+			require.EqualError(t, err, last.Message+" "+last.Recommendation)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	check(doctor.StatusOK) // Both entries are missing.
+	for _, dir := range []string{"working", "cache"} {
+		entry := filepath.Join(wt, ".agent-layer", dir)
+		require.NoError(t, os.Remove(entry))
+		require.NoError(t, os.WriteFile(entry, nil, 0o600))
+		check(doctor.StatusOK, doctor.StatusFail)
+		require.NoError(t, os.Remove(entry))
+		require.NoError(t, os.Symlink(main, entry))
+		check(doctor.StatusOK, doctor.StatusFail)
+		require.NoError(t, os.Remove(entry))
+		local := filepath.Join(entry, "local")
+		require.NoError(t, os.MkdirAll(local, 0o750))
+		check(doctor.StatusOK, doctor.StatusFail)
+		require.NoError(t, os.Remove(local))
+		check(doctor.StatusOK) // Sync can replace the empty directory.
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(wt, ".gitignore"), nil, 0o600))
+	check(doctor.StatusOK, doctor.StatusWarn)
 }
 
 func TestWorktreeCLI_SyncIfUnsynced(t *testing.T) {
