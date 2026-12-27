@@ -85,15 +85,20 @@ func filterAgentLayerEnv(env map[string]string) map[string]string {
 // ParseConfig parses and validates config TOML data from a source identifier.
 // data is the TOML content; source is used in error messages.
 func ParseConfig(data []byte, source string) (*Config, error) {
+	raw := decodeRawConfig(data)
+	retired := hasRetiredAliases(raw)
 	var cfg Config
 	decoder := toml.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
+	// Syntax and type errors take precedence, but a retired alias supersedes
+	// unknown keys. Avoid building diagnostics for keys we won't report.
+	if !retired {
+		decoder.DisallowUnknownFields()
+	}
 	err := decoder.Decode(&cfg)
 	if _, unknown := errors.AsType[*toml.StrictMissingError](err); err != nil && !unknown {
 		return nil, fmt.Errorf(messages.ConfigInvalidConfigFmt, source, err)
 	}
-	raw := decodeRawConfig(data)
-	if hasRetiredAliases(raw) {
+	if retired {
 		return nil, fmt.Errorf("%w: %w: "+messages.TransitionConfigFmt, ErrConfigValidation, ErrConfigNeedsUpgrade, source)
 	}
 	if err != nil {

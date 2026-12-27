@@ -789,19 +789,20 @@ enabled = true
 func TestParseConfig_DecodePrecedence(t *testing.T) {
 	const alias = `mcp.servers = [{clients = ["codex", "gemini"]}]`
 	for _, tc := range []struct {
-		data, message       string
+		name, data, message string
 		validation, upgrade bool
 	}{
-		{`{{{`, "invalid config test", false, false},
-		{"[agents.gemini]\n[agents.codex]\nenabled = 1", "invalid config test", false, false},
-		{alias, "test contains configuration", true, true},
-		{alias + "\n[agents.gemini]", "test contains configuration", true, true},
-		{"[agents.gemini]\n[agents.claude-vscode]", "test contains configuration", true, true},
-		{"[agents.codex.dispatch]\n[agents.gemini]", "test: agents.gemini", true, true},
-		{"unknown = true\n[agents.claude.dispatch]", "test: agents.<agent>.dispatch", true, true},
-		{`unknown = true`, "test: unrecognized config keys", true, false},
+		{"syntax", `{{{`, "invalid config test", false, false},
+		{"type_before_gemini", "[agents.gemini]\n[agents.codex]\nenabled = 1", "invalid config test", false, false},
+		{"type_before_alias", alias + "\nagents.codex.enabled = 1", "invalid config test", false, false},
+		{"mcp_alias", alias, "test contains configuration", true, true},
+		{"alias_before_gemini", alias + "\n[agents.gemini]", "test contains configuration", true, true},
+		{"claude_alias_before_gemini", "[agents.gemini]\n[agents.claude-vscode]", "test contains configuration", true, true},
+		{"gemini_before_dispatch", "[agents.codex.dispatch]\n[agents.gemini]", "test: agents.gemini", true, true},
+		{"dispatch_before_unknown", "unknown = true\n[agents.claude.dispatch]", "test: agents.<agent>.dispatch", true, true},
+		{"unknown", `unknown = true`, "test: unrecognized config keys", true, false},
 	} {
-		t.Run(tc.data, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseConfig([]byte(tc.data), "test")
 			require.ErrorContains(t, err, tc.message)
 			require.Equal(t, tc.validation, errors.Is(err, ErrConfigValidation))
