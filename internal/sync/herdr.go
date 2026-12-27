@@ -151,8 +151,8 @@ func removeManagedHandlers(value any) ([]any, bool, error) {
 	return filterHookGroupHandlers(entries, isHerdRHandler, nil)
 }
 
-// Keep user numbers exact when rewriting a file to remove managed hooks.
-func decodeHerdRCleanupDocument(data []byte) (map[string]any, error) {
+// decodeHookDocument preserves user numbers when adding or removing managed hooks.
+func decodeHookDocument(data []byte) (map[string]any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var document map[string]any
@@ -185,7 +185,7 @@ func cleanClaudeHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	settings, err := decodeHerdRCleanupDocument(data)
+	settings, err := decodeHookDocument(data)
 	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Claude settings %s: %w", path, err))
 	}
@@ -223,15 +223,16 @@ func writeAgyHerdRHook(sys System, root string) error {
 	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
 		return err
 	}
-	var document map[string]any
+	document := map[string]any{}
 	data, err := sys.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		document = map[string]any{}
-	} else if err := json.Unmarshal(data, &document); err != nil || document == nil {
-		return fmt.Errorf("invalid Antigravity hooks %s", path)
+	if len(bytes.TrimSpace(data)) > 0 {
+		document, err = decodeHookDocument(data)
+		if err != nil || document == nil {
+			return fmt.Errorf("invalid Antigravity hooks %s", path)
+		}
 	}
 	// Shared main-checkout Antigravity hooks stay independent of worktree-rooted
 	// development executables so main and sibling worktrees never exec a deleted
@@ -267,7 +268,7 @@ func cleanAgyHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	document, err := decodeHerdRCleanupDocument(data)
+	document, err := decodeHookDocument(data)
 	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Antigravity hooks %s: %w", path, err))
 	}
@@ -303,7 +304,8 @@ func writeProviderHerdRHook(sys System, root, provider, event, command string) e
 		return err
 	}
 	if len(bytes.TrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &document); err != nil || document == nil {
+		document, err = decodeHookDocument(data)
+		if err != nil || document == nil {
 			return fmt.Errorf("invalid %s HerdR hooks %s", provider, path)
 		}
 	}
@@ -336,7 +338,7 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 	if err != nil {
 		return err
 	}
-	document, err := decodeHerdRCleanupDocument(data)
+	document, err := decodeHookDocument(data)
 	if err != nil || document == nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid %s HerdR hooks %s", provider, path))
 	}

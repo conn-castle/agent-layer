@@ -999,14 +999,16 @@ func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 		t.Fatalf("mkdir .claude: %v", err)
 	}
 	content := `{
+  "id": 9007199254740993,
   "hooks": {
+    "SessionStart": [{"hooks":[{"type":"command","command":"al hook # agent-layer-herdr"}]}],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
             "command": "/usr/bin/afplay /System/Library/Sounds/Blow.aiff >/dev/null 2>&1 & # agent-layer-chime",
-            "timeout": 5
+            "timeout": 5.0
           }
         ]
       },
@@ -1037,10 +1039,17 @@ func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 	if strings.Contains(updated, "/usr/bin/afplay") {
 		t.Fatalf("expected managed legacy chime command removed, got:\n%s", updated)
 	}
-	for _, want := range []string{`"command": "echo user"`, `"theme": "keep"`} {
+	for _, want := range []string{`"command": "echo user"`, `"theme": "keep"`, `"id": 9007199254740993`, agentLayerHerdRMarker} {
 		if !strings.Contains(updated, want) {
 			t.Fatalf("expected %q preserved, got:\n%s", want, updated)
 		}
+	}
+	if err := cleanClaudeHerdRHook(RealSystem{}, root); err != nil {
+		t.Fatal(err)
+	}
+	cleaned := readFileForTest(t, settingsPath)
+	if strings.Contains(cleaned, agentLayerHerdRMarker) || !strings.Contains(cleaned, `"id": 9007199254740993`) {
+		t.Fatalf("unexpected settings after both cleanups: %s", cleaned)
 	}
 	info, err := os.Stat(settingsPath)
 	if err != nil {

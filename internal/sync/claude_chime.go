@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -62,8 +61,8 @@ func cleanClaudeChimeHook(sys System, root string) error {
 	if !containsChimeCommandText(string(data), agentLayerClaudeChimeCommand) {
 		return nil
 	}
-	var settings map[string]any
-	if err := json.Unmarshal(data, &settings); err != nil {
+	settings, err := decodeHookDocument(data)
+	if err != nil {
 		return fmt.Errorf("invalid Claude settings %s: %w", path, err)
 	}
 	changed, err := removeClaudeChimeHook(settings)

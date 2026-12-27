@@ -276,7 +276,7 @@ func TestHerdRHookCanonicalRootMatchesLogicalAndPhysicalLaunch(t *testing.T) {
 	}
 }
 
-func TestHerdRHooksLeaveSymlinkedHookFilesUntouched(t *testing.T) {
+func TestHerdRHookFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		path  string
@@ -293,12 +293,29 @@ func TestHerdRHooksLeaveSymlinkedHookFilesUntouched(t *testing.T) {
 			name: "grok",
 			path: filepath.Join(".grok", "hooks", "agent-layer-herdr.json"),
 			write: func(root string) error {
-				return writeProviderHerdRHook(RealSystem{}, root, herdrGrokProvider, "SessionStart", "exec al hook herdr grok")
+				return writeProviderHerdRHook(RealSystem{}, root, herdrGrokProvider, "SessionStart", "exec al hook herdr grok # agent-layer-herdr")
 			},
 			clean: func(root string) error { return cleanProviderHerdRHook(RealSystem{}, root, herdrGrokProvider) },
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name+"/insert", func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, tc.path)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(`{"user":{"id":9007199254740993}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.write(root); err != nil {
+				t.Fatal(err)
+			}
+			updated := readTestFile(t, path)
+			if !strings.Contains(updated, `"id": 9007199254740993`) || !strings.Contains(updated, agentLayerHerdRMarker) {
+				t.Fatalf("insertion lost user ID or managed hook: %s", updated)
+			}
+		})
+		t.Run(tc.name+"/symlink", func(t *testing.T) {
 			root := t.TempDir()
 			target := filepath.Join(t.TempDir(), "user-hooks.json")
 			content := `{"` + agentLayerHerdRMarker + `":{"enabled":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"exec al hook herdr # ` + agentLayerHerdRMarker + `"}]}]}}`
