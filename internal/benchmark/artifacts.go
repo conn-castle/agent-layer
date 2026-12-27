@@ -139,18 +139,44 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 	if err := preserveReplayPatch(stage); err != nil {
 		return err
 	}
-	secrets := append([][]byte(nil), request.artifactSecrets...)
-	if values, err := benchmarkCredentialValues(request.RepoRoot, request.Bundle); err != nil {
+	lookup := benchmarkCredentialValues
+	if request.PreflightOnly {
+		// Launch values are already in artifactSecrets. Include replacements
+		// as well, even if another credential has since been removed.
+		lookup = availableBenchmarkCredentialValues
+	}
+	values, err := lookup(request.RepoRoot, request.Bundle)
+	if err != nil {
 		return err
-	} else {
-		for _, value := range values {
-			secrets = append(secrets, []byte(value))
+	}
+	secrets, err := pierArtifactSecrets(request, stage, values)
+	if err != nil {
+		return err
+	}
+	paths := []string{request.RepoRoot}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, home)
+	}
+	if err := sanitizeArtifacts(stage, secrets, paths); err != nil {
+		return err
+	}
+	if request.executionCheckpointed {
+		if err := markPierArtifactsSanitized(request, stage, time.Now().UTC()); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func pierArtifactSecrets(request ExecutionRequest, stage string, values map[string]string) ([][]byte, error) {
+	secrets := append([][]byte(nil), request.artifactSecrets...)
+	for _, value := range values {
+		secrets = append(secrets, []byte(value))
 	}
 	if data, err := fsutil.ReadRegularFile(filepath.Join(stage, antigravityOAuthStageFile)); err == nil {
 		secrets = append(secrets, credentialSecretValues(data)...)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
+		return nil, fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
 	}
 	for _, path := range []string{
 		filepath.Join(request.RepoRoot, antigravityUnifiedOAuthPath),
@@ -167,25 +193,13 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf("read credential file for artifact sanitization: %w", err)
+			return nil, fmt.Errorf("read credential file for artifact sanitization: %w", err)
 		}
 		if len(data) > 0 {
 			secrets = append(secrets, credentialSecretValues(data)...)
 		}
 	}
-	paths := []string{request.RepoRoot}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, home)
-	}
-	if err := sanitizeArtifacts(stage, secrets, paths); err != nil {
-		return err
-	}
-	if request.executionCheckpointed {
-		if err := markPierArtifactsSanitized(request, stage, time.Now().UTC()); err != nil {
-			return err
-		}
-	}
-	return nil
+	return secrets, nil
 }
 
 func artifactDestination(request ExecutionRequest) (string, error) {

@@ -392,10 +392,27 @@ func requirePreflightEvidenceFiles(stage string, required ...string) error {
 func validatePierTreatmentPreflight(stage string, request ExecutionRequest) error {
 	raw, err := readPierTaskResult(stage, request)
 	if err != nil {
-		return err
+		// Decode and checksum errors can quote fields from the same untrusted result.
+		if pierTaskResultMissing(err) {
+			return fmt.Errorf("treatment runtime preflight failed: %w", errPierTaskResultAbsent)
+		}
+		return errors.New("treatment runtime preflight failed: could not validate the Pier task result")
 	}
-	if string(raw.ExceptionInfo) != "" && string(raw.ExceptionInfo) != "null" {
-		return fmt.Errorf("treatment runtime preflight failed: %s", raw.ExceptionInfo)
+	if len(raw.ExceptionInfo) != 0 && !bytes.Equal(raw.ExceptionInfo, []byte("null")) {
+		// Even the exception type is supplied by the trial. Report only
+		// known phases, never arbitrary messages, traces or type names.
+		switch pierExceptionType(raw) {
+		case "EnvironmentStartTimeoutError":
+			return errors.New("treatment runtime preflight failed: environment startup timed out")
+		case "AgentSetupTimeoutError":
+			return errors.New("treatment runtime preflight failed: agent setup timed out")
+		case "AgentTimeoutError":
+			return errors.New("treatment runtime preflight failed: agent timed out")
+		case "NonZeroAgentExitCodeError":
+			return errors.New("treatment runtime preflight failed: agent exited unsuccessfully")
+		default:
+			return errors.New("treatment runtime preflight failed: Pier reported a trial exception")
+		}
 	}
 	if request.Model.Adapter == adapterAntigravity || request.Model.Adapter == adapterGrok {
 		if err := validateRemoteModelDiscovery(stage, request.Model); err != nil {
