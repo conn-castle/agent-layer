@@ -146,7 +146,7 @@ func TestWriteCopilotMCPConfig(t *testing.T) {
 	}
 
 	sys := &RealSystem{}
-	if err := writeCopilotMCPConfig(sys, root, project, DefaultPolicy()); err != nil {
+	if err := writeCopilotMCPConfig(sys, root, project); err != nil {
 		t.Fatalf("writeCopilotMCPConfig error: %v", err)
 	}
 
@@ -180,7 +180,7 @@ func TestWriteCopilotMCPConfigEmptyServersKeepsTopLevelKey(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	if err := writeCopilotMCPConfig(RealSystem{}, root, project, DefaultPolicy()); err != nil {
+	if err := writeCopilotMCPConfig(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeCopilotMCPConfig error: %v", err)
 	}
 

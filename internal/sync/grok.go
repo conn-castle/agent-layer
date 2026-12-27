@@ -26,8 +26,8 @@ const (
 )
 
 // writeGrokConfig generates .grok/config.toml for Grok Build CLI.
-func writeGrokConfig(sys System, root string, project *config.ProjectConfig, policy Policy) error {
-	content, err := buildGrokConfig(project, policy.dispatchLauncherOptions())
+func (p Policy) writeGrokConfig(sys System, root string, project *config.ProjectConfig) error {
+	content, err := buildGrokConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}

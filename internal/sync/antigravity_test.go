@@ -183,7 +183,7 @@ func TestWriteAntigravityOutputs(t *testing.T) {
 	if err := writeAntigravitySettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravitySettings error: %v", err)
 	}
-	if err := writeAntigravityMCPConfig(RealSystem{}, root, project, DefaultPolicy()); err != nil {
+	if err := writeAntigravityMCPConfig(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityMCPConfig error: %v", err)
 	}
 
@@ -621,7 +621,7 @@ func TestWriteAntigravityMCPConfigUpdatesMigratedSymlinkTarget(t *testing.T) {
 		},
 	}
 
-	if err := writeAntigravityMCPConfig(RealSystem{}, root, project, DefaultPolicy()); err != nil {
+	if err := writeAntigravityMCPConfig(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityMCPConfig error: %v", err)
 	}
 
@@ -669,7 +669,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedMigratedSymlinkParent(t *testing
 		},
 	}
 
-	err := writeAntigravityMCPConfig(RealSystem{}, root, project, DefaultPolicy())
+	err := writeAntigravityMCPConfig(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
 		t.Fatalf("expected escaped symlink parent error, got %v", err)
 	}
@@ -703,7 +703,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedDirectMigratedParent(t *testing.
 		},
 	}
 
-	err := writeAntigravityMCPConfig(RealSystem{}, root, project, DefaultPolicy())
+	err := writeAntigravityMCPConfig(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
 		t.Fatalf("expected escaped migrated parent error, got %v", err)
 	}
@@ -716,10 +716,8 @@ func TestWriteAntigravityMCPConfigRejectsEscapedDirectMigratedParent(t *testing.
 func TestWriteAntigravityOutputsKeepAgyOwnerOnly(t *testing.T) {
 	t.Parallel()
 	writers := map[string]func(System, string, *config.ProjectConfig) error{
-		"settings": writeAntigravitySettings,
-		"mcp config": func(sys System, root string, project *config.ProjectConfig) error {
-			return writeAntigravityMCPConfig(sys, root, project, DefaultPolicy())
-		},
+		"settings":   writeAntigravitySettings,
+		"mcp config": writeAntigravityMCPConfig,
 	}
 	for name, write := range writers {
 		t.Run(name+" creates owner-only home", func(t *testing.T) {

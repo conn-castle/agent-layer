@@ -284,7 +284,7 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 	var version string
 	var prompt []byte
 	policy := sync.PolicyForEnv(opts.Env)
-	err := sync.WithLockedProjectForWorkspaceWithPolicy(context.Background(), sync.RealSystem{}, opts.Root, workspaceRoot, opts.Env, policy, func(loaded *config.ProjectConfig) error {
+	err := policy.WithLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr

@@ -333,25 +333,29 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 					}
 
 					var ordinary map[string][]string
+					portable := &Policy{OmitInstalledExecutable: true}
 					for _, mode := range []struct {
-						name           string
-						sys            System
-						useExplicitPol bool
-						policy         Policy
-						omit           bool
+						name   string
+						sys    System
+						omit   bool
+						policy *Policy
 					}{
-						{"ordinary", RealSystem{}, false, Policy{}, false},
-						{"omitted", RealSystem{}, true, Policy{OmitInstalledExecutable: true}, true},
-						{"omitted-with-mock-system", &MockSystem{Fallback: RealSystem{}}, true, Policy{OmitInstalledExecutable: true}, true},
-						{"ordinary-after-omission", RealSystem{}, false, Policy{}, false},
-						{"explicit-retain", RealSystem{}, true, Policy{}, false},
+						{"ordinary", RealSystem{}, false, nil},
+						{"omitted", RealSystem{}, true, portable},
+						{"omitted-through-wrapper", struct{ System }{RealSystem{}}, true, portable},
+						{"omitted-through-mock", &MockSystem{Fallback: RealSystem{}}, true, portable},
+						{"ordinary-after-omission", RealSystem{}, false, nil},
+						{"explicit-retain", RealSystem{}, false, &Policy{}},
 					} {
 						t.Run(mode.name, func(t *testing.T) {
 							var err error
-							if mode.useExplicitPol {
-								_, err = runWithSystemFSForWorkspaceContextWithPolicy(t.Context(), mode.sys, os.DirFS(root), root, root, mode.policy)
-							} else {
+							if mode.policy == nil {
 								_, err = RunWithSystemFS(mode.sys, os.DirFS(root), root)
+							} else {
+								err = mode.policy.WithLockedProjectForWorkspace(t.Context(), mode.sys, root, root, func(project *config.ProjectConfig) error {
+									_, err := mode.policy.RunLockedProjectForWorkspace(mode.sys, root, root, project)
+									return err
+								})
 							}
 							require.NoError(t, err)
 							launchers := generatedDispatchLaunchers(t, root)

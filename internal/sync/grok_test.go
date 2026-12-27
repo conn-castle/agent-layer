@@ -206,7 +206,7 @@ func TestWriteGrokConfig(t *testing.T) {
 	}
 
 	sys := &RealSystem{}
-	if err := writeGrokConfig(sys, root, project, DefaultPolicy()); err != nil {
+	if err := writeGrokConfig(sys, root, project); err != nil {
 		t.Fatalf("writeGrokConfig error: %v", err)
 	}
 
@@ -231,17 +231,17 @@ func TestWriteGrokConfigSurfacesBuildAndFilesystemFailures(t *testing.T) {
 		}}},
 		Env: map[string]string{},
 	}
-	if err := writeGrokConfig(RealSystem{}, root, badPassthrough, DefaultPolicy()); err == nil || !strings.Contains(err.Error(), "encode agents.grok.agent_specific") {
+	if err := writeGrokConfig(RealSystem{}, root, badPassthrough); err == nil || !strings.Contains(err.Error(), "encode agents.grok.agent_specific") {
 		t.Fatalf("passthrough encoding error = %v", err)
 	}
 
 	project := &config.ProjectConfig{Env: map[string]string{}}
 	mkdirSystem := &MockSystem{Fallback: RealSystem{}, MkdirAllFunc: func(string, os.FileMode) error { return injected }}
-	if err := writeGrokConfig(mkdirSystem, root, project, DefaultPolicy()); !errors.Is(err, injected) {
+	if err := writeGrokConfig(mkdirSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("mkdir error = %v", err)
 	}
 	writeSystem := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
-	if err := writeGrokConfig(writeSystem, root, project, DefaultPolicy()); !errors.Is(err, injected) {
+	if err := writeGrokConfig(writeSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("write error = %v", err)
 	}
 }
@@ -285,7 +285,7 @@ func TestWriteGrokConfigRejectsUserOwnedAndSymlinkTargets(t *testing.T) {
 		if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := writeGrokConfig(RealSystem{}, root, project, DefaultPolicy())
+		err := writeGrokConfig(RealSystem{}, root, project)
 		if err == nil || !strings.Contains(err.Error(), "refusing to overwrite user-owned Grok config") {
 			t.Fatalf("expected ownership conflict, got %v", err)
 		}
@@ -301,7 +301,7 @@ func TestWriteGrokConfigRejectsUserOwnedAndSymlinkTargets(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(root, ".grok")); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokConfig(RealSystem{}, root, project, DefaultPolicy()); err == nil || !strings.Contains(err.Error(), "real directory") {
+		if err := writeGrokConfig(RealSystem{}, root, project); err == nil || !strings.Contains(err.Error(), "real directory") {
 			t.Fatalf("expected symlink conflict, got %v", err)
 		}
 	})
@@ -324,7 +324,7 @@ func TestWriteGrokConfigRecognizesStableAndLegacyGeneratedMarkers(t *testing.T) 
 		if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokConfig(RealSystem{}, root, project, DefaultPolicy()); err != nil {
+		if err := writeGrokConfig(RealSystem{}, root, project); err != nil {
 			t.Fatalf("writeGrokConfig rejected generated config: %v", err)
 		}
 		data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.

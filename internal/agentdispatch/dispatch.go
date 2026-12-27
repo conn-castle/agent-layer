@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -809,7 +810,7 @@ func prepareProjection(project *config.ProjectConfig, configRoot string, workspa
 	// Git worktrees this runs full workspace sync only on initial use so
 	// workspace-root generated files and .gitignore are not rewritten mid-flight;
 	// explicit `al sync` refreshes them.
-	result, err := sync.EnsureLockedProjectForWorkspaceWithPolicy(sync.RealSystem{}, configRoot, workspaceRoot, project, policy)
+	result, err := policy.EnsureLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, project)
 	if err != nil {
 		return syncRunExitError(err)
 	}

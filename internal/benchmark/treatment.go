@@ -45,14 +45,6 @@ var benchmarkReleaseHTTPClient = &http.Client{Timeout: 30 * time.Second}
 var benchmarkReleasesBaseURL = update.ReleasesBaseURL
 var renameStudyTreatmentPin = os.Rename
 
-// benchmarkSyncPolicy keeps generated treatment projections independent of host
-// User Config, host installed al paths, and provider-side Codex web search.
-var benchmarkSyncPolicy = sync.Policy{
-	OmitInstalledExecutable: true,
-	DisableCodexWebSearch:   true,
-	DisableUserConfig:       true,
-}
-
 // benchmarkSyncSystem keeps generated treatment projections content-addressed.
 // Ordinary syncs retain their real trust-decision timestamp; the synthetic
 // benchmark root /app has no user decision time and must be byte-stable.
@@ -404,12 +396,14 @@ func buildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	// Sync needs syntactically resolved values to render normal client
 	// projections. Resolve them only from disposable sentinel values, never
 	// from the host environment: projections are hashed and uploaded.
-	if err := sync.WithLockedProjectWithPolicy(benchmarkSyncSystem{}, root, benchmarkSyncPolicy, func(project *alconfig.ProjectConfig) error {
+	policy := sync.Policy{OmitInstalledExecutable: true, DisableCodexWebSearch: true, DisableUserConfig: true}
+	sys := benchmarkSyncSystem{}
+	if err := policy.WithLockedProjectForWorkspace(context.Background(), sys, root, root, func(project *alconfig.ProjectConfig) error {
 		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
 		for _, name := range credentialNames {
 			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
 		}
-		_, err := sync.RunLockedProjectWithPolicy(benchmarkSyncSystem{}, root, project, benchmarkSyncPolicy)
+		_, err := policy.RunLockedProjectForWorkspace(sys, root, root, project)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)

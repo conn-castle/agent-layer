@@ -8,86 +8,40 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-// Policy configures per-run sync policy independently of OS operations.
-//
-// Each field carries the effective policy decision for the entire sync run, so
-// locked source loading and every client projection observe one consistent
-// snapshot of policy. Use DefaultPolicy or PolicyForEnv for ordinary
-// environment-derived behavior.
+// Policy holds the effective settings for one locked load and projection.
 type Policy struct {
-	// OmitInstalledExecutable reports whether generated Agent Dispatch launchers
-	// omit the host's installed al entry: true for portable staging such as
-	// benchmark bundles; false for ordinary sync.
-	OmitInstalledExecutable bool
-	// DisableCodexWebSearch forces Codex web_search = "disabled" regardless of
-	// approvals mode or passthrough settings.
-	DisableCodexWebSearch bool
-	// DisableUserConfig disables machine-level User Config loading for the run.
-	DisableUserConfig bool
+	OmitInstalledExecutable bool // Keep host al paths out of portable launchers.
+	DisableCodexWebSearch   bool // Override approvals and passthrough settings.
+	DisableUserConfig       bool
+	env                     []string // Caller environment for User Config paths.
 }
 
-// DefaultPolicy returns the ordinary per-run sync policy derived from the
-// current process environment.
-func DefaultPolicy() Policy {
-	return PolicyForEnv(nil)
-}
-
-// PolicyForEnv derives per-run sync policy from env when non-nil, preserving
-// the environment precedence between caller-supplied env and the process
-// environment.
+// PolicyForEnv resolves caller overrides once. A nil env uses the process environment.
 func PolicyForEnv(env []string) Policy {
-	return Policy{
-		DisableCodexWebSearch: codexWebSearchDisabledByEnv(env),
-		DisableUserConfig:     userConfigDisabledByEnv(env),
+	disabled, set := config.UserConfigDisabledInEnviron(env)
+	if !set {
+		disabled = config.UserConfigDisabledByEnv()
 	}
+	p := Policy{DisableUserConfig: disabled, env: env}
+	// Any nonblank caller marker forces isolation, even with duplicate keys
+	// or an explicit AL_NO_USER_CONFIG=. Codex counts whitespace too and
+	// falls back to the process only for markers the caller omitted.
+	for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
+		seen := false
+		for _, entry := range env {
+			if value, ok := strings.CutPrefix(entry, key+"="); ok {
+				seen = true
+				p.DisableUserConfig = p.DisableUserConfig || strings.TrimSpace(value) != ""
+				p.DisableCodexWebSearch = p.DisableCodexWebSearch || value != ""
+			}
+		}
+		if !seen && os.Getenv(key) != "" {
+			p.DisableCodexWebSearch = true
+		}
+	}
+	return p
 }
 
 func (p Policy) dispatchLauncherOptions() projection.DispatchLauncherOptions {
 	return projection.DispatchLauncherOptions{OmitInstalledExecutable: p.OmitInstalledExecutable}
-}
-
-// codexWebSearchDisabledByEnv preserves raw nonempty marker checks (without
-// trimming whitespace) to match provider-command benchmark detection.
-func codexWebSearchDisabledByEnv(env []string) bool {
-	if env == nil {
-		return os.Getenv(config.EnvBenchmarkWorkspace) != "" || os.Getenv(config.EnvBenchmarkDispatchTargets) != ""
-	}
-	for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
-		seen := false
-		for _, entry := range env {
-			if val, ok := strings.CutPrefix(entry, key+"="); ok {
-				seen = true
-				if val != "" {
-					return true
-				}
-			}
-		}
-		if !seen && os.Getenv(key) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func userConfigDisabledByEnv(env []string) bool {
-	if env != nil {
-		if hasBenchmarkEnvMarker(env) {
-			return true
-		}
-		if disabled, set := config.UserConfigDisabledInEnviron(env); set {
-			return disabled
-		}
-	}
-	return config.UserConfigDisabledByEnv()
-}
-
-func hasBenchmarkEnvMarker(env []string) bool {
-	for _, entry := range env {
-		for _, key := range []string{config.EnvBenchmarkWorkspace, config.EnvBenchmarkDispatchTargets} {
-			if val, ok := strings.CutPrefix(entry, key+"="); ok && strings.TrimSpace(val) != "" {
-				return true
-			}
-		}
-	}
-	return false
 }

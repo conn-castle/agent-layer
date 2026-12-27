@@ -411,14 +411,10 @@ func TestWriteCodexConfigDisablesBenchmarkWebSearch(t *testing.T) {
 	const targets = `[{"agent":"codex","model":"gpt-6-luna","reasoning_effort":"low"}]`
 	for _, tc := range []struct {
 		name, workspace, dispatchTargets, passthrough string
-		explicitPolicy                                *Policy
-		want                                          string
 	}{
-		{name: "treatment sync", workspace: "/app", want: "disabled"},
-		{name: "gated dispatch projection", dispatchTargets: targets, want: "disabled"},
-		{name: "gated dispatch with passthrough", dispatchTargets: targets, passthrough: "cached", want: "disabled"},
-		{name: "explicit policy disables under clean env", explicitPolicy: &Policy{DisableCodexWebSearch: true}, want: "disabled"},
-		{name: "explicit policy retains live under benchmark env", workspace: "/app", explicitPolicy: &Policy{}, want: "live"},
+		{name: "treatment sync", workspace: "/app"},
+		{name: "gated dispatch projection", dispatchTargets: targets},
+		{name: "gated dispatch with passthrough", dispatchTargets: targets, passthrough: "cached"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(config.EnvBenchmarkWorkspace, tc.workspace)
@@ -434,11 +430,7 @@ func TestWriteCodexConfigDisablesBenchmarkWebSearch(t *testing.T) {
 				project.Config.Agents.Codex.AgentSpecific = map[string]any{config.CodexWebSearchKey: tc.passthrough}
 			}
 
-			if tc.explicitPolicy != nil {
-				if _, err := writeCodexConfigForWorkspace(RealSystem{}, root, root, project, *tc.explicitPolicy, true, false); err != nil {
-					t.Fatalf("writeCodexConfigForWorkspace: %v", err)
-				}
-			} else if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
 				t.Fatalf("writeCodexConfig: %v", err)
 			}
 			output := readCodexConfig(t, root)
@@ -446,8 +438,8 @@ func TestWriteCodexConfigDisablesBenchmarkWebSearch(t *testing.T) {
 			if err := toml.Unmarshal([]byte(output), &parsed); err != nil {
 				t.Fatalf("parse merged Codex config: %v\n%s", err, output)
 			}
-			if got := parsed[config.CodexWebSearchKey]; got != tc.want {
-				t.Fatalf("web_search = %v, want %s", got, tc.want)
+			if got := parsed[config.CodexWebSearchKey]; got != "disabled" {
+				t.Fatalf("web_search = %v, want disabled", got)
 			}
 		})
 	}

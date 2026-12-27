@@ -58,13 +58,13 @@ func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot st
 		workspaceRoot = configRoot
 	}
 	sys := RealSystem{}
-	policy := DefaultPolicy()
+	policy := PolicyForEnv(nil)
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := loadSourcesLockedForWorkspaceWithPolicy(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil, nil, policy)
+		project, err := policy.loadSourcesLocked(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
 		if err != nil {
 			return nil, err
 		}
-		return ensureLockedProjectForWorkspaceContext(ctx, sys, configRoot, workspaceRoot, project, policy)
+		return policy.EnsureLockedProjectForWorkspace(ctx, sys, configRoot, workspaceRoot, project)
 	})
 }
 
@@ -79,10 +79,6 @@ func RunWithSystemFS(sys System, fsys fs.FS, root string) (*Result, error) {
 // sources from fsys (rooted at configRoot), and projects outputs for
 // workspaceRoot.
 func RunWithSystemFSForWorkspaceContext(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string) (*Result, error) {
-	return runWithSystemFSForWorkspaceContextWithPolicy(ctx, sys, fsys, configRoot, workspaceRoot, DefaultPolicy())
-}
-
-func runWithSystemFSForWorkspaceContextWithPolicy(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, policy Policy) (*Result, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
@@ -92,34 +88,40 @@ func runWithSystemFSForWorkspaceContextWithPolicy(ctx context.Context, sys Syste
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
+	policy := PolicyForEnv(nil)
 	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := loadSourcesLockedForWorkspaceWithPolicy(ctx, sys, fsys, configRoot, workspaceRoot, nil, nil, policy)
+		project, err := policy.loadSourcesLocked(ctx, sys, fsys, configRoot, workspaceRoot, nil)
 		if err != nil {
 			return nil, err
 		}
-		return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, workspaceRoot, project, policy, false)
+		return policy.runLocked(ctx, sys, configRoot, workspaceRoot, project, false)
 	})
 }
 
-// RunLockedProjectWithPolicy regenerates outputs from an already loaded project
-// using policy while the caller holds the project lock.
-func RunLockedProjectWithPolicy(sys System, root string, project *config.ProjectConfig, policy Policy) (*Result, error) {
-	return runLockedProjectForWorkspaceWithPolicy(sys, root, "", project, policy)
+// RunLockedProject regenerates outputs from an already loaded project while
+// the caller holds the project lock. It lets launch and dispatch pipelines use
+// one canonical source snapshot for validation and every derived projection.
+func RunLockedProject(sys System, root string, project *config.ProjectConfig) (*Result, error) {
+	if project == nil {
+		return nil, fmt.Errorf(messages.SyncProjectRequired)
+	}
+	return RunLockedProjectForWorkspace(sys, root, project.EffectiveWorkspaceRoot(), project)
 }
 
 // RunLockedProjectForWorkspace regenerates outputs for workspaceRoot using
 // configRoot's already-loaded project while the caller holds configRoot's
 // project lock.
 func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return runLockedProjectForWorkspaceWithPolicy(sys, configRoot, workspaceRoot, project, DefaultPolicy())
+	return PolicyForEnv(nil).RunLockedProjectForWorkspace(sys, configRoot, workspaceRoot, project)
 }
 
-func runLockedProjectForWorkspaceWithPolicy(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy) (*Result, error) {
+// RunLockedProjectForWorkspace projects the locked snapshot using p.
+func (p Policy) RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
 	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
 	if err != nil {
 		return nil, err
 	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, configRoot, ws, project, policy, false)
+	return p.runLocked(context.Background(), sys, configRoot, ws, project, false)
 }
 
 // EnsureLockedProjectForWorkspace ensures generated outputs exist for
@@ -134,17 +136,11 @@ func runLockedProjectForWorkspaceWithPolicy(sys System, configRoot, workspaceRoo
 // workspace-root projections. Explicit `al sync` uses RunForWorkspaceContext
 // to refresh a linked worktree on demand.
 func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return EnsureLockedProjectForWorkspaceWithPolicy(sys, configRoot, workspaceRoot, project, DefaultPolicy())
+	return PolicyForEnv(nil).EnsureLockedProjectForWorkspace(context.Background(), sys, configRoot, workspaceRoot, project)
 }
 
-// EnsureLockedProjectForWorkspaceWithPolicy ensures generated outputs exist for
-// workspaceRoot under policy while the caller holds configRoot's project lock,
-// preserving initial-only linked-worktree sync semantics.
-func EnsureLockedProjectForWorkspaceWithPolicy(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy) (*Result, error) {
-	return ensureLockedProjectForWorkspaceContext(context.Background(), sys, configRoot, workspaceRoot, project, policy)
-}
-
-func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy) (*Result, error) {
+// EnsureLockedProjectForWorkspace applies the same initial-only sync rules using p.
+func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
 	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
 	if err != nil {
 		return nil, err
@@ -194,7 +190,7 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 			return collectPostSyncResult(ctx, sys, configRoot, ws, project, true, extra)
 		}
 	}
-	return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, ws, project, policy, linked)
+	return p.runLocked(ctx, sys, configRoot, ws, project, linked)
 }
 
 // refreshLinkedWorktreeUserConfig updates only instruction shims and skill
@@ -265,15 +261,7 @@ func runReadOnlyPreflights(configRoot, workspaceRoot string, project *config.Pro
 	return preflightMuseApprovals(project)
 }
 
-func runWithProjectLocked(sys System, root string, project *config.ProjectConfig, policy Policy) (*Result, error) {
-	workspaceRoot := root
-	if project != nil && project.WorkspaceRoot != "" {
-		workspaceRoot = project.WorkspaceRoot
-	}
-	return runWithProjectLockedForWorkspaceContext(context.Background(), sys, root, workspaceRoot, project, policy, false)
-}
-
-func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy, automaticLinkedSync bool) (*Result, error) {
+func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, automaticLinkedSync bool) (*Result, error) {
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
@@ -382,14 +370,14 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		projectFiles(func() error { return writeVSCodeSettings(sys, workspaceRoot, project) }, projection.VSCodeSettingsPath)
 	}
 	if vscodeEnabled {
-		projectFiles(func() error { return writeVSCodeMCPConfig(sys, workspaceRoot, project, policy) }, projection.VSCodeMCPConfigPath)
+		projectFiles(func() error { return p.writeVSCodeMCPConfig(sys, workspaceRoot, project) }, projection.VSCodeMCPConfigPath)
 		if !linked {
 			steps = append(steps, func() error { return launchers.WriteVSCodeLaunchers(sys, configRoot) })
 		}
 	}
 
 	if config.IsAgentEnabled(agents.CopilotCLI.Enabled) {
-		projectFiles(func() error { return writeCopilotMCPConfig(sys, workspaceRoot, project, policy) }, projection.CopilotMCPConfigPath)
+		projectFiles(func() error { return p.writeCopilotMCPConfig(sys, workspaceRoot, project) }, projection.CopilotMCPConfigPath)
 	} else {
 		steps = append(steps, func() error { return cleanCopilotOutputs(sys, workspaceRoot) })
 	}
@@ -402,7 +390,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 		steps = append(steps,
 			func() error { return writeAntigravitySettings(sys, configRoot, project) },
-			func() error { return writeAntigravityMCPConfig(sys, configRoot, project, policy) },
+			func() error { return p.writeAntigravityMCPConfig(sys, configRoot, project) },
 			func() error { return writeAntigravityChimePlugin(sys, workspaceRoot, project) },
 			func() error { return writeAgyHerdRHook(sys, configRoot) },
 		)
@@ -423,7 +411,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 			outputs = append(outputs, grokChimeHookPath(""))
 		}
 		steps = append(steps,
-			func() error { return writeGrokConfig(sys, workspaceRoot, project, policy) },
+			func() error { return p.writeGrokConfig(sys, workspaceRoot, project) },
 			func() error { return writeGrokChimeHook(sys, workspaceRoot, project) },
 			func() error {
 				command, err := herdrCommandForWorkspace("grok", configRoot, workspaceRoot)
@@ -470,7 +458,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	// tracked entries from the historical Muse settings, retaining user state.
 	museEnabled := config.IsAgentEnabled(agents.Muse.Enabled)
 	if projection.ProjectMCPEnabled(agents) {
-		projectFiles(func() error { return writeMCPConfig(sys, workspaceRoot, project, policy) }, projection.ProjectMCPPath)
+		projectFiles(func() error { return p.writeMCPConfig(sys, workspaceRoot, project) }, projection.ProjectMCPPath)
 	} else {
 		steps = append(steps, func() error { return cleanMCPConfig(sys, workspaceRoot) })
 	}
@@ -486,7 +474,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
 	if codexEnabled || vscodeEnabled {
 		projectFiles(func() error {
-			warning, err := writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, policy, codexEnabled, vscodeEnabled)
+			warning, err := p.writeCodexConfigForWorkspace(sys, configRoot, workspaceRoot, project, codexEnabled, vscodeEnabled)
 			if err != nil {
 				return err
 			}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -386,6 +385,11 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	replaceDispatchConfigText(t, mainDir, `mode = "all"`, `mode = "yolo"`)
+	userDir := filepath.Join(xdgDir, "agent-layer")
+	mustNoErr(t, config.InitUserConfig(userDir))
+	writeTestFile(t, filepath.Join(userDir, "config.toml"), "[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n", 0o600)
+	writeTestFile(t, filepath.Join(userDir, "instructions", "personal.md"), "HOST_PERSONAL_RULE\n", 0o600)
 	skillDir := filepath.Join(mainDir, ".agent-layer", "skills", "alpha")
 	if err := os.MkdirAll(skillDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -398,12 +402,12 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "dispatch.log")
 	t.Setenv("AL_TEST_LOG", logPath)
 
-	runStart := func(opts StartOptions) {
+	runStart := func(ws, marker string, opts StartOptions) {
 		t.Helper()
 		var out bytes.Buffer
-		opts.Context, opts.Root, opts.WorkspaceRoot, opts.WorkDir = context.Background(), mainDir, wtDir, wtDir
+		opts.Context, opts.Root, opts.WorkspaceRoot, opts.WorkDir = context.Background(), mainDir, ws, ws
 		opts.Agent, opts.Stdout, opts.Stderr, opts.launchWorker = AgentClaude, &out, &bytes.Buffer{}, launchWorker
-		opts.Env = testWorktreeEnv(binDir, homeDir, xdgDir, logPath)
+		opts.Env = testWorktreeEnv(binDir, homeDir, xdgDir, logPath, config.EnvBenchmarkWorkspace+"="+marker, config.EnvNoUserConfig+"=")
 		var res Result
 		if err := Start(opts); err != nil {
 			t.Fatalf("Start(%s): %v", opts.Prompt, err)
@@ -424,20 +428,31 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		}
 	}
 	updateBlock("upgrade before first dispatch")
-	runStart(StartOptions{Prompt: "initial"})
+	for _, ws := range []string{mainDir, wtDir} {
+		runStart(ws, "/app", StartOptions{Prompt: "initial"})
+		assertFileDoesNotContain(t, filepath.Join(ws, "AGENTS.md"), "HOST_PERSONAL_RULE")
+		assertFileContains(t, filepath.Join(ws, ".codex", "config.toml"), `web_search = "disabled"`)
+		assertFileDoesNotContain(t, filepath.Join(ws, ".codex", "config.toml"), `web_search = "live"`)
+	}
 	if status := testutil.RunGit(t, wtDir, "status", "--porcelain"); status != "" {
 		t.Fatalf("initial dispatch left the worktree dirty:\n%s", status)
 	}
+	t.Setenv(config.EnvBenchmarkWorkspace, "/app")
+	runStart(mainDir, "", StartOptions{Prompt: "clear benchmark marker"})
+	assertFileContains(t, filepath.Join(mainDir, ".codex", "config.toml"), `web_search = "live"`)
 	updateBlock("upgrade after first dispatch")
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	allowAlpha := []string{"alpha"}
-	runStart(StartOptions{
+	runStart(wtDir, "", StartOptions{
 		Prompt: "scoped", Skill: "alpha", AllowedSkills: &allowAlpha,
 		SessionMCPServers: []SessionMCPServer{{Name: "sess-mcp", Command: "/bin/echo", Args: []string{"ok"}}},
 	})
 	waitForWorkers()
+	// A second dispatch refreshes personal instructions but leaves Codex untouched.
+	assertFileContains(t, filepath.Join(wtDir, "AGENTS.md"), "HOST_PERSONAL_RULE")
+	assertFileContains(t, filepath.Join(wtDir, ".codex", "config.toml"), `web_search = "disabled"`)
 
 	logBytes, err := os.ReadFile(logPath) // #nosec G304 -- test-owned log path.
 	if err != nil || !strings.Contains(string(logBytes), "--mcp-config ") || !strings.Contains(string(logBytes), "--settings ") {
@@ -503,62 +518,4 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 	// Without Git there are no linked worktrees to trust.
 	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
 	check(nonGit, nonGit, "")
-}
-
-func TestPrepareStartCarriesCallerEnvPolicyThroughProjection(t *testing.T) {
-	mainDir, wtDir, _, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
-	replaceDispatchConfigText(t, mainDir, `mode = "all"`, `mode = "yolo"`)
-	userDir := filepath.Join(xdgDir, "agent-layer")
-	mustNoErr(t, config.InitUserConfig(userDir))
-	writeTestFile(t, filepath.Join(userDir, "config.toml"), "[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n", 0o600)
-	writeTestFile(t, filepath.Join(userDir, "instructions", "personal.md"), "HOST_PERSONAL_RULE\n", 0o600)
-	t.Setenv(config.EnvNoUserConfig, "")
-	t.Setenv(config.EnvBenchmarkWorkspace, "")
-	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
-
-	target, _ := lookupTarget(AgentCodex)
-	benchEnv := []string{"HOME=" + homeDir, config.EnvXDGConfigHome + "=" + xdgDir, config.EnvBenchmarkWorkspace + "=/app"}
-	cleanEnv := []string{"HOME=" + homeDir, config.EnvXDGConfigHome + "=" + xdgDir, config.EnvNoUserConfig + "="}
-	runPrepare := func(ws string, env []string) *config.ProjectConfig {
-		t.Helper()
-		project, _, _, _, err := prepareStart(runOptions{
-			Root: mainDir, WorkspaceRoot: ws, WorkDir: ws, Prompt: "task", Env: env,
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		}, target, io.Discard, 0)
-		mustNoErr(t, err)
-		return project
-	}
-
-	// Main checkout: caller-env benchmark marker skips User Config and disables Codex web search.
-	mainProj := runPrepare(mainDir, benchEnv)
-	if mainProj.UserConfig.Active || !mainProj.UserConfig.DisabledByEnv {
-		t.Fatalf("main UserConfig = %+v, want disabled by caller env", mainProj.UserConfig)
-	}
-	if strings.Contains(readTestFile(t, filepath.Join(mainDir, "AGENTS.md")), "HOST_PERSONAL_RULE") {
-		t.Fatal("host User Config leaked into main AGENTS.md")
-	}
-	mainCodex := readTestFile(t, filepath.Join(mainDir, ".codex", "config.toml"))
-	if !strings.Contains(mainCodex, `web_search = "disabled"`) || strings.Contains(mainCodex, `web_search = "live"`) {
-		t.Fatalf("main .codex/config.toml did not honor caller benchmark policy:\n%s", mainCodex)
-	}
-
-	// Linked worktree: initial sync applies caller policy; subsequent sync stays initial-only.
-	runPrepare(wtDir, benchEnv)
-	wtCodexPath := filepath.Join(wtDir, ".codex", "config.toml")
-	wtCodex := readTestFile(t, wtCodexPath)
-	if !strings.Contains(wtCodex, `web_search = "disabled"`) {
-		t.Fatalf("initial linked-worktree .codex/config.toml missing disabled web_search:\n%s", wtCodex)
-	}
-	sentinel := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
-	mustNoErr(t, os.Chtimes(wtCodexPath, sentinel, sentinel))
-
-	runPrepare(wtDir, cleanEnv)
-	info, err := os.Stat(wtCodexPath)
-	mustNoErr(t, err)
-	if info.ModTime().Unix() != sentinel.Unix() {
-		t.Fatalf("subsequent linked-worktree prepareStart rewrote %s", wtCodexPath)
-	}
-	if !strings.Contains(readTestFile(t, filepath.Join(wtDir, "AGENTS.md")), "HOST_PERSONAL_RULE") {
-		t.Fatal("subsequent linked-worktree prepareStart did not refresh User Config instructions")
-	}
 }
