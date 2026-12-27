@@ -334,14 +334,14 @@ func TestHerdRJSONCleanup(t *testing.T) {
 	const mixed = `{"hooks":{"SessionStart":[{"hooks":[]},{"hooks":[` + managed + user + `]}],"Stop":[]}}`
 	const agy = `"agent-layer-herdr":{},`
 	for _, tc := range []struct {
-		path, input, owned, diagnostic string
-		clean                          func(System, string) error
+		path, input, owned string
+		clean              func(System, string) error
 	}{
-		{".claude/settings.json", mixed, managed, "invalid Claude settings", cleanClaudeHerdRHook},
-		{".grok/hooks/agent-layer-herdr.json", mixed, managed, "invalid grok HerdR hooks", func(sys System, root string) error {
+		{".claude/settings.json", mixed, managed, cleanClaudeHerdRHook},
+		{".grok/hooks/agent-layer-herdr.json", mixed, managed, func(sys System, root string) error {
 			return cleanProviderHerdRHook(sys, root, herdrGrokProvider)
 		}},
-		{".agy/config/hooks.json", `{` + agy + `"user":` + user + `}`, agy, "invalid Antigravity hooks", cleanAgyHerdRHook},
+		{".agy/config/hooks.json", `{` + agy + `"user":` + user + `}`, agy, cleanAgyHerdRHook},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			root := t.TempDir()
@@ -356,8 +356,9 @@ func TestHerdRJSONCleanup(t *testing.T) {
 			if err := tc.clean(RealSystem{}, root); err != nil {
 				t.Fatal(err)
 			}
+			cleaned := readTestFile(t, path)
 			var got, want any
-			if json.Unmarshal([]byte(readTestFile(t, path)), &got) != nil ||
+			if json.Unmarshal([]byte(cleaned), &got) != nil ||
 				json.Unmarshal([]byte(strings.Replace(tc.input, tc.owned, "", 1)), &want) != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %#v, want %#v", got, want)
 			}
@@ -365,14 +366,11 @@ func TestHerdRJSONCleanup(t *testing.T) {
 				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
 				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
 			}
-			if err := tc.clean(sys, root); err != nil {
-				t.Fatal(err)
-			}
-			malformed := map[string]string{"": "", "{not json": "", "{agent-layer-herdr": tc.diagnostic}
+			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid"}
 			if path == providerHerdRHookPath(root, herdrGrokProvider) {
-				malformed[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
+				diagnostics[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
 			}
-			for content, diagnostic := range malformed {
+			for content, diagnostic := range diagnostics {
 				sys.ReadFileFunc = func(string) ([]byte, error) { return []byte(content), nil }
 				err := tc.clean(sys, root)
 				if (err != nil) != (diagnostic != "") || err != nil && !strings.Contains(err.Error(), diagnostic) {

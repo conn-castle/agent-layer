@@ -328,15 +328,13 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 	if !ok {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("%s HerdR hooks must be an object: %s", provider, path))
 	}
-	// A later event may establish ownership even without a literal marker.
-	var firstErr error
+	// Scan every event: any of them may hold the handler that establishes ownership.
+	var malformed error
 	changed := false
 	for event, entries := range hooks {
 		kept, removed, err := removeManagedHandlers(entries)
 		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("clean %s hooks.%s: %w", provider, event, err)
-			}
+			malformed = fmt.Errorf("clean %s hooks.%s: %w", provider, event, err)
 			continue
 		}
 		if !removed {
@@ -349,17 +347,22 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 			hooks[event] = kept
 		}
 	}
-	if firstErr != nil {
-		if changed {
-			return firstErr
-		}
-		return herdrCleanupDiagnostic(data, firstErr)
-	}
 	if !changed {
-		return nil
+		return herdrCleanupDiagnostic(data, malformed)
 	}
-	if len(hooks) == 0 && len(document) == 1 {
-		return sys.Remove(path)
+	if malformed != nil {
+		return malformed
+	}
+	if len(hooks) == 0 {
+		onlyManaged := true
+		for key := range document {
+			if key != hooksKey {
+				onlyManaged = false
+			}
+		}
+		if onlyManaged {
+			return sys.Remove(path)
+		}
 	}
 	encoded, err := sys.MarshalIndent(document, "", "  ")
 	if err != nil {
