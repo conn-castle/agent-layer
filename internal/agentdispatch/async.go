@@ -300,7 +300,7 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 			return depthErr
 		}
 		var prepareErr error
-		target, version, prompt, prepareErr = prepareFresh(project, requested, opts)
+		target, version, prompt, prepareErr = prepareFresh(ctx, project, requested, opts)
 		if prepareErr != nil {
 			return prepareErr
 		}
@@ -319,8 +319,16 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 		}
 		return validateSkillProjection(projectionRoot, target, opts.Skill)
 	})
-	if ctx.Err() != nil {
-		err = dispatchRequestEnded(ctx)
+	if canceled := ctx.Err(); canceled != nil {
+		switch {
+		case err == nil:
+			err = dispatchRequestEnded(canceled)
+		case errors.Is(err, canceled):
+			// The lock error can also carry cleanup diagnostics.
+			err = dispatchRequestEnded(err)
+		default:
+			err = errors.Join(err, canceled)
+		}
 	}
 	return project, target, version, prompt, err
 }
@@ -530,15 +538,15 @@ func resolvePromptSource(ctx context.Context, prompt string, promptFile string) 
 	return string(data), nil
 }
 
-func dispatchRequestEnded(ctx context.Context) error {
-	return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err())
+func dispatchRequestEnded(cause error) error {
+	return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", cause)
 }
 
 func publishInvocation(ctx context.Context, root string, run *dispatchRun, session Session, request workerRequest, publish publishResult, launcher workerLauncher) error {
 	// An MCP caller that cancelled or timed out during preparation never
 	// receives the handle, so its worker must not be launched.
 	if ctx != nil && ctx.Err() != nil {
-		return failBeforePublication(root, run, session, dispatchRequestEnded(ctx))
+		return failBeforePublication(root, run, session, dispatchRequestEnded(ctx.Err()))
 	}
 	requestPath := filepath.Join(run.Dir, workerRequestFile)
 	if err := writeJSONAtomic(requestPath, request); err != nil {

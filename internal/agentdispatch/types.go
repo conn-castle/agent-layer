@@ -189,12 +189,10 @@ type runOptions struct {
 
 // StartOptions configures the first asynchronous invocation of a conversation.
 type StartOptions struct {
-	// Context, when set, cancels preparation and is checked again
-	// at the start of publication, before writing the worker request or
-	// launching the worker. If it has ended at either point, the start fails
-	// without contacting the provider. If it ends after the publication check,
-	// even before the launch call, the worker can still launch. Nil disables
-	// caller cancellation.
+	// Context cancels preparation. A sync already in progress finishes under
+	// the project lock. Publication checks Context again before writing the
+	// worker request. After that check, the worker can launch and run
+	// independently of the caller. Nil disables caller cancellation.
 	Context       context.Context
 	Root          string
 	WorkspaceRoot string

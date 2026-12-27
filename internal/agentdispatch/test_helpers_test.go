@@ -53,7 +53,7 @@ func executeFreshDispatch(req dispatchExecRequest) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, req.Agent))
 	}
-	target, version, prompt, err := prepareFresh(project, target, runOptions{
+	target, version, prompt, err := prepareFresh(context.Background(), project, target, runOptions{
 		Root: req.Root, Model: req.Model, ReasoningEffort: req.ReasoningEffort,
 		Skill: req.Skill, Prompt: req.Prompt, LookPath: req.LookPath, VersionLookup: req.VersionLookup,
 	})
@@ -128,7 +128,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err != nil {
 		return exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
 	}
-	target, version, err := compatibleTargetVersionCached(req.Root, path, target, req.VersionLookup)
+	target, version, err := compatibleTargetVersionCached(context.Background(), req.Root, path, target, req.VersionLookup)
 	if err != nil {
 		return err
 	}

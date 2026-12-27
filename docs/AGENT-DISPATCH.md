@@ -125,19 +125,20 @@ provider work remains active while the caller never learns its handle.
 `dispatch_inspect` and `dispatch_output` can read that invocation by ID when
 the ID is known; evidence remains in the [run directory](../site/docs/reference.mdx#ephemeral-artifacts-under-agent-layertmp).
 
-`dispatch_start`, `dispatch_continue` and `dispatch_fork` honor request
-cancellation during preparation, including the wait for the project lock and
-sync. A request cancelled there writes no generated files and leaves an
-unclaimed reservation available for retry.
+`dispatch_start`, `dispatch_continue` and `dispatch_fork` honor cancellation
+while waiting for the project lock and checking the provider version.
+Cancellation before sync starts leaves generated files untouched. Once sync
+starts, dispatch lets it finish under the lock so cancellation cannot split
+the file updates or interrupt a linked worktree’s sync stamp update. The
+request then stops before launching a worker. A CLI reservation that was
+still unclaimed when dispatch observed cancellation remains available for retry.
 
-After preparation, `dispatch_start`, `dispatch_continue` and `dispatch_fork` check the request
-context again at the start of publication, before writing the worker request or
-launching the worker. If cancellation or the server's hard tool timeout is
-observed at that checkpoint, the request fails without launching a worker or
-contacting the provider; `dispatch_continue` keeps the conversation's current
-invocation. Cancellation or timeout after that check, including in the gap
-before the launch call, can still return an error to the caller while the
-worker launches and the agent runs.
+Dispatch checks the request context again at the start of publication,
+before writing the worker request or launching the worker. If the request
+has ended, no worker launches and `dispatch_continue` keeps the conversation’s
+current invocation. After that check, even before the launch call, a caller
+can receive a cancellation or timeout error while the worker launches and
+the agent runs.
 
 ## Commands
 
