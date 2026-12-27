@@ -2,28 +2,18 @@ package providerhome
 
 import "path/filepath"
 
-// Repo-local provider home directories under the project root.
+// Repo-local home directories and the path overrides used by native clients.
 const (
-	// AntigravityDirName is passed to agy with a flag; it has no home variable.
-	AntigravityDirName = ".agy"
-	// ClaudeDirName is the repo-local CLAUDE_CONFIG_DIR.
-	ClaudeDirName = ".claude-config"
-	// CodexDirName is the repo-local CODEX_HOME.
-	CodexDirName = ".codex"
-	// GrokDirName is the repo-local GROK_HOME.
-	GrokDirName = ".grok-config"
-	// MuseDataDirName is Muse's data root. MUSE_SESSIONS_DIR selects the
-	// sessions directory nested inside it, not this directory.
-	MuseDataDirName = ".muse-data"
-)
+	AntigravityDirName = ".agy" // Passed via --gemini_dir.
+	ClaudeDirName      = ".claude-config"
+	CodexDirName       = ".codex"
+	GrokDirName        = ".grok-config"
+	MuseDataDirName    = ".muse-data"
 
-// Environment variables that select a provider's home. Each holds a path,
-// never a credential.
-const (
 	ClaudeEnv       = "CLAUDE_CONFIG_DIR"
 	CodexEnv        = "CODEX_HOME"
 	GrokEnv         = "GROK_HOME"
-	MuseSessionsEnv = "MUSE_SESSIONS_DIR"
+	MuseSessionsEnv = "MUSE_SESSIONS_DIR" // Selects muse/sessions under the data root.
 )
 
 // Selection is the provider home Agent Layer hands to a native client for
