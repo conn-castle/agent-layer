@@ -410,29 +410,23 @@ func TestStudyRuntimePreflightsGroupArmsByTaskAndReclaimOnce(t *testing.T) {
 func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
-	stubStudyInfrastructure(t, root)
-	originalAuthentication := validateBenchmarkAuthentication
-	originalPrepare := prepareBenchmarkTaskSet
+	checks, _ := stubStudyInfrastructure(t, root)
 	originalDiskCapacity := readinessDiskCapacity
 	t.Cleanup(func() {
-		validateBenchmarkAuthentication = originalAuthentication
-		prepareBenchmarkTaskSet = originalPrepare
 		readinessDiskCapacity = originalDiskCapacity
 	})
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return map[string]AuthenticationPreflight{}, nil
-	}
 	readinessDiskCapacity = func(context.Context) (int64, error) { return 9 << 30, nil }
 	var progress []StudyProgress
-	prepareBenchmarkTaskSet = func(ctx context.Context, gotRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	prepareTasks := checks.prepareTasks
+	checks.prepareTasks = func(ctx context.Context, gotRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		if len(progress) < 2 || progress[len(progress)-2].Message != "Checking Docker disk capacity before image pulls" || progress[len(progress)-1].Message != "Preparing and certifying task environments" {
 			t.Fatalf("task preparation inherited stale status: %#v", progress)
 		}
-		return originalPrepare(ctx, gotRoot, target, tasks)
+		return prepareTasks(ctx, gotRoot, target, tasks)
 	}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ResourcePreflight: true, OnProgress: func(event StudyProgress) {
+	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ResourcePreflight: true, OnProgress: func(event StudyProgress) {
 		progress = append(progress, event)
-	}}); err != nil {
+	}}, PierExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -458,24 +452,17 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 		}
 	}
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"control\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"control-instructions\"\n[[experiments]]\nname = \"treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"treatment-instructions\"\n")
-	stubStudyInfrastructure(t, root)
-	originalAuthentication := validateBenchmarkAuthentication
+	checks, _ := stubStudyInfrastructure(t, root)
 	originalBundles := stageBenchmarkExperimentBundles
 	originalCheckout := ensurePinnedBenchmarkCheckout
-	originalPreflight := preflightTreatmentRuntime
 	originalLoad := loadStudyTaskReadiness
 	originalCleanup := reclaimStudyTaskImages
 	t.Cleanup(func() {
-		validateBenchmarkAuthentication = originalAuthentication
 		stageBenchmarkExperimentBundles = originalBundles
 		ensurePinnedBenchmarkCheckout = originalCheckout
-		preflightTreatmentRuntime = originalPreflight
 		loadStudyTaskReadiness = originalLoad
 		reclaimStudyTaskImages = originalCleanup
 	})
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return map[string]AuthenticationPreflight{}, nil
-	}
 	controlBundle, treatmentBundle := fakeStudyTreatmentBundle(), fakeStudyTreatmentBundle()
 	controlBundle.ManifestHash, treatmentBundle.ManifestHash = "control", "treatment"
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
@@ -494,7 +481,7 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 		reclaimed = append(reclaimed, readiness.pinnedImage)
 		return nil
 	}
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ReclaimTaskImages: true}); err != nil {
+	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ReclaimTaskImages: true}, PierExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(preflights, ","), "control:first-task,treatment:first-task,control:second-task,treatment:second-task"; got != want {

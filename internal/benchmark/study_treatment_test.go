@@ -914,32 +914,23 @@ env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing.T) {
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
-	stubStudyInfrastructure(t, root)
+	checks, _ := stubStudyInfrastructure(t, root)
 
-	originalAuthentication := validateBenchmarkAuthentication
-	originalRuntimePreflight := preflightTreatmentRuntime
 	runtimePreflights := 0
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return map[string]AuthenticationPreflight{}, nil
-	}
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
 		runtimePreflights++
 		return nil
 	}
-	t.Cleanup(func() {
-		validateBenchmarkAuthentication = originalAuthentication
-		preflightTreatmentRuntime = originalRuntimePreflight
-	})
 
-	first, err := RunStudy(context.Background(), StudyOptions{
+	first, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true,
-	})
+	}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := RunStudy(context.Background(), StudyOptions{
+	second, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, TaskConcurrency: 4,
-	})
+	}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,28 +973,14 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 		}
 	})
 
-	originalPreflight, originalVerify := preflightBenchmark, verifyBenchmarkPier
-	originalAuth, originalRuntime := validateBenchmarkAuthentication, preflightTreatmentRuntime
-	originalArchitecture, originalPrepare := dockerHostArchitecture, prepareBenchmarkTaskSet
-	prepareBenchmarkTaskSet = r.prepareBenchmarkTasks
-	preflightBenchmark = func([]parsedSelection) error { return nil }
-	verifyBenchmarkPier = func(context.Context) error { return nil }
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return map[string]AuthenticationPreflight{}, nil
-	}
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() {
-		preflightBenchmark, verifyBenchmarkPier = originalPreflight, originalVerify
-		validateBenchmarkAuthentication, preflightTreatmentRuntime = originalAuth, originalRuntime
-		dockerHostArchitecture, prepareBenchmarkTaskSet = originalArchitecture, originalPrepare
-	})
+	checks, _ := stubStudyInfrastructure(t, root)
+	checks.prepareTasks = r.prepareBenchmarkTasks
 
-	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
+	first, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})
+	second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}

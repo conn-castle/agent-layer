@@ -782,14 +782,14 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			root := t.TempDir()
-			preparedCalls := stubStudyInfrastructure(t, root)
-			preflightBenchmark = func([]parsedSelection) error {
+			checks, preparedCalls := stubStudyInfrastructure(t, root)
+			checks.preflight = func([]parsedSelection) error {
 				t.Fatal("preflight ran before pricing validation")
 				return nil
 			}
 			writeBareStudy(t, root, tc.model, tc.reasoning)
 			exec := &studyWorkflowExecutor{}
-			_, err := runStudyWithExecutor(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: tc.dryRun}, exec)
+			_, err := checks.runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: tc.dryRun}, exec)
 			require.Error(t, err)
 			require.ErrorContains(t, err, `"Bare"`)
 			require.ErrorContains(t, err, tc.provider)
@@ -801,14 +801,14 @@ func TestRunStudyPricingPreflightFailsFastBeforeExecution(t *testing.T) {
 
 	t.Run("recovery-only skips pricing preflight", func(t *testing.T) {
 		root := t.TempDir()
-		preparedCalls := stubStudyInfrastructure(t, root)
-		preflightBenchmark = func([]parsedSelection) error {
+		checks, preparedCalls := stubStudyInfrastructure(t, root)
+		checks.preflight = func([]parsedSelection) error {
 			t.Fatal("preflight ran in recovery-only mode")
 			return nil
 		}
 		writeBareStudy(t, root, "codex/gpt-99-missing", "high")
 		exec := &studyWorkflowExecutor{}
-		_, err := runStudyWithExecutor(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true}, exec)
+		_, err := checks.runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true}, exec)
 		require.ErrorContains(t, err, "recovery-only mode found no retained terminal verifier timeout or complete study to recover")
 		require.NotContains(t, err.Error(), "pricing")
 		require.Zero(t, *preparedCalls)

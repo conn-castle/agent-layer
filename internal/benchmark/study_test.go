@@ -60,29 +60,14 @@ func TestStudyPublishedBareEstimateRequiresMatchingSelectorTarget(t *testing.T) 
 
 func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	root := t.TempDir()
-	selectionData, err := json.Marshal(matrixSelectionFixture())
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeStudyInputFixture(t, root, "selection.json", string(selectionData))
-	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"Bare\"\nmodel = \"luna\"\nreasoning = \"low\"\n")
+	writeBareStudy(t, root, "luna", "low")
 
-	originalPreflight := preflightBenchmark
-	originalVerifyPier := verifyBenchmarkPier
-	originalValidateAuthentication := validateBenchmarkAuthentication
-	originalPrepareTasks := prepareBenchmarkTaskSet
-	originalRuntime := preflightTreatmentRuntime
-	originalArchitecture := dockerHostArchitecture
-	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
-	preflightBenchmark = func(selections []parsedSelection) error {
+	checks, _ := stubStudyInfrastructure(t, root)
+	checks.preflight = func(selections []parsedSelection) error {
 		if len(selections) != 1 || selections[0].model.PublishedIdentifier != publishedLuna || selections[0].effort != effortLow {
 			return fmt.Errorf("unexpected study selections: %#v", selections)
 		}
 		return nil
-	}
-	verifyBenchmarkPier = func(context.Context) error { return nil }
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return map[string]AuthenticationPreflight{}, nil
 	}
 	preflightTreatmentRuntime = func(_ context.Context, request ExecutionRequest) error {
 		if request.Arm != ArmBaseline || request.Bundle != nil || request.AdapterSHA256 == "" {
@@ -90,24 +75,16 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 		}
 		return nil
 	}
-	prepareBenchmarkTaskSet = func(_ context.Context, gotRoot string, _ benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	checks.prepareTasks = func(_ context.Context, gotRoot string, _ benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		if gotRoot != root || len(tasks) != 2 || tasks[0].ID != "first-task" || tasks[1].ID != "second-task" {
 			return nil, nil, fmt.Errorf("unexpected task preparation: root=%q tasks=%#v", gotRoot, tasks)
 		}
 		return map[string]string{"first-task": "first-checksum", "second-task": "second-checksum"}, map[string]string{"first-task": "env-1", "second-task": "env-2"}, nil
 	}
-	t.Cleanup(func() {
-		preflightBenchmark = originalPreflight
-		verifyBenchmarkPier = originalVerifyPier
-		validateBenchmarkAuthentication = originalValidateAuthentication
-		prepareBenchmarkTaskSet = originalPrepareTasks
-		preflightTreatmentRuntime = originalRuntime
-		dockerHostArchitecture = originalArchitecture
-	})
 
 	dryExecutor := &studyWorkflowExecutor{}
 	preparedCalls := 0
-	dryOutcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
+	dryOutcome, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true,
 		OnPrepared: func(outcome StudyOutcome) error {
 			preparedCalls++
@@ -125,7 +102,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	}
 	preparedErr := errors.New("progress output unavailable")
 	blockedExecutor := &studyWorkflowExecutor{}
-	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{
+	if _, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"),
 		OnPrepared: func(StudyOutcome) error { return preparedErr },
 	}, blockedExecutor); !errors.Is(err, preparedErr) {
@@ -134,33 +111,11 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	if calls := blockedExecutor.requests(); len(calls) != 0 {
 		t.Fatalf("failed prepared callback reached provider: %#v", calls)
 	}
-	successfulPreflight := preflightBenchmark
-	preflightErr := errors.New("provider prerequisites unavailable")
-	preflightBenchmark = func([]parsedSelection) error { return preflightErr }
-	preflightBlockedExecutor := &studyWorkflowExecutor{}
-	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, preflightBlockedExecutor); !errors.Is(err, preflightErr) {
-		t.Fatalf("preflight error=%v", err)
-	}
-	if calls := preflightBlockedExecutor.requests(); len(calls) != 0 {
-		t.Fatalf("failed preflight reached provider: %#v", calls)
-	}
-	preflightBenchmark = successfulPreflight
-	successfulPierVerification := verifyBenchmarkPier
-	pierErr := errors.New("pinned Pier unavailable")
-	verifyBenchmarkPier = func(context.Context) error { return pierErr }
-	pierBlockedExecutor := &studyWorkflowExecutor{}
-	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, pierBlockedExecutor); !errors.Is(err, pierErr) {
-		t.Fatalf("Pier verification error=%v", err)
-	}
-	if calls := pierBlockedExecutor.requests(); len(calls) != 0 {
-		t.Fatalf("failed Pier verification reached provider: %#v", calls)
-	}
-	verifyBenchmarkPier = successfulPierVerification
 
 	executor := &studyWorkflowExecutor{}
 	var observed []ObservedCostRange
 	events := make(map[StudyProgressKind]int)
-	outcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
+	outcome, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 		OnProgress:     func(event StudyProgress) { events[event.Kind]++ },
 		OnCellComplete: func(cost ObservedCostRange) { observed = append(observed, cost) },
@@ -192,7 +147,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	}
 
 	resumeExecutor := &studyWorkflowExecutor{}
-	resumed, err := runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, resumeExecutor)
+	resumed, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, resumeExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,15 +156,49 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 	}
 }
 
+func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
+	stages := []string{"preflight", "pier", "authentication", "tasks"}
+	for i, failAt := range stages {
+		t.Run(failAt, func(t *testing.T) {
+			root := t.TempDir()
+			writeBareStudy(t, root, "luna", "low")
+			failure := errors.New(failAt)
+			var calls []string
+			check := func(stage string) error {
+				calls = append(calls, stage)
+				if stage == failAt {
+					return failure
+				}
+				return nil
+			}
+			checks := studyChecks{
+				preflight: func([]parsedSelection) error {
+					t.Parallel() // Resume only after every study has entered preparation.
+					return check("preflight")
+				},
+				verifyPier: func(context.Context) error { return check("pier") },
+				validateAuthentication: func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
+					return nil, check("authentication")
+				},
+				prepareTasks: func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+					return nil, nil, check("tasks")
+				},
+			}
+			executor := &studyWorkflowExecutor{}
+			_, err := checks.runStudy(t.Context(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+			if !errors.Is(err, failure) || !slices.Equal(calls, stages[:i+1]) || len(executor.requests()) != 0 {
+				t.Fatalf("checks=%v error=%v provider calls=%v", calls, err, executor.requests())
+			}
+		})
+	}
+}
+
 func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
-	stubStudyInfrastructure(t, root)
-	origAuth, origDisk := validateBenchmarkAuthentication, readinessDiskCapacity
-	t.Cleanup(func() { validateBenchmarkAuthentication, readinessDiskCapacity = origAuth, origDisk })
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return map[string]AuthenticationPreflight{}, nil
-	}
+	checks, _ := stubStudyInfrastructure(t, root)
+	origDisk := readinessDiskCapacity
+	t.Cleanup(func() { readinessDiskCapacity = origDisk })
 	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
 	var preflighted []string
 	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
@@ -217,14 +206,14 @@ func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *te
 		return nil
 	}
 	studyPath := filepath.Join(root, "study.toml")
-	if _, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"unknown"}}); err == nil || len(preflighted) != 0 {
+	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"unknown"}}, PierExecutor{}); err == nil || len(preflighted) != 0 {
 		t.Fatalf("unknown task filter: err=%v preflighted=%v", err, preflighted)
 	}
-	filtered, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"second-task"}, TaskConcurrency: 2, ResourcePreflight: true})
+	filtered, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, Tasks: []string{"second-task"}, TaskConcurrency: 2, ResourcePreflight: true}, PierExecutor{})
 	if err != nil || strings.Join(preflighted, ",") != "second-task" {
 		t.Fatalf("filtered dry run: err=%v preflighted=%v", err, preflighted)
 	}
-	full, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, TaskConcurrency: 1})
+	full, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath, DryRun: true, TaskConcurrency: 1}, PierExecutor{})
 	if err != nil || full.StudyID != filtered.StudyID || strings.Join(preflighted, ",") != "second-task,first-task" {
 		t.Fatalf("full dry run: err=%v filtered=%s full=%s preflighted=%v", err, filtered.StudyID, full.StudyID, preflighted)
 	}
@@ -232,37 +221,12 @@ func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *te
 
 func TestRecoveryOnlyFailsWithoutPreparingTasksWhenNoRecoverableStudyExists(t *testing.T) {
 	root := t.TempDir()
-	selectionData, err := json.Marshal(matrixSelectionFixture())
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeStudyInputFixture(t, root, "selection.json", string(selectionData))
-	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"Bare\"\nmodel = \"luna\"\nreasoning = \"low\"\n")
+	writeBareStudy(t, root, "luna", "low")
 
-	originalPreflight := preflightBenchmark
-	originalVerifyPier := verifyBenchmarkPier
-	originalPrepareTasks := prepareBenchmarkTaskSet
-	preflightBenchmark = func([]parsedSelection) error {
-		t.Fatal("recovery-only ran provider preflight without a recoverable study")
-		return nil
-	}
-	verifyBenchmarkPier = func(context.Context) error {
-		t.Fatal("recovery-only verified Pier without a recoverable study")
-		return nil
-	}
-	prepareBenchmarkTaskSet = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-		t.Fatal("recovery-only prepared tasks without a recoverable study")
-		return nil, nil, nil
-	}
-	t.Cleanup(func() {
-		preflightBenchmark = originalPreflight
-		verifyBenchmarkPier = originalVerifyPier
-		prepareBenchmarkTaskSet = originalPrepareTasks
-	})
-
-	_, err = RunStudy(context.Background(), StudyOptions{
+	checks := blockStudyPreparation(t)
+	_, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), RecoveryOnly: true, ResourcePreflight: true,
-	})
+	}, PierExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "no retained terminal verifier timeout or complete study to recover") {
 		t.Fatalf("recovery-only without retained study = %v", err)
 	}
@@ -270,7 +234,7 @@ func TestRecoveryOnlyFailsWithoutPreparingTasksWhenNoRecoverableStudyExists(t *t
 
 func TestRunStudyRejectsMissingManifestBeforeProviderWork(t *testing.T) {
 	executor := &studyWorkflowExecutor{}
-	if _, err := runStudyWithExecutor(context.Background(), StudyOptions{}, executor); err == nil || !strings.Contains(err.Error(), "requires one study.toml path") {
+	if _, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{}, executor); err == nil || !strings.Contains(err.Error(), "requires one study.toml path") {
 		t.Fatalf("missing study error=%v", err)
 	}
 	if calls := executor.requests(); len(calls) != 0 {
@@ -312,9 +276,9 @@ func TestPrepareBenchmarkTasksValidatesBeforeCertification(t *testing.T) {
 	}
 }
 
-func runTestStudy(t *testing.T, root string) (StudyOutcome, error) {
+func runTestStudy(t *testing.T, checks studyChecks, root string) (StudyOutcome, error) {
 	options := StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}
-	return runStudyWithExecutor(t.Context(), options, &studyWorkflowExecutor{})
+	return checks.runStudy(t.Context(), options, &studyWorkflowExecutor{})
 }
 
 type studyWorkflowExecutor struct {
