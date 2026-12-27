@@ -779,12 +779,13 @@ func TestApplyChanges_LocksSourceWritesAndReleasesBeforeSync(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	contenderStarted := make(chan struct{})
-	contenderErr := make(chan error, 1)
+	contenderDone := make(chan struct{})
+	var contenderErr error
 	contenderLaunched := false
 	defer func() {
 		if contenderLaunched {
 			cancel()
-			<-contenderErr
+			<-contenderDone
 		}
 	}()
 	lockedWrites := map[string]bool{}
@@ -799,8 +800,8 @@ func TestApplyChanges_LocksSourceWritesAndReleasesBeforeSync(t *testing.T) {
 		if rel == ".agent-layer/claude-statusline.sh" {
 			assert.NoDirExists(t, filepath.Join(skillsDir, "dispatch-agent"))
 			select {
-			case syncErr := <-contenderErr:
-				t.Fatalf("concurrent sync completed before statusline seeding finished: %v", syncErr)
+			case <-contenderDone:
+				t.Fatalf("concurrent sync completed before statusline seeding finished: %v", contenderErr)
 			default:
 			}
 		}
@@ -810,9 +811,9 @@ func TestApplyChanges_LocksSourceWritesAndReleasesBeforeSync(t *testing.T) {
 		if path == configPath {
 			contenderLaunched = true
 			go func() {
+				defer close(contenderDone)
 				close(contenderStarted)
-				_, syncErr := alsync.RunContext(ctx, root)
-				contenderErr <- syncErr
+				_, contenderErr = alsync.RunContext(ctx, root)
 			}()
 			<-contenderStarted
 		}
@@ -827,8 +828,8 @@ func TestApplyChanges_LocksSourceWritesAndReleasesBeforeSync(t *testing.T) {
 
 	require.NoError(t, applyChanges(ctx, root, configPath, envPath, choices, runSync, io.Discard))
 	require.True(t, contenderLaunched)
-	require.NoError(t, <-contenderErr, "concurrent sync must wait for complete source updates")
-	contenderLaunched = false
+	<-contenderDone
+	require.NoError(t, contenderErr, "concurrent sync must wait for complete source updates")
 	assert.True(t, syncCalled)
 	assert.False(t, probeProjectLockHeld(t, root))
 
