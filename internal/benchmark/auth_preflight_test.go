@@ -1515,11 +1515,6 @@ func removeStudyReport(t *testing.T, root, studyID string) {
 
 func blockStudyPreparation(t *testing.T) studyChecks {
 	t.Helper()
-	originalTreatment := preflightTreatmentRuntime
-	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
-		return fmt.Errorf("unexpected treatment runtime preflight")
-	}
 	return studyChecks{
 		preflight:  func([]parsedSelection) error { return fmt.Errorf("unexpected prerequisite discovery") },
 		verifyPier: func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
@@ -1528,6 +1523,9 @@ func blockStudyPreparation(t *testing.T) studyChecks {
 		},
 		prepareTasks: func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 			return nil, nil, fmt.Errorf("unexpected task preparation")
+		},
+		preflightRuntime: func(context.Context, ExecutionRequest) error {
+			return fmt.Errorf("unexpected treatment runtime preflight")
 		},
 	}
 }
@@ -1581,7 +1579,7 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 		}}, nil
 	}
 	var preflights []ExecutionRequest
-	preflightTreatmentRuntime = func(_ context.Context, request ExecutionRequest) error {
+	checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {
 		preflights = append(preflights, request)
 		return nil
 	}
@@ -1639,9 +1637,7 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 	t.Helper()
 	originalArchitecture := dockerHostArchitecture
-	originalRuntime := preflightTreatmentRuntime
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	preparedCalls := 0
 	var checks studyChecks
 	checks.preflight = func([]parsedSelection) error { return nil }
@@ -1662,9 +1658,9 @@ func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 		}
 		return checksums, environments, nil
 	}
+	checks.preflightRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	t.Cleanup(func() {
 		dockerHostArchitecture = originalArchitecture
-		preflightTreatmentRuntime = originalRuntime
 	})
 	return checks, &preparedCalls
 }

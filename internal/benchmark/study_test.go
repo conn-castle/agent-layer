@@ -69,7 +69,7 @@ func TestRunStudyDryRunAndPaidWorkflow(t *testing.T) {
 		}
 		return nil
 	}
-	preflightTreatmentRuntime = func(_ context.Context, request ExecutionRequest) error {
+	checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {
 		if request.Arm != ArmBaseline || request.Bundle != nil || request.AdapterSHA256 == "" {
 			return fmt.Errorf("unexpected bare runtime preflight: %#v", request)
 		}
@@ -193,6 +193,71 @@ func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
 	}
 }
 
+func TestConcurrentStudiesPreflightAndReclaimOnlyTheirOwnImages(t *testing.T) {
+	originalCheckout := ensurePinnedBenchmarkCheckout
+	t.Cleanup(func() { ensurePinnedBenchmarkCheckout = originalCheckout })
+	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return "checkout", nil }
+
+	failure := errors.New("study failed")
+	first := []string{"first-task"}
+	for _, study := range []struct {
+		name                  string
+		options               StudyOptions
+		preflightErr, wantErr error
+		want                  string
+	}{
+		{"parallel dry run", StudyOptions{DryRun: true, TaskConcurrency: 2}, nil, nil, "check:first-task check:second-task reclaim:first-task reclaim:second-task"},
+		{"serial paid", StudyOptions{}, nil, nil, "check:first-task reclaim:first-task check:second-task reclaim:second-task run:first-task reclaim:first-task run:second-task reclaim:second-task"},
+		{"retained", StudyOptions{Tasks: first}, nil, nil, "check:first-task run:first-task reclaim:first-task"},
+		{"abandoned", StudyOptions{Tasks: first, OnPrepared: func(StudyOutcome) error { return failure }}, nil, failure, "check:first-task reclaim:first-task"},
+		{"failed", StudyOptions{}, failure, failure, "check:first-task reclaim:first-task"},
+	} {
+		root := t.TempDir()
+		writeBareStudy(t, root, "luna", "low")
+		checks, _ := stubStudyInfrastructure(t, root)
+		t.Run(study.name, func(t *testing.T) {
+			checks.preflight = func([]parsedSelection) error {
+				t.Parallel() // All studies enter preparation before runtime checks begin.
+				return nil
+			}
+			var mu sync.Mutex
+			var events []string
+			record := func(event string) {
+				mu.Lock()
+				events = append(events, event)
+				mu.Unlock()
+			}
+			checks.preflightRuntime = func(_ context.Context, req ExecutionRequest) error {
+				if req.RepoRoot != root {
+					return fmt.Errorf("unexpected study root %q", req.RepoRoot)
+				}
+				record("check:" + req.Task)
+				return study.preflightErr
+			}
+			checks.loadTaskReadiness = func(_, _, task string) (loadedTaskReadiness, error) {
+				return loadedTaskReadiness{pinnedImage: root + "/" + task}, nil
+			}
+			checks.reclaimImages = func(_ context.Context, image loadedTaskReadiness) error {
+				record("reclaim:" + strings.TrimPrefix(image.pinnedImage, root+"/"))
+				return nil
+			}
+			options := study.options
+			options.RepoRoot, options.StudyPath, options.ReclaimTaskImages = root, filepath.Join(root, "study.toml"), true
+			var executor studyWorkflowExecutor
+			_, err := checks.runStudy(t.Context(), options, taskExecutorFunc(func(ctx context.Context, req ExecutionRequest) (AttemptResult, error) {
+				record("run:" + req.Task)
+				return executor.Execute(ctx, req)
+			}))
+			if options.TaskConcurrency > 1 {
+				slices.Sort(events) // Different tasks can interleave.
+			}
+			if !errors.Is(err, study.wantErr) || strings.Join(events, " ") != study.want {
+				t.Fatalf("events=%v error=%v, want %q error=%v", events, err, study.want, study.wantErr)
+			}
+		})
+	}
+}
+
 func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
@@ -201,7 +266,7 @@ func TestRunStudyTaskFilterPreflightsOnlyRequestedTaskAndPreservesIdentity(t *te
 	t.Cleanup(func() { readinessDiskCapacity = origDisk })
 	readinessDiskCapacity = func(context.Context) (int64, error) { return 5 << 30, nil }
 	var preflighted []string
-	preflightTreatmentRuntime = func(_ context.Context, req ExecutionRequest) error {
+	checks.preflightRuntime = func(_ context.Context, req ExecutionRequest) error {
 		preflighted = append(preflighted, req.Task)
 		return nil
 	}
