@@ -278,8 +278,8 @@ type ContinueOptions struct {
 
 // Result is the provider-agnostic public response shared by every Agent
 // Dispatch surface. The CLI encodes it as one JSON line on stdout; the MCP
-// tools decode that same rendering from a private buffer, so both surfaces
-// report identical handles, invocation IDs, states, result paths, and failure text.
+// tools return the same typed struct directly, so both surfaces report
+// identical handles, invocation IDs, states, result paths, and failure text.
 type Result struct {
 	ForkedFrom *ForkOrigin `json:"forked_from,omitempty"`
 

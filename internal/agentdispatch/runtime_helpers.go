@@ -110,15 +110,19 @@ func verifiedProviderProcessGroup(record RunRecord) (ownedProviderProcessGroup, 
 }
 
 func (group ownedProviderProcessGroup) verifyLiveIdentity() error {
-	if current := processStartIdentity(group.pid); current == "" || current != group.start {
-		return errors.New("provider process group ownership identity no longer matches")
+	current := processStartIdentity(group.pid)
+	if current == "" {
+		return fmt.Errorf("read provider process group: %w", syscall.ESRCH)
+	}
+	if current != group.start {
+		return errProviderGroupIdentityMismatch
 	}
 	pgid, err := syscall.Getpgid(group.pid)
 	if err != nil {
 		return fmt.Errorf("read provider process group: %w", err)
 	}
 	if pgid != group.pgid || pgid != group.pid {
-		return fmt.Errorf("provider process group mismatch: pid %d, recorded group %d, live group %d", group.pid, group.pgid, pgid)
+		return fmt.Errorf("%w: pid %d, recorded group %d, live group %d", errProviderGroupIdentityMismatch, group.pid, group.pgid, pgid)
 	}
 	return nil
 }
@@ -164,7 +168,22 @@ func (group ownedProviderProcessGroup) prepareSignal() error {
 		if processIsZombie(group.pid) {
 			return nil
 		}
-		return group.verifyLiveIdentity()
+		err := group.verifyLiveIdentity()
+		if errors.Is(err, syscall.ESRCH) {
+			// The leader exited between processStartIdentity and Getpgid.
+			if providerProcessGroupDead(group.pgid) {
+				return errProviderGroupDead
+			}
+			if processIsZombie(group.pid) {
+				return nil
+			}
+			if after := processStartIdentity(group.pid); after == "" {
+				return nil
+			} else if after != group.start {
+				return errProviderGroupIdentityMismatch
+			}
+		}
+		return err
 	case current != "":
 		return errProviderGroupIdentityMismatch
 	default:
@@ -261,13 +280,6 @@ func (group ownedProviderProcessGroup) terminateWithProof(grace, killProof time.
 			}
 		}
 	}
-}
-
-func (group ownedProviderProcessGroup) terminateReverified(grace time.Duration) error {
-	if err := group.verifyLiveIdentity(); err != nil {
-		return err
-	}
-	return group.terminate(grace)
 }
 
 type providerTermination struct {

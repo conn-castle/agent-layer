@@ -3,7 +3,6 @@ package agentdispatch
 import (
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,22 +15,41 @@ const (
 	mcpWaitPollInterval = time.Second
 )
 
+// waitOutcome separates a structured wait observation from a CLI-only exit
+// status for a terminal failed invocation. MCP callers return Result as data;
+// CLI callers render Result and then exit with terminalErr when non-nil.
+type waitOutcome struct {
+	result      Result
+	terminalErr error
+}
+
 // Wait blocks until the selected condition is met or the bounded wait
 // expires. Expiration reports the current observation and whether the
 // requested condition was met. A handle is resolved once; an invocation ID
 // never follows a later continuation.
 func Wait(request WaitRequest) error {
+	outcome, err := waitInvocation(request)
+	if err != nil {
+		return err
+	}
+	if err := writeJSONResult(request.Stdout, outcome.result); err != nil {
+		return err
+	}
+	return outcome.terminalErr
+}
+
+func waitInvocation(request WaitRequest) (waitOutcome, error) {
 	ctx := request.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	condition, err := waitConditionName(request.Condition)
 	if err != nil {
-		return err
+		return waitOutcome{}, err
 	}
 	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
 	if err != nil {
-		return err
+		return waitOutcome{}, err
 	}
 	timeout := request.Timeout
 	if timeout <= 0 {
@@ -44,7 +62,7 @@ func Wait(request WaitRequest) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return waitOutcome{}, err
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -54,15 +72,15 @@ func Wait(request WaitRequest) error {
 				result.Error = ""
 			}
 			result.ConditionMet = boolPtr(false)
-			return writeJSONResult(writerOrDiscard(request.Stdout), result)
+			return waitOutcome{result: result}, nil
 		}
 		updated, reconErr := tryReconcileOrphan(request.Root, record)
 		if reconErr != nil {
-			return reconErr
+			return waitOutcome{}, reconErr
 		}
 		record = updated
 		if waitConditionSatisfied(record, condition) {
-			return writeWaitResult(request.Root, record, condition, writerOrDiscard(request.Stdout))
+			return resolveWaitOutcome(request.Root, record, condition)
 		}
 		remaining = time.Until(deadline)
 		if remaining <= 0 {
@@ -71,12 +89,12 @@ func Wait(request WaitRequest) error {
 		pollDelay := min(interval, remaining)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return waitOutcome{}, ctx.Err()
 		case <-time.After(pollDelay):
 		}
 		record, err = loadRunRecord(request.Root, record.ID)
 		if err != nil {
-			return err
+			return waitOutcome{}, err
 		}
 	}
 }
@@ -92,52 +110,38 @@ func currentSessionRun(root string, session Session) (RunRecord, error) {
 	return loadRunRecord(root, runID)
 }
 
-func writeWaitResult(root string, record RunRecord, condition string, stdout io.Writer) error {
+func resolveWaitOutcome(root string, record RunRecord, condition string) (waitOutcome, error) {
 	result := publicResult(root, record)
 	result.ConditionMet = boolPtr(true)
 	switch record.State {
 	case dispatchStateCompleted:
-		if condition == waitConditionTerminal {
-			path, err := completedResultPath(root, record)
-			if err != nil {
-				return err
-			}
-			result.ResultPath = path
-			result.Error = ""
-			return writeJSONResult(stdout, result)
+		path, err := completedResultPath(root, record)
+		if err != nil && condition == waitConditionTerminal {
+			return waitOutcome{}, err
 		}
-		if path, err := completedResultPath(root, record); err == nil {
+		if err == nil {
 			result.ResultPath = path
 			result.Error = ""
 		}
-		return writeJSONResult(stdout, result)
 	case dispatchStateFailed, dispatchStateInterrupted:
-		reason := strings.TrimSpace(record.TerminalReason)
-		if reason == "" {
-			reason = "dispatch invocation failed without a recorded reason"
+		if result.Error == "" {
+			result.Error = "dispatch invocation failed without a recorded reason"
 		}
-		result.State = dispatchStateFailed
-		result.Error = reason
-		if err := writeJSONResult(stdout, result); err != nil {
-			return err
+		if condition == waitConditionTerminal {
+			code := record.TerminalExitCode
+			if code == 0 {
+				code = ExitTargetFailure
+			}
+			return waitOutcome{result: result, terminalErr: exitError(code, result.Error)}, nil
 		}
-		if condition == waitConditionTerminationConfirmed {
-			return nil
-		}
-		code := record.TerminalExitCode
-		if code == 0 {
-			code = ExitTargetFailure
-		}
-		return exitError(code, reason)
 	case dispatchStateCancelled:
 		result.Error = ""
-		return writeJSONResult(stdout, result)
 	default:
-		if condition == waitConditionTerminationConfirmed && record.TerminationConfirmed {
-			return writeJSONResult(stdout, result)
+		if condition != waitConditionTerminationConfirmed || !record.TerminationConfirmed {
+			return waitOutcome{}, exitError(ExitConfig, fmt.Sprintf("dispatch invocation %s has unsupported terminal state %q", record.ID, record.State))
 		}
-		return exitError(ExitConfig, fmt.Sprintf("dispatch invocation %s has unsupported terminal state %q", record.ID, record.State))
 	}
+	return waitOutcome{result: result}, nil
 }
 
 func completedResultPath(root string, record RunRecord) (string, error) {

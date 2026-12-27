@@ -179,7 +179,7 @@ func TestBuildOptionsJSONShape(t *testing.T) {
 	xdg := t.TempDir()
 	writeTestFile(t, filepath.Join(xdg, "agent-layer", "config.toml"), "[invalid", 0o600)
 	writeTestFile(t, filepath.Join(config.DefaultPaths(root).ImportedSkillsDir, ".staging", "keep"), "keep", 0o600)
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{config.EnvXDGConfigHome + "=" + xdg, config.EnvNoUserConfig + "="},
 		LookPath: func(string) (string, error) {
@@ -242,7 +242,7 @@ func TestBuildOptionsUsesTargetModelSuggestionProvider(t *testing.T) {
   printf 'live\tLive Antigravity Model\nbackup\tBackup Antigravity Model\n'
 fi`)
 
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root: root,
 		Env: []string{
 			"PATH=" + testPath(binDir),

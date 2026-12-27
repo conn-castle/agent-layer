@@ -104,7 +104,7 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	session := newMCPTestSession(t, tools)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolOptions, Arguments: OptionsInput{}})
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolOptions, Arguments: optionsInput{}})
 	if err != nil {
 		t.Fatalf("catalog waited for shutdown: %v", err)
 	}
@@ -116,9 +116,9 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 		name string
 		args any
 	}{
-		{ToolOptions, OptionsInput{}},
-		{ToolStart, StartInput{Agent: AgentClaude, Prompt: "fixture"}},
-		{ToolContinue, ContinueInput{Handle: conversation, Prompt: "fixture"}},
+		{ToolOptions, optionsInput{}},
+		{ToolStart, startInput{Agent: AgentClaude, Prompt: "fixture"}},
+		{ToolContinue, continueInput{Handle: conversation, Prompt: "fixture"}},
 	} {
 		// Cancellation bounds waiting for the Claude barrier without killing
 		// the probe, including requests queued behind another waiter.
@@ -131,11 +131,11 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: StartInput{Agent: AgentCodex, Prompt: "fixture"}})
+	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: AgentCodex, Prompt: "fixture"}})
 	if err != nil || !result.IsError || strings.Contains(toolResultText(result), "Claude") {
 		t.Fatalf("unrelated provider waited for Claude cleanup: result=%v error=%v", result, err)
 	}
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolContinue, Arguments: ContinueInput{Handle: codexConversation, Prompt: "fixture"}})
+	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolContinue, Arguments: continueInput{Handle: codexConversation, Prompt: "fixture"}})
 	if err != nil || !result.IsError || strings.Contains(toolResultText(result), "Claude") {
 		t.Fatalf("unrelated continuation waited for Claude cleanup: result=%v error=%v", result, err)
 	}
@@ -146,7 +146,7 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	assertFileContains(t, saved, "saved")
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolContinue, Arguments: ContinueInput{Handle: "missing", Prompt: "fixture"}})
+	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolContinue, Arguments: continueInput{Handle: "missing", Prompt: "fixture"}})
 	if err != nil || !result.IsError {
 		t.Fatalf("continuation remained blocked after persistence: result=%v error=%v", result, err)
 	}
@@ -185,7 +185,7 @@ func TestMCPProcessJoinsDiscoveryCleanupOnShutdown(t *testing.T) {
 				_ = clientReader.Close()
 				_ = client.Close()
 			}()
-			result, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: ToolOptions, Arguments: OptionsInput{}})
+			result, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: ToolOptions, Arguments: optionsInput{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,14 +218,14 @@ func TestMCPReportsLateShutdownErrorOnlyToClaudeConsumers(t *testing.T) {
 	tools := newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{}))
 	tools.discoveryCleanup = &cleanup
 	session := newMCPTestSession(t, tools)
-	assertClaudeOptions(t, callMCPTool(t, session, ToolOptions, OptionsInput{}))
+	assertClaudeOptions(t, callMCPTool(t, session, ToolOptions, optionsInput{}))
 	release()
-	result := callMCPTool(t, session, ToolStart, StartInput{Agent: AgentCodex, Prompt: "fixture"})
+	result := callMCPTool(t, session, ToolStart, startInput{Agent: AgentCodex, Prompt: "fixture"})
 	// The missing-provider message echoes PATH, which holds this test's name.
 	if !result.IsError || strings.Contains(toolResultText(result), "exit status 2") {
 		t.Fatalf("unrelated start consumed Claude's shutdown failure: %s", toolResultText(result))
 	}
-	result = callMCPTool(t, session, ToolStart, StartInput{Agent: AgentClaude, Prompt: "fixture"})
+	result = callMCPTool(t, session, ToolStart, startInput{Agent: AgentClaude, Prompt: "fixture"})
 	if !result.IsError || !strings.Contains(toolResultText(result), "exit status 2") {
 		t.Fatalf("Claude operation lost late shutdown failure: %s", toolResultText(result))
 	}

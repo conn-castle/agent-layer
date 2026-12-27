@@ -140,8 +140,8 @@ type FieldOption struct {
 	DiscoveryError    string   `json:"discovery_error,omitempty"`
 }
 
-// BuildOptions loads strict project config and reports valid start selections.
-func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
+// buildOptions loads strict project config and reports valid start selections.
+func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	root := req.Root
 	if root == "" {
 		return nil, exitError(ExitConfig, "repository root is required")
@@ -201,7 +201,7 @@ func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 // WriteOptions renders the discovery contract as one JSON object.
 func WriteOptions(req OptionsRequest) error {
 	stdout := writerOrDiscard(req.Stdout)
-	options, err := BuildOptions(req)
+	options, err := buildOptions(req)
 	if err != nil {
 		return err
 	}

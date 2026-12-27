@@ -52,14 +52,21 @@ type launchedWorker struct {
 
 type workerLauncher func(root string, runID string, logPath string) (launchedWorker, error)
 
+// publishResult delivers the running acknowledgement before worker authorization.
+type publishResult func(Result) error
+
+func cliPublisher(stdout io.Writer) publishResult {
+	return func(result Result) error { return writeJSONResult(stdout, result) }
+}
+
 // Start creates a durable conversation and returns as soon as its worker is
 // authorized to begin. The worker cannot contact the provider before the
 // complete handle response has been written.
 func Start(opts StartOptions) error {
-	return startConversation(opts, nil)
+	return startConversation(opts, nil, cliPublisher(opts.Stdout))
 }
 
-func startConversation(opts StartOptions, source *forkSource) error {
+func startConversation(opts StartOptions, source *forkSource, publish publishResult) error {
 	if strings.TrimSpace(opts.Agent) == "" || strings.TrimSpace(opts.Agent) == AgentRandom {
 		return exitError(ExitUsage, "dispatch start requires an explicit --agent")
 	}
@@ -172,7 +179,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 		defer release()
 	}
 	if opts.Reservation != nil {
-		return startReservation(opts, requested, promptText, allowedSkills, stderr, env, depthState, requestedMaxDepth)
+		return startReservation(opts, requested, promptText, allowedSkills, stderr, env, depthState, requestedMaxDepth, publish)
 	}
 	sessionMCP, err := resolveSessionMCPServers(opts.MCPConfigs, opts.SessionMCPServers)
 	if err != nil {
@@ -263,7 +270,7 @@ func startConversation(opts StartOptions, source *forkSource) error {
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
 		UserConfigEnv: workerUserConfigEnv(env),
 	}
-	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
+	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
 }
 
 func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
@@ -314,8 +321,12 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 
 // Continue starts the next invocation in an existing terminal conversation.
 func Continue(opts ContinueOptions) error {
+	return continueConversation(opts, cliPublisher(opts.Stdout))
+}
+
+func continueConversation(opts ContinueOptions, publish publishResult) error {
 	if opts.Reservation != nil {
-		return continueReservation(opts)
+		return continueReservation(opts, publish)
 	}
 	stderr, env, depthState, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
@@ -425,7 +436,7 @@ func Continue(opts ContinueOptions) error {
 	}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
 	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, prompt, depthState.Depth, workerCap, env)
-	return publishInvocation(opts.Context, opts.Root, run, session, request, writerOrDiscard(opts.Stdout), opts.launchWorker)
+	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
 }
 
 func continuationMode(session Session) string {
@@ -513,7 +524,7 @@ func resolvePromptSource(ctx context.Context, prompt string, promptFile string) 
 	return string(data), nil
 }
 
-func publishInvocation(ctx context.Context, root string, run *dispatchRun, session Session, request workerRequest, stdout io.Writer, launcher workerLauncher) error {
+func publishInvocation(ctx context.Context, root string, run *dispatchRun, session Session, request workerRequest, publish publishResult, launcher workerLauncher) error {
 	// An MCP caller that cancelled or timed out during preparation never
 	// receives the handle, so its worker must not be launched.
 	if ctx != nil && ctx.Err() != nil {
@@ -542,7 +553,7 @@ func publishInvocation(ctx context.Context, root string, run *dispatchRun, sessi
 	result.Handle = session.Name
 	result.State = dispatchStateRunning
 	result.Error = ""
-	if err := writeJSONResult(stdout, result); err != nil {
+	if err := publish(result); err != nil {
 		_ = worker.gate.Close()
 		return errors.Join(err, removeWorkerRequest(run.Dir))
 	}

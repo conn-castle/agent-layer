@@ -66,10 +66,10 @@ func assertStaleProviderTools(t *testing.T, session *mcp.ClientSession, handle s
 		name  string
 		input any
 	}{
-		{ToolOptions, OptionsInput{}},
-		{ToolStart, StartInput{Agent: AgentClaude, Prompt: "fixture"}},
-		{ToolContinue, ContinueInput{Handle: handle, Prompt: "fixture"}},
-		{ToolFork, ForkInput{Handle: handle, Prompt: "fixture"}},
+		{ToolOptions, optionsInput{}},
+		{ToolStart, startInput{Agent: AgentClaude, Prompt: "fixture"}},
+		{ToolContinue, continueInput{Handle: handle, Prompt: "fixture"}},
+		{ToolFork, forkInput{Handle: handle, Prompt: "fixture"}},
 	} {
 		result := callMCPTool(t, session, call.name, call.input)
 		if !result.IsError || !strings.Contains(toolResultText(result), "No provider work was started") || !strings.Contains(toolResultText(result), "Reconnect") {
@@ -82,17 +82,17 @@ func assertStaleControls(t *testing.T, session *mcp.ClientSession, root string) 
 	t.Helper()
 	run, conversation := newRunningMCPTestRun(t, root)
 	freshnessWrite(t, run.Record.EventsPath, "durable event\n")
-	selector := SelectorInput{Handle: conversation.Name}
+	selector := selectorInput{Handle: conversation.Name}
 	if result := callMCPTool(t, session, ToolInspect, selector); result.IsError {
 		t.Fatalf("stale inspect: %s", toolResultText(result))
 	}
-	if result := callMCPTool(t, session, ToolOutput, OutputInput{Handle: conversation.Name, Artifact: "events"}); result.IsError || !strings.Contains(toolResultText(result), "durable event") {
+	if result := callMCPTool(t, session, ToolOutput, outputInput{Handle: conversation.Name, Artifact: "events"}); result.IsError || !strings.Contains(toolResultText(result), "durable event") {
 		t.Fatalf("stale output: %s", toolResultText(result))
 	}
 	if result := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selector)); result.State != dispatchStateCancelled {
 		t.Fatalf("stale cancel: %+v", result)
 	}
-	if result := decodeToolResult(t, callMCPTool(t, session, ToolWait, WaitInput{Handle: conversation.Name})); result.State != dispatchStateCancelled {
+	if result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: conversation.Name})); result.State != dispatchStateCancelled {
 		t.Fatalf("stale wait: %+v", result)
 	}
 }
@@ -115,7 +115,7 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 	session := newMCPTestSession(t, tools)
 	assertFresh := func(label string) {
 		t.Helper()
-		if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+		if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 			t.Fatalf("%s: %s", label, toolResultText(result))
 		}
 		if _, err := os.Stat(marker); err != nil {
@@ -269,13 +269,13 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 			}
 			// Reconnect to B selects its actual image, even when dev overrides an old pin.
 			fresh := connect(t, root, image, bin, env...)
-			if result := callMCPTool(t, fresh, ToolOptions, OptionsInput{}); result.IsError {
+			if result := callMCPTool(t, fresh, ToolOptions, optionsInput{}); result.IsError {
 				t.Fatalf("reconnect: %s", toolResultText(result))
 			}
 			if err := os.Rename(image+".old", image); err != nil {
 				t.Fatal(err)
 			}
-			if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+			if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 				t.Fatalf("restored image: %s", toolResultText(result))
 			}
 		})
@@ -297,7 +297,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 			if got := session.InitializeResult().ServerInfo.Version; got != "1.2.3 (commit fixture, built 2026-10-15)" {
 				t.Fatalf("global bypassed pin: %s", got)
 			}
-			if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+			if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 				t.Fatalf("pinned options: %s", toolResultText(result))
 			}
 			assertStaleControls(t, session, root)
@@ -314,7 +314,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 				}
 				freshnessWrite(t, pin, change)
 				if change == "1.2.3\n" {
-					if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+					if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 						t.Fatalf("restored pin: %s", toolResultText(result))
 					}
 					continue
@@ -357,12 +357,12 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if err := os.Remove(image + ".old"); err != nil {
 			t.Fatal(err)
 		}
-		if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+		if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 			t.Fatalf("pinned server went stale after global replacement: %s", toolResultText(result))
 		}
 		// Darwin relaunches workers from the image path, so admitted work must run A.
-		started := decodeToolResult(t, callMCPTool(t, session, ToolStart, StartInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}))
-		if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, WaitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
+		started := decodeToolResult(t, callMCPTool(t, session, ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}))
+		if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
 			t.Fatalf("worker after global replacement: %+v", finished)
 		}
 		record, err := loadRunRecord(root, started.InvocationID)
@@ -383,14 +383,14 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			assertStaleProviderTools(t, session, started.Handle)
 		}
 		freshnessWrite(t, pin, "1.2.3\n")
-		if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+		if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 			t.Fatalf("restored pin: %s", toolResultText(result))
 		}
 		// Another server of the same release reuses the verified image entry.
 		other := filepath.Join(t.TempDir(), "al")
 		linkImage(t, a, other)
 		second := connect(t, root, other, bin, "AL_CACHE_DIR="+cache, "AL_VERSION=1.2.3")
-		if result := callMCPTool(t, second, ToolOptions, OptionsInput{}); result.IsError {
+		if result := callMCPTool(t, second, ToolOptions, optionsInput{}); result.IsError {
 			t.Fatalf("second pinned server: %s", toolResultText(result))
 		}
 		if entries, err := os.ReadDir(filepath.Join(cache, "images")); err != nil || len(entries) != 1 {
@@ -415,7 +415,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			session := connect(t, root, runner, t.TempDir(), "AL_CACHE_DIR="+cache, "AL_DEV_EXECUTABLE="+b, "AL_DEV_SOURCE_ROOT="+root, "AL_DEV_BYPASS_VERSION_DISPATCH=1")
 			assertStaleProviderTools(t, session, "unknown")
 			if identity == sum {
-				result := callMCPTool(t, session, ToolOptions, OptionsInput{})
+				result := callMCPTool(t, session, ToolOptions, optionsInput{})
 				if !strings.Contains(toolResultText(result), "development executable changed during server startup") {
 					t.Fatalf("startup replacement was not identified: %s", toolResultText(result))
 				}
@@ -429,7 +429,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		linkImage(t, a, runner)
 		linkImage(t, a, installed)
 		session := connect(t, root, runner, bin, "AL_SHIM_ACTIVE=1", "AL_INSTALLED_EXECUTABLE="+installed)
-		if result := callMCPTool(t, session, ToolOptions, OptionsInput{}); result.IsError {
+		if result := callMCPTool(t, session, ToolOptions, optionsInput{}); result.IsError {
 			t.Fatalf("unpinned dispatched server: %s", toolResultText(result))
 		}
 		if err := os.Rename(installed, installed+".old"); err != nil {
@@ -446,7 +446,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 				env = append(env, entry)
 			}
 			unverifiable := connect(t, root, runner, bin, env...)
-			result := callMCPTool(t, unverifiable, ToolOptions, OptionsInput{})
+			result := callMCPTool(t, unverifiable, ToolOptions, optionsInput{})
 			if !result.IsError || !strings.Contains(toolResultText(result), "AL_INSTALLED_EXECUTABLE is unset") {
 				t.Fatalf("unverifiable unpinned server stayed fresh: %s", toolResultText(result))
 			}
@@ -473,7 +473,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		// so the later start is still admitted before replacement.
 		freshnessWrite(t, filepath.Join(signalDir, "release"), "")
 		session := connect(t, root, image, bin, "AL_DEV_EXECUTABLE="+image, "AL_DEV_SOURCE_ROOT="+root, "AL_DEV_BYPASS_VERSION_DISPATCH=1", "AL_TEST_SIGNALS="+signalDir, "AL_CACHE_DIR="+cache)
-		initial := callMCPTool(t, session, ToolOptions, OptionsInput{})
+		initial := callMCPTool(t, session, ToolOptions, optionsInput{})
 		if initial.IsError {
 			t.Fatalf("initial dev options: %s", toolResultText(initial))
 		}
@@ -497,7 +497,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		}
 		done := make(chan response, 1)
 		go func() {
-			r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: StartInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}})
+			r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}})
 			done <- response{r, err}
 		}()
 		waitForTestPath(t, filepath.Join(signalDir, "entered"))
@@ -511,7 +511,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			t.Fatal(started.err)
 		}
 		result := decodeToolResult(t, started.result)
-		finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, WaitInput{Handle: result.Handle}))
+		finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: result.Handle}))
 		if finished.State != dispatchStateCompleted {
 			t.Fatalf("worker failed: %+v", finished)
 		}
@@ -527,7 +527,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if record.AgentLayerBuild.SHA256 != hex.EncodeToString(hash[:]) {
 			t.Fatalf("worker used replacement: %+v", record.AgentLayerBuild)
 		}
-		optionsResult := callMCPTool(t, session, ToolOptions, OptionsInput{})
+		optionsResult := callMCPTool(t, session, ToolOptions, optionsInput{})
 		if optionsResult.IsError {
 			t.Fatalf("rebuilt dev server refused options: %s", toolResultText(optionsResult))
 		}
@@ -543,11 +543,11 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			name  string
 			input any
 		}{
-			{ToolStart, StartInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
-			{ToolContinue, ContinueInput{Handle: result.Handle, Prompt: "fixture"}},
+			{ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
+			{ToolContinue, continueInput{Handle: result.Handle, Prompt: "fixture"}},
 		} {
 			next := decodeToolResult(t, callMCPTool(t, session, call.name, call.input))
-			if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, WaitInput{Handle: next.Handle})); finished.State != dispatchStateCompleted {
+			if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: next.Handle})); finished.State != dispatchStateCompleted {
 				t.Fatalf("worker after rebuild: %+v", finished)
 			}
 			record, err := loadRunRecord(root, next.InvocationID)
@@ -603,7 +603,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 					t.Fatalf("%s source rewrote operator launcher: %s", kind, data)
 				}
 			}
-			response := callMCPTool(t, session, ToolOptions, OptionsInput{})
+			response := callMCPTool(t, session, ToolOptions, optionsInput{})
 			if response.IsError {
 				t.Fatalf("%s dev source refused options: %s", kind, toolResultText(response))
 			}
@@ -622,8 +622,8 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 				name  string
 				input any
 			}{
-				{ToolStart, StartInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
-				{ToolContinue, ContinueInput{Handle: result.Handle, Prompt: "fixture"}},
+				{ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
+				{ToolContinue, continueInput{Handle: result.Handle, Prompt: "fixture"}},
 			} {
 				refused := callMCPTool(t, session, call.name, call.input)
 				if !refused.IsError || !strings.Contains(toolResultText(refused), "selected development executable") || !strings.Contains(toolResultText(refused), "missing or unusable") {
@@ -643,11 +643,11 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 				name  string
 				input any
 			}{
-				{ToolStart, StartInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
-				{ToolContinue, ContinueInput{Handle: result.Handle, Prompt: "fixture"}},
+				{ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
+				{ToolContinue, continueInput{Handle: result.Handle, Prompt: "fixture"}},
 			} {
 				started := decodeToolResult(t, callMCPTool(t, session, call.name, call.input))
-				if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, WaitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
+				if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
 					t.Fatalf("restored %s source broke worker: %+v", kind, finished)
 				}
 				record, err := loadRunRecord(root, started.InvocationID)

@@ -1279,10 +1279,10 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) 
 	}
 
 	for name, args := range map[string]any{
-		ToolStart:    StartInput{Agent: AgentCodex, Prompt: "Blocked"},
-		ToolContinue: ContinueInput{Handle: completedRes.Handle, Prompt: "Blocked"},
-		ToolFork:     ForkInput{Handle: completedRes.Handle, Prompt: "Blocked"},
-		ToolCancel:   SelectorInput{Handle: runningSession.Name},
+		ToolStart:    startInput{Agent: AgentCodex, Prompt: "Blocked"},
+		ToolContinue: continueInput{Handle: completedRes.Handle, Prompt: "Blocked"},
+		ToolFork:     forkInput{Handle: completedRes.Handle, Prompt: "Blocked"},
+		ToolCancel:   selectorInput{Handle: runningSession.Name},
 	} {
 		res := callMCPTool(t, mcpSession, name, args)
 		if !res.IsError {
@@ -1297,13 +1297,13 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) 
 	if res := callMCPTool(t, mcpSession, ToolOptions, map[string]any{}); res.IsError {
 		t.Fatalf("MCP dispatch_options failed at cap: %s", toolResultText(res))
 	}
-	if res := callMCPTool(t, mcpSession, ToolInspect, SelectorInput{InvocationID: completedRes.InvocationID}); res.IsError {
+	if res := callMCPTool(t, mcpSession, ToolInspect, selectorInput{InvocationID: completedRes.InvocationID}); res.IsError {
 		t.Fatalf("MCP dispatch_inspect failed at cap: %s", toolResultText(res))
 	}
-	if res := callMCPTool(t, mcpSession, ToolWait, WaitInput{InvocationID: completedRes.InvocationID}); res.IsError {
+	if res := callMCPTool(t, mcpSession, ToolWait, waitInput{InvocationID: completedRes.InvocationID}); res.IsError {
 		t.Fatalf("MCP dispatch_wait failed at cap: %s", toolResultText(res))
 	}
-	if res := callMCPTool(t, mcpSession, ToolOutput, OutputInput{InvocationID: completedRes.InvocationID, Artifact: artifactFinalAnswer}); res.IsError {
+	if res := callMCPTool(t, mcpSession, ToolOutput, outputInput{InvocationID: completedRes.InvocationID, Artifact: artifactFinalAnswer}); res.IsError {
 		t.Fatalf("MCP dispatch_output failed at cap: %s", toolResultText(res))
 	}
 }
@@ -1314,7 +1314,7 @@ func TestMCPStartInputMaxDepthValidationAndPropagation(t *testing.T) {
 	mcpSession := newMCPTestSession(t, newMCPTestTools(root))
 
 	for _, invalid := range []int{0, -1} {
-		res := callMCPTool(t, mcpSession, ToolStart, StartInput{
+		res := callMCPTool(t, mcpSession, ToolStart, startInput{
 			Agent: AgentCodex, Prompt: "Review", MaxDepth: intPtr(invalid),
 		})
 		if !res.IsError {
@@ -1327,7 +1327,7 @@ func TestMCPStartInputMaxDepthValidationAndPropagation(t *testing.T) {
 
 	// Valid max_depth=1 from depth 1 fails immediately with nested-dispatch error.
 	nestedSession := newMCPTestSession(t, newMCPTestTools(root, clients.EnvDispatchActive+"=1"))
-	res := callMCPTool(t, nestedSession, ToolStart, StartInput{
+	res := callMCPTool(t, nestedSession, ToolStart, startInput{
 		Agent: AgentCodex, Prompt: "Review", MaxDepth: intPtr(1),
 	})
 	if !res.IsError || !strings.Contains(toolResultText(res), "nested dispatch is blocked") {

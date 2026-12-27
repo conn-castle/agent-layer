@@ -1,10 +1,7 @@
 package agentdispatch
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,7 +17,7 @@ import (
 )
 
 // MCP tool names. They are the canonical agent-facing Agent Dispatch surface
-// and are deliberately terse: every enabled caller carries all seven schemas in
+// and are deliberately terse: every enabled caller carries all eight schemas in
 // its always-present context.
 const (
 	ToolOptions  = "dispatch_options"
@@ -81,12 +78,12 @@ type dispatchToolServer struct {
 	launchWorker workerLauncher
 }
 
-// OptionsInput is the (empty) input of dispatch_options.
-type OptionsInput struct{}
+// optionsInput is the (empty) input of dispatch_options.
+type optionsInput struct{}
 
-// StartInput mirrors the CLI's `al dispatch start` selection flags. Exactly one
+// startInput mirrors the CLI's `al dispatch start` selection flags. Exactly one
 // prompt source is required, matching the CLI contract.
-type StartInput struct {
+type startInput struct {
 	Agent           string    `json:"agent"`
 	Model           string    `json:"model,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
@@ -98,41 +95,36 @@ type StartInput struct {
 	PromptFile      string    `json:"prompt_file,omitempty"`
 }
 
-// ContinueInput mirrors the CLI's `al dispatch continue` inputs.
-type ContinueInput struct {
+// continueInput mirrors the CLI's `al dispatch continue` inputs.
+type continueInput struct {
 	Handle     string `json:"handle"`
 	Prompt     string `json:"prompt,omitempty"`
 	PromptFile string `json:"prompt_file,omitempty"`
 }
 
-// ForkInput selects a completed boundary in the source conversation.
-type ForkInput struct {
+// forkInput selects a completed boundary in the source conversation.
+type forkInput struct {
 	Handle           string  `json:"handle"`
 	FromInvocationID *string `json:"from_invocation_id,omitempty"`
 	Prompt           string  `json:"prompt,omitempty"`
 	PromptFile       string  `json:"prompt_file,omitempty"`
 }
 
-// HandleInput identifies one conversation by its opaque handle.
-type HandleInput struct {
-	Handle string `json:"handle"`
-}
-
-// SelectorInput identifies one invocation by exactly one of handle or invocation_id.
-type SelectorInput struct {
+// selectorInput identifies one invocation by exactly one of handle or invocation_id.
+type selectorInput struct {
 	Handle       string `json:"handle,omitempty"`
 	InvocationID string `json:"invocation_id,omitempty"`
 }
 
-// WaitInput waits for one invocation. Condition applies only to wait.
-type WaitInput struct {
+// waitInput waits for one invocation. Condition applies only to wait.
+type waitInput struct {
 	Handle       string `json:"handle,omitempty"`
 	InvocationID string `json:"invocation_id,omitempty"`
 	Condition    string `json:"condition,omitempty"`
 }
 
-// OutputInput retrieves bounded artifact content for one invocation.
-type OutputInput struct {
+// outputInput retrieves bounded artifact content for one invocation.
+type outputInput struct {
 	Handle       string `json:"handle,omitempty"`
 	InvocationID string `json:"invocation_id,omitempty"`
 	Artifact     string `json:"artifact"`
@@ -141,8 +133,7 @@ type OutputInput struct {
 }
 
 // RunMCPServer serves the Agent Dispatch tools over stdio until the client
-// disconnects or ctx is cancelled. Nothing but the SDK ever writes to stdout:
-// every dispatch operation renders into a private buffer.
+// disconnects or ctx is cancelled. Only the SDK writes to stdout.
 func RunMCPServer(ctx context.Context, opts MCPServerOptions) error {
 	stop := suppressMCPSIGPIPE()
 	defer stop()
@@ -317,7 +308,7 @@ func guard[In, Out any](timeout time.Duration, handler mcp.ToolHandlerFor[In, Ou
 	}
 }
 
-func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolRequest, _ OptionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
+func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolRequest, _ optionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
 	if err := s.checkFreshness(); err != nil {
 		return nil, nil, err
 	}
@@ -326,7 +317,7 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 		return nil, nil, err
 	}
 	defer release()
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
 		Env: s.env, Cleanup: s.discoveryCleanup, fromMCP: true,
 	})
@@ -337,58 +328,81 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 	return nil, options, nil
 }
 
-func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolRequest, input StartInput) (*mcp.CallToolResult, *Result, error) {
+// Capture the acknowledgement in memory. The handler returns it only after
+// the worker has been authorized.
+func (r *Result) capture(result Result) error {
+	*r = result
+	return nil
+}
+
+func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolRequest, input startInput) (*mcp.CallToolResult, *Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	var out bytes.Buffer
-	err := Start(StartOptions{
+	var result Result
+	err := startConversation(StartOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
 		WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
 		Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
 		Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
 		AllowedSkills: input.AllowedSkills, MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
-		Stdout: &out, Stderr: io.Discard, Env: s.env,
+		Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,
-	})
-	return decodeResult(&out, err)
+		launchWorker:   s.launchWorker,
+	}, nil, result.capture)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, &result, nil
 }
 
-func (s *dispatchToolServer) handleWait(ctx context.Context, request *mcp.CallToolRequest, input WaitInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleWait(ctx context.Context, request *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, *Result, error) {
 	stop := relayProgress(ctx, request, s.progressInterval)
 	defer stop()
-	var out bytes.Buffer
-	err := Wait(WaitRequest{
+	outcome, err := waitInvocation(WaitRequest{
 		Context: ctx, Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID), Condition: strings.TrimSpace(input.Condition),
-		Stdout: &out, Timeout: s.waitTimeout, PollInterval: mcpWaitPollInterval,
+		Timeout: s.waitTimeout, PollInterval: mcpWaitPollInterval,
 	})
-	return decodeResult(&out, err)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, &outcome.result, nil
 }
 
-func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequest, input ForkInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequest, input forkInput) (*mcp.CallToolResult, *Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	var out bytes.Buffer
-	err := Fork(ForkOptions{Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID, Prompt: input.Prompt, PromptFile: input.PromptFile, Stdout: &out, Stderr: io.Discard, Env: s.env, beforeProvider: s.acquireProvider, launchWorker: s.launchWorker})
-	return decodeResult(&out, err)
+	var result Result
+	err := forkConversation(ForkOptions{
+		Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID,
+		Prompt: input.Prompt, PromptFile: input.PromptFile, Stderr: io.Discard, Env: s.env,
+		beforeProvider: s.acquireProvider, launchWorker: s.launchWorker,
+	}, result.capture)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, &result, nil
 }
 
-func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallToolRequest, input ContinueInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallToolRequest, input continueInput) (*mcp.CallToolResult, *Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	var out bytes.Buffer
-	err := Continue(ContinueOptions{
+	var result Result
+	err := continueConversation(ContinueOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
 		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
-		Stdout: &out, Stderr: io.Discard, Env: s.env,
+		Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,
 		launchWorker:   s.launchWorker,
-	})
-	return decodeResult(&out, err)
+	}, result.capture)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, &result, nil
 }
 
 func (s *dispatchToolServer) acquireProvider(ctx context.Context, agent string) (func(), error) {
@@ -423,87 +437,34 @@ func (s *dispatchToolServer) acquireDiscovery(ctx context.Context) (func(), erro
 	return release, nil
 }
 
-func (s *dispatchToolServer) handleCancel(_ context.Context, _ *mcp.CallToolRequest, input SelectorInput) (*mcp.CallToolResult, *Result, error) {
-	var out bytes.Buffer
-	err := Cancel(CancelRequest{
+func (s *dispatchToolServer) handleCancel(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *Result, error) {
+	result, err := cancelInvocation(CancelRequest{
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
-		InvocationID: strings.TrimSpace(input.InvocationID), Stdout: &out, Env: s.env,
+		InvocationID: strings.TrimSpace(input.InvocationID), Env: s.env,
 	})
-	return decodeCancelResult(&out, err)
-}
-
-func decodeCancelResult(out *bytes.Buffer, opErr error) (*mcp.CallToolResult, *Result, error) {
-	// Unlike wait, a cancellation error is an operation failure even when
-	// its durable outcome is already cancelled or failed.
-	if opErr != nil {
-		return nil, nil, opErr
-	}
-	return decodeResult(out, nil)
-}
-
-func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input SelectorInput) (*mcp.CallToolResult, *InspectResult, error) {
-	var out bytes.Buffer
-	err := Inspect(InspectRequest{
-		Root: s.root, Handle: strings.TrimSpace(input.Handle),
-		InvocationID: strings.TrimSpace(input.InvocationID), Stdout: &out,
-	})
-	result, err := decodeJSONOutput[InspectResult](&out, err)
-	return nil, result, err
-}
-
-func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input OutputInput) (*mcp.CallToolResult, *OutputResult, error) {
-	var out bytes.Buffer
-	err := Output(OutputRequest{
-		Root: s.root, Handle: strings.TrimSpace(input.Handle),
-		InvocationID: strings.TrimSpace(input.InvocationID), Artifact: strings.TrimSpace(input.Artifact),
-		Offset: input.Offset, Tail: input.Tail,
-		Stdout: &out,
-	})
-	result, err := decodeJSONOutput[OutputResult](&out, err)
-	return nil, result, err
-}
-
-func decodeJSONOutput[T any](out *bytes.Buffer, opErr error) (*T, error) {
-	if opErr != nil {
-		return nil, opErr
-	}
-	var result T
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
-}
-
-// decodeResult turns one operation's canonical JSON rendering into the shared
-// public result. A terminal provider failure writes a structured `failed`
-// result and also returns an error; that pairing is a normal outcome the
-// caller must see as data, not as a tool failure. Everything else — malformed
-// input, invalid state transitions, configuration and transport failures — is
-// a tool error.
-func decodeResult(out *bytes.Buffer, opErr error) (*mcp.CallToolResult, *Result, error) {
-	result, decodeErr := parseResult(out.Bytes())
-	if opErr != nil {
-		if decodeErr == nil && terminalDispatchState(result.State) {
-			return nil, result, nil
-		}
-		return nil, nil, opErr
-	}
-	if decodeErr != nil {
-		return nil, nil, decodeErr
+	if err != nil {
+		// Unlike wait, a cancellation error is an operation failure even when
+		// its durable outcome is already cancelled or failed.
+		return nil, nil, err
 	}
 	return nil, result, nil
 }
 
-func parseResult(data []byte) (*Result, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return nil, errors.New("dispatch operation produced no result")
-	}
-	var result Result
-	if err := json.Unmarshal(trimmed, &result); err != nil {
-		return nil, fmt.Errorf("decode dispatch result: %w", err)
-	}
-	return &result, nil
+func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *inspectResult, error) {
+	result, err := inspectInvocation(InspectRequest{
+		Root: s.root, Handle: strings.TrimSpace(input.Handle),
+		InvocationID: strings.TrimSpace(input.InvocationID),
+	})
+	return nil, result, err
+}
+
+func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input outputInput) (*mcp.CallToolResult, *outputResult, error) {
+	result, err := outputInvocation(OutputRequest{
+		Root: s.root, Handle: strings.TrimSpace(input.Handle),
+		InvocationID: strings.TrimSpace(input.InvocationID), Artifact: strings.TrimSpace(input.Artifact),
+		Offset: input.Offset, Tail: input.Tail,
+	})
+	return nil, result, err
 }
 
 // relayProgress emits standards-based progress notifications while a long wait

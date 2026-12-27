@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
@@ -24,14 +26,19 @@ type dispatchCLIResult struct {
 	Handle               string     `json:"handle"`
 	InvocationID         string     `json:"invocation_id"`
 	State                string     `json:"state"`
+	ResultPath           string     `json:"result_path"`
 	Error                string     `json:"error"`
 	TerminationConfirmed bool       `json:"termination_confirmed"`
+	ConditionMet         *bool      `json:"condition_met"`
 	ReservationExpiresAt *time.Time `json:"reservation_expires_at"`
 }
 
 func newReservationTestRepo(t *testing.T, dispatchConfig string) string {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeTestRepo(t, root)
 	if dispatchConfig != "" {
 		path := config.DefaultPaths(root).ConfigPath
@@ -346,6 +353,41 @@ func seedCompletedConversationForCLI(t *testing.T, root string) (string, string)
 		session["active_claim_known"] = true
 	})
 	return reserved.Handle, reserved.InvocationID
+}
+
+func TestDispatchWaitAndCancelCLIJSONAndExitCodes(t *testing.T) {
+	root := newReservationTestRepo(t, "")
+	t.Setenv("AL_DISPATCH_ACTIVE", "0")
+	t.Setenv("AL_DISPATCH_MAX_DEPTH", "")
+	_, id := seedCompletedConversationForCLI(t, root)
+	dir := reservationRunDir(root, id)
+	got, stderr, code := runDispatchCLI(t, "wait", id)
+	require.Zero(t, code, stderr)
+	require.Equal(t, "completed", got.State)
+	require.Empty(t, got.Error)
+	require.Equal(t, filepath.Join(dir, "result.md"), got.ResultPath)
+	require.Equal(t, new(true), got.ConditionMet)
+	got, stderr, code = runDispatchCLI(t, "cancel", id)
+	require.Equal(t, agentdispatch.ExitUnavailable, code)
+	require.Contains(t, stderr, "already completed")
+	require.Empty(t, got)
+
+	rewriteDispatchJSON(t, filepath.Join(dir, "dispatch.json"), func(record map[string]any) {
+		record["state"] = "failed"
+		record["terminal_reason"] = "auth expired"
+		record["terminal_exit_code"] = agentdispatch.ExitUnavailable
+	})
+	failed, stderr, code := runDispatchCLI(t, "wait", id)
+	require.Equal(t, agentdispatch.ExitUnavailable, code)
+	require.Contains(t, stderr, "auth expired")
+	require.Equal(t, "failed", failed.State)
+	require.Equal(t, "auth expired", failed.Error)
+	require.Empty(t, failed.ResultPath)
+	require.Equal(t, new(true), failed.ConditionMet)
+
+	confirmed, stderr, code := runDispatchCLI(t, "wait", id, "--condition", "termination_confirmed")
+	require.Zero(t, code, stderr)
+	require.Equal(t, failed, confirmed)
 }
 
 func TestDispatchOptionsAdvertisesContinuationReservations(t *testing.T) {

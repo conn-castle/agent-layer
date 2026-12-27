@@ -274,7 +274,7 @@ func TestOutputPagesLateFailedEvidence(t *testing.T) {
 		if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Offset: offset, Stdout: &out}); err != nil {
 			t.Fatal(err)
 		}
-		var page OutputResult
+		var page outputResult
 		if err := json.Unmarshal(out.Bytes(), &page); err != nil {
 			t.Fatal(err)
 		}
@@ -291,7 +291,7 @@ func TestOutputPagesLateFailedEvidence(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Tail: true, Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
-	var page OutputResult
+	var page outputResult
 	if err := json.Unmarshal(out.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}

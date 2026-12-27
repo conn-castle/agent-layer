@@ -53,7 +53,7 @@ func Reserve(opts ReserveOptions) error {
 	}
 	result := publicResult(opts.Root, run.Record)
 	result.Handle = session.Name
-	return writeJSONResult(writerOrDiscard(opts.Stdout), result)
+	return writeJSONResult(opts.Stdout, result)
 }
 
 func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) error {
@@ -149,12 +149,12 @@ func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) err
 	if err != nil {
 		return err
 	}
-	return writeJSONResult(writerOrDiscard(opts.Stdout), publicResult(opts.Root, reserved))
+	return writeJSONResult(opts.Stdout, publicResult(opts.Root, reserved))
 }
 
 // continueReservation launches a continuation reservation at most once. Every
 // later continue of that reservation fails without launching.
-func continueReservation(opts ContinueOptions) error {
+func continueReservation(opts ContinueOptions, publish publishResult) error {
 	stderr, env, depthState, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
 		return err
@@ -162,7 +162,6 @@ func continueReservation(opts ContinueOptions) error {
 	if err := checkDispatchStateAllowed(opts.Root, depthState); err != nil {
 		return err
 	}
-	stdout := writerOrDiscard(opts.Stdout)
 	record, err := resolveContinuationReservation(opts.Root, *opts.Reservation, opts.Handle)
 	if err != nil {
 		return err
@@ -266,7 +265,7 @@ func continueReservation(opts ContinueOptions) error {
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
 	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, record.ID, session, prompt, depthState.Depth, workerCap, env)
-	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
+	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
 }
 
 func reportReservationChangeOrErr(root string, id string, fallback error) error {
@@ -279,8 +278,7 @@ func reportReservationChangeOrErr(root string, id string, fallback error) error 
 
 // startReservation launches a reservation at most once. Every later start
 // fails without launching.
-func startReservation(opts StartOptions, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int) error {
-	stdout := writerOrDiscard(opts.Stdout)
+func startReservation(opts StartOptions, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int, publish publishResult) error {
 	record, err := resolveReservation(opts.Root, *opts.Reservation)
 	if err != nil {
 		return err
@@ -362,7 +360,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
 		UserConfigEnv: workerUserConfigEnv(env),
 	}
-	return publishInvocation(opts.Context, opts.Root, run, session, request, stdout, opts.launchWorker)
+	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
 }
 
 // resolveReservation follows a conversation's invocation history to find the

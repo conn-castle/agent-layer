@@ -56,6 +56,10 @@ type forkCheckpoint struct {
 // Fork pins the source under its mapping lock. The worker needs only the
 // resolved native boundary, even if the source advances or expires.
 func Fork(opts ForkOptions) error {
+	return forkConversation(opts, cliPublisher(opts.Stdout))
+}
+
+func forkConversation(opts ForkOptions, publish publishResult) error {
 	_, env, depth, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
 		return err
@@ -111,7 +115,7 @@ func Fork(opts ForkOptions) error {
 		Context: opts.Context, Root: opts.Root, WorkspaceRoot: parent.OriginWorkspaceRoot, WorkDir: cut.WorkDir,
 		Agent: parent.Agent, Sandbox: parent.Sandbox, Model: record.Model, ReasoningEffort: record.ReasoningEffort,
 		AllowedSkills: parent.SessionSkills, SessionMCPServers: parent.SessionMCPServers,
-		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stdout: opts.Stdout, Stderr: opts.Stderr, Env: env,
+		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stderr: opts.Stderr, Env: env,
 		beforeProvider: opts.beforeProvider, launchWorker: opts.launchWorker,
 	}
 	if parent.MaxDepth > 0 {
@@ -120,7 +124,7 @@ func Fork(opts ForkOptions) error {
 	return startConversation(start, &forkSource{
 		ForkOrigin: ForkOrigin{Handle: handle, InvocationID: record.ID},
 		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary,
-	})
+	}, publish)
 }
 
 func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) {

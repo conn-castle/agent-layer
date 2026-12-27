@@ -144,7 +144,7 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 			if err := Inspect(InspectRequest{Root: root, InvocationID: result.InvocationID, Stdout: &inspected}); err != nil {
 				t.Fatal(err)
 			}
-			var inspection InspectResult
+			var inspection inspectResult
 			if err := json.Unmarshal(inspected.Bytes(), &inspection); err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +213,7 @@ func TestMusePreLaunchFailurePersistsPromptCleanupError(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(out.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestMuseCancelledPromptCleanupFailureReleasesConversation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}

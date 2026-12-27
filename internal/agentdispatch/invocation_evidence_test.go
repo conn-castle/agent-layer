@@ -84,7 +84,7 @@ func TestExactInvocationSelectorDoesNotFollowContinuation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: first.Record.ID, Stdout: &byOldID}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(byOldID.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestInspectOmitsErrorForCancelledInvocation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestInspectReportsErrorForFailedInvocation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestInspectReturnsOnlyPublicInvocationState(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestOutputReturnsPartialEventsOnFailedRun(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestOutputReadsLegacyEventsWithoutLaunchIntent(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestOutputBoundsTextWithoutPagination(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func TestOutputPreservesUTF8Text(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestOutputResolvesRelativeArtifactPathInsideRun(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +839,7 @@ func TestLaunchCrashWindowWithLiveProcessDoesNotConfirm(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +980,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := newMCPTestSession(t, newMCPTestTools(root))
-	inspectCall := callMCPTool(t, session, ToolInspect, SelectorInput{InvocationID: run.Record.ID})
+	inspectCall := callMCPTool(t, session, ToolInspect, selectorInput{InvocationID: run.Record.ID})
 	if inspectCall.IsError {
 		t.Fatalf("dispatch_inspect failed: %s", toolResultText(inspectCall))
 	}
@@ -988,7 +988,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(inspectJSON, &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -998,7 +998,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 	if bytes.Contains(inspectJSON, []byte("launch_protocol")) {
 		t.Fatalf("mcp inspect exposed launch protocol: %s", inspectJSON)
 	}
-	outputCall := callMCPTool(t, session, ToolOutput, OutputInput{InvocationID: run.Record.ID, Artifact: artifactEvents})
+	outputCall := callMCPTool(t, session, ToolOutput, outputInput{InvocationID: run.Record.ID, Artifact: artifactEvents})
 	if outputCall.IsError {
 		t.Fatalf("dispatch_output failed: %s", toolResultText(outputCall))
 	}
@@ -1006,14 +1006,14 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var output OutputResult
+	var output outputResult
 	if err := json.Unmarshal(outputJSON, &output); err != nil {
 		t.Fatal(err)
 	}
 	if output.InvocationID != run.Record.ID || output.Content != "hello" {
 		t.Fatalf("mcp output = %#v", output)
 	}
-	for _, input := range []OutputInput{
+	for _, input := range []outputInput{
 		{InvocationID: run.Record.ID, Artifact: artifactEvents, Offset: 2},
 		{InvocationID: run.Record.ID, Artifact: artifactEvents, Tail: true},
 	} {
@@ -1025,7 +1025,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var page OutputResult
+		var page outputResult
 		if err := json.Unmarshal(data, &page); err != nil {
 			t.Fatal(err)
 		}
@@ -1037,7 +1037,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 			t.Fatalf("page=%#v", page)
 		}
 	}
-	both := callMCPTool(t, session, ToolInspect, SelectorInput{Handle: "tiny-round-capacitor", InvocationID: run.Record.ID})
+	both := callMCPTool(t, session, ToolInspect, selectorInput{Handle: "tiny-round-capacitor", InvocationID: run.Record.ID})
 	if !both.IsError {
 		t.Fatal("mcp inspect accepted an ambiguous selector")
 	}
@@ -1071,13 +1071,13 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := newMCPTestSession(t, newMCPTestTools(root))
-			read := func(input OutputInput) OutputResult {
+			read := func(input outputInput) outputResult {
 				t.Helper()
 				result := callMCPTool(t, session, ToolOutput, input)
 				if result.IsError {
 					t.Fatal(toolResultText(result))
 				}
-				var page OutputResult
+				var page outputResult
 				if err := json.Unmarshal([]byte(toolResultText(result)), &page); err != nil {
 					t.Fatal(err)
 				}
@@ -1086,7 +1086,7 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 			var assembled strings.Builder
 			var offset int64
 			for {
-				page := read(OutputInput{InvocationID: run.Record.ID, Artifact: artifact, Offset: offset})
+				page := read(outputInput{InvocationID: run.Record.ID, Artifact: artifact, Offset: offset})
 				if page.InvocationID != run.Record.ID || page.Artifact != artifact || page.State != run.Record.State || page.SizeBytes != int64(len(content)) {
 					t.Fatalf("page metadata = %#v", page)
 				}
@@ -1108,7 +1108,7 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 			if assembled.String() != content {
 				t.Fatal("MCP pagination lost or duplicated content")
 			}
-			tail := read(OutputInput{InvocationID: run.Record.ID, Artifact: artifact, Tail: true})
+			tail := read(outputInput{InvocationID: run.Record.ID, Artifact: artifact, Tail: true})
 			if !tail.Truncated || tail.Offset == 0 || tail.NextOffset != tail.SizeBytes || tail.Content != content[tail.Offset:] {
 				t.Fatalf("tail did not report its omitted prefix: %#v", tail)
 			}
@@ -1147,7 +1147,7 @@ func TestMCPCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := newMCPTestSession(t, newMCPTestTools(root))
-	call := callMCPTool(t, session, ToolCancel, SelectorInput{InvocationID: run.Record.ID})
+	call := callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: run.Record.ID})
 	if call.IsError {
 		t.Fatalf("dispatch_cancel retry failed: %s", toolResultText(call))
 	}

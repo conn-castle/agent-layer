@@ -26,7 +26,7 @@ func dispatchUsage(t *testing.T, root, invocationID, wantState string) *Usage {
 
 	output.Reset()
 	require.NoError(t, Inspect(InspectRequest{Root: root, InvocationID: invocationID, Stdout: &output}))
-	var inspected InspectResult
+	var inspected inspectResult
 	require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
 	require.Equal(t, waited.Usage, inspected.Usage)
 	return waited.Usage
@@ -113,7 +113,7 @@ exit 0
 
 	client := newMCPTestSession(t, newMCPTestTools(req.Root))
 	for _, name := range []string{ToolWait, ToolInspect} {
-		got := decodeToolResult(t, callMCPTool(t, client, name, SelectorInput{InvocationID: session.RunID}))
+		got := decodeToolResult(t, callMCPTool(t, client, name, selectorInput{InvocationID: session.RunID}))
 		require.Equal(t, usage, got.Usage, name)
 	}
 
@@ -503,7 +503,7 @@ func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
 			require.Error(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run}, cause))
 			var output bytes.Buffer
 			require.NoError(t, Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &output}))
-			var inspected InspectResult
+			var inspected inspectResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
 			require.Equal(t, state, inspected.State)
 			require.Equal(t, new(0.05), inspected.Usage.CostUSD)

@@ -468,7 +468,7 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 	// wantFix "" expects ready; "absent" expects no Codex trust field.
 	check := func(root, workspace, wantFix string) {
 		t.Helper()
-		options, err := BuildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
+		options, err := buildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
 		mustNoErr(t, err)
 		var trust *ReadinessOption
 		for _, agent := range options.Agents {

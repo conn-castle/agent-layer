@@ -70,7 +70,7 @@ func sessionMCPFakeWorkerLauncher(t *testing.T) workerLauncher {
 
 func TestBuildOptionsReportsSessionMCPServerSupport(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := BuildOptions(OptionsRequest{
+	options, err := buildOptions(OptionsRequest{
 		Root:          root,
 		Env:           []string{"AL_NO_NETWORK=1"},
 		LookPath:      alwaysFound,
@@ -871,7 +871,7 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &inspectOut}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(inspectOut.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}

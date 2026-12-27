@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,7 +74,7 @@ func TestTerminationWaitsForProviderOutsideOriginalGroup(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +135,23 @@ func TestMissingStartedCaptureIsRetrievalFailure(t *testing.T) {
 }
 
 func TestMCPCancellationFailureIsNotATerminalSuccess(t *testing.T) {
+	// A missing Docker executable leaves the isolated worker unconfirmed.
+	t.Setenv("PATH", t.TempDir())
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	session := newMCPTestSession(t, newMCPTestTools(root))
+	now := time.Now().UTC()
 	for _, state := range []string{dispatchStateCancelled, dispatchStateFailed} {
-		out := bytes.NewBufferString(`{"handle":"tiny-round-capacitor","state":"` + state + `","termination_confirmed":false}`)
-		_, result, err := decodeCancelResult(out, errors.New("termination failed"))
-		if err == nil || result != nil {
-			t.Fatalf("failed cancellation returned a successful terminal result: %+v, %v", result, err)
+		run, _ := newWaitTestRun(t, root)
+		run.Record.Sandbox, run.Record.IsolatedCreateIntent = SandboxIsolated, true
+		run.Record.State, run.Record.CompletedAt = state, &now
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+
+		var out bytes.Buffer
+		requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}), ExitTargetFailure)
+		if got := decodeResultJSON(t, out.Bytes()); got.State != state || got.TerminationConfirmed {
+			t.Fatalf("CLI cancel result = %+v, want unconfirmed %s", got, state)
 		}
+		requireToolError(t, callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: run.Record.ID}), ExitTargetFailure)
 	}
 }
 

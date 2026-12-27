@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,25 +20,23 @@ func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	var stdout bytes.Buffer
 	var gateRead *os.File
-	launcher := func(string, string, string) (launchedWorker, error) {
+	var runID string
+	launcher := func(_ string, id string, _ string) (launchedWorker, error) {
 		read, write, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
-		gateRead = read
+		t.Cleanup(func() { _ = read.Close() })
+		gateRead, runID = read, id
 		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
 	}
-	err := Start(StartOptions{
+	opts := StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Model: "gpt-test",
 		ReasoningEffort: "high", Role: "plan-reviewer", Prompt: "Review this", Stdout: &stdout,
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-		launchWorker:  launcher,
-	})
-	if err != nil {
-		t.Fatal(err)
+		VersionLookup: supportedVersionsLookup, launchWorker: launcher,
 	}
-	defer func() { _ = gateRead.Close() }()
+	mustNoErr(t, Start(opts))
 	var token [1]byte
 	if _, err := gateRead.Read(token[:]); err != nil || token[0] != 1 {
 		t.Fatalf("worker authorization = %v, %v", token, err)
@@ -62,6 +61,18 @@ func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 	}
 	if record.Role != "plan-reviewer" {
 		t.Fatalf("dispatch role = %q", record.Role)
+	}
+
+	opts.Stdout = failingWriter{}
+	requireDispatchExitCode(t, Start(opts), ExitTargetFailure)
+	if runID == session.RunID {
+		t.Fatal("failed publication did not reach a new worker")
+	}
+	if n, err := gateRead.Read(token[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("failed CLI write authorized worker: n=%d err=%v", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepathForRun(root, runID), workerRequestFile)); !os.IsNotExist(err) {
+		t.Fatalf("worker request survived failed publication: %v", err)
 	}
 }
 
