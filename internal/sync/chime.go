@@ -229,6 +229,9 @@ func numericEquals(value any, want int) bool {
 		return typed == int64(want)
 	case float64:
 		return typed == float64(want)
+	case json.Number:
+		timeout, err := typed.Float64()
+		return err == nil && timeout == float64(want)
 	default:
 		return false
 	}
