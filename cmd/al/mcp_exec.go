@@ -13,7 +13,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
@@ -61,21 +60,10 @@ func runMCPExec(client, serverID string) error {
 	if err != nil {
 		return err
 	}
-	// A stdio launch needs only config.toml and .env, not instructions, skills, or command approvals.
-	fsys := os.DirFS(roots.ConfigRoot)
-	paths := config.DefaultPaths(roots.ConfigRoot)
-	if err := fsutil.RequireRealDirectory(paths.BaseDir); err != nil {
-		return err
-	}
-	cfg, err := config.LoadConfigFS(fsys, roots.ConfigRoot, paths.ConfigPath)
+	project, err := loadProjectConfigAndEnv(roots.ConfigRoot, workspaceRoot)
 	if err != nil {
 		return err
 	}
-	projectEnv, err := config.LoadEnvFS(fsys, roots.ConfigRoot, paths.EnvPath)
-	if err != nil {
-		return err
-	}
-	project := &config.ProjectConfig{Config: *cfg, Env: config.WithBuiltInEnv(projectEnv, workspaceRoot), Root: roots.ConfigRoot, WorkspaceRoot: workspaceRoot}
 	server, found, err := projection.ResolveSingleClientServer(project.Config, client, serverID, project.PlaceholderEnv(), nil)
 	if err != nil {
 		return err
