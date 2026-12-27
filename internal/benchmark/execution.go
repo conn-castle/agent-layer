@@ -164,14 +164,12 @@ func validateAuthentication(ctx context.Context, repoRoot string, selections []p
 }
 
 func (authentication benchmarkAuthentication) validate(ctx context.Context, repoRoot string, selections []parsedSelection) (map[string]AuthenticationPreflight, error) {
-	validated := make(map[string]bool)
 	evidence := make(map[string]AuthenticationPreflight)
 	for _, selection := range selections {
 		adapter := selection.model.Adapter
-		if validated[adapter] {
+		if _, ok := evidence[adapter]; ok {
 			continue
 		}
-		validated[adapter] = true
 		item, err := authentication.validateProvider(ctx, repoRoot, adapter)
 		if err != nil {
 			return nil, err
