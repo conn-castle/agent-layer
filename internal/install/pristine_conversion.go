@@ -112,14 +112,6 @@ func (c *pristineConversionStep) close() {
 	}
 }
 
-func (c *pristineConversionStep) transactionStep(ctx context.Context, seedConfig func() error) transactionStep {
-	return transactionStep{
-		name:            "convertPristineCopies",
-		run:             func() error { return c.run(ctx, seedConfig) },
-		rollbackTargets: c.rollbackTargets,
-	}
-}
-
 // run executes inside the upgrade transaction after migrations
 // and before the pin advances. Each import commits before its local copy is
 // removed, so an interruption leaves the content local, imported, or both; the

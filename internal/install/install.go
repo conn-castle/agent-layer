@@ -264,7 +264,7 @@ func (inst *installer) upgradeTransactionSteps(catalogDirs []templateDir) []tran
 	return []transactionStep{
 		{name: "runMigrations", run: inst.runMigrations, rollbackTargets: inst.runMigrationsTargetPaths},
 		// The pin advances only after unmodified shipped copies are converted.
-		inst.conversion.transactionStep(inst.ctx, inst.seedConfig),
+		{name: "convertPristineCopies", run: func() error { return inst.conversion.run(inst.ctx, inst.seedConfig) }, rollbackTargets: inst.conversion.rollbackTargets},
 		{name: "writeVersionFile", run: inst.writeVersionFile, rollbackTargets: inst.writeVersionFileTargetPaths},
 		{name: "writeTemplateFiles", run: inst.writeTemplateFiles, rollbackTargets: inst.writeTemplateFilesTargetPaths},
 		{name: "writeTemplateDirs", run: inst.writeTemplateDirs, rollbackTargets: func() []string { return inst.writeTemplateDirsTargetPaths(catalogDirs) }},
