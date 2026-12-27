@@ -197,60 +197,62 @@ func TestConcurrentStudiesPreflightAndReclaimOnlyTheirOwnImages(t *testing.T) {
 	originalCheckout := ensurePinnedBenchmarkCheckout
 	t.Cleanup(func() { ensurePinnedBenchmarkCheckout = originalCheckout })
 	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return "checkout", nil }
+
 	failure := errors.New("study failed")
 	first := []string{"first-task"}
 	for _, study := range []struct {
-		name         string
-		options      StudyOptions
-		preflightErr error
-		wantErr      error
-		want         string
+		name                  string
+		options               StudyOptions
+		preflightErr, wantErr error
+		want                  string
 	}{
-		{name: "parallel-dry-run", options: StudyOptions{DryRun: true, TaskConcurrency: 2}, want: "preflight first-task,preflight second-task,reclaim first-task,reclaim second-task"},
-		{name: "serial-paid", options: StudyOptions{TaskConcurrency: 1}, want: "preflight first-task,reclaim first-task,preflight second-task,reclaim second-task,execute first-task,reclaim first-task,execute second-task,reclaim second-task"},
-		{name: "retained-handoff", options: StudyOptions{TaskConcurrency: 1, Tasks: first}, want: "preflight first-task,execute first-task,reclaim first-task"},
-		{name: "abandoned-handoff", options: StudyOptions{TaskConcurrency: 1, Tasks: first, OnPrepared: func(StudyOutcome) error { return failure }}, wantErr: failure, want: "preflight first-task,reclaim first-task"},
-		{name: "failed-preflight", options: StudyOptions{TaskConcurrency: 1}, preflightErr: failure, wantErr: failure, want: "preflight first-task,reclaim first-task"},
+		{"parallel dry run", StudyOptions{DryRun: true, TaskConcurrency: 2}, nil, nil, "check:first-task check:second-task reclaim:first-task reclaim:second-task"},
+		{"serial paid", StudyOptions{}, nil, nil, "check:first-task reclaim:first-task check:second-task reclaim:second-task run:first-task reclaim:first-task run:second-task reclaim:second-task"},
+		{"retained", StudyOptions{Tasks: first}, nil, nil, "check:first-task run:first-task reclaim:first-task"},
+		{"abandoned", StudyOptions{Tasks: first, OnPrepared: func(StudyOutcome) error { return failure }}, nil, failure, "check:first-task reclaim:first-task"},
+		{"failed", StudyOptions{}, failure, failure, "check:first-task reclaim:first-task"},
 	} {
 		root := t.TempDir()
 		writeBareStudy(t, root, "luna", "low")
 		checks, _ := stubStudyInfrastructure(t, root)
 		t.Run(study.name, func(t *testing.T) {
+			checks.preflight = func([]parsedSelection) error {
+				t.Parallel() // All studies enter preparation before runtime checks begin.
+				return nil
+			}
 			var mu sync.Mutex
 			var events []string
 			record := func(event string) {
 				mu.Lock()
-				defer mu.Unlock()
 				events = append(events, event)
+				mu.Unlock()
 			}
-			prepareTasks := checks.prepareTasks
-			checks.prepareTasks = func(ctx context.Context, gotRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-				t.Parallel() // Resume only after every study has entered preparation.
-				return prepareTasks(ctx, gotRoot, target, tasks)
-			}
-			checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {
-				record("preflight " + request.Task)
+			checks.preflightRuntime = func(_ context.Context, req ExecutionRequest) error {
+				if req.RepoRoot != root {
+					return fmt.Errorf("unexpected study root %q", req.RepoRoot)
+				}
+				record("check:" + req.Task)
 				return study.preflightErr
 			}
 			checks.loadTaskReadiness = func(_, _, task string) (loadedTaskReadiness, error) {
-				return loadedTaskReadiness{pinnedImage: study.name + "/" + task}, nil
+				return loadedTaskReadiness{pinnedImage: root + "/" + task}, nil
 			}
-			checks.reclaimImages = func(_ context.Context, readiness loadedTaskReadiness) error {
-				record("reclaim " + strings.TrimPrefix(readiness.pinnedImage, study.name+"/"))
+			checks.reclaimImages = func(_ context.Context, image loadedTaskReadiness) error {
+				record("reclaim:" + strings.TrimPrefix(image.pinnedImage, root+"/"))
 				return nil
 			}
-			executor := &studyWorkflowExecutor{}
 			options := study.options
 			options.RepoRoot, options.StudyPath, options.ReclaimTaskImages = root, filepath.Join(root, "study.toml"), true
-			_, err := checks.runStudy(t.Context(), options, taskExecutorFunc(func(ctx context.Context, request ExecutionRequest) (AttemptResult, error) {
-				record("execute " + request.Task)
-				return executor.Execute(ctx, request)
+			var executor studyWorkflowExecutor
+			_, err := checks.runStudy(t.Context(), options, taskExecutorFunc(func(ctx context.Context, req ExecutionRequest) (AttemptResult, error) {
+				record("run:" + req.Task)
+				return executor.Execute(ctx, req)
 			}))
 			if options.TaskConcurrency > 1 {
-				slices.Sort(events) // Tasks interleave freely.
+				slices.Sort(events) // Different tasks can interleave.
 			}
-			if got := strings.Join(events, ","); !errors.Is(err, study.wantErr) || got != study.want {
-				t.Fatalf("events=%q error=%v, want %q error=%v", got, err, study.want, study.wantErr)
+			if !errors.Is(err, study.wantErr) || strings.Join(events, " ") != study.want {
+				t.Fatalf("events=%v error=%v, want %q error=%v", events, err, study.want, study.wantErr)
 			}
 		})
 	}

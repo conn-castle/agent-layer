@@ -268,8 +268,6 @@ func studyManifestHasTemplateProvenance(manifest immutableStudyManifest) bool {
 	return false
 }
 
-// studyChecks holds the preparation, runtime preflight and task-image
-// operations owned by one study run.
 type studyChecks struct {
 	preflight              func([]parsedSelection) error
 	verifyPier             func(context.Context) error
@@ -283,7 +281,8 @@ type studyChecks struct {
 // RunStudy is intentionally the only paid public entry point. The command itself
 // is authorization unless DryRun or RecoveryOnly selects a no-inference path.
 func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
-	readiness, executor := defaultReadiness(), PierExecutor{}
+	readiness := defaultReadiness()
+	executor := PierExecutor{}
 	checks := studyChecks{
 		preflight:              preflight,
 		verifyPier:             verifyPinnedPier,
@@ -392,10 +391,10 @@ func (checks studyChecks) runStudy(ctx context.Context, options StudyOptions, ex
 			}
 		}
 		reclaimingExecutor = &serialTaskReclaimingExecutor{
-			delegate:      executor,
-			reclaimImages: checks.reclaimImages,
-			readiness:     readinessByTask,
-			activeTask:    preparation.retainedPreflightTask,
+			delegate:   executor,
+			cleanup:    checks.reclaimImages,
+			readiness:  readinessByTask,
+			activeTask: preparation.retainedPreflightTask,
 		}
 		retainedHandedOff = true
 		executor = reclaimingExecutor
@@ -575,10 +574,10 @@ type runtimePreflightReceipt struct {
 // adjacent cells, then reclaims it before the serial scheduler starts the next
 // task. executeMatrix deliberately orders serial jobs by task.
 type serialTaskReclaimingExecutor struct {
-	delegate      taskExecutor
-	reclaimImages func(context.Context, loadedTaskReadiness) error
-	readiness     map[string]loadedTaskReadiness
-	activeTask    string
+	delegate   taskExecutor
+	cleanup    func(context.Context, loadedTaskReadiness) error
+	readiness  map[string]loadedTaskReadiness
+	activeTask string
 }
 
 type studyProgressExecutor struct {
@@ -628,7 +627,7 @@ func (executor *serialTaskReclaimingExecutor) reclaim(ctx context.Context) error
 	if !ok {
 		return fmt.Errorf("reclaim task image after %s: readiness is unavailable", task)
 	}
-	if err := executor.reclaimImages(ctx, readiness); err != nil {
+	if err := executor.cleanup(ctx, readiness); err != nil {
 		return fmt.Errorf("reclaim task image after %s: %w", task, err)
 	}
 	executor.activeTask = ""
@@ -756,7 +755,7 @@ func (checks studyChecks) prepareStudyExecution(ctx context.Context, options Stu
 		}
 	}
 	work := scheduleStudyRuntimePreflights(options.RepoRoot, preflightTasks, checksums, environments, preparation.arms)
-	retainedTask, retainedReadiness, err := checks.preflightStudyRuntimesWithRetention(ctx, options, preflightTasks, work, preparation.taskConcurrency, reclaimPreflightImages, checkout, nextPaidTask)
+	retainedTask, retainedReadiness, err := checks.preflightStudyRuntimes(ctx, options, preflightTasks, work, preparation.taskConcurrency, reclaimPreflightImages, checkout, nextPaidTask)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
@@ -858,12 +857,7 @@ func scheduleStudyRuntimePreflights(repoRoot string, tasks []benchmarkPlanTask, 
 	return work
 }
 
-func (checks studyChecks) preflightStudyRuntimes(ctx context.Context, options StudyOptions, tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, taskConcurrency int, reclaimTaskImages bool, checkout string) error {
-	_, _, err := checks.preflightStudyRuntimesWithRetention(ctx, options, tasks, work, taskConcurrency, reclaimTaskImages, checkout, "")
-	return err
-}
-
-func (checks studyChecks) preflightStudyRuntimesWithRetention(ctx context.Context, options StudyOptions, tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, taskConcurrency int, reclaimTaskImages bool, checkout, nextPaidTask string) (string, *loadedTaskReadiness, error) {
+func (checks studyChecks) preflightStudyRuntimes(ctx context.Context, options StudyOptions, tasks []benchmarkPlanTask, work [][]studyRuntimePreflight, taskConcurrency int, reclaimTaskImages bool, checkout, nextPaidTask string) (string, *loadedTaskReadiness, error) {
 	required := 0
 	source := BenchmarkSourceDeepSWE
 	for _, taskWork := range work {
