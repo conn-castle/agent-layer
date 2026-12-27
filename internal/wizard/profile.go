@@ -62,7 +62,7 @@ func RunProfile(ctx context.Context, root string, runSync SyncFunc, pinVersion s
 	}
 
 	write := func() error {
-		return writeProfileConfig(root, configPath, profilePath, profileBytes, installed, apply, out)
+		return writeProfileConfig(ctx, root, configPath, profilePath, profileBytes, installed, apply, out)
 	}
 	if apply {
 		err = skillmigration.WithCheckedRecovery(ctx, root, func() error { return install.CheckWizardSource(root, install.RealSystem{}) }, write)
@@ -96,7 +96,7 @@ func RunProfile(ctx context.Context, root string, runSync SyncFunc, pinVersion s
 
 // writeProfileConfig reads the current config and preserves full profile replacement.
 // Apply callers hold the project lock; previews remain read-only and do not wait for it.
-func writeProfileConfig(root, configPath, profilePath string, profileBytes []byte, installed, apply bool, out io.Writer) error {
+func writeProfileConfig(ctx context.Context, root, configPath, profilePath string, profileBytes []byte, installed, apply bool, out io.Writer) error {
 	var err error
 	var currentConfig []byte
 	if installed {
@@ -137,22 +137,31 @@ func writeProfileConfig(root, configPath, profilePath string, profileBytes []byt
 	if err != nil {
 		return fmt.Errorf(messages.WizardProfileInvalidFmt, err)
 	}
-	_, err = sync.LoadSourcesLocked(sync.RealSystem{}, os.DirFS(root), root, proposed)
+	_, err = sync.LoadSourcesLocked(ctx, sync.RealSystem{}, os.DirFS(root), root, proposed)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return fmt.Errorf("wizard profile is inconsistent with project sources; config was not written: %w", err)
 	}
 
 	// An unchanged config keeps its previous recovery backup.
 	if bytes.Equal(currentConfig, profileBytes) {
-		return nil
+		return ctx.Err()
 	}
 	configPerm, err := filePermOr(configPath, 0o644)
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	restoreBackup, err := backupDocument(root, configBackupName, configPath, currentConfig, configPerm)
 	if err != nil {
 		return fmt.Errorf(messages.WizardBackupConfigFailedFmt, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, restoreBackup())
 	}
 	if err := writeFileAtomic(configPath, profileBytes, configPerm); err != nil {
 		return errors.Join(fmt.Errorf(messages.WizardWriteConfigFailedFmt, err), restoreBackup())
