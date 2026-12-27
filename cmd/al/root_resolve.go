@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/root"
 )
@@ -36,6 +39,29 @@ func resolveProjectRootsAndWorkingDir() (root.ProjectRoots, string, error) {
 		return root.ProjectRoots{}, "", fmt.Errorf(messages.RootMissingAgentLayer)
 	}
 	return roots, cwd, nil
+}
+
+// loadProjectConfigAndEnv skips instructions, skills, and command approvals.
+func loadProjectConfigAndEnv(configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
+	fsys := os.DirFS(configRoot)
+	paths := config.DefaultPaths(configRoot)
+	if err := fsutil.RequireRealDirectory(paths.BaseDir); err != nil {
+		return nil, err
+	}
+	cfg, err := config.LoadConfigFS(fsys, configRoot, paths.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	env, err := config.LoadEnvFS(fsys, configRoot, paths.EnvPath)
+	if err != nil {
+		return nil, err
+	}
+	return &config.ProjectConfig{
+		Config:        *cfg,
+		Env:           config.WithBuiltInEnv(env, workspaceRoot),
+		Root:          configRoot,
+		WorkspaceRoot: workspaceRoot,
+	}, nil
 }
 
 // refuseLinkedWorktreeMutation returns an actionable refusal when a mutating

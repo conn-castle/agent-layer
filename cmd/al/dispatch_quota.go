@@ -13,7 +13,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/clients"
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -90,7 +89,7 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 		if err != nil {
 			return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitConfig, Message: "dispatch quota requires a readable Agent Layer project"})
 		}
-		project, err := config.LoadProjectConfigForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
+		project, err := loadProjectConfigAndEnv(roots.ConfigRoot, roots.WorkspaceRoot)
 		if err != nil {
 			return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitConfig, Message: "dispatch quota could not load project configuration"})
 		}

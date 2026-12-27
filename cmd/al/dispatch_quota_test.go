@@ -95,11 +95,29 @@ func TestDispatchQuotaCLIRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
+func TestDispatchQuotaRejectsInvalidProjectInputs(t *testing.T) {
+	for _, file := range []string{"config.toml", ".env"} {
+		t.Run(file, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestRepo(t, root)
+			t.Chdir(root)
+			require.NoError(t, os.WriteFile(filepath.Join(".agent-layer", file), []byte("invalid input"), 0o600))
+			cmd := dispatchQuotaCommandWithReader(func(context.Context, quota.Request) quota.Response {
+				t.Fatal("unexpected quota query")
+				return quota.Response{}
+			})
+			cmd.SetArgs([]string{})
+			assertQuotaExit(t, cmd.ExecuteContext(t.Context()), agentdispatch.ExitConfig)
+		})
+	}
+}
+
 func TestDispatchQuotaCLIProjectAndMixedSelection(t *testing.T) {
 	root := canonicalPath(t.TempDir())
 	writeTestRepo(t, root)
 	t.Chdir(root)
 	t.Setenv("AL_NO_NETWORK", "1")
+	require.NoError(t, os.Remove(config.DefaultPaths(root).CommandsAllow))
 	for _, tc := range []struct {
 		args      []string
 		selectors []string
@@ -113,6 +131,7 @@ func TestDispatchQuotaCLIProjectAndMixedSelection(t *testing.T) {
 			require.NotNil(t, req.Project)
 			assert.Equal(t, 3, req.MaxRetries)
 			assert.Equal(t, root, req.Project.Root)
+			assert.Equal(t, root, req.Project.Env[config.BuiltinRepoRootEnvVar])
 			assert.Equal(t, root, req.WorkDir)
 			assert.True(t, req.Offline)
 			var selectors []string
@@ -222,8 +241,9 @@ func TestDispatchQuotaUsesEffectiveProjectNoNetwork(t *testing.T) {
 	root := canonicalPath(t.TempDir())
 	writeTestRepo(t, root)
 	t.Chdir(root)
-	envFile := config.DefaultPaths(root).EnvPath
-	require.NoError(t, os.WriteFile(envFile, []byte(versiondispatch.EnvNoNetwork+"=1\n"), 0o600)) // #nosec G703 -- owned fixture path.
+	paths := config.DefaultPaths(root)
+	require.NoError(t, os.WriteFile(filepath.Join(paths.SkillsDir, "alpha", "SKILL.md"), []byte("invalid skill"), 0o600))
+	require.NoError(t, os.WriteFile(paths.EnvPath, []byte(versiondispatch.EnvNoNetwork+"=1\n"), 0o600)) // #nosec G703 -- owned fixture path.
 	for _, ambient := range []string{"", " ", "1"} {
 		t.Setenv(versiondispatch.EnvNoNetwork, ambient)
 		var stdout bytes.Buffer
