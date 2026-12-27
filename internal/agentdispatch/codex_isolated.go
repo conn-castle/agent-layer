@@ -19,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
@@ -243,7 +244,7 @@ func runCodexIsolatedDispatch(
 		} `json:"thread"`
 	}
 	thread := map[string]any{
-		jsonCWDKey: isolatedContainerWorkspaceDir, "ephemeral": true, "isolatedDynamicTools": true,
+		jsonCWDKey: isolatedbridge.WorkspaceDir, "ephemeral": true, "isolatedDynamicTools": true,
 		"environments": []string{}, "approvalPolicy": "never", "dynamicTools": dynamicTools,
 		"baseInstructions": codexIsolatedBaseInstructions, "developerInstructions": command.Isolated.CodexInstructions,
 	}

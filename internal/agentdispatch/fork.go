@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
@@ -229,7 +230,7 @@ func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
 		}
 		// Isolated mounts are container-writable, so reject symlinks at every
 		// component inside the session directory.
-		file, err = openRegularNoFollow(command.Isolated.SessionDir, url.PathEscape(isolatedContainerWorkspaceDir), id, "chat_history.jsonl")
+		file, err = openRegularNoFollow(command.Isolated.SessionDir, url.PathEscape(isolatedbridge.WorkspaceDir), id, "chat_history.jsonl")
 	} else {
 		home, homeErr := resolveCanonicalGrokHome(command.Env)
 		if homeErr != nil || home == "" {

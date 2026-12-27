@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/probe"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
@@ -645,10 +644,12 @@ func TestRunMainIsolatedBridgeBypassesDispatchAndRefusesNonContainerPath(t *test
 		t.Fatal("isolated bridge must bypass version dispatch")
 		return nil
 	}
-	var out bytes.Buffer
-	code := 0
-	runMain(context.Background(), []string{"al", agentdispatch.IsolatedBridgeCommand}, &out, &out, func(c int) { code = c })
-	if code != 1 || !strings.Contains(out.String(), "/opt/al/bin/al") {
-		t.Fatalf("got code=%d output=%q, want exit 1 mentioning /opt/al/bin/al", code, out.String())
+	for _, mode := range [][]string{nil, {"--mcp-socket", "/nonexistent.sock"}, {"--muse-mcp-allow", "tools"}} {
+		var out bytes.Buffer
+		code := 0
+		runMain(context.Background(), append([]string{"al", "__dispatch-isolated-bridge"}, mode...), &out, &out, func(c int) { code = c })
+		if code != 1 || !strings.Contains(out.String(), "/opt/al/bin/al") {
+			t.Fatalf("%v: got code=%d output=%q, want exit 1 mentioning /opt/al/bin/al", mode, code, out.String())
+		}
 	}
 }

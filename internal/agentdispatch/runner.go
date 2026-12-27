@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -357,7 +358,7 @@ type providerPipes struct {
 	childIn, childOut, stderrWrite *os.File
 	stdout, stderr, stdoutWrite    *os.File
 	acpRead, acpWrite              *os.File
-	transport                      *isolatedStdioRWC
+	transport                      *isolatedbridge.Stdio
 	bridge                         atomic.Pointer[isolatedMuxHost]
 	inputErr                       error // written by the input pump, read after host.wg.Wait
 }
@@ -422,7 +423,7 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 			_ = writer.Close()
 			return wrapExitError(ExitTargetFailure, "open isolated container stdout", err)
 		}
-		p.transport = &isolatedStdioRWC{ReadCloser: reader, WriteCloser: writer}
+		p.transport = &isolatedbridge.Stdio{ReadCloser: reader, WriteCloser: writer}
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.childIn, p.childOut, p.stderrWrite
 	return nil

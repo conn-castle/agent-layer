@@ -27,6 +27,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
@@ -45,16 +46,6 @@ func TestIsolatedAllowedHost(t *testing.T) {
 }
 
 func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
-	for _, bad := range []isolatedBridgeHandshake{
-		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
-		{ProviderPath: "/bin/sh", SessionSubdir: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
-	} {
-		if err := validateIsolatedBridgeHandshake(bad); err == nil {
-			t.Fatalf("expected handshake rejection for %+v", bad)
-		}
-	}
-
 	dir := t.TempDir()
 	homeDir := filepath.Join(dir, "home")
 	sessDir := filepath.Join(dir, "session")
@@ -63,7 +54,6 @@ func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
 	mcpDir, err := os.MkdirTemp("/tmp", "al-mcp-")
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(mcpDir) })
-	mustNoErr(t, os.MkdirAll(homeDir, 0o700))
 	mustNoErr(t, os.MkdirAll(sessDir, 0o700))
 
 	// Stub host MCP wrapper script that echoes stdin lines with a prefix.
@@ -71,13 +61,15 @@ func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
 	writeExecutable(t, fakeAl, "#!/bin/sh\nsed 's/^/mcp-reply:/'\n")
 
 	// Provider script: verify credential 0600, session symlink, MCP socket relay,
-	// stdin EOF half-close, and custom exit code 7.
+	// environment isolation, stdin EOF half-close, and custom exit code 7.
+	t.Setenv("AL_TEST_BRIDGE_SECRET", "leaked")
 	selfExe, err := os.Executable()
 	mustNoErr(t, err)
-	sockPath := isolatedMCPSocketPath(mcpDir, "tools")
+	sockPath := isolatedbridge.MCPSocketPath(mcpDir, "tools")
 	provider := filepath.Join(dir, "provider.sh")
 	writeExecutable(t, provider, fmt.Sprintf(`#!/bin/sh
 set -eu
+[ -z "${AL_TEST_BRIDGE_SECRET+x}" ]
 prompt="$(cat)"
 cred="$(cat "$HOME/.claude/.credentials.json")"
 link="$(readlink "$HOME/.claude/projects")"
@@ -89,15 +81,38 @@ exit 7
 	// The first launch seeds the provider home from the staged read-only tree.
 	seedDir := filepath.Join(dir, "seed")
 	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
-	cfg := isolatedBridgeConfig{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
-	startMux := func(handshake isolatedBridgeHandshake, wrapper string, prompt []byte, rpc *os.File, onErr func(error)) (*os.File, func() int) {
-		t.Helper()
+	cfg := isolatedbridge.Config{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
+	serve := func(stderr io.Writer) (net.Conn, <-chan int) {
 		client, server := net.Pipe()
+		done := make(chan int, 1)
+		go func() { done <- isolatedbridge.Serve(t.Context(), cfg, server, stderr) }()
+		return client, done
+	}
+
+	// Reject unsafe paths before seeding the home or exposing credentials.
+	for _, bad := range []isolatedbridge.Handshake{
+		{ProviderPath: "sh"},
+		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
+		{ProviderPath: "/bin/sh", SessionSubdir: "."},
+		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
+		{ProviderPath: "/bin/sh", CredentialRelPath: "../escape"},
+	} {
+		bad.CredentialBytes = []byte("private-credential")
+		client, done := serve(nil)
+		_, err := startIsolatedMuxHost(t.Context(), client, &isolatedProviderLaunch{Handshake: bad}, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
+		require.NotContains(t, err.Error(), "private-credential")
+		require.Equal(t, 1, <-done)
+		require.NoDirExists(t, homeDir)
+		require.NoFileExists(t, filepath.Join(dir, "escape"))
+	}
+
+	startMux := func(handshake isolatedbridge.Handshake, wrapper string, prompt []byte, rpc *os.File, onErr func(error)) (*os.File, func() int) {
+		t.Helper()
+		client, done := serve(os.Stderr)
 		out, writer, err := os.Pipe()
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = out.Close(); _ = writer.Close() })
-		done := make(chan int, 1)
-		go func() { done <- runIsolatedBridgeServer(t.Context(), cfg, server, os.Stderr) }()
 		launch := &isolatedProviderLaunch{
 			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
 			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
@@ -123,12 +138,13 @@ exit 7
 		return out, stop
 	}
 	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
-	start := func(handshake isolatedBridgeHandshake, wrapper string) (*os.File, func() int) {
+	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
 		return startMux(handshake, wrapper, []byte("hello-prompt"), nil, unexpected)
 	}
-	outR, stop := start(isolatedBridgeHandshake{ // #nosec G101 -- synthetic credential.
+	outR, stop := start(isolatedbridge.Handshake{ // #nosec G101 -- synthetic credential.
 		CredentialRelPath: ".claude/.credentials.json", CredentialBytes: []byte(`{"ok":true}`),
 		SessionSubdir: ".claude/projects", ProviderPath: provider, AllowedMCPServers: []string{"tools"},
+		ExtraEnv: []string{"HOME=/escape"},
 	}, fakeAl)
 	out, err := io.ReadAll(outR)
 	mustNoErr(t, err)
@@ -155,7 +171,7 @@ exit 7
 		go func() { _, _ = io.WriteString(w, data); _ = w.Close() }()
 		return r
 	}
-	echo, stopEcho := startMux(isolatedBridgeHandshake{ProviderPath: "/bin/cat"}, "", nil, rpcInput("rpc"), unexpected)
+	echo, stopEcho := startMux(isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", nil, rpcInput("rpc"), unexpected)
 	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
 	replyRPC, err := io.ReadAll(echo)
 	mustNoErr(t, err)
@@ -164,7 +180,7 @@ exit 7
 
 	// Exit after one line with more than a full yamux window still pending.
 	input := "private-input\n" + strings.Repeat("x", 2<<20)
-	earlyExit := isolatedBridgeHandshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
+	earlyExit := isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
 	for _, tc := range []struct {
 		prompt []byte
 		rpc    *os.File
@@ -185,7 +201,7 @@ exit 7
 	pidFile := filepath.Join(dir, "child.pid")
 	sleeper := filepath.Join(dir, "sleep.sh")
 	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
-	_, stopSleeper := startMux(isolatedBridgeHandshake{ProviderPath: sleeper}, "", []byte(input), nil, unexpected)
+	_, stopSleeper := startMux(isolatedbridge.Handshake{ProviderPath: sleeper}, "", []byte(input), nil, unexpected)
 	waitForTestPath(t, pidFile)
 	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
 	mustNoErr(t, err)
@@ -205,7 +221,7 @@ exit 7
 	writeExecutable(t, fastMCP, fmt.Sprintf("#!/bin/sh\nread -r _\ncat %q\ntouch %q\n", largeFile, exitedMarker))
 	request := func(wrapper string) (net.Conn, func()) {
 		t.Helper()
-		_, stop := start(isolatedBridgeHandshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, wrapper)
+		_, stop := start(isolatedbridge.Handshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, wrapper)
 		conn, err := net.Dial("unix", sockPath)
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
@@ -268,7 +284,7 @@ exit 7
 	proxyAddrFile := filepath.Join(dir, "proxy.addr")
 	proxySleeper := filepath.Join(dir, "proxy-sleep.sh")
 	writeExecutable(t, proxySleeper, fmt.Sprintf("#!/bin/sh\necho \"$HTTPS_PROXY\" > %q\nsleep 60\n", proxyAddrFile))
-	_, stopHalfClosed := start(isolatedBridgeHandshake{ProviderPath: proxySleeper}, "")
+	_, stopHalfClosed := start(isolatedbridge.Handshake{ProviderPath: proxySleeper}, "")
 	waitForTestPath(t, proxyAddrFile)
 	proxyAddr := strings.TrimPrefix(strings.TrimSpace(readTestFile(t, proxyAddrFile)), "http://")
 	dangling, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
@@ -306,6 +322,75 @@ exit 7
 	stopCap()
 	if n := len(strings.Fields(readTestFile(t, spawnCount))); n != 1 {
 		t.Fatalf("MCP wrapper spawns = %d, want 1", n)
+	}
+}
+
+// failSignal reports a failed write after giving the session time to close.
+type failSignal struct {
+	io.WriteCloser
+	failed chan struct{}
+}
+
+func (w *failSignal) Write(p []byte) (int, error) {
+	n, err := w.WriteCloser.Write(p)
+	if err != nil {
+		time.AfterFunc(20*time.Millisecond, func() { close(w.failed) })
+	}
+	return n, err
+}
+
+// A provider can exit before a busy host sends its input or reads its output.
+// The failed input write must not discard that output or wait forever for EOF.
+func TestIsolatedMuxKeepsOutputWhenInputWriteFails(t *testing.T) {
+	for name, stdoutHeldOpen := range map[string]bool{"stdout closes": false, "helper holds stdout open": true} {
+		t.Run(name, func(t *testing.T) {
+			bridgeIn, hostOut := io.Pipe()
+			bridgeOutput, bridgeOut := io.Pipe()
+			hostIn, relay := io.Pipe()
+			stdout, stdoutWrite := io.Pipe()
+			input, inputWrite, err := os.Pipe()
+			mustNoErr(t, err)
+			t.Cleanup(func() { _ = errors.Join(relay.Close(), stdout.Close(), input.Close(), inputWrite.Close()) })
+			cfg := isolatedbridge.Config{HomeDir: t.TempDir(), ProxyListenAddr: "127.0.0.1:0"}
+			go isolatedbridge.Serve(t.Context(), cfg, &isolatedbridge.Stdio{ReadCloser: bridgeIn, WriteCloser: bridgeOut}, nil)
+			signal := &failSignal{WriteCloser: hostOut, failed: make(chan struct{})}
+			go func() {
+				// Hold the provider's output until the bridge exits and input fails.
+				var held bytes.Buffer
+				buf := make([]byte, 4096)
+				for err := error(nil); err == nil; {
+					var n int
+					n, err = bridgeOutput.Read(buf)
+					if held.Len() > 0 || bytes.Contains(buf[:n], []byte("kept")) {
+						held.Write(buf[:n])
+					} else {
+						_, _ = relay.Write(buf[:n])
+					}
+				}
+				_, _ = io.WriteString(inputWrite, "late")
+				select {
+				case <-signal.failed:
+				case <-t.Context().Done():
+				}
+				_, _ = held.WriteTo(relay)
+				if !stdoutHeldOpen {
+					_ = relay.Close()
+				}
+			}()
+			launch := &isolatedProviderLaunch{Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}}}
+			failures := make(chan error, 2)
+			host, err := startIsolatedMuxHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, launch, nil, stdoutWrite, input, func(err error) { failures <- err })
+			mustNoErr(t, err)
+			t.Cleanup(host.close)
+			out, err := io.ReadAll(stdout)
+			mustNoErr(t, err)
+			require.Equal(t, "kept", string(out))
+			var failure *isolatedInputError
+			require.ErrorAs(t, <-failures, &failure)
+			require.True(t, failure.sessionEnded, "a timeout replaced the write error")
+			require.True(t, host.finish(), "drain confirmation was lost")
+			host.wg.Wait()
+		})
 	}
 }
 
@@ -414,7 +499,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	if strings.Contains(strings.Join(cmd2.Isolated.CreateArgs, " "), "dst=/workspace/") {
 		t.Fatalf("skills must not be mounted into the workspace: %v", cmd2.Isolated.CreateArgs)
 	}
-	seededSkills := filepath.Join(rtDir, isolatedConfigSubdir, isolatedHomeSeedSubdir, ".claude", "skills")
+	seededSkills := filepath.Join(rtDir, isolatedConfigSubdir, isolatedbridge.HomeSeedSubdir, ".claude", "skills")
 	readTestFile(t, filepath.Join(seededSkills, "allowed-skill", "SKILL.md"))
 	if _, err := os.Stat(filepath.Join(seededSkills, "other-skill")); !os.IsNotExist(err) {
 		t.Fatalf("non-allowlisted skill was staged")
@@ -627,7 +712,7 @@ esac
 		require.Contains(t, created, want)
 	}
 	require.NotContains(t, created, "/bin/sh")
-	require.NotContains(t, created, isolatedContainerConfigDir)
+	require.NotContains(t, created, isolatedbridge.ConfigDir)
 	require.NotContains(t, created, "--mcp-socket")
 	// Docker client proxy settings are blanked in the helper and the provider container alike.
 	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "FTP_PROXY", "ftp_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
