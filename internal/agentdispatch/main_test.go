@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
@@ -165,7 +166,7 @@ func runTestSessionMCP(args []string) int {
 
 func runTestIsolatedBridge(args []string) int {
 	if len(args) == 2 && args[0] == "--mcp-socket" {
-		return runIsolatedMCPSocketRelay(context.Background(), args[1], os.Stdin, os.Stdout, os.Stderr)
+		return isolatedbridge.RelayMCPSocket(context.Background(), args[1], os.Stdin, os.Stdout, os.Stderr)
 	}
 	if len(args) == 2 && args[0] == "--test-mcp-inherited-helper" {
 		helper := exec.Command("sleep", "60")
@@ -184,14 +185,14 @@ func runTestIsolatedBridge(args []string) int {
 		_, _ = fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":"inherited-ok"}`)
 		return 0
 	}
-	cfg := isolatedBridgeConfig{
+	cfg := isolatedbridge.Config{
 		HomeDir:         os.Getenv("AL_TEST_BRIDGE_HOME"),
 		WorkDir:         os.Getenv("AL_TEST_BRIDGE_WORK"),
 		SessionMountDir: os.Getenv("AL_TEST_BRIDGE_SESSION"),
 		MCPSocketDir:    os.Getenv("AL_TEST_BRIDGE_MCP"),
 		ProxyListenAddr: "127.0.0.1:0",
 	}
-	return runIsolatedBridgeServer(context.Background(), cfg, &isolatedStdioRWC{ReadCloser: os.Stdin, WriteCloser: os.Stdout}, os.Stderr)
+	return isolatedbridge.Serve(context.Background(), cfg, &isolatedbridge.Stdio{ReadCloser: os.Stdin, WriteCloser: os.Stdout}, os.Stderr)
 }
 
 // hideProviders replaces every PATH entry that contains a dispatch provider

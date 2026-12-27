@@ -1,6 +1,6 @@
 //go:build linux
 
-package agentdispatch
+package isolatedbridge
 
 import (
 	"context"
@@ -27,21 +27,21 @@ func isolatedBridgeExecutable() (string, error) {
 	return exe, nil
 }
 
-// RunIsolatedBridge executes the hidden container bridge entrypoint on Linux.
+// Run executes the hidden container bridge entrypoint on Linux.
 // It refuses to run unless invoked from /opt/al/bin/al.
-func RunIsolatedBridge(ctx context.Context, args []string, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
 	exe, err := isolatedBridgeExecutable()
-	if err != nil || filepath.Clean(exe) != isolatedBridgeBinaryPath {
-		_, _ = fmt.Fprintf(stderr, "%s may only run from %s\n", IsolatedBridgeCommand, isolatedBridgeBinaryPath)
+	if err != nil || filepath.Clean(exe) != BinaryPath {
+		_, _ = fmt.Fprintf(stderr, "%s may only run from %s\n", Command, BinaryPath)
 		return 1
 	}
-	if len(args) == 2 && args[0] == "--mcp-socket" && args[1] != "" {
-		return runIsolatedMCPSocketRelay(ctx, args[1], os.Stdin, os.Stdout, stderr)
+	if len(args) == 2 && args[0] == MCPSocketFlag && args[1] != "" {
+		return RelayMCPSocket(ctx, args[1], os.Stdin, os.Stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == isolatedBridgeMuseMCPAllowFlag {
+	if len(args) == 2 && args[0] == MuseMCPAllowFlag {
 		// Muse runs this as its PermissionRequest hook.
 		if err := musepolicy.AllowMCPServers(strings.Split(args[1], ","), os.Stdin, os.Stdout); err != nil {
 			_, _ = fmt.Fprintf(stderr, "answer Muse permission request: %v\n", err)
@@ -50,7 +50,7 @@ func RunIsolatedBridge(ctx context.Context, args []string, stderr io.Writer) int
 		return 0
 	}
 	if len(args) != 0 {
-		_, _ = fmt.Fprintf(stderr, "usage: %s [--mcp-socket <path> | %s <servers>]\n", IsolatedBridgeCommand, isolatedBridgeMuseMCPAllowFlag)
+		_, _ = fmt.Fprintf(stderr, "usage: %s [%s <path> | %s <servers>]\n", Command, MCPSocketFlag, MuseMCPAllowFlag)
 		return 2
 	}
 	transport, err := openNonblockingBridgeStdio(os.Stdin, os.Stdout)
@@ -58,16 +58,16 @@ func RunIsolatedBridge(ctx context.Context, args []string, stderr io.Writer) int
 		_, _ = fmt.Fprintf(stderr, "prepare isolated bridge stdio: %v\n", err)
 		return 1
 	}
-	return runIsolatedBridgeServer(ctx, defaultIsolatedBridgeConfig(), transport, stderr)
+	return Serve(ctx, defaultConfig(), transport, stderr)
 }
 
-func defaultIsolatedBridgeConfig() isolatedBridgeConfig {
-	return isolatedBridgeConfig{
-		HomeDir:         isolatedContainerHomeDir,
-		WorkDir:         isolatedContainerWorkspaceDir,
-		SessionMountDir: isolatedContainerSessionDir,
-		MCPSocketDir:    isolatedContainerMCPDir,
-		HomeSeedDir:     isolatedContainerConfigDir + "/" + isolatedHomeSeedSubdir,
+func defaultConfig() Config {
+	return Config{
+		HomeDir:         HomeDir,
+		WorkDir:         WorkspaceDir,
+		SessionMountDir: SessionDir,
+		MCPSocketDir:    MCPDir,
+		HomeSeedDir:     ConfigDir + "/" + HomeSeedSubdir,
 	}
 }
 
@@ -97,5 +97,5 @@ func openNonblockingBridgeStdio(stdin, stdout *os.File) (io.ReadWriteCloser, err
 	if inFile == nil || outFile == nil {
 		return nil, errors.New("wrap nonblocking bridge stdio descriptors")
 	}
-	return &isolatedStdioRWC{ReadCloser: inFile, WriteCloser: outFile}, nil
+	return &Stdio{ReadCloser: inFile, WriteCloser: outFile}, nil
 }

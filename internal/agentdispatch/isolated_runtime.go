@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -53,7 +54,7 @@ const (
 	isolatedMuseDataHome           = "/run/al-isolated/muse-data"
 	isolatedMuseDataDir            = isolatedMuseDataHome + "/muse"
 	isolatedMuseSessionMountDir    = isolatedMuseDataDir + "/sessions"
-	isolatedMuseStateHome          = isolatedContainerHomeDir + "/.local/state"
+	isolatedMuseStateHome          = isolatedbridge.HomeDir + "/.local/state"
 	isolatedLabelKey               = "al.isolated"
 	isolatedLabelRunID             = "al.run_id"
 	isolatedDefaultContainerUID    = 1000
@@ -116,7 +117,7 @@ func isolatedAllowedHost(agent string, apiKey bool) (string, error) {
 type isolatedProviderLaunch struct {
 	DaemonID   string
 	CreateArgs []string
-	Handshake  isolatedBridgeHandshake
+	Handshake  isolatedbridge.Handshake
 	StagedMCP  stagedSessionMCP
 	HostMCPEnv []string
 	RunDir     string
@@ -247,9 +248,9 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		sizeMB int
 	}{
 		// Muse unpacks about 90 MiB of bundled skills and plugins into its data dir.
-		{isolatedContainerHomeDir, 256},
+		{isolatedbridge.HomeDir, 256},
 		{"/tmp", 64},
-		{isolatedContainerWorkspaceDir, 64},
+		{isolatedbridge.WorkspaceDir, 64},
 		{"/run/al-isolated", 16},
 	}
 	switch launch.SessionMountTarget {
@@ -284,7 +285,7 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		"--pids-limit", "256",
 		"--init",
 		"--user", fmt.Sprintf("%d:%d", uid, gid),
-		"--workdir", isolatedContainerWorkspaceDir,
+		"--workdir", isolatedbridge.WorkspaceDir,
 	)
 	for _, mount := range tmpfs {
 		args = append(args, "--tmpfs", isolatedTmpfsSpec(mount.target, mount.sizeMB, uid, gid))
@@ -293,7 +294,7 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		args = append(args, "--env", name+"=")
 	}
 	if launch.SessionDir != "" {
-		target := cmp.Or(launch.SessionMountTarget, isolatedContainerSessionDir)
+		target := cmp.Or(launch.SessionMountTarget, isolatedbridge.SessionDir)
 		args = append(args, "--mount", isolatedBindMount(launch.SessionDir, target, false))
 	}
 	return args
@@ -777,7 +778,7 @@ func buildIsolatedProviderCommand(
 	if err := removeOverlayDir(cfgDir); err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "reset isolated config directory", err)
 	}
-	home := filepath.Join(cfgDir, isolatedHomeSeedSubdir)
+	home := filepath.Join(cfgDir, isolatedbridge.HomeSeedSubdir)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return providerCommand{}, wrapExitError(ExitConfig, "create isolated config directory", err)
 	}
@@ -820,7 +821,7 @@ func buildIsolatedProviderCommand(
 		launch.CodexInstructions = formatIsolatedSkillsInstructions(skills)
 		h.AllowedMCPServers = nil // Dynamic tools run entirely on the host.
 		h.ProviderArgs = []string{"app-server", stdioFlag}
-		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedContainerHomeDir + "/" + isolatedCodexHome}
+		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedbridge.HomeDir + "/" + isolatedCodexHome}
 		codexConfig := codexIsolatedConfigTOML
 		if useAPIKey {
 			codexConfig = "forced_login_method = \"api\"\n" + codexIsolatedConfigTOML
@@ -891,8 +892,8 @@ func buildIsolatedProviderCommand(
 	if run.Record.Attempt > 1 {
 		name += fmt.Sprintf("-%d", run.Record.Attempt)
 	}
-	launch.CreateArgs = append(launch.containerArgs(name), "--mount", isolatedBindMount(configDir, isolatedContainerConfigDir, true),
-		image.ImageID, isolatedBridgeBinaryPath, IsolatedBridgeCommand)
+	launch.CreateArgs = append(launch.containerArgs(name), "--mount", isolatedBindMount(configDir, isolatedbridge.ConfigDir, true),
+		image.ImageID, isolatedbridge.BinaryPath, isolatedbridge.Command)
 	command.Path = "docker"
 	command.Args = []string{"start", "-ai"}
 	command.Env = hostEnv
@@ -935,25 +936,25 @@ func writeIsolatedFile(dir, rel string, data []byte) error {
 // isolatedMCPBridgeArgs is the in-container stdio command that relays one
 // session MCP server's socket to its host wrapper.
 func isolatedMCPBridgeArgs(server string) []string {
-	return []string{IsolatedBridgeCommand, "--mcp-socket", isolatedMCPSocketPath(isolatedContainerMCPDir, server)}
+	return []string{isolatedbridge.Command, isolatedbridge.MCPSocketFlag, isolatedbridge.MCPSocketPath(isolatedbridge.MCPDir, server)}
 }
 
 func isolatedACPConfig(servers []string, nonce string, authenticate bool) *acpLaunchConfig {
 	specs := make([]acpMCPServerSpec, 0, len(servers))
 	for _, name := range servers {
-		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedBridgeBinaryPath, Args: isolatedMCPBridgeArgs(name), Env: []acpEnvVar{}})
+		specs = append(specs, acpMCPServerSpec{Name: name, Command: isolatedbridge.BinaryPath, Args: isolatedMCPBridgeArgs(name), Env: []acpEnvVar{}})
 	}
 	return &acpLaunchConfig{
-		WorkDir: isolatedContainerWorkspaceDir, Isolated: true, SessionMCPServers: servers,
+		WorkDir: isolatedbridge.WorkspaceDir, Isolated: true, SessionMCPServers: servers,
 		MCPServers: specs, HandshakeNonce: nonce, Authenticate: authenticate,
 	}
 }
 
-func stageIsolatedClaudeConfig(cfgDir string, h *isolatedBridgeHandshake, args []string, hasSkills bool) error {
+func stageIsolatedClaudeConfig(cfgDir string, h *isolatedbridge.Handshake, args []string, hasSkills bool) error {
 	servers := h.AllowedMCPServers
 	mcpDoc := claudeSessionMCPConfigDoc{MCPServers: make(map[string]claudeSessionMCPEntry, len(servers))}
 	for _, name := range servers {
-		mcpDoc.MCPServers[name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedBridgeBinaryPath, Args: isolatedMCPBridgeArgs(name)}
+		mcpDoc.MCPServers[name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedbridge.BinaryPath, Args: isolatedMCPBridgeArgs(name)}
 	}
 	if err := writeJSONAtomic(filepath.Join(cfgDir, isolatedClaudeMCPFile), mcpDoc); err != nil {
 		return wrapExitError(ExitConfig, "write isolated Claude MCP config", err)
@@ -965,8 +966,8 @@ func stageIsolatedClaudeConfig(cfgDir string, h *isolatedBridgeHandshake, args [
 	args = append(args,
 		"--tools", "",
 		"--strict-mcp-config",
-		"--mcp-config", isolatedContainerConfigDir+"/"+isolatedClaudeMCPFile,
-		"--settings", isolatedContainerConfigDir+"/"+isolatedClaudeSettingsFile,
+		"--mcp-config", isolatedbridge.ConfigDir+"/"+isolatedClaudeMCPFile,
+		"--settings", isolatedbridge.ConfigDir+"/"+isolatedClaudeSettingsFile,
 		"--no-chrome",
 		"--permission-mode", claudePermissionModeDontAsk,
 	)
@@ -988,7 +989,7 @@ func stageIsolatedClaudeConfig(cfgDir string, h *isolatedBridgeHandshake, args [
 
 // Docker is the sandbox. Antigravity's nested --sandbox needs capabilities
 // that are deliberately dropped.
-func stageIsolatedAntigravityConfig(home string, h *isolatedBridgeHandshake, useAPIKey bool) error {
+func stageIsolatedAntigravityConfig(home string, h *isolatedbridge.Handshake, useAPIKey bool) error {
 	settingsJSON := `{"permissions":{"allow":[]}}` + "\n"
 	if useAPIKey {
 		settingsJSON = `{"modelProvider":"gemini","permissions":{"allow":[]}}` + "\n"
@@ -1004,7 +1005,7 @@ func stageIsolatedAntigravityConfig(home string, h *isolatedBridgeHandshake, use
 		}
 	}
 	h.ProviderArgs = []string{
-		"acp", stdioFlag, "--gemini_dir=" + isolatedContainerHomeDir + "/" + isolatedAgyHome,
+		"acp", stdioFlag, "--gemini_dir=" + isolatedbridge.HomeDir + "/" + isolatedAgyHome,
 		"--agent", "isolated", "--include-default-customizations=false", "--disable-telemetry",
 	}
 	h.ExtraEnv = []string{"AGY_CLI_DISABLE_AUTO_UPDATE=1"}
@@ -1012,13 +1013,13 @@ func stageIsolatedAntigravityConfig(home string, h *isolatedBridgeHandshake, use
 	return nil
 }
 
-func stageIsolatedGrokConfig(cfgDir string, h *isolatedBridgeHandshake, model, effort string) error {
+func stageIsolatedGrokConfig(cfgDir string, h *isolatedbridge.Handshake, model, effort string) error {
 	// MCP tools need Grok's search_tool and use_tool; nothing else is enabled.
 	tools, profileTools := "", "[]"
 	if len(h.AllowedMCPServers) > 0 {
 		tools, profileTools = "search_tool,use_tool", "[search_tool, use_tool]"
 	}
-	if err := writeIsolatedFile(cfgDir, isolatedHomeSeedSubdir+"/"+isolatedGrokHome+"/"+grokConfigFileName, []byte(isolatedGrokConfigTOML)); err != nil {
+	if err := writeIsolatedFile(cfgDir, isolatedbridge.HomeSeedSubdir+"/"+isolatedGrokHome+"/"+grokConfigFileName, []byte(isolatedGrokConfigTOML)); err != nil {
 		return err
 	}
 	if err := writeIsolatedFile(cfgDir, isolatedGrokProfileFile, fmt.Appendf(nil, isolatedGrokAgentProfile, profileTools)); err != nil {
@@ -1027,14 +1028,14 @@ func stageIsolatedGrokConfig(cfgDir string, h *isolatedBridgeHandshake, model, e
 	args := []string{
 		"--no-auto-update", "--no-memory", "--disable-web-search", "--no-subagents",
 		"--permission-mode", "default", "--tools", tools,
-		"agent", "--no-leader", "--agent-profile", isolatedContainerConfigDir + "/" + isolatedGrokProfileFile,
+		"agent", "--no-leader", "--agent-profile", isolatedbridge.ConfigDir + "/" + isolatedGrokProfileFile,
 	}
 	args = appendFlag(args, "--model", model)
 	args = appendFlag(args, "--reasoning-effort", effort)
 	args = append(args, "stdio")
 	h.ProviderArgs = args
 	h.ExtraEnv = []string{
-		"GROK_HOME=" + isolatedContainerHomeDir + "/" + isolatedGrokHome, grokSandboxEnv + "=off",
+		"GROK_HOME=" + isolatedbridge.HomeDir + "/" + isolatedGrokHome, grokSandboxEnv + "=off",
 		"GROK_MEMORY=0", "GROK_SUBAGENTS=0",
 		"GROK_TELEMETRY_ENABLED=0", "GROK_TELEMETRY_TRACE_UPLOAD=0", "GROK_EXTERNAL_OTEL=0",
 		"GROK_DISABLE_AUTOUPDATER=1", "GROK_MANAGED_MCPS_ENABLED=0", "GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED=0",
@@ -1044,20 +1045,20 @@ func stageIsolatedGrokConfig(cfgDir string, h *isolatedBridgeHandshake, model, e
 	return nil
 }
 
-func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command providerCommand, prompt []byte, skills string) error {
+func stageIsolatedMuseConfig(cfgDir string, h *isolatedbridge.Handshake, command providerCommand, prompt []byte, skills string) error {
 	if err := writeIsolatedFile(cfgDir, isolatedMusePromptFile, prompt); err != nil {
 		return err
 	}
 	// The empty preset has no read_skill tool, so Muse's skill catalog is
 	// turned off and the allowlisted skills are inlined as personal rules.
 	if skills != "" {
-		if err := writeIsolatedFile(cfgDir, isolatedHomeSeedSubdir+"/.config/muse/AGENTS.md", []byte(skills)); err != nil {
+		if err := writeIsolatedFile(cfgDir, isolatedbridge.HomeSeedSubdir+"/.config/muse/AGENTS.md", []byte(skills)); err != nil {
 			return err
 		}
 	}
 	args := []string{
-		execSubcommand, jsonFlag, promptFileFlag, isolatedContainerConfigDir + "/" + isolatedMusePromptFile,
-		"--workspace", isolatedContainerWorkspaceDir, "--preset", "empty", "--session-id", command.SessionID,
+		execSubcommand, jsonFlag, promptFileFlag, isolatedbridge.ConfigDir + "/" + isolatedMusePromptFile,
+		"--workspace", isolatedbridge.WorkspaceDir, "--preset", "empty", "--session-id", command.SessionID,
 		"--disable-web-tools", "--disable-reminders", "--disable-request-user-input",
 		"--disable-write", "--disable-shell", "--no-foreign-personal-context",
 		"--approval-mode", "untrusted", "--approval-judge", "off",
@@ -1068,7 +1069,7 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command 
 	args = appendFlag(args, "--reasoning-effort", command.Effort)
 	servers := h.AllowedMCPServers
 	for _, name := range servers {
-		entry, err := museSessionMCPConfigArg(name, isolatedBridgeBinaryPath, isolatedMCPBridgeArgs(name))
+		entry, err := museSessionMCPConfigArg(name, isolatedbridge.BinaryPath, isolatedMCPBridgeArgs(name))
 		if err != nil {
 			return err
 		}
@@ -1078,11 +1079,11 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedBridgeHandshake, command 
 		// The bridge answers Muse's permission hook, approving only these
 		// servers' tools. Muse connects run-setting MCP servers only in a
 		// trusted workspace; the workspace is empty, so trust loads nothing.
-		hook := strings.Join([]string{isolatedBridgeBinaryPath, IsolatedBridgeCommand, isolatedBridgeMuseMCPAllowFlag, strings.Join(servers, ",")}, " ")
+		hook := strings.Join([]string{isolatedbridge.BinaryPath, isolatedbridge.Command, isolatedbridge.MuseMCPAllowFlag, strings.Join(servers, ",")}, " ")
 		args = append(args, "-c", fmt.Sprintf(`hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":%q}]}]}`, hook), "--trust-workspace")
 	}
 	h.ProviderArgs = args
-	h.ExtraEnv = isolatedMuseEnv(isolatedContainerHomeDir + "/.config")
+	h.ExtraEnv = isolatedMuseEnv(isolatedbridge.HomeDir + "/.config")
 	return nil
 }
 
@@ -1097,7 +1098,7 @@ func isolatedMuseEnv(configHome string) []string {
 
 func isolatedMuseServeCreateArgs(launch *isolatedProviderLaunch, name string) []string {
 	args := launch.containerArgs(name)
-	args = append(args, "--env", "HOME="+isolatedContainerHomeDir)
+	args = append(args, "--env", "HOME="+isolatedbridge.HomeDir)
 	for _, entry := range isolatedMuseEnv("/tmp/muse-serve-config") {
 		args = append(args, "--env", entry)
 	}
