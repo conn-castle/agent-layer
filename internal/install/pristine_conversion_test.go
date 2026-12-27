@@ -151,6 +151,7 @@ type fakeConverter struct {
 	prepared   [][]PristineConversion
 	atPrepare  map[string]string
 	pinAtWrite string
+	closes     int
 }
 
 func (f *fakeConverter) Prepare(_ context.Context, root string, items []PristineConversion) (PreparedConversion, error) {
@@ -180,7 +181,7 @@ func (f *fakeConverter) Import(_ context.Context, items []PristineConversion, re
 	return nil
 }
 
-func (f *fakeConverter) Close() {}
+func (f *fakeConverter) Close() { f.closes++ }
 
 func writeFakeImport(t *testing.T, root string, item PristineConversion) {
 	t.Helper()
@@ -257,6 +258,7 @@ func TestUpgradeConvertsPristineCopiesBeforeAdvancingPin(t *testing.T) {
 	require.NoError(t, conversionUpgrade(root, converter, autoApprovePrompter(), &bytes.Buffer{}))
 
 	require.Len(t, converter.prepared, 1)
+	require.Equal(t, 1, converter.closes)
 	require.Len(t, converter.prepared[0], 4)
 	require.Equal(t, before, converter.atPrepare, "preflight must precede every project write")
 	require.Equal(t, "1.0.0", converter.pinAtWrite, "the pin advances only after conversion")
@@ -298,6 +300,17 @@ func TestUpgradeConversionPreflightFailureLeavesProjectUntouched(t *testing.T) {
 	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 }
 
+func TestUpgradeClosesPreparedConversionOnSnapshotFailure(t *testing.T) {
+	root := pristineProject(t, "1.0.0")
+	sys := newFaultSystem(RealSystem{})
+	sys.privateErr = errors.New("cannot secure snapshot directory")
+	converter := &fakeConverter{t: t, root: root}
+	err := Run(root, Options{System: sys, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0", Converter: converter})
+	require.ErrorIs(t, err, sys.privateErr)
+	require.Empty(t, converter.pinAtWrite, "import must wait for the snapshot")
+	require.Equal(t, 1, converter.closes)
+}
+
 func TestUpgradeDeclinedConversionKeepsLocalCopies(t *testing.T) {
 	root := pristineProject(t, "1.0.0")
 	local := testutil.SnapshotEvidence(t, filepath.Join(root, ".agent-layer/skills/ship-pr"), filepath.Join(root, ".agent-layer/instructions"))
@@ -325,6 +338,7 @@ func TestUpgradeConversionFailureRollsBackEveryTarget(t *testing.T) {
 	err := conversionUpgrade(root, converter, autoApprovePrompter(), &bytes.Buffer{})
 	require.ErrorContains(t, err, "upgrade step convertPristineCopies failed (rolled back to pre-upgrade state)")
 	require.ErrorContains(t, err, "injected import failure")
+	require.Equal(t, 1, converter.closes)
 	after := testutil.SnapshotEvidence(t, filepath.Join(root, ".agent-layer"))
 	for path := range after {
 		if strings.Contains(path, "upgrade-snapshots") {

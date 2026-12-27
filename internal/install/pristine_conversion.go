@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,132 +42,141 @@ type PreparedConversion interface {
 // copies to Git imports. Declining keeps them as user-managed local content.
 type PromptConvertPristineCopiesFunc func(items []PristineConversion) (bool, error)
 
-// preparePristineConversions runs under the project lock after recovery and
-// before the snapshot or any project write. A fetch failure aborts the upgrade
-// with the project untouched.
-func (inst *installer) preparePristineConversions() error {
-	items, err := PlanPristineConversions(inst.root, inst.sys)
-	if err != nil || len(items) == 0 {
+func (opts Options) confirmPristineCopies(imports []PristineConversion) (bool, error) {
+	if opts.ApplyPolicy.NonInteractive && opts.OutWriter != nil {
+		if err := WritePristineConversionAnnouncement(opts.OutWriter, imports); err != nil {
+			return false, err
+		}
+	}
+	return opts.Prompter.convertPristineCopies(imports)
+}
+
+// pristineConversionStep owns one upgrade's accepted copies and preflight
+// workspace. Its zero value contributes no work or rollback targets.
+type pristineConversionStep struct {
+	root       string
+	sys        System
+	leftovers  []PristineConversion
+	imports    []PristineConversion
+	prepared   PreparedConversion
+	removalDir string
+	preserved  bool // An edited copy must survive cleanup and rollback.
+}
+
+// prepare runs under the project lock after recovery and before the snapshot
+// or any project write. A fetch failure leaves the project untouched.
+func (c *pristineConversionStep) prepare(ctx context.Context, converter PristineConverter, prompt PromptConvertPristineCopiesFunc, warn io.Writer) error {
+	items, err := PlanPristineConversions(c.root, c.sys)
+	if err != nil {
 		return err
 	}
 	// Only new imports are a choice. A leftover copy of an intact import is
 	// always removed: sync cannot load it beside its import.
-	imports := pendingImports(items)
-	if len(imports) > 0 {
-		if inst.policy.NonInteractive && inst.outWriter != nil {
-			if err := WritePristineConversionAnnouncement(inst.outWriter, imports); err != nil {
-				return err
-			}
+	for _, item := range items {
+		if item.DeleteOnly {
+			c.leftovers = append(c.leftovers, item)
+		} else {
+			c.imports = append(c.imports, item)
 		}
-		accepted, err := inst.prompter.convertPristineCopies(imports)
+	}
+	if len(c.imports) > 0 {
+		accepted, err := prompt(c.imports)
 		if err != nil {
 			return err
 		}
 		if !accepted {
-			_, _ = fmt.Fprintln(inst.warnOutput(), messages.UpgradeConvertPristineDeclined)
-			imports = nil
+			_, _ = fmt.Fprintln(warn, messages.UpgradeConvertPristineDeclined)
+			c.imports = nil
 		}
 	}
-	var conversions []PristineConversion
-	for _, item := range items {
-		if item.DeleteOnly {
-			conversions = append(conversions, item)
-		}
-	}
-	conversions = append(conversions, imports...)
-	if len(imports) > 0 {
-		if inst.converter == nil {
+	if len(c.imports) > 0 {
+		if converter == nil {
 			return errors.New("converting unmodified shipped copies requires an import converter")
 		}
-		prepared, err := inst.converter.Prepare(inst.ctx, inst.root, conversions)
+		c.prepared, err = converter.Prepare(ctx, c.root, slices.Concat(c.leftovers, c.imports))
 		if err != nil {
-			return fmt.Errorf(messages.UpgradeConvertPristineFetchFmt, len(imports), err)
+			return fmt.Errorf(messages.UpgradeConvertPristineFetchFmt, len(c.imports), err)
 		}
-		inst.preparedConversion = prepared
 	}
 	// Announce leftover removals only once the preflight can no longer fail.
-	for _, item := range conversions {
-		if item.DeleteOnly {
-			_, _ = fmt.Fprintf(inst.warnOutput(), messages.UpgradeConvertPristineLeftoverFmt, item.Path, item.Selector)
-		}
+	for _, item := range c.leftovers {
+		_, _ = fmt.Fprintf(warn, messages.UpgradeConvertPristineLeftoverFmt, item.Path, item.Selector)
 	}
-	inst.conversions = conversions
 	return nil
 }
 
-// convertPristineCopies runs inside the upgrade transaction after migrations
+func (c *pristineConversionStep) close() {
+	if c.prepared != nil {
+		c.prepared.Close()
+		c.prepared = nil
+	}
+}
+
+func (c *pristineConversionStep) transactionStep(ctx context.Context, seedConfig func() error) transactionStep {
+	return transactionStep{
+		name:            "convertPristineCopies",
+		run:             func() error { return c.run(ctx, seedConfig) },
+		rollbackTargets: c.rollbackTargets,
+	}
+}
+
+// run executes inside the upgrade transaction after migrations
 // and before the pin advances. Each import commits before its local copy is
 // removed, so an interruption leaves the content local, imported, or both; the
 // next al upgrade completes a leftover local copy as delete-only.
-func (inst *installer) convertPristineCopies() error {
-	if len(inst.conversions) == 0 {
+func (c *pristineConversionStep) run(ctx context.Context, seedConfig func() error) (err error) {
+	if len(c.leftovers) == 0 && len(c.imports) == 0 {
 		return nil
 	}
 	defer func() {
+		if err != nil {
+			err = c.preserveEdits(err)
+		}
 		// Keep the removal directory only when it holds a preserved edited copy.
-		if inst.conversionRemovalDir != "" && !inst.conversionPreserved {
-			_ = inst.sys.RemoveAll(inst.conversionRemovalDir)
+		if c.removalDir != "" && !c.preserved {
+			_ = c.sys.RemoveAll(c.removalDir)
 		}
 	}()
-	current, err := PlanPristineConversions(inst.root, inst.sys)
+	current, err := PlanPristineConversions(c.root, c.sys)
 	if err != nil {
 		// A copy replaced after the snapshot (for example by a link) fails
 		// planning; it must still be moved out of the rollback's reach.
-		return inst.failConversion(err)
+		return err
 	}
 	verified := map[string]PristineConversion{}
 	for _, item := range current {
 		verified[item.Path] = item
 	}
-	for _, item := range inst.conversions {
+	for _, item := range slices.Concat(c.leftovers, c.imports) {
 		if verified[item.Path] != item {
-			return inst.failConversion(fmt.Errorf(messages.UpgradeConvertPristineChangedFmt, item.Path))
+			return fmt.Errorf(messages.UpgradeConvertPristineChangedFmt, item.Path)
 		}
 	}
-	removeLocal := func(item PristineConversion) error {
-		// Re-check the import right before deleting the only other copy.
-		cfg, err := loadTransitionConfig(inst.root, inst.sys)
-		if err != nil {
+	for _, item := range c.leftovers {
+		if err := c.removePristineCopy(item); err != nil {
 			return err
 		}
-		if err := intactImport(inst.root, cfg, item); err != nil {
-			return fmt.Errorf(messages.UpgradeConvertPristineNotActiveFmt, item.Path, err)
-		}
-		return inst.removePristineCopy(item)
 	}
-	for _, item := range inst.conversions {
-		if item.DeleteOnly {
-			if err := removeLocal(item); err != nil {
-				return inst.failConversion(err)
-			}
-		}
+	if len(c.imports) == 0 {
+		return nil
 	}
-	if imports := pendingImports(inst.conversions); len(imports) > 0 {
-		// Imports edit the configuration, which a project may lack until
-		// writeTemplateFiles seeds it; seed it here, inside the snapshotted step.
-		configPath := config.DefaultPaths(inst.root).ConfigPath
-		if err := inst.writeTemplateFile(configPath, configFileName, 0o644, nil, nil); err != nil {
-			return inst.failConversion(err)
-		}
-		if err := inst.preparedConversion.Import(inst.ctx, imports, removeLocal); err != nil {
-			return inst.failConversion(err)
-		}
+	// Imports edit configuration before writeTemplateFiles would seed it.
+	if err := seedConfig(); err != nil {
+		return err
 	}
-	return nil
+	return c.prepared.Import(ctx, c.imports, c.removePristineCopy)
 }
 
-// failConversion fails the step after moving every local copy edited during
-// the upgrade out of the rollback's reach. The snapshot predates those edits,
-// so restoring it would otherwise overwrite them. Delete-only copies are not
-// rollback targets, so an edit to one is already left in place.
-func (inst *installer) failConversion(cause error) error {
+// preserveEdits moves local copies edited since the snapshot out of rollback's
+// reach. Delete-only copies are outside rollback, so edits stay in place.
+func (c *pristineConversionStep) preserveEdits(cause error) error {
 	var preserved []error
-	for _, item := range pendingImports(inst.conversions) {
-		path := inst.localCopyPath(item)
-		if _, err := inst.sys.Lstat(path); err != nil || inst.verifyPristineCopy(item, path) == nil {
+	for _, item := range c.imports {
+		path := c.localCopyPath(item)
+		if _, err := c.sys.Lstat(path); err != nil || c.verifyPristineCopy(item, path) == nil {
 			continue
 		}
-		preserved = append(preserved, inst.preserveEditedCopy(item))
+		preserved = append(preserved, c.preserveEditedCopy(item))
 	}
 	if len(preserved) == 0 {
 		return cause
@@ -174,8 +184,8 @@ func (inst *installer) failConversion(cause error) error {
 	return errors.Join(append([]error{cause}, preserved...)...)
 }
 
-func (inst *installer) localCopyPath(item PristineConversion) string {
-	return filepath.Join(inst.root, filepath.FromSlash(item.Path))
+func (c *pristineConversionStep) localCopyPath(item PristineConversion) string {
+	return filepath.Join(c.root, filepath.FromSlash(item.Path))
 }
 
 // removePristineCopy deletes one converted local copy. It first renames the
@@ -184,20 +194,29 @@ func (inst *installer) localCopyPath(item PristineConversion) string {
 // content. A copy edited during the upgrade is kept there, outside the
 // rollback's reach, and the step fails. Without an atomic rename the step
 // fails rather than deleting in place.
-func (inst *installer) removePristineCopy(item PristineConversion) error {
-	src := inst.localCopyPath(item)
-	dest, err := inst.conversionRemovalPath(item)
+func (c *pristineConversionStep) removePristineCopy(item PristineConversion) error {
+	// Re-check the import right before deleting the only other copy.
+	cfg, err := loadTransitionConfig(c.root, c.sys)
+	if err != nil {
+		return err
+	}
+	if err := intactImport(c.root, cfg, item); err != nil {
+		return fmt.Errorf(messages.UpgradeConvertPristineNotActiveFmt, item.Path, err)
+	}
+
+	src := c.localCopyPath(item)
+	dest, err := c.removalPath(item)
 	if err == nil {
-		err = inst.sys.Rename(src, dest)
+		err = c.sys.Rename(src, dest)
 	}
 	if err != nil {
 		return fmt.Errorf(messages.UpgradeConvertPristineMoveFmt, item.Path, err)
 	}
-	if inst.verifyPristineCopy(item, dest) != nil {
-		inst.conversionPreserved = true
-		return fmt.Errorf(messages.UpgradeConvertPristineEditedFmt, item.Path, inst.displayPath(dest))
+	if c.verifyPristineCopy(item, dest) != nil {
+		c.preserved = true
+		return fmt.Errorf(messages.UpgradeConvertPristineEditedFmt, item.Path, c.displayPath(dest))
 	}
-	return inst.sys.RemoveAll(dest)
+	return c.sys.RemoveAll(dest)
 }
 
 // preserveEditedCopy moves (or, across filesystems, copies) a local copy edited
@@ -205,48 +224,48 @@ func (inst *installer) removePristineCopy(item PristineConversion) error {
 // returns the error that fails the step. The full rollback still runs, so when
 // neither works it restores the shipped copy and the edit is lost; the error
 // names the path.
-func (inst *installer) preserveEditedCopy(item PristineConversion) error {
-	src := inst.localCopyPath(item)
-	dest, err := inst.conversionRemovalPath(item)
+func (c *pristineConversionStep) preserveEditedCopy(item PristineConversion) error {
+	src := c.localCopyPath(item)
+	dest, err := c.removalPath(item)
 	if err == nil {
-		if err = inst.sys.Rename(src, dest); err != nil {
-			err = copyLocalTree(inst.sys, src, dest)
+		if err = c.sys.Rename(src, dest); err != nil {
+			err = copyLocalTree(c.sys, src, dest)
 		}
 	}
 	if err != nil {
 		return fmt.Errorf(messages.UpgradeConvertPristineEditedUnpreservedFmt, item.Path, err)
 	}
-	inst.conversionPreserved = true
-	return fmt.Errorf(messages.UpgradeConvertPristineEditedFmt, item.Path, inst.displayPath(dest))
+	c.preserved = true
+	return fmt.Errorf(messages.UpgradeConvertPristineEditedFmt, item.Path, c.displayPath(dest))
 }
 
-// conversionRemovalPath returns item's location in this run's removal
+// removalPath returns item's location in this run's removal
 // directory under the working directory, on the project's filesystem.
-func (inst *installer) conversionRemovalPath(item PristineConversion) (string, error) {
-	if inst.conversionRemovalDir == "" {
-		inst.conversionRemovalDir = filepath.Join(inst.root, projectpaths.Working, "upgrade-conversion-"+newUpgradeSnapshotID(time.Now()))
+func (c *pristineConversionStep) removalPath(item PristineConversion) (string, error) {
+	if c.removalDir == "" {
+		c.removalDir = filepath.Join(c.root, projectpaths.Working, "upgrade-conversion-"+newUpgradeSnapshotID(time.Now()))
 	}
-	dest := filepath.Join(inst.conversionRemovalDir, filepath.FromSlash(item.Path))
-	if err := inst.sys.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+	dest := filepath.Join(c.removalDir, filepath.FromSlash(item.Path))
+	if err := c.sys.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return "", err
 	}
 	return dest, nil
 }
 
 // verifyPristineCopy re-checks that path still holds item's shipped content.
-func (inst *installer) verifyPristineCopy(item PristineConversion, path string) error {
+func (c *pristineConversionStep) verifyPristineCopy(item PristineConversion, path string) error {
 	manifests, err := loadAllTemplateManifests()
 	if err != nil {
 		return err
 	}
 	pristine := false
 	if item.Kind == PristineConversionSkill {
-		pristine, err = pristineSkillDir(path, item.Path, inst.sys, manifests)
+		pristine, err = pristineSkillDir(path, item.Path, c.sys, manifests)
 	} else {
 		var info os.FileInfo
-		if info, err = inst.sys.Lstat(path); err == nil && info.Mode().IsRegular() {
+		if info, err = c.sys.Lstat(path); err == nil && info.Mode().IsRegular() {
 			var data []byte
-			if data, err = inst.sys.ReadFile(path); err == nil {
+			if data, err = c.sys.ReadFile(path); err == nil {
 				pristine = pristineFile(manifests, item.Path, data)
 			}
 		}
@@ -260,11 +279,8 @@ func (inst *installer) verifyPristineCopy(item PristineConversion, path string) 
 	return nil
 }
 
-func (inst *installer) displayPath(path string) string {
-	if rel, err := inst.repoRelativePath(path); err == nil {
-		return rel
-	}
-	return path
+func (c *pristineConversionStep) displayPath(path string) string {
+	return normalizeRelPath(relativePath(c.root, path))
 }
 
 // copyLocalTree copies a file or directory tree, preserving symlinks.
@@ -301,44 +317,37 @@ func copyLocalTree(sys System, src, dest string) error {
 	})
 }
 
-// convertPristineCopiesTargetPaths covers every path a conversion writes:
+// rollbackTargets covers every path a conversion writes:
 // configuration, local copies, lock files, and both imported tiers whole. An
 // import can materialize other exact selectors already configured in the same
 // catalog block, and its journal stages under the tier, so rollback restores
 // each tier exactly rather than only the converted names.
-func (inst *installer) convertPristineCopiesTargetPaths() []string {
-	if len(inst.conversions) == 0 {
+func (c *pristineConversionStep) rollbackTargets() []string {
+	if len(c.leftovers) == 0 && len(c.imports) == 0 {
 		return nil
 	}
-	paths := config.DefaultPaths(inst.root)
+	paths := config.DefaultPaths(c.root)
 	targets := []string{paths.ConfigPath}
-	if len(pendingImports(inst.conversions)) > 0 {
+	if len(c.imports) > 0 {
 		targets = append(targets, paths.SkillsLockPath, paths.InstructionsLockPath, paths.ImportedSkillsDir, paths.ImportedInstructionsDir)
 	}
-	for _, item := range pendingImports(inst.conversions) {
-		targets = append(targets, inst.localCopyPath(item))
+	for _, item := range c.imports {
+		targets = append(targets, c.localCopyPath(item))
 	}
 	return uniqueNormalizedPaths(targets)
 }
 
-// isDeleteOnlyConversion reports whether path is the local copy of a
+// isDeleteOnly reports whether path is the local copy of a
 // delete-only conversion. Such a copy is an unmodified leftover of an import
 // that already committed, so the upgrade neither snapshots it nor lets any
 // rollback recreate it beside that import.
-func (inst *installer) isDeleteOnlyConversion(path string) bool {
-	for _, item := range inst.conversions {
-		if item.DeleteOnly && filepath.Clean(inst.localCopyPath(item)) == filepath.Clean(path) {
+func (c *pristineConversionStep) isDeleteOnly(path string) bool {
+	for _, item := range c.leftovers {
+		if c.localCopyPath(item) == filepath.Clean(path) {
 			return true
 		}
 	}
 	return false
-}
-
-func (inst *installer) closePreparedConversion() {
-	if inst.preparedConversion != nil {
-		inst.preparedConversion.Close()
-		inst.preparedConversion = nil
-	}
 }
 
 // WritePristineConversionAnnouncement lists proposed imports before consent or automatic conversion.
@@ -354,18 +363,6 @@ func WritePristineConversionAnnouncement(out io.Writer, items []PristineConversi
 	}
 	_, err := io.WriteString(out, b.String())
 	return err
-}
-
-// pendingImports returns the items that still need an import; the rest are
-// delete-only leftovers of imports that already committed.
-func pendingImports(items []PristineConversion) []PristineConversion {
-	var imports []PristineConversion
-	for _, item := range items {
-		if !item.DeleteOnly {
-			imports = append(imports, item)
-		}
-	}
-	return imports
 }
 
 // conversionRestore reports which imports a snapshot fully reverses.

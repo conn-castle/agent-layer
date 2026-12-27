@@ -86,7 +86,6 @@ type installer struct {
 	overwriteMemoryAll      bool
 	statuslineSkipAnnounced bool
 	prompter                *PromptFuncs
-	outWriter               io.Writer
 	warnWriter              io.Writer
 	diffs                   []string
 	unknowns                []string
@@ -98,14 +97,7 @@ type installer struct {
 	memoryDiffPreviews      map[string]DiffPreview
 	migrations              *migrationPlan // Prepared before snapshot capture.
 	sys                     System
-	converter               PristineConverter
-	// conversions are the accepted unmodified shipped copies to convert.
-	conversions        []PristineConversion
-	preparedConversion PreparedConversion
-	// conversionRemovalDir receives local copies being deleted, see removePristineCopy.
-	conversionRemovalDir string
-	// conversionPreserved marks edited copies kept in conversionRemovalDir.
-	conversionPreserved bool
+	conversion              pristineConversionStep
 }
 
 type templateFile struct {
@@ -186,11 +178,10 @@ func run(root string, opts Options) error {
 		overwrite:    overwrite,
 		policy:       opts.ApplyPolicy,
 		prompter:     opts.Prompter,
-		outWriter:    opts.OutWriter,
 		warnWriter:   warnWriter,
 		diffMaxLines: normalizeDiffMaxLines(opts.DiffMaxLines),
 		sys:          sys,
-		converter:    opts.Converter,
+		conversion:   pristineConversionStep{root: root, sys: sys},
 	}
 	if strings.TrimSpace(opts.PinVersion) != "" {
 		normalized, err := version.Normalize(opts.PinVersion)
@@ -212,8 +203,8 @@ func run(root string, opts Options) error {
 			return err
 		}
 		// Conversion consent and its network preflight precede every write.
-		defer inst.closePreparedConversion()
-		if err := inst.preparePristineConversions(); err != nil {
+		defer inst.conversion.close()
+		if err := inst.conversion.prepare(inst.ctx, opts.Converter, opts.confirmPristineCopies, warnWriter); err != nil {
 			return err
 		}
 		if err := inst.ctx.Err(); err != nil {
@@ -273,7 +264,7 @@ func (inst *installer) upgradeTransactionSteps(catalogDirs []templateDir) []tran
 	return []transactionStep{
 		{name: "runMigrations", run: inst.runMigrations, rollbackTargets: inst.runMigrationsTargetPaths},
 		// The pin advances only after unmodified shipped copies are converted.
-		{name: "convertPristineCopies", run: inst.convertPristineCopies, rollbackTargets: inst.convertPristineCopiesTargetPaths},
+		inst.conversion.transactionStep(inst.ctx, inst.seedConfig),
 		{name: "writeVersionFile", run: inst.writeVersionFile, rollbackTargets: inst.writeVersionFileTargetPaths},
 		{name: "writeTemplateFiles", run: inst.writeTemplateFiles, rollbackTargets: inst.writeTemplateFilesTargetPaths},
 		{name: "writeTemplateDirs", run: inst.writeTemplateDirs, rollbackTargets: func() []string { return inst.writeTemplateDirsTargetPaths(catalogDirs) }},
@@ -380,6 +371,10 @@ func (inst *installer) writeVSCodeLaunchers() error {
 		return nil
 	}
 	return launchers.WriteVSCodeLaunchers(inst.sys, inst.root)
+}
+
+func (inst *installer) seedConfig() error {
+	return inst.writeTemplateFile(config.DefaultPaths(inst.root).ConfigPath, configFileName, 0o644, nil, nil)
 }
 
 func (inst *installer) writeTemplateFiles() error {
