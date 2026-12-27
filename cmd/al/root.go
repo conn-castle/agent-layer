@@ -10,7 +10,7 @@ import (
 
 const affirmativeResponse = "yes"
 
-func newRootCmd() *cobra.Command {
+func newRootCmdWithoutSubcommands() *cobra.Command {
 	root := &cobra.Command{
 		Use:           messages.RootUse,
 		Short:         messages.RootShort,
@@ -30,7 +30,11 @@ func newRootCmd() *cobra.Command {
 
 	root.Flags().Bool("version", false, messages.RootVersionFlag)
 	root.PersistentFlags().BoolP("quiet", "q", false, messages.RootQuietFlag)
+	return root
+}
 
+func newRootCmd() *cobra.Command {
+	root := newRootCmdWithoutSubcommands()
 	root.AddCommand(
 		newInitCmd(),
 		newUpdateCmd(),
