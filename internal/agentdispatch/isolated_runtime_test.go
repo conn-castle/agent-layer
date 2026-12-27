@@ -1281,7 +1281,7 @@ esac
 	pin := isolatedManifest[pinKey]
 	for _, bad := range []string{"", "latest", "0.0.1"} {
 		isolatedManifest[pinKey] = isolatedArtifact{Version: bad}
-		_, _, _, err = prepareFresh(project, claudeTarget, runOptions{Sandbox: SandboxIsolated, Prompt: "hello"})
+		_, _, _, err = prepareFresh(t.Context(), project, claudeTarget, runOptions{Sandbox: SandboxIsolated, Prompt: "hello"})
 		isolatedManifest[pinKey] = pin
 		requireDispatchExitCode(t, err, ExitUnavailable)
 	}

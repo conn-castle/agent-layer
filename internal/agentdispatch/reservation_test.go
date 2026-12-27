@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // TestReservedStartInterruptedMidLaunchIsNeverRelaunched covers the crash
@@ -102,7 +105,7 @@ func reserveInTest(t *testing.T, root string) Result {
 	return reservation
 }
 
-func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
+func TestPreparationFailuresLeaveReservationStartable(t *testing.T) {
 	t.Parallel()
 	for _, command := range []string{"start", "continue"} {
 		t.Run(command, func(t *testing.T) {
@@ -110,12 +113,18 @@ func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
 			var stdout bytes.Buffer
 			var launches atomic.Int32
 			launcher := fakeWorkerLauncher(&launches)
-			var launch func() error
+			var launch func(context.Context) error
+			// A cancellation observed under the claim locks must leave the same
+			// reservation available for the subsequent public calls.
+			claimCtx, cancelClaim := context.WithCancel(t.Context())
+			defer cancelClaim()
+			var claimErr error
 			if command == "start" {
 				reservation := reserveInTest(t, root)
-				launch = func() error {
+				_, _, claimErr = claimReservation(claimCtx, root, reservation.InvocationID, func(*RunRecord) { cancelClaim() })
+				launch = func(ctx context.Context) error {
 					return Start(StartOptions{
-						Root: root, Agent: AgentClaude, Reservation: &reservation.Handle, Prompt: "Reserved work",
+						Context: ctx, Root: root, Agent: AgentClaude, Reservation: &reservation.Handle, Prompt: "Reserved work",
 						Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
 						VersionLookup: supportedVersionsLookup, launchWorker: launcher,
 					})
@@ -123,27 +132,54 @@ func TestMalformedClaudeEnvironmentLeavesReservationStartable(t *testing.T) {
 			} else {
 				session, _ := completedConversationForTest(t, root, AgentClaude, runtimeSessionID, false)
 				reservation := reserveContinuationInTest(t, root, session.Name)
-				launch = func() error {
+				_, _, _, claimErr = claimContinuationReservationWithMaxDepth(claimCtx, root, session.Name, reservation.InvocationID, 0, 0,
+					func(*RunRecord, Session, RunRecord) { cancelClaim() }, writeJSONAtomic)
+				launch = func(ctx context.Context) error {
 					return Continue(ContinueOptions{
-						Root: root, Reservation: &reservation.InvocationID, Prompt: "Reserved work",
+						Context: ctx, Root: root, Reservation: &reservation.InvocationID, Prompt: "Reserved work",
 						Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
 						VersionLookup: supportedVersionsLookup, launchWorker: launcher,
 					})
 				}
 			}
+			requireDispatchExitCode(t, claimErr, ExitUnavailable)
+			testutil.AssertCanceledLockWaitPreservesProject(t, root, launch)
+
 			path := filepath.Join(root, ".agent-layer", "config.toml")
 			original := readTestFile(t, path)
 			malformed := original + "\n[agents.claude.agent_specific.env]\nDISPATCH_FIXTURE = 123\n"
 			mustNoErr(t, os.WriteFile(path, []byte(malformed), 0o600)) // #nosec G703 -- test-owned config path.
-			requireDispatchExitCode(t, launch(), ExitConfig)
+			requireDispatchExitCode(t, launch(t.Context()), ExitConfig)
 			if launches.Load() != 0 || stdout.Len() != 0 {
 				t.Fatalf("malformed config published a launch: launches=%d stdout=%q", launches.Load(), stdout.String())
 			}
 
 			mustNoErr(t, os.WriteFile(path, []byte(original), 0o600)) // #nosec G703 -- test-owned config path.
-			if err := launch(); err != nil {
-				t.Fatalf("retry after repairing config: %v", err)
+			// Cancel while sync reads its first input. The remaining writes must
+			// finish together, but the reservation must still be available.
+			block := filepath.Join(root, ".agent-layer", "gitignore.block")
+			data := readTestFile(t, block)
+			mustNoErr(t, os.Remove(block))
+			fifo := testutil.MakeFIFO(t, block, false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			writer := promptFileWriter(t, fifo, func(fd int) error {
+				cancel()
+				return writePromptFileBytes(fd, []byte(data))
+			})
+			err := testutil.BoundedFIFO(t, fifo, func() error { return launch(ctx) })
+			joinPromptFileWriter(t, writer)
+			requireDispatchExitCode(t, err, ExitUnavailable)
+			if !errors.Is(err, context.Canceled) || launches.Load() != 0 || stdout.Len() != 0 {
+				t.Fatalf("cancelled sync: err=%v launches=%d stdout=%q", err, launches.Load(), stdout.String())
 			}
+			assertFileContains(t, filepath.Join(root, "AGENTS.md"), "base")
+			_, err = os.Stat(filepath.Join(root, ".codex", "config.toml"))
+			mustNoErr(t, err)
+
+			mustNoErr(t, os.Remove(fifo))
+			writeTestFile(t, block, data, 0o600)
+			mustNoErr(t, launch(t.Context()))
 			if launches.Load() != 1 {
 				t.Fatalf("worker launches after retry = %d, want 1", launches.Load())
 			}
@@ -242,7 +278,7 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
-	if _, claimed, err := claimReservation(root, reservation.InvocationID, func(current *RunRecord) {
+	if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(current *RunRecord) {
 		current.Agent = AgentCodex
 	}); err != nil || !claimed {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)
@@ -292,7 +328,7 @@ func TestRepeatedStartAfterInterruptedClaimGuidesInspect(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
-	if _, claimed, err := claimReservation(root, reservation.InvocationID, func(current *RunRecord) {
+	if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(current *RunRecord) {
 		current.Agent = AgentCodex
 	}); err != nil || !claimed {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)

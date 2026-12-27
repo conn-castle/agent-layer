@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -52,14 +53,14 @@ func executeFreshDispatch(req dispatchExecRequest) error {
 	if !ok {
 		return exitError(ExitUsage, fmt.Sprintf(messages.DispatchUnknownTargetFmt, req.Agent))
 	}
-	target, version, prompt, err := prepareFresh(project, target, runOptions{
+	target, version, prompt, err := prepareFresh(context.Background(), project, target, runOptions{
 		Root: req.Root, Model: req.Model, ReasoningEffort: req.ReasoningEffort,
 		Skill: req.Skill, Prompt: req.Prompt, LookPath: req.LookPath, VersionLookup: req.VersionLookup,
 	})
 	if err != nil {
 		return err
 	}
-	if err := prepareProjection(project, req.Root, req.Root, sync.PolicyForEnv(env), stderr); err != nil {
+	if err := prepareProjection(context.Background(), project, req.Root, req.Root, sync.PolicyForEnv(env), stderr); err != nil {
 		return err
 	}
 	projectionRoot, err := prepareTargetProjection(project, req.Root, req.WorkDir, target)
@@ -127,7 +128,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err != nil {
 		return exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
 	}
-	target, version, err := compatibleTargetVersionCached(req.Root, path, target, req.VersionLookup)
+	target, version, err := compatibleTargetVersionCached(context.Background(), req.Root, path, target, req.VersionLookup)
 	if err != nil {
 		return err
 	}
@@ -135,7 +136,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareProjection(project, req.Root, req.Root, sync.PolicyForEnv(env), stderr); err != nil {
+	if err := prepareProjection(context.Background(), project, req.Root, req.Root, sync.PolicyForEnv(env), stderr); err != nil {
 		return err
 	}
 	if _, err := prepareTargetProjection(project, req.Root, req.WorkDir, target); err != nil {

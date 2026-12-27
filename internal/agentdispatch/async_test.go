@@ -470,66 +470,63 @@ func TestContinueFailureBeforeResponsePreservesCurrentInvocation(t *testing.T) {
 	}
 }
 
-// TestStartCancelledDuringPreparationLaunchesNothing proves cancellation during
-// version lookup is observed at the publication check and no worker is launched.
 func TestStartCancelledDuringPreparationLaunchesNothing(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	ctx, cancel := context.WithCancel(context.Background())
+	binary := filepath.Join(t.TempDir(), "codex")
+	writeExecutable(t, binary, "#!/bin/sh\ntouch \"$0.started\"\nexec sleep 30\n")
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var stdout bytes.Buffer
-	err := Start(StartOptions{
-		Context: ctx, Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this", Stdout: &stdout,
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) {
-			cancel()
-			return supportedProviderVersions[AgentCodex], nil
-		},
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("cancelled start launched a worker")
-			return launchedWorker{}, nil
-		},
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Start error = %v, want context cancellation", err)
+	var launches atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- Start(StartOptions{
+			Context: ctx, Root: root, Agent: AgentCodex, Prompt: "Review this", Stdout: &stdout,
+			Env: []string{}, LookPath: func(string) (string, error) { return binary, nil },
+			launchWorker: fakeWorkerLauncher(&launches),
+		})
+	}()
+	waitForTestPath(t, binary+".started")
+	started := time.Now()
+	cancel()
+	err := <-done
+	if elapsed := time.Since(started); !errors.Is(err, context.Canceled) || elapsed > 3*time.Second {
+		t.Fatalf("cancelled version probe returned after %s: %v", elapsed, err)
 	}
-	if stdout.Len() != 0 {
-		t.Fatalf("cancelled start published a response: %s", stdout.String())
+	if stdout.Len() != 0 || launches.Load() != 0 {
+		t.Fatalf("cancelled start: response=%q launches=%d", stdout.String(), launches.Load())
 	}
-	runs, err := os.ReadDir(dispatchRunPath(root))
-	if err != nil || len(runs) != 1 {
-		t.Fatalf("dispatch runs = %v, %v; want the one failed start", runs, err)
+	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled start projected instructions: %v", err)
 	}
-	record, err := loadRunRecord(root, runs[0].Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if record.State != dispatchStateFailed {
-		t.Fatalf("cancelled start state = %q, want failed", record.State)
+	if runs, err := os.ReadDir(dispatchRunPath(root)); len(runs) != 0 || (err != nil && !os.IsNotExist(err)) {
+		t.Fatalf("cancelled start runs: %v, %v", runs, err)
 	}
 }
 
-// TestContinueCancelledDuringPreparationKeepsCurrentInvocation proves cancellation
-// during version lookup is observed at the publication check, launches no worker,
-// and keeps the current invocation available for a retry.
 func TestContinueCancelledDuringPreparationKeepsCurrentInvocation(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	current, session := terminalConversationForAsyncTest(t, root)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var launches atomic.Int32
 	options := ContinueOptions{
-		Context: ctx, Root: root, WorkDir: root, Handle: session.Name, Prompt: "Continue",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) {
-			cancel()
-			return supportedProviderVersions[AgentCodex], nil
-		},
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("cancelled continue launched a worker")
-			return launchedWorker{}, nil
-		},
+		Root: root, WorkDir: root, Handle: session.Name, Prompt: "Continue",
+		Env: []string{}, LookPath: alwaysFound, launchWorker: fakeWorkerLauncher(&launches),
 	}
-	if err := Continue(options); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Continue error = %v, want context cancellation", err)
+	for _, failure := range []error{nil, errors.New("broken version probe")} {
+		ctx, cancel := context.WithCancel(t.Context())
+		options.Context = ctx
+		options.VersionLookup = func(string, string) (string, error) {
+			cancel()
+			return supportedProviderVersions[AgentCodex], failure
+		}
+		err := Continue(options)
+		cancel()
+		if !errors.Is(err, context.Canceled) || (failure != nil && !errors.Is(err, failure)) || launches.Load() != 0 {
+			t.Fatalf("cancelled continue: probe=%v err=%v launches=%d", failure, err, launches.Load())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled continue projected instructions: %v", err)
 	}
 	retained, err := loadSession(root, session.Name)
 	if err != nil {
@@ -540,14 +537,7 @@ func TestContinueCancelledDuringPreparationKeepsCurrentInvocation(t *testing.T) 
 	}
 
 	options.Context = nil
-	options.launchWorker = func(string, string, string) (launchedWorker, error) {
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() { defer func() { _ = read.Close() }(); var token [1]byte; _, _ = read.Read(token[:]) }()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	options.VersionLookup = supportedVersionsLookup
 	if err := Continue(options); err != nil {
 		t.Fatalf("retried continue failed: %v", err)
 	}

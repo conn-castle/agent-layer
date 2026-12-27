@@ -268,7 +268,7 @@ func requireSupportedVersion(path string, agent string, lookup func(string, stri
 	}
 	installed, err := lookup(path, agent)
 	if err != nil {
-		return "", exitError(ExitUnavailable, fmt.Sprintf("cannot verify %s version before dispatch: %v", agent, err))
+		return "", wrapExitError(ExitUnavailable, fmt.Sprintf("cannot verify %s version before dispatch", agent), err)
 	}
 	if _, ok := supportedProviderVersions[agent]; !ok {
 		return "", exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", agent))

@@ -456,7 +456,7 @@ func saveIsolatedCheckpoint(runDir, sessionDir string) error {
 // so a file that outlives the copy proves the copy is complete.
 func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir string) error {
 	if ctx != nil && ctx.Err() != nil {
-		return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err())
+		return dispatchRequestEnded(ctx.Err())
 	}
 	target, err := isolatedSessionDirPath(root, homeID)
 	if err != nil {
@@ -467,7 +467,7 @@ func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir stri
 	}
 	copyErr := copyIsolatedTree(ctx, filepath.Join(sourceRunDir, isolatedCheckpointDir), target)
 	if ctx != nil && ctx.Err() != nil {
-		return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err())
+		return dispatchRequestEnded(ctx.Err())
 	}
 	if _, err := os.Stat(filepath.Join(sourceRunDir, forkCheckpointFile)); err != nil {
 		return exitError(ExitUnavailable, fmt.Sprintf("invocation %s expired during the fork", filepath.Base(sourceRunDir)))

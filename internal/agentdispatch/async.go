@@ -195,7 +195,7 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
-	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
+	project, target, version, prompt, err := prepareStart(opts.Context, runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
 		return err
 	}
@@ -284,27 +284,30 @@ func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, s
 // prepareStart validates an invocation's target and prompt and ensures its
 // projections under the project lock (always syncing in main checkouts;
 // initial sync only in linked Git worktrees).
-func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth int, caps ...int) (*config.ProjectConfig, targetMeta, string, []byte, error) {
+func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, stderr io.Writer, depth int, caps ...int) (*config.ProjectConfig, targetMeta, string, []byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	workspaceRoot := effectiveWorkspaceRoot(opts.Root, opts.WorkspaceRoot)
 	var project *config.ProjectConfig
 	var target targetMeta
 	var version string
 	var prompt []byte
 	policy := sync.PolicyForEnv(opts.Env)
-	err := policy.WithLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	err := policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
 		}
 		var prepareErr error
-		target, version, prompt, prepareErr = prepareFresh(project, requested, opts)
+		target, version, prompt, prepareErr = prepareFresh(ctx, project, requested, opts)
 		if prepareErr != nil {
 			return prepareErr
 		}
 		if opts.Sandbox == SandboxIsolated {
 			return nil
 		}
-		if err := prepareProjection(project, opts.Root, workspaceRoot, policy, stderr); err != nil {
+		if err := prepareProjection(ctx, project, opts.Root, workspaceRoot, policy, stderr); err != nil {
 			return err
 		}
 		if err := checkProviderTrust(project, target.Name, opts.Env); err != nil {
@@ -316,6 +319,17 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 		}
 		return validateSkillProjection(projectionRoot, target, opts.Skill)
 	})
+	if canceled := ctx.Err(); canceled != nil {
+		switch {
+		case err == nil:
+			err = dispatchRequestEnded(canceled)
+		case errors.Is(err, canceled):
+			// The lock error can also carry cleanup diagnostics.
+			err = dispatchRequestEnded(err)
+		default:
+			err = errors.Join(err, canceled)
+		}
+	}
 	return project, target, version, prompt, err
 }
 
@@ -405,7 +419,7 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	project, target, version, prompt, err := prepareStart(runOptions{
+	project, target, version, prompt, err := prepareStart(opts.Context, runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
@@ -524,11 +538,15 @@ func resolvePromptSource(ctx context.Context, prompt string, promptFile string) 
 	return string(data), nil
 }
 
+func dispatchRequestEnded(cause error) error {
+	return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", cause)
+}
+
 func publishInvocation(ctx context.Context, root string, run *dispatchRun, session Session, request workerRequest, publish publishResult, launcher workerLauncher) error {
 	// An MCP caller that cancelled or timed out during preparation never
 	// receives the handle, so its worker must not be launched.
 	if ctx != nil && ctx.Err() != nil {
-		return failBeforePublication(root, run, session, wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err()))
+		return failBeforePublication(root, run, session, dispatchRequestEnded(ctx.Err()))
 	}
 	requestPath := filepath.Join(run.Dir, workerRequestFile)
 	if err := writeJSONAtomic(requestPath, request); err != nil {

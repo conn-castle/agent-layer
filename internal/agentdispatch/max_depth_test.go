@@ -1115,7 +1115,7 @@ func TestClaimChecksTightenedSessionCapUnderLock(t *testing.T) {
 	if err := json.Unmarshal(resOut.Bytes(), &reserved); err != nil {
 		t.Fatal(err)
 	}
-	_, _, claimed, err := claimContinuationReservationWithMaxDepth(root, startRes.Handle, reserved.InvocationID, 2, 0, func(*RunRecord, Session, RunRecord) {}, writeJSONAtomic)
+	_, _, claimed, err := claimContinuationReservationWithMaxDepth(t.Context(), root, startRes.Handle, reserved.InvocationID, 2, 0, func(*RunRecord, Session, RunRecord) {}, writeJSONAtomic)
 	requireDispatchExitCode(t, err, ExitNested)
 	if claimed {
 		t.Fatal("claimContinuationReservationWithMaxDepth reported claimed=true on ExitNested")

@@ -226,7 +226,7 @@ func continueReservation(opts ContinueOptions, publish publishResult) error {
 		defer release()
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	project, target, version, prompt, err := prepareStart(runOptions{
+	project, target, version, prompt, err := prepareStart(opts.Context, runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
@@ -242,7 +242,7 @@ func continueReservation(opts ContinueOptions, publish publishResult) error {
 		return err
 	}
 	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
-	record, session, claimed, err := claimContinuationReservationWithMaxDepth(opts.Root, record.Name, record.ID, depthState.Depth, depthState.MaxDepth, func(current *RunRecord, s Session, prev RunRecord) {
+	record, session, claimed, err := claimContinuationReservationWithMaxDepth(opts.Context, opts.Root, record.Name, record.ID, depthState.Depth, depthState.MaxDepth, func(current *RunRecord, s Session, prev RunRecord) {
 		current.Agent = target.Name
 		current.ProviderVersion = version
 		current.Mode = continuationMode(s)
@@ -314,7 +314,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	runOpts.WorkspaceRoot = workspaceRoot
 	runOpts.WorkDir = workDir
 	runOpts.Env = env
-	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
+	project, target, version, prompt, err := prepareStart(opts.Context, runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
 		return err
 	}
@@ -330,7 +330,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return err
 	}
 	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
-	record, claimed, err := claimReservation(opts.Root, record.ID, func(current *RunRecord) {
+	record, claimed, err := claimReservation(opts.Context, opts.Root, record.ID, func(current *RunRecord) {
 		current.Agent = target.Name
 		current.ProviderVersion = version
 		current.Skill = strings.TrimSpace(opts.Skill)
@@ -677,10 +677,10 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 // reservation from reserved to pending, and switches the conversation's active
 // claim to it.
 func claimContinuationReservation(root string, name string, id string, launch func(*RunRecord, Session, RunRecord), publishSession func(string, any) error) (RunRecord, Session, bool, error) {
-	return claimContinuationReservationWithMaxDepth(root, name, id, 0, 0, launch, publishSession)
+	return claimContinuationReservationWithMaxDepth(context.Background(), root, name, id, 0, 0, launch, publishSession)
 }
 
-func claimContinuationReservationWithMaxDepth(root string, name string, id string, depth int, maxDepth int, launch func(*RunRecord, Session, RunRecord), publishSession func(string, any) error) (RunRecord, Session, bool, error) {
+func claimContinuationReservationWithMaxDepth(ctx context.Context, root string, name string, id string, depth int, maxDepth int, launch func(*RunRecord, Session, RunRecord), publishSession func(string, any) error) (RunRecord, Session, bool, error) {
 	var record RunRecord
 	var claimedSession Session
 	claimed := false
@@ -733,6 +733,9 @@ func claimContinuationReservationWithMaxDepth(root string, name string, id strin
 				now := time.Now().UTC()
 				expireReservation(r, now)
 				if r.State == dispatchStateReserved {
+					if ctx != nil && ctx.Err() != nil {
+						return dispatchRequestEnded(ctx.Err())
+					}
 					next.LaunchDigest = reservationLaunchClaim
 					next.State = dispatchStatePending
 					next.RecoveryState = recoveryRetrySafe
@@ -812,7 +815,7 @@ func retireExpiredReservation(root string, id string, now time.Time) (RunRecord,
 // reservation: under the run lock, exactly one start moves it from reserved to
 // pending, recording its launch arguments and its own launcher identity for
 // crash recovery.
-func claimReservation(root string, id string, launch func(*RunRecord)) (RunRecord, bool, error) {
+func claimReservation(ctx context.Context, root string, id string, launch func(*RunRecord)) (RunRecord, bool, error) {
 	claimed := false
 	record, err := updateRunEvidence(filepathForRun(root, id), func(current *RunRecord) error {
 		now := time.Now().UTC()
@@ -821,6 +824,9 @@ func claimReservation(root string, id string, launch func(*RunRecord)) (RunRecor
 			return nil
 		}
 		launch(current)
+		if ctx != nil && ctx.Err() != nil {
+			return dispatchRequestEnded(ctx.Err())
+		}
 		current.LaunchDigest = reservationLaunchClaim
 		current.State = dispatchStatePending
 		current.RecoveryState = recoveryRetrySafe
