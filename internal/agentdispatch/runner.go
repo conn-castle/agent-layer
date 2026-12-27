@@ -358,6 +358,8 @@ type providerPipes struct {
 	stdout, stderr, stdoutWrite    *os.File
 	acpRead, acpWrite              *os.File
 	transport                      *isolatedStdioRWC
+	bridge                         atomic.Pointer[isolatedMuxHost]
+	inputErr                       error // written by the input pump, read after host.wg.Wait
 }
 
 // close also covers partial setup and failures before cmd.Start.
@@ -424,6 +426,40 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.childIn, p.childOut, p.stderrWrite
 	return nil
+}
+
+func (p *providerPipes) startMux(command providerCommand, prompt []byte, termination *providerTermination, setFailure func(error)) {
+	if command.Provider == AgentMuse {
+		// stageIsolatedMuseConfig supplies the entire prompt via --prompt-file.
+		prompt = nil
+	}
+	onMuxErr := func(err error) {
+		input, ok := err.(*isolatedInputError)
+		if !ok {
+			setFailure(err)
+			return
+		}
+		p.inputErr = input
+		// A disconnected session already ends stdout. Let the runner
+		// drain it and collect the provider's own exit status.
+		if !input.sessionEnded {
+			termination.request()
+		}
+	}
+	host, err := startIsolatedMuxHost(context.Background(), p.transport, command.Isolated, prompt, p.stdoutWrite, p.acpRead, onMuxErr)
+	if err != nil {
+		_ = p.stdoutWrite.Close()
+		if p.acpRead != nil {
+			_ = p.acpRead.Close()
+		}
+		setFailure(err)
+		return
+	}
+	p.bridge.Store(host)
+	// A stop request may have raced the handshake.
+	if termination.hasRequested() {
+		host.close()
+	}
 }
 
 // Sanitize before persisting or interpreting events. Rewriting an identifier
@@ -573,9 +609,8 @@ func executeProviderWithTermination(
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
-	var bridge atomic.Pointer[isolatedMuxHost]
 	if command.Isolated != nil {
-		termination.onBeforeStop = func() { bridge.Load().close() }
+		termination.onBeforeStop = func() { pipes.bridge.Load().close() }
 		termination.onStop = func() error {
 			return removeIsolatedContainers(context.Background(), command.Env, run.Record)
 		}
@@ -818,20 +853,7 @@ func executeProviderWithTermination(
 		stderrErr <- err
 	}()
 	if command.Isolated != nil {
-		host, err := startIsolatedMuxHost(context.Background(), pipes.transport, command.Isolated, prompt, pipes.stdoutWrite, pipes.acpRead, setFailure)
-		if err != nil {
-			_ = pipes.stdoutWrite.Close()
-			if pipes.acpRead != nil {
-				_ = pipes.acpRead.Close()
-			}
-			setFailure(err)
-		} else {
-			bridge.Store(host)
-			// A stop request may have raced the handshake.
-			if termination.hasRequested() {
-				host.close()
-			}
-		}
+		pipes.startMux(command, prompt, termination, setFailure)
 	}
 
 	var (
@@ -851,13 +873,17 @@ func executeProviderWithTermination(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
 		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
 	)
-	host := bridge.Load()
-	host.close()
+	host := pipes.bridge.Load()
+	bridgeDrained := host.finish()
 	stopSessionMCPAsync()
 	<-sessionMCPDone
 	if host != nil {
 		_ = pipes.stdout.Close()
 		host.wg.Wait()
+		// Join any termination requested by the last input write.
+		if terminationErr == nil && termination.hasRequested() {
+			terminationErr = termination.providerStopped()
+		}
 	}
 	// Stop the observer first: an isolated observer runs in a helper container
 	// that the run-wide removal below would otherwise kill underneath it.
@@ -876,7 +902,7 @@ func executeProviderWithTermination(
 	resultMu.Lock()
 	currentSemanticErr := semanticErr
 	diagnostic := lastDiagnostic
-	rejectedBeforeExecution := preExecutionRejection &&
+	rejectedBeforeExecution := preExecutionRejection && bridgeDrained &&
 		stdoutDrained.Load() && stderrDrained.Load() &&
 		streamResult == nil && stderrResult == nil &&
 		!pipesForceClosed.Load() && !termination.hasRequested() &&
@@ -884,6 +910,13 @@ func executeProviderWithTermination(
 	result.Usage = usage
 	resultMu.Unlock()
 	primaryErr := resolveProviderPrimaryError(command.Provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
+	if inputErr := pipes.inputErr; inputErr != nil && signal == nil && !rejectedBeforeExecution {
+		if primaryErr == nil {
+			primaryErr = withProviderDiagnostic(providerSemanticError(command.Provider, inputErr, false), diagnostic)
+		} else {
+			primaryErr = errors.Join(primaryErr, inputErr)
+		}
+	}
 	if terminationErr != nil {
 		return executionResult{Usage: result.Usage}, newUnprovenProviderTerminationError(primaryErr, "terminate dispatch provider process group", terminationErr)
 	}
