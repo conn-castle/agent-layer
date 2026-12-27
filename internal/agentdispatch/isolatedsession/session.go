@@ -19,9 +19,9 @@ import (
 // CheckpointDir holds a completed turn's private snapshot under its run directory.
 const CheckpointDir = "isolated-checkpoint"
 
-// OpenRegular opens a regular file below dir. O_NOFOLLOW at every
-// component rejects symlinks a container planted in its session mount, and
-// O_NONBLOCK rejects a FIFO without waiting for a writer.
+// OpenRegular opens a regular file below dir. Each part must be a single
+// child name (no slash, "." or "..") because O_NOFOLLOW protects only the
+// final component of each openat call. O_NONBLOCK avoids waiting on a FIFO.
 func OpenRegular(dir string, parts ...string) (*os.File, error) {
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0) // #nosec G304 -- dir is a validated Agent Layer directory.
 	for i, part := range parts {
@@ -64,8 +64,8 @@ func (c ctxReader) Read(p []byte) (int, error) {
 }
 
 // CopyTree copies directories and regular files into an existing private
-// dstDir. Optional subdirs select a subtree beneath the trusted srcDir,
-// checking each container-written directory component before descending.
+// dstDir. Optional subdirs select a subtree beneath the trusted srcDir.
+// Each must be a single child name as in OpenRegular.
 func CopyTree(ctx context.Context, srcDir, dstDir string, subdirs ...string) error {
 	if ctx == nil {
 		ctx = context.Background()
