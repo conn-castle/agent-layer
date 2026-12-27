@@ -542,7 +542,7 @@ func (inst *installer) writeTemplateDirsTargetPaths(catalogDirs []templateDir) [
 	// skills. A delete-only conversion's slot is left out: no rollback
 	// recreates a leftover beside its committed import.
 	for _, name := range templates.RetiredSkillNames {
-		if path := filepath.Join(inst.root, ".agent-layer", "skills", name); !inst.isDeleteOnlyConversion(path) {
+		if path := filepath.Join(inst.root, ".agent-layer", "skills", name); !inst.conversion.isDeleteOnly(path) {
 			paths = append(paths, path)
 		}
 	}
