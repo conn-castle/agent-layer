@@ -1,10 +1,10 @@
-package agentdispatch
+// Package connectproxy handles HTTP CONNECT tunnels to a single HTTPS destination.
+package connectproxy
 
 import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -24,26 +24,6 @@ const (
 	httpStatusForbidden         = "403 Forbidden"
 )
 
-// Each run allows exactly one HTTPS destination, selected by billing method.
-var isolatedProviderHosts = map[string]struct{ subscription, apiKey string }{
-	AgentClaude:      {"api.anthropic.com", "api.anthropic.com"},
-	AgentCodex:       {"chatgpt.com", "api.openai.com"},
-	AgentAntigravity: {"daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"},
-	AgentGrok:        {"cli-chat-proxy.grok.com", "api.x.ai"},
-	AgentMuse:        {"api.meta.ai", "api.meta.ai"},
-}
-
-func isolatedAllowedHost(agent string, apiKey bool) (string, error) {
-	host, ok := isolatedProviderHosts[agent]
-	if !ok {
-		return "", fmt.Errorf("isolated dispatch has no allowed destination host for provider %q", agent)
-	}
-	if apiKey {
-		return host.apiKey, nil
-	}
-	return host.subscription, nil
-}
-
 // isIsolatedPublicIP rejects any non-public address using Go's netip.Addr
 // classification without hand-rolled prefix tables.
 func isIsolatedPublicIP(ip netip.Addr) bool {
@@ -52,27 +32,41 @@ func isIsolatedPublicIP(ip netip.Addr) bool {
 	return ip.Zone() == "" && ip.IsGlobalUnicast() && !ip.IsPrivate()
 }
 
-// isolatedConnectProxy is a minimal host-side HTTP CONNECT tunnel proxy that
-// allows opaque TLS connections to exactly one hardcoded destination host on
-// port 443.
-type isolatedConnectProxy struct {
+// Proxy tunnels opaque TLS connections to one configured host on port 443.
+type Proxy struct {
 	allowedHost string
 	lookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
 	sem         chan struct{}
 }
 
-func newIsolatedConnectProxy(allowedHost string) *isolatedConnectProxy {
+// New creates a proxy for one run, restricted to allowedHost on port 443.
+func New(allowedHost string) *Proxy {
 	dialer := &net.Dialer{Timeout: isolatedProxyDialTimeout, KeepAlive: 30 * time.Second}
-	return &isolatedConnectProxy{
+	return NewWithNetwork(allowedHost, net.DefaultResolver.LookupNetIP, dialer.DialContext)
+}
+
+// NewWithNetwork uses the supplied DNS lookup and TCP dial functions.
+// The proxy checks the entire DNS answer before passing a numeric address to dial.
+func NewWithNetwork(
+	allowedHost string,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) *Proxy {
+	return &Proxy{
 		allowedHost: allowedHost,
-		lookupNetIP: net.DefaultResolver.LookupNetIP,
-		dialContext: dialer.DialContext,
+		lookupNetIP: lookup,
+		dialContext: dial,
 		sem:         make(chan struct{}, isolatedProxyMaxTunnels),
 	}
 }
 
-func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) {
+// AllowedHost returns the single destination configured for this run.
+func (p *Proxy) AllowedHost() string { return p.allowedHost }
+
+// ServeConn handles one CONNECT request and closes client when the tunnel ends.
+// Concurrent calls share the proxy's tunnel limit.
+func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
 	select {
 	case p.sem <- struct{}{}:
@@ -118,10 +112,10 @@ func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) 
 			return
 		}
 	}
-	relayConnsWithIdleTimeout(client, upstream, isolatedProxyIdleTimeout)
+	Relay(client, upstream, isolatedProxyIdleTimeout)
 }
 
-func (p *isolatedConnectProxy) validateConnect(br *bufio.Reader) string {
+func (p *Proxy) validateConnect(br *bufio.Reader) string {
 	remaining := isolatedProxyMaxHeaderBytes
 	readLine := func() (string, string) {
 		line, err := br.ReadSlice('\n')
@@ -183,7 +177,7 @@ func (p *isolatedConnectProxy) validateConnect(br *bufio.Reader) string {
 	return ""
 }
 
-func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
+func (p *Proxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
 	dialCtx, cancel := context.WithTimeout(ctx, isolatedProxyDialTimeout)
 	defer cancel()
 
@@ -214,7 +208,8 @@ func writeConnectResponse(w io.Writer, status string) {
 	_, _ = io.WriteString(w, "HTTP/1.1 "+status+"\r\nConnection: close\r\n\r\n")
 }
 
-func halfCloseWrite(c net.Conn) {
+// HalfCloseWrite sends EOF to the peer while preserving reads where supported.
+func HalfCloseWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 		return
@@ -223,10 +218,10 @@ func halfCloseWrite(c net.Conn) {
 	_ = c.Close()
 }
 
-// relayConnsWithIdleTimeout bidirectionally copies bytes between a and b,
+// Relay copies bytes in both directions and closes both connections on return,
 // propagating half-close on clean EOF and enforcing an idle deadline across
 // both directions when idle > 0.
-func relayConnsWithIdleTimeout(a, b net.Conn, idle time.Duration) {
+func Relay(a, b net.Conn, idle time.Duration) {
 	bump := func() {
 		if idle <= 0 {
 			return
@@ -257,7 +252,7 @@ func relayConnsWithIdleTimeout(a, b net.Conn, idle time.Duration) {
 			}
 			if rerr != nil {
 				if errors.Is(rerr, io.EOF) {
-					halfCloseWrite(dst)
+					HalfCloseWrite(dst)
 				} else {
 					abort()
 				}
