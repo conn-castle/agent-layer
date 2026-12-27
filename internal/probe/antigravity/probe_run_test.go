@@ -37,19 +37,13 @@ echo "mcp servers: probe-mcp"
 // present, and records the print-mode argv for process-boundary assertions.
 func installFakeAgy(t *testing.T, runBody string) string {
 	t.Helper()
-	return installFakeAgyWithVersion(t, "", runBody)
-}
-
-func installFakeAgyWithVersion(t *testing.T, versionBody, runBody string) string {
-	t.Helper()
-	if versionBody == "" {
-		versionBody = "echo \"agy 1.2.3-fake\"\nexit 0\n"
-	}
 	binDir := t.TempDir()
 	argsFile := filepath.Join(binDir, "last-print-args")
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then
-` + versionBody + `fi
+  echo "agy 1.2.3-fake"
+  exit 0
+fi
 gemini_dir=""
 has_skip=0
 has_sandbox=0
@@ -309,156 +303,13 @@ printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 	require.NoFileExists(t, argsFile)
 }
 
-func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
-	const (
-		outputLimit = 256
-		fixtureKey  = "fixture+agy=secret-token-99"
-		emit256KiB  = `s="0123456789abcdef"; i=0; while [ "$i" -lt 14 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "$s"`
-		emit65520   = `s="0123456789abcdef"; i=0; while [ "$i" -lt 12 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "${s#0123456789abcdef}"`
-		seedLog     = `mkdir -p "$log_dir"; printf 'I0101 00:00:00.000000 1 cli_setting_manager.go:42] CLI settings initialized: permissions=allow[command(echo PROBEALLOWMARKER)]\n' > "$log_dir/cli.log"` + "\n"
-	)
-	marker := probe.TruncationMarker("Antigravity")
-	prefixLimit := outputLimit - len(marker)
-
-	if _, err := probeWithOutputLimit(t.Context(), t.TempDir(), len(marker)-1, probe.Auth{}); err == nil {
-		t.Fatal("expected error when output limit is smaller than truncation marker")
-	}
-
-	cases := []struct {
-		name           string
-		versionBody    string
-		runBody        string
-		waitForTimeout bool
-		wantVersion    string
-		wantExit       int
-		wantTimedOut   bool
-		wantErrSubs    []string
-		wantOverflow   string
-		markOut        bool
-		markErr        bool
-		wantOutRed     bool
-		wantOutNo      string
-	}{
-		{
-			name:        "normal output",
-			runBody:     seedLog + "printf 'INSTRUCTIONMARKER88 key=%s\\n' \"$GEMINI_API_KEY\"\nprintf 'err=%s\\n' \"$GEMINI_API_KEY\" >&2\n",
-			wantVersion: "agy 1.2.3-fake",
-			wantOutRed:  true,
-		},
-		{
-			name:         "stdout overflow drains and redacts cutoff secret",
-			runBody:      seedLog + "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$GEMINI_API_KEY\"\n" + emit256KiB + "\nprintf 'ok\\n' >&2\n",
-			wantVersion:  "agy 1.2.3-fake",
-			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stdout",
-			markOut:      true,
-			wantOutRed:   true,
-		},
-		{
-			name:         "raw overflow before redaction rejects version and truncates run",
-			versionBody:  emit65520 + "; printf '%s' '" + fixtureKey + "'\nexit 0\n",
-			runBody:      seedLog + "printf '" + strings.Repeat("a", prefixLimit-12) + "%sPAST_CUTOFF%s' \"$GEMINI_API_KEY\" \"$GEMINI_API_KEY\"\n",
-			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stdout",
-			markOut:      true,
-			wantOutRed:   true,
-			wantOutNo:    "PAST_CUTOFF",
-		},
-		{
-			name:         "stderr overflow preserves exit and redacts cutoff secret",
-			runBody:      seedLog + "echo 'INSTRUCTIONMARKER88'\nprintf '" + strings.Repeat("e", prefixLimit-5) + "%s' \"$GEMINI_API_KEY\" >&2\n" + emit256KiB + " >&2\nexit 4\n",
-			wantVersion:  "agy 1.2.3-fake",
-			wantExit:     4,
-			wantErrSubs:  []string{"exit status 4"},
-			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stderr",
-			markErr:      true,
-		},
-		{
-			name:         "both streams overflow",
-			runBody:      seedLog + emit256KiB + "\n" + emit256KiB + " >&2\n",
-			wantVersion:  "agy 1.2.3-fake",
-			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stdout, stderr",
-			markOut:      true,
-			markErr:      true,
-		},
-		{
-			name:        "truncated version rejected",
-			versionBody: emit256KiB + "\nexit 0\n",
-			runBody:     seedLog + "echo 'INSTRUCTIONMARKER88'\n",
-		},
-		{
-			name:           "timeout after overflow preserves deadline and cleanup",
-			runBody:        seedLog + "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$GEMINI_API_KEY\"\n" + emit256KiB + "\n: > \"$READY_FILE\"\nexec /bin/sleep 30\n",
-			waitForTimeout: true,
-			wantVersion:    "agy 1.2.3-fake",
-			wantExit:       124,
-			wantTimedOut:   true,
-			wantErrSubs:    []string{"deadline exceeded"},
-			wantOverflow:   "antigravity probe output exceeded the 256-byte retention limit: stdout",
-			markOut:        true,
-			wantOutRed:     true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			argsFile := installFakeAgyWithVersion(t, tc.versionBody, tc.runBody)
-			ctx := t.Context()
-			if tc.waitForTimeout {
-				readyFile := filepath.Join(t.TempDir(), "ready")
-				t.Setenv("READY_FILE", readyFile)
-				var stop func()
-				ctx, stop = testutil.DeadlineOnFile(ctx, readyFile)
-				defer stop()
-			}
-			result, err := probeWithOutputLimit(ctx, t.TempDir(), outputLimit, probe.Auth{APIKey: fixtureKey})
-			require.NoError(t, err)
-			require.Equal(t, tc.wantVersion, result.AgyVersion)
-			require.Equal(t, tc.wantExit, result.ExitCode)
-			require.Equal(t, tc.wantTimedOut, result.TimedOut)
-			wantSubs := append(slices.Clone(tc.wantErrSubs), tc.wantOverflow)
-			if tc.wantOverflow == "" && len(tc.wantErrSubs) == 0 {
-				require.Empty(t, result.Error)
-			} else {
-				for _, sub := range wantSubs {
-					if sub != "" {
-						require.Contains(t, result.Error, sub)
-					}
-				}
-			}
-			if tc.wantOverflow != "" {
-				require.Contains(t, result.Evidence, tc.wantOverflow)
-			}
-			require.NotContains(t, result.Error, fixtureKey)
-
-			for _, f := range []struct {
-				name            string
-				wantMark, wantR bool
-				wantNo          string
-			}{{"stdout.txt", tc.markOut, tc.wantOutRed, tc.wantOutNo}, {"stderr.txt", tc.markErr, false, ""}} {
-				data, readErr := os.ReadFile(filepath.Join(result.ProbeDir, f.name)) // #nosec G304 -- probe-owned artifact path.
-				require.NoError(t, readErr)
-				text := string(data)
-				require.LessOrEqual(t, len(data), outputLimit)
-				require.Equal(t, f.wantMark, strings.Contains(text, marker))
-				if f.wantR {
-					require.Contains(t, text, "[REDACTED]")
-				}
-				if f.wantNo != "" {
-					require.NotContains(t, text, f.wantNo)
-				}
-				for _, leak := range []string{fixtureKey, fixtureKey[:12], fixtureKey[:5], fixtureKey[12:]} {
-					require.NotContains(t, text, leak)
-				}
-			}
-
-			var stageDir string
-			for _, arg := range readFakeAgyArgs(t, argsFile) {
-				if dir, ok := strings.CutPrefix(arg, "--gemini_dir="); ok {
-					stageDir = filepath.Dir(dir)
-					break
-				}
-			}
-			require.NotEmpty(t, stageDir)
-			require.NoDirExists(t, stageDir)
-		})
-	}
+func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
+	testutil.CheckProbeOutput(t, "agy", "Antigravity", func(t *testing.T, ctx context.Context, exit int) (string, string, []string) {
+		result, err := probeWithOutputLimit(ctx, t.TempDir(), 256, probe.Auth{})
+		require.NoError(t, err)
+		require.Empty(t, result.AgyVersion)
+		require.Equal(t, exit, result.ExitCode)
+		require.Equal(t, exit == 124, result.TimedOut)
+		return result.ProbeDir, result.Error, result.Evidence
+	})
 }

@@ -45,13 +45,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	if tmpRoot == "" {
 		return nil, errors.New("grok probe requires a temporary root")
 	}
-	env, secrets := auth.Environment(clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey)
-	marker := probe.TruncationMarker("Grok")
-	stdout, err := probe.NewBoundedOutput(outputLimit, marker, secrets...)
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := probe.NewBoundedOutput(outputLimit, marker, secrets...)
+	output, err := probe.NewOutput("Grok", outputLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +86,8 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		defer func() { _ = os.Remove(authPath) }()
 	}
 
-	version := probe.DetectVersion(ctx, grokPath, secrets...)
+	env, secrets := auth.Environment(clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey)
+	version := probe.DetectVersion(ctx, grokPath, secrets)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
 
@@ -114,8 +109,8 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		env = clientgrok.ApplyAPIKeyEnv(env, stageGrokHome, auth.APIKey)
 	}
 	cmd.Env = env
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout = &output.Stdout
+	cmd.Stderr = &output.Stderr
 
 	start := time.Now()
 	runErr := ownedprocess.Run(runCtx, cmd)
@@ -129,8 +124,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		authPath = ""
 	}
 
-	redactedStdout := stdout.Bytes()
-	redactedStderr := stderr.Bytes()
+	redactedStdout, redactedStderr := output.Redacted(secrets)
 
 	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
 		return nil, fmt.Errorf("publish sanitized grok probe outputs: %w", err)
@@ -153,14 +147,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	if runErr != nil {
 		result.Error = config.RedactSecrets(runErr.Error(), secrets...)
 	}
-	if overflowErr := probe.OverflowError("grok", outputLimit, stdout.Truncated(), stderr.Truncated()); overflowErr != "" {
-		result.Evidence = append(result.Evidence, overflowErr)
-		if result.Error == "" {
-			result.Error = overflowErr
-		} else {
-			result.Error += "; " + overflowErr
-		}
-	}
+	output.ReportOverflow(&result.Error, &result.Evidence)
 
 	if streamErr := validateStreamingJSON(bytes.NewReader(redactedStdout)); streamErr == nil {
 		result.Capabilities.StreamingJSONUsed = true

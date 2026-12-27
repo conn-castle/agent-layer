@@ -9,28 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
-)
-
-const (
-	// MaxOutputBytes is the maximum retained size of each probe run stream.
-	MaxOutputBytes = 32 * 1024 * 1024
-	// MaxVersionBytes is the maximum retained size of version-detection output.
-	MaxVersionBytes = 64 * 1024
-
-	redactedPlaceholder = "[REDACTED]"
-	redactChunkBytes    = 32 * 1024
-	versionCheckTimeout = 5 * time.Second
 )
 
 // Auth carries the selected key and project secrets to redact in probe artifacts.
@@ -184,315 +170,133 @@ func ExitCode(err error) int {
 	return -1
 }
 
-// TruncationMarker returns the marker appended to a truncated probe output stream.
-func TruncationMarker(providerLabel string) string {
-	return "\n[Agent Layer truncated " + providerLabel + " probe output.]\n"
+// MaxOutputBytes limits each run stream independently.
+const MaxOutputBytes = 32 * 1024 * 1024
+
+// Output captures a probe run's streams until they can be safely published.
+type Output struct {
+	Stdout, Stderr   boundedOutput
+	provider, marker string
 }
 
-// OverflowError returns an error string naming any truncated run streams, or ""
-// when neither stream overflowed.
-func OverflowError(provider string, limit int, stdoutTruncated, stderrTruncated bool) string {
-	var overflowed []string
-	if stdoutTruncated {
-		overflowed = append(overflowed, "stdout")
-	}
-	if stderrTruncated {
-		overflowed = append(overflowed, "stderr")
-	}
-	if len(overflowed) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%s probe output exceeded the %d-byte retention limit: %s", provider, limit, strings.Join(overflowed, ", "))
-}
-
-// BoundedOutput captures up to a fixed number of redacted bytes from a probe
-// stream while continuing to drain all subsequent writes so the child process
-// never blocks on a full pipe.
-//
-// Redaction runs on the live stream before truncation, so secrets split across
-// Write calls or crossing the retention cutoff cannot leak partial prefixes.
-// Call Bytes and Truncated after writes complete; both flush any pending
-// secret-redaction tail.
-type BoundedOutput struct {
-	mu              sync.Mutex
-	buffer          bytes.Buffer
-	limit           int
-	marker          string
-	truncated       bool
-	rawBytes        int
-	rawConsumed     int
-	prefixBufLen    int
-	hasPrefixBufLen bool
-	secrets         [][]byte
-	secretStarts    [256]bool
-	maxSecretLen    int
-	pending         []byte
-}
-
-// NewBoundedOutput creates a BoundedOutput retaining at most limit bytes.
-// When overflow occurs, marker is appended within limit. Any provided secrets
-// (and their escaped redaction forms) are replaced with [REDACTED] before
-// truncation is applied.
-func NewBoundedOutput(limit int, marker string, secrets ...string) (*BoundedOutput, error) {
+// NewOutput reserves room for a provider-specific marker on overflow.
+func NewOutput(label string, limit int) (*Output, error) {
+	marker := "\n[Agent Layer truncated " + label + " probe output.]\n"
+	provider := strings.ToLower(label)
 	if limit < len(marker) {
-		return nil, fmt.Errorf("probe output limit %d is smaller than truncation marker (%d bytes)", limit, len(marker))
+		return nil, fmt.Errorf("%s probe output limit is too small for the truncation marker", provider)
 	}
-	out := &BoundedOutput{
-		limit:  limit,
-		marker: marker,
-	}
-	forms := collectRedactionForms(secrets)
-	if len(forms) > 0 {
-		out.secrets = forms
-		out.maxSecretLen = len(forms[0])
-		for _, form := range forms {
-			out.secretStarts[form[0]] = true
-		}
-	}
-	return out, nil
+	return &Output{
+		Stdout:   boundedOutput{limit: limit},
+		Stderr:   boundedOutput{limit: limit},
+		provider: provider,
+		marker:   marker,
+	}, nil
 }
 
-func collectRedactionForms(secrets []string) [][]byte {
-	if len(secrets) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(secrets))
-	for _, key := range secrets {
-		if key == "" {
-			continue
-		}
-		for _, form := range envref.RedactionForms(key) {
-			if form != "" {
-				seen[form] = struct{}{}
-			}
-		}
-	}
-	if len(seen) == 0 {
-		return nil
-	}
-	forms := make([]string, 0, len(seen))
-	for form := range seen {
-		forms = append(forms, form)
-	}
-	sort.Slice(forms, func(i, j int) bool {
-		if len(forms[i]) != len(forms[j]) {
-			return len(forms[i]) > len(forms[j])
-		}
-		return forms[i] < forms[j]
-	})
-	out := make([][]byte, len(forms))
-	for i, form := range forms {
-		out[i] = []byte(form)
-	}
-	return out
+type boundedOutput struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
 }
 
-// Write implements io.Writer, redacting configured secrets and retaining at
-// most limit bytes while draining all input. Overflow is triggered when either
-// raw input bytes or redacted retained bytes exceed limit.
-func (w *BoundedOutput) Write(data []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	written := len(data)
-	if w.truncated || written == 0 {
-		return written, nil
+// Write drains the pipe even after the retained prefix is full.
+func (w *boundedOutput) Write(data []byte) (int, error) {
+	n := min(len(data), w.limit-w.buffer.Len())
+	_, _ = w.buffer.Write(data[:n])
+	if n < len(data) {
+		w.truncated = true
 	}
-	if len(w.secrets) == 0 {
-		w.appendBoundedLocked(data)
-		return written, nil
-	}
-	for len(data) > 0 && !w.truncated {
-		n := min(len(data), redactChunkBytes)
-		chunk := data[:n]
-		data = data[n:]
-		w.rawBytes += n
-		w.redactChunkLocked(chunk, false)
-		if w.rawBytes > w.limit {
-			w.truncateLocked()
-		}
-	}
-	return written, nil
+	return len(data), nil
 }
 
-func (w *BoundedOutput) redactChunkLocked(chunk []byte, flush bool) {
+// Redacted returns the publishable streams after ownedprocess.Run has joined
+// both writers.
+func (o *Output) Redacted(secrets []string) ([]byte, []byte) {
+	return o.Stdout.redact(o.marker, secrets), o.Stderr.redact(o.marker, secrets)
+}
+
+func (w *boundedOutput) redact(marker string, secrets []string) []byte {
+	raw := w.buffer.Bytes()
+	cut := len(raw)
 	if w.truncated {
-		return
-	}
-	var buf []byte
-	if len(w.pending) == 0 {
-		buf = chunk
-	} else {
-		buf = make([]byte, len(w.pending)+len(chunk))
-		copy(buf, w.pending)
-		copy(buf[len(w.pending):], chunk)
-	}
-	if len(buf) == 0 {
-		return
+		cut -= len(marker)
 	}
 
-	safeEnd := len(buf)
-	if !flush {
-		safeEnd = len(buf) - w.maxSecretLen + 1
-		if safeEnd <= 0 {
-			w.setPendingLocked(buf)
-			return
-		}
+	// Look past the marker boundary for a whole key. If the raw capture
+	// itself ends mid-key, redact the possible prefix conservatively.
+	// Expand escaped spellings like config.RedactSecrets and try longer
+	// keys first when two share a prefix.
+	var candidates [256][][]byte
+	for _, key := range config.CollectAPIKeySecrets(nil, nil, secrets...) {
+		candidates[key[0]] = append(candidates[key[0]], []byte(key))
 	}
-	prefixLimit := w.limit - len(w.marker)
-	stopEnd := safeEnd
-	if w.rawBytes > w.limit {
-		if limitEnd := prefixLimit - w.rawConsumed; limitEnd < stopEnd {
-			stopEnd = max(limitEnd, 0)
-		}
-	}
-
-	i := 0
-	for i < stopEnd && !w.truncated {
-		rawStart := w.rawConsumed + i
-		if !w.hasPrefixBufLen && rawStart >= prefixLimit {
-			w.prefixBufLen = w.buffer.Len()
-			w.hasPrefixBufLen = true
-		}
-		if !w.secretStarts[buf[i]] {
-			start := i
-			i++
-			for i < stopEnd && !w.secretStarts[buf[i]] {
-				i++
-			}
-			if !w.hasPrefixBufLen && w.rawConsumed+i > prefixLimit {
-				split := prefixLimit - w.rawConsumed
-				w.appendBoundedLocked(buf[start:split])
-				w.prefixBufLen = w.buffer.Len()
-				w.hasPrefixBufLen = true
-				w.appendBoundedLocked(buf[split:i])
-				continue
-			}
-			w.appendBoundedLocked(buf[start:i])
-			continue
-		}
-		matched := 0
-		for _, form := range w.secrets {
-			if bytes.HasPrefix(buf[i:], form) {
-				matched = len(form)
+	clean := boundedOutput{limit: w.limit}
+	start := 0
+	for i := 0; len(secrets) > 0 && i < cut && !clean.truncated; i++ {
+		for _, key := range candidates[raw[i]] {
+			if bytes.HasPrefix(raw[i:], key) || w.truncated && bytes.HasPrefix(key, raw[i:]) {
+				_, _ = clean.Write(raw[start:i])
+				_, _ = clean.Write([]byte("[REDACTED]"))
+				start = min(i+len(key), cut)
+				i = start - 1
 				break
 			}
 		}
-		if matched > 0 {
-			w.appendBoundedLocked([]byte(redactedPlaceholder))
-			i += matched
-			if !w.hasPrefixBufLen && w.rawConsumed+i >= prefixLimit {
-				w.prefixBufLen = w.buffer.Len()
-				w.hasPrefixBufLen = true
-			}
-			continue
-		}
-		w.appendBoundedLocked(buf[i : i+1])
-		i++
 	}
-	w.rawConsumed += i
 
-	if w.truncated || flush || i >= len(buf) {
-		w.pending = nil
-		return
+	// Reuse the raw buffer when nothing matched. Short keys can expand
+	// past the limit, so replacements use the same bounded writer.
+	if start > 0 {
+		_, _ = clean.Write(raw[start:cut])
+		w.buffer = clean.buffer
+		w.truncated = w.truncated || clean.truncated
 	}
-	w.setPendingLocked(buf[i:])
-}
-
-func (w *BoundedOutput) truncateLocked() {
 	if w.truncated {
-		return
+		w.buffer.Truncate(min(w.buffer.Len(), w.limit-len(marker)))
+		_, _ = w.buffer.WriteString(marker)
 	}
-	cut := w.limit - len(w.marker)
-	if w.hasPrefixBufLen && w.prefixBufLen < cut {
-		cut = w.prefixBufLen
-	}
-	if w.buffer.Len() > cut {
-		w.buffer.Truncate(cut)
-	}
-	_, _ = w.buffer.WriteString(w.marker)
-	w.truncated = true
-	w.pending = nil
-}
-
-func (w *BoundedOutput) setPendingLocked(tail []byte) {
-	if len(tail) == 0 {
-		w.pending = nil
-		return
-	}
-	// Copy into a right-sized slice so pending never pins a caller or chunk buffer.
-	next := make([]byte, len(tail))
-	copy(next, tail)
-	w.pending = next
-}
-
-func (w *BoundedOutput) appendBoundedLocked(data []byte) {
-	if w.truncated || len(data) == 0 {
-		return
-	}
-	if len(data) <= w.limit-w.buffer.Len() {
-		_, _ = w.buffer.Write(data)
-		return
-	}
-
-	if w.hasPrefixBufLen {
-		w.truncateLocked()
-		return
-	}
-	prefixLimit := w.limit - len(w.marker)
-	if w.buffer.Len() > prefixLimit {
-		w.buffer.Truncate(prefixLimit)
-	}
-	if remaining := min(prefixLimit-w.buffer.Len(), len(data)); remaining > 0 {
-		_, _ = w.buffer.Write(data[:remaining])
-	}
-	_, _ = w.buffer.WriteString(w.marker)
-	w.truncated = true
-	w.pending = nil
-}
-
-func (w *BoundedOutput) flushLocked() {
-	if w.truncated || len(w.pending) == 0 {
-		w.pending = nil
-		return
-	}
-	w.redactChunkLocked(nil, true)
-}
-
-// Bytes flushes any pending redaction tail and returns the captured redacted bytes.
-func (w *BoundedOutput) Bytes() []byte {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.flushLocked()
 	return w.buffer.Bytes()
 }
 
-// Truncated flushes any pending redaction tail and reports whether output
-// exceeded the retention limit.
-func (w *BoundedOutput) Truncated() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.flushLocked()
-	return w.truncated
+// ReportOverflow preserves any provider failure alongside the affected streams.
+func (o *Output) ReportOverflow(runError *string, evidence *[]string) {
+	var streams []string
+	if o.Stdout.truncated {
+		streams = append(streams, "stdout")
+	}
+	if o.Stderr.truncated {
+		streams = append(streams, "stderr")
+	}
+	if len(streams) == 0 {
+		return
+	}
+	msg := fmt.Sprintf("%s probe output exceeded the %d-byte retention limit: %s", o.provider, o.Stdout.limit, strings.Join(streams, ", "))
+	*evidence = append(*evidence, msg)
+	if *runError != "" {
+		*runError += "; "
+	}
+	*runError += msg
 }
 
-// DetectVersion runs `<binaryPath> --version` with API key env vars stripped,
-// capturing at most MaxVersionBytes while draining any excess output.
-// It returns "" if the command fails or its output is truncated.
-func DetectVersion(ctx context.Context, binaryPath string, secrets ...string) string {
-	runCtx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
+// DetectVersion returns an empty version on failure or truncation.
+func DetectVersion(ctx context.Context, binaryPath string, secrets []string) string {
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	output, err := NewBoundedOutput(MaxVersionBytes, "", secrets...)
-	if err != nil {
-		return ""
-	}
+	output := &boundedOutput{limit: 64 * 1024}
 	// #nosec G204 -- binaryPath is resolved via exec.LookPath for the explicit probe target.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(binaryPath, "--version")
 	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
+	// ownedprocess serializes writes to both destinations.
 	cmd.Stdout = output
 	cmd.Stderr = output
-	if err := ownedprocess.Run(runCtx, cmd); err != nil || output.Truncated() {
+	if err := ownedprocess.Run(runCtx, cmd); err != nil || output.truncated {
 		return ""
 	}
-	return string(bytes.TrimSpace(output.Bytes()))
+	version := output.redact("", secrets)
+	if output.truncated {
+		return ""
+	}
+	return string(bytes.TrimSpace(version))
 }

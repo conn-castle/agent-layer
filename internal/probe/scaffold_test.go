@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
@@ -90,134 +92,26 @@ func TestCreateStagingDirEscapesRepoTMPDIR(t *testing.T) {
 }
 
 func TestBoundedOutput(t *testing.T) {
-	marker := TruncationMarker("Antigravity")
-	if _, err := NewBoundedOutput(len(marker)-1, marker); err == nil {
-		t.Fatal("expected error when limit is smaller than marker")
-	}
-
-	const rawKey, escapedKey = "fixture+key=secret-123456", "fixture%2Bkey%3Dsecret-123456"
-	const limit = 128
-	prefixLimit := limit - len(marker)
-
-	cases := []struct {
-		name      string
-		limit     int
-		marker    string
-		secrets   []string
-		chunks    []string
-		wantTrunc bool
-		wantExact string
-		wantHas   []string
-		wantNo    []string
-	}{
-		{
-			name:      "exact limit",
-			limit:     16,
-			chunks:    []string{"01234567", "89abcdef"},
-			wantExact: "0123456789abcdef",
-		},
-		{
-			name:      "raw secret crossing cutoff across writes",
-			limit:     limit,
-			marker:    marker,
-			secrets:   []string{rawKey},
-			chunks:    []string{strings.Repeat("a", prefixLimit-12) + rawKey[:12], rawKey[12:] + strings.Repeat("b", 1024)},
-			wantTrunc: true,
-			wantHas:   []string{"[REDACTED]", marker},
-			wantNo:    []string{rawKey, rawKey[:12], rawKey[12:]},
-		},
-		{
-			name:      "placeholder straddling cutoff leaks no secret prefix",
-			limit:     limit,
-			marker:    marker,
-			secrets:   []string{rawKey},
-			chunks:    []string{strings.Repeat("a", prefixLimit-4) + rawKey[:8], rawKey[8:] + strings.Repeat("b", 512)},
-			wantTrunc: true,
-			wantHas:   []string{marker},
-			wantNo:    []string{rawKey, rawKey[:4], rawKey[8:]},
-		},
-		{
-			name:      "escaped secret crossing cutoff in small chunks",
-			limit:     limit,
-			marker:    marker,
-			secrets:   []string{rawKey},
-			chunks:    []string{strings.Repeat("x", prefixLimit-11), escapedKey[:9], escapedKey[9:18], escapedKey[18:] + strings.Repeat("y", 256)},
-			wantTrunc: true,
-			wantHas:   []string{"[REDACTED]", marker},
-			wantNo:    []string{escapedKey, escapedKey[:9], escapedKey[18:]},
-		},
-		{
-			name:      "overlapping prefix secrets across writes",
-			limit:     limit,
-			marker:    marker,
-			secrets:   []string{"secret", "secret-extended"},
-			chunks:    []string{"hi secret", "-extended", " and secret"},
-			wantExact: "hi [REDACTED] and [REDACTED]",
-		},
-		{
-			name:      "multi-chunk output between prefix limit and limit is not truncated",
-			limit:     limit,
-			marker:    marker,
-			secrets:   []string{rawKey},
-			chunks:    []string{strings.Repeat("a", prefixLimit+10), rawKey[:10], rawKey[10:]},
-			wantExact: strings.Repeat("a", prefixLimit+10) + "[REDACTED]",
-		},
-		{
-			name:      "raw overflow shrinking below limit still truncates at raw cutoff",
-			limit:     limit,
-			marker:    marker,
-			secrets:   []string{rawKey},
-			chunks:    []string{strings.Repeat("a", prefixLimit-12) + rawKey + "PAST_CUTOFF" + rawKey, "xxx"},
-			wantTrunc: true,
-			wantHas:   []string{"[REDACTED]", marker},
-			wantNo:    []string{rawKey, rawKey[:12], rawKey[12:], "PAST_CUTOFF"},
-		},
-		{
-			name:      "short secret expanding past limit stays within bound",
-			limit:     64,
-			marker:    marker,
-			secrets:   []string{"xy"},
-			chunks:    []string{strings.Repeat("a", 56) + "xy"},
-			wantTrunc: true,
-			wantHas:   []string{marker},
-			wantNo:    []string{"xy"},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out, err := NewBoundedOutput(tc.limit, tc.marker, tc.secrets...)
-			if err != nil {
-				t.Fatalf("NewBoundedOutput: %v", err)
-			}
-			for _, chunk := range tc.chunks {
-				buf := []byte(chunk)
-				n, wErr := out.Write(buf)
-				if wErr != nil || n != len(buf) {
-					t.Fatalf("Write(%d) = (%d, %v)", len(buf), n, wErr)
-				}
-				clear(buf) // Verify Write never retains caller buffer slices.
-			}
-			if got := out.Truncated(); got != tc.wantTrunc {
-				t.Fatalf("Truncated() = %v, want %v", got, tc.wantTrunc)
-			}
-			got := string(out.Bytes())
-			if len(got) > tc.limit {
-				t.Fatalf("len(Bytes()) = %d > limit %d", len(got), tc.limit)
-			}
-			if tc.wantExact != "" && got != tc.wantExact {
-				t.Fatalf("Bytes() = %q, want %q", got, tc.wantExact)
-			}
-			for _, sub := range tc.wantHas {
-				if !strings.Contains(got, sub) {
-					t.Fatalf("Bytes() = %q, missing %q", got, sub)
-				}
-			}
-			for _, sub := range tc.wantNo {
-				if strings.Contains(got, sub) {
-					t.Fatalf("Bytes() = %q, leaked %q", got, sub)
-				}
-			}
-		})
+	_, err := NewOutput("Grok", 1)
+	require.Error(t, err)
+	const key = "fixture+key=secret-123456"
+	secrets := []string{"fixture", key, "xy"}
+	for _, tc := range []struct{ first, last, want string }{
+		{"12345678", "901234567890123456789012", "12345678901234567890123456789012"},
+		{"fixture", "+key=secret-123456", "[REDACTED]"},
+		{"fixture%2Bkey", "%3Dsecret-123456 more", "[REDACTED]..."},
+		{"1234567890123456789" + key[:3], key[3:] + "PAST_CUTOFF", "1234567890123456789[REDACTED]..."},
+		{"123456789012345678901234567", key, "123456789012345678901234567[R..."},
+		{"xyxy", "xyxy", "[REDACTED][REDACTED][REDACTED..."},
+	} {
+		out := boundedOutput{limit: 32}
+		for _, chunk := range []string{tc.first, tc.last} {
+			buf := []byte(chunk)
+			n, err := out.Write(buf)
+			require.NoError(t, err)
+			require.Equal(t, len(buf), n)
+			clear(buf)
+		}
+		require.Equal(t, tc.want, string(out.redact("...", secrets)))
 	}
 }

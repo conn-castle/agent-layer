@@ -44,13 +44,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	if tmpRoot == "" {
 		return nil, errors.New("antigravity probe requires a temporary root")
 	}
-	env, secrets := auth.Environment(clientantigravity.EnvAPIKey)
-	marker := probe.TruncationMarker("Antigravity")
-	stdout, err := probe.NewBoundedOutput(outputLimit, marker, secrets...)
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := probe.NewBoundedOutput(outputLimit, marker, secrets...)
+	output, err := probe.NewOutput("Antigravity", outputLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +79,8 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 		return nil, err
 	}
 
-	version := probe.DetectVersion(ctx, agyPath, secrets...)
+	env, secrets := auth.Environment(clientantigravity.EnvAPIKey)
+	version := probe.DetectVersion(ctx, agyPath, secrets)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
 
@@ -120,8 +115,8 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	}
 	env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
 	cmd.Env = env
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout = &output.Stdout
+	cmd.Stderr = &output.Stderr
 
 	start := time.Now()
 	runErr := ownedprocess.Run(runCtx, cmd)
@@ -129,8 +124,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	exitCode := probe.ExitCode(runErr)
 	mcpInvoked := probe.FixtureInvoked(fixture.MarkerPath)
 
-	stdoutBytes := stdout.Bytes()
-	stderrBytes := stderr.Bytes()
+	stdoutBytes, stderrBytes := output.Redacted(secrets)
 	redactedStdout := string(stdoutBytes)
 	stageLogPath, rawLogText, logErr := latestLogText(stageLogDir)
 	logText := config.RedactSecrets(rawLogText, secrets...)
@@ -180,14 +174,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	for i := range result.Evidence {
 		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], secrets...)
 	}
-	if overflowErr := probe.OverflowError("antigravity", outputLimit, stdout.Truncated(), stderr.Truncated()); overflowErr != "" {
-		result.Evidence = append(result.Evidence, overflowErr)
-		if result.Error == "" {
-			result.Error = overflowErr
-		} else {
-			result.Error += "; " + overflowErr
-		}
-	}
+	output.ReportOverflow(&result.Error, &result.Evidence)
 	if mcpInvoked {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
