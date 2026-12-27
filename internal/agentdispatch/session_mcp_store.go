@@ -560,7 +560,7 @@ func removeSessionMCPRuntimeDir(runDir string) error {
 	}
 	return withRunLockIfDirExists(runDir, func() error {
 		if err := mcpprocs.Deactivate(rtDir); err != nil {
-			return wrapExitError(ExitConfig, err.Error(), err)
+			return wrapExitError(ExitConfig, "remove session MCP active marker", err)
 		}
 		if err := removeOverlayDir(rtDir); err != nil {
 			return wrapExitError(ExitConfig, "remove session MCP runtime directory", err)

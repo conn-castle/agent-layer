@@ -1,13 +1,12 @@
-// Package mcpprocs owns one dispatch invocation's on-disk list of session MCP
-// server process groups, the lock that guards it and the fence that stops late
-// registrations. Dispatch owns the private runtime directory, process identity
-// checks, termination and exit codes.
+// Package mcpprocs records session MCP process groups and fences registration
+// during shutdown. Dispatch owns the runtime directory and process termination.
 package mcpprocs
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,14 +24,8 @@ const (
 	closedFile = "session-mcp.closed"
 )
 
-var (
-	// ErrClosed reports a registration refused because dir is fenced or is not
-	// active.
-	ErrClosed = errors.New("session MCP process list is closed")
-	// ErrBusy reports that another process holds the lock, so a nonblocking
-	// snapshot has no evidence to return.
-	ErrBusy = errors.New("session MCP process list is locked")
-)
+// ErrClosed means the invocation is fenced or no longer active.
+var ErrClosed = errors.New("session MCP process list is closed")
 
 // Process identifies one session MCP server's process group.
 type Process struct {
@@ -46,67 +39,58 @@ type document struct {
 	Processes []Process `json:"processes"`
 }
 
-// Activate records that servers may register in dir. Call it before launching
-// anything that can start one.
+// Activate permits registration before dispatch launches any wrappers.
 func Activate(dir string) error {
 	return fsutil.WriteFileAtomic(filepath.Join(dir, activeFile), []byte("active\n"), 0o600)
 }
 
-// Deactivate refuses later registrations without relying on the fence. Call it
-// before deleting dir, which deletes the fence too.
+// Deactivate must precede removal of dir, which also deletes the fence.
 func Deactivate(dir string) error {
-	if err := os.Remove(filepath.Join(dir, activeFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove session MCP active marker: %w", err)
+	err := os.Remove(filepath.Join(dir, activeFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return nil
+	return err
 }
 
-// Register appends the process returned by claim, or returns ErrClosed. claim
-// runs under the lock after the fence check, so it can detach the process from
-// its parent's group knowing that Close will wait for the record. Errors from
-// claim are returned unchanged.
+// Register calls claim under the lock so Close waits for the wrapper to record
+// its process group once it detaches from the parent.
 func Register(dir string, claim func() (Process, error)) error {
-	return withLock(dir, unix.LOCK_EX, func() error {
-		closed, err := isClosed(dir)
-		if err != nil {
-			return err
-		}
-		if closed {
-			return ErrClosed
-		}
-		// A missing fence proves nothing once dir has been deleted, even if dir
-		// was recreated since. Deactivate precedes that deletion, so checking the
-		// marker after the fence catches every such case.
-		if _, err := os.Lstat(filepath.Join(dir, activeFile)); errors.Is(err, fs.ErrNotExist) {
-			return ErrClosed
-		} else if err != nil {
-			return fmt.Errorf("check session MCP active marker: %w", err)
-		}
-		process, err := claim()
-		if err != nil {
-			return err
-		}
-		processes, err := Snapshot(dir)
-		if err != nil {
-			return err
-		}
-		data, err := json.Marshal(document{Processes: append(processes, process)})
-		if err == nil {
-			err = fsutil.WriteFileAtomic(filepath.Join(dir, listFile), append(data, '\n'), 0o600)
-		}
-		if err != nil {
-			return fmt.Errorf("record session MCP process ownership: %w", err)
-		}
-		return nil
+	file, err := lock(dir, unix.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+
+	if _, err := os.Lstat(filepath.Join(dir, closedFile)); err == nil {
+		return ErrClosed
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// Check activity after the fence in case cleanup removed the directory
+	// and a late wrapper recreated it while we waited for the lock.
+	if _, err := os.Lstat(filepath.Join(dir, activeFile)); errors.Is(err, fs.ErrNotExist) {
+		return ErrClosed
+	} else if err != nil {
+		return err
+	}
+	process, err := claim()
+	if err != nil {
+		return err
+	}
+	processes, err := Snapshot(dir)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomicFunc(filepath.Join(dir, listFile), 0o600, func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(document{Processes: append(processes, process)})
 	})
 }
 
-// Snapshot returns the processes registered so far. It needs no lock because
-// the list is replaced atomically, but a registration may be in progress. Only
-// an absent list is empty; one that names no processes array is an error.
+// Snapshot reads the atomically replaced list without waiting for registrations.
 func Snapshot(dir string) ([]Process, error) {
 	path := filepath.Join(dir, listFile)
-	// Reading follows links, so its not-found error could mean a dangling one.
+	// Only an absent entry is empty. A read can also fail on a dangling link.
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -124,21 +108,18 @@ func Snapshot(dir string) ([]Process, error) {
 	return doc.Processes, nil
 }
 
-// Close waits for any registration in progress, fences later ones and returns
-// the final list. A missing dir has nothing to close.
+// Close waits for registration to finish, fences later starts and returns the final list.
 func Close(dir string) ([]Process, error) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
-		return nil, fmt.Errorf("inspect session MCP runtime directory: %w", err)
+		return nil, err
 	}
 	return lockedSnapshot(dir, unix.LOCK_EX, true)
 }
 
-// TrySnapshot returns the list without waiting, first fencing later
-// registrations if fence is set. Any error, including ErrBusy, means the list is
-// unknown and must not be treated as empty. A dir that was never activated and
-// has no list is empty and is left untouched.
+// TrySnapshot optionally fences new starts. A busy lock or unreadable list
+// returns an error and cannot establish termination.
 func TrySnapshot(dir string, fence bool) ([]Process, error) {
 	_, activeErr := os.Lstat(filepath.Join(dir, activeFile))
 	_, listErr := os.Lstat(filepath.Join(dir, listFile))
@@ -148,60 +129,39 @@ func TrySnapshot(dir string, fence bool) ([]Process, error) {
 	return lockedSnapshot(dir, unix.LOCK_EX|unix.LOCK_NB, fence)
 }
 
-func lockedSnapshot(dir string, how int, fence bool) (processes []Process, err error) {
-	err = withLock(dir, how, func() error {
-		if fence {
-			if err := writeFence(dir); err != nil {
-				return err
-			}
-		}
-		processes, err = Snapshot(dir)
-		return err
-	})
-	return processes, err
-}
-
-func isClosed(dir string) (bool, error) {
-	_, err := os.Lstat(filepath.Join(dir, closedFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
+func lockedSnapshot(dir string, how int, fence bool) ([]Process, error) {
+	file, err := lock(dir, how)
 	if err != nil {
-		return false, fmt.Errorf("check session MCP close fence: %w", err)
-	}
-	return true, nil
-}
-
-func writeFence(dir string) error {
-	closed, err := isClosed(dir)
-	if closed || err != nil {
-		return err
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(dir, closedFile), []byte("closed\n"), 0o600); err != nil {
-		return fmt.Errorf("write session MCP close fence: %w", err)
-	}
-	return nil
-}
-
-func withLock(dir string, how int, fn func() error) error {
-	file, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- dir is dispatch's private runtime directory.
-	if err != nil {
-		return fmt.Errorf("open session MCP process lock: %w", err)
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	fd := int(file.Fd()) //nolint:gosec // supported Unix file descriptor.
-	for {
-		err = unix.Flock(fd, how)
-		if !errors.Is(err, unix.EINTR) {
-			break
+	if fence {
+		path := filepath.Join(dir, closedFile)
+		_, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = fsutil.WriteFileAtomic(path, []byte("closed\n"), 0o600)
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return ErrBusy
-	}
+	return Snapshot(dir)
+}
+
+// Closing the returned file releases the flock.
+func lock(dir string, how int) (*os.File, error) {
+	file, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- dispatch's private runtime directory.
 	if err != nil {
-		return fmt.Errorf("lock session MCP process list: %w", err)
+		return nil, err
 	}
-	defer func() { _ = unix.Flock(fd, unix.LOCK_UN) }()
-	return fn()
+	for {
+		err = unix.Flock(int(file.Fd()), how) //nolint:gosec // supported Unix file descriptor.
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, unix.EINTR) {
+			_ = file.Close()
+			return nil, fmt.Errorf("lock session MCP process list: %w", err)
+		}
+	}
 }

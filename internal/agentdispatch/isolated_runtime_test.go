@@ -1116,7 +1116,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 		// Corrupt procs JSON forces closeAndTerminateSessionMCPProcesses to return an error.
-		writeTestFile(t, filepath.Join(rtDir, "session-mcp-procs.json"), "{bad-json", 0o600)
+		writeTestFile(t, filepath.Join(rtDir, sessionMCPProcsFile), "{bad-json", 0o600)
 		var out bytes.Buffer
 		if err := Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out, Env: os.Environ()}); err == nil {
 			t.Fatalf("expected Cancel error on uncertain host launch, got nil: %s", out.String())

@@ -480,7 +480,7 @@ func registerSessionMCPProcess(rtDir string, serverName string) error {
 	case errors.Is(err, mcpprocs.ErrClosed):
 		return exitError(ExitUnavailable, "dispatch invocation is terminating; refusing to start session MCP server")
 	default:
-		return wrapExitError(ExitConfig, err.Error(), err)
+		return wrapExitError(ExitConfig, "register session MCP process", err)
 	}
 }
 
@@ -497,7 +497,7 @@ func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) er
 	}
 	procs, err := mcpprocs.Close(rtDir)
 	if err != nil {
-		return wrapExitError(ExitConfig, err.Error(), err)
+		return wrapExitError(ExitConfig, "close session MCP process list", err)
 	}
 	var errs []error
 	for _, proc := range procs {
