@@ -369,9 +369,12 @@ func TestPolicyForEnvPrecedence(t *testing.T) {
 		{"clean process", "", "", nil, false, false},
 		{"process AL_NO_USER_CONFIG", "1", "", nil, true, false},
 		{"process benchmark marker", "", "/app", nil, true, true},
+		{"whitespace process benchmark marker", "", " ", nil, false, true},
+		{"whitespace caller benchmark marker", "", "", []string{config.EnvBenchmarkWorkspace + "= "}, false, true},
 		{"caller enables over process AL_NO_USER_CONFIG", "1", "", []string{config.EnvNoUserConfig + "="}, false, false},
 		{"caller disables over clean process", "", "", []string{config.EnvNoUserConfig + "=1"}, true, false},
 		{"caller benchmark overrides AL_NO_USER_CONFIG=", "", "", []string{config.EnvBenchmarkWorkspace + "=/app", config.EnvNoUserConfig + "="}, true, true},
+		{"duplicate caller benchmark marker stays isolated", "", "", []string{config.EnvBenchmarkWorkspace + "=/app", config.EnvBenchmarkWorkspace + "="}, true, true},
 		{"caller clears benchmark marker", "", "/app", []string{config.EnvBenchmarkWorkspace + "=", config.EnvNoUserConfig + "="}, false, false},
 		{"caller omits keys falls back to process", "1", "/app", []string{"XDG_CONFIG_HOME=/tmp/x"}, true, true},
 	} {
@@ -379,9 +382,9 @@ func TestPolicyForEnvPrecedence(t *testing.T) {
 			t.Setenv(config.EnvNoUserConfig, tc.procNoUser)
 			t.Setenv(config.EnvBenchmarkWorkspace, tc.procBench)
 			t.Setenv(config.EnvBenchmarkDispatchTargets, "")
-			got := policyForEnv(tc.env)
+			got := PolicyForEnv(tc.env)
 			if got.OmitInstalledExecutable || got.DisableUserConfig != tc.wantDisableUser || got.DisableCodexWebSearch != tc.wantDisable {
-				t.Fatalf("policyForEnv(%v) = %+v, want DisableUserConfig=%v DisableCodexWebSearch=%v", tc.env, got, tc.wantDisableUser, tc.wantDisable)
+				t.Fatalf("PolicyForEnv(%v) = %+v, want DisableUserConfig=%v DisableCodexWebSearch=%v", tc.env, got, tc.wantDisableUser, tc.wantDisable)
 			}
 		})
 	}

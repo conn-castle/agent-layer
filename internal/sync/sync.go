@@ -134,7 +134,14 @@ func runLockedProjectForWorkspaceWithPolicy(sys System, configRoot, workspaceRoo
 // workspace-root projections. Explicit `al sync` uses RunForWorkspaceContext
 // to refresh a linked worktree on demand.
 func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return ensureLockedProjectForWorkspaceContext(context.Background(), sys, configRoot, workspaceRoot, project, DefaultPolicy())
+	return EnsureLockedProjectForWorkspaceWithPolicy(sys, configRoot, workspaceRoot, project, DefaultPolicy())
+}
+
+// EnsureLockedProjectForWorkspaceWithPolicy ensures generated outputs exist for
+// workspaceRoot under policy while the caller holds configRoot's project lock,
+// preserving initial-only linked-worktree sync semantics.
+func EnsureLockedProjectForWorkspaceWithPolicy(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy) (*Result, error) {
+	return ensureLockedProjectForWorkspaceContext(context.Background(), sys, configRoot, workspaceRoot, project, policy)
 }
 
 func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy) (*Result, error) {

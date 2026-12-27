@@ -96,7 +96,7 @@ func loadSourcesLockedForWorkspaceWithPolicy(ctx context.Context, sys System, fs
 // user-scope lock, resolving User Config settings from env when non-nil.
 // Callers holding the project lock keep the ProjectLock -> UserLock ordering.
 func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
-	return composeUserConfig(ctx, sys, project, env, policyForEnv(env), false)
+	return composeUserConfig(ctx, sys, project, env, PolicyForEnv(env), false)
 }
 
 func composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string, policy Policy, readOnly bool) error {
@@ -252,7 +252,7 @@ func WithLockedProject(sys System, root string, fn func(*config.ProjectConfig) e
 // WithLockedProjectWithPolicy acquires the project lock, loads the combined
 // source snapshot under policy inside the critical section, and runs fn with it.
 func WithLockedProjectWithPolicy(sys System, root string, policy Policy, fn func(*config.ProjectConfig) error) error {
-	return withLockedProjectForWorkspaceWithPolicy(context.Background(), sys, root, root, nil, policy, fn)
+	return WithLockedProjectForWorkspaceWithPolicy(context.Background(), sys, root, root, nil, policy, fn)
 }
 
 // WithLockedProjectForWorkspace acquires configRoot's project lock, loads the
@@ -266,10 +266,13 @@ func WithLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string,
 // loads the combined source snapshot (resolving User Config from env when
 // non-nil), and runs fn with it.
 func WithLockedProjectForWorkspaceWithEnv(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string, fn func(*config.ProjectConfig) error) error {
-	return withLockedProjectForWorkspaceWithPolicy(ctx, sys, configRoot, workspaceRoot, env, policyForEnv(env), fn)
+	return WithLockedProjectForWorkspaceWithPolicy(ctx, sys, configRoot, workspaceRoot, env, PolicyForEnv(env), fn)
 }
 
-func withLockedProjectForWorkspaceWithPolicy(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string, policy Policy, fn func(*config.ProjectConfig) error) error {
+// WithLockedProjectForWorkspaceWithPolicy acquires configRoot's project lock,
+// loads the combined source snapshot anchored to workspaceRoot under policy
+// (resolving User Config paths from env when non-nil), and runs fn with it.
+func WithLockedProjectForWorkspaceWithPolicy(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string, policy Policy, fn func(*config.ProjectConfig) error) error {
 	if sys == nil {
 		return fmt.Errorf(messages.SyncSystemRequired)
 	}
