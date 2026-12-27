@@ -579,21 +579,53 @@ func hydrateSessionMCPServers(root string, session *Session) error {
 }
 
 func persistSession(root string, session Session) error {
+	return withSessionLock(root, session.Name, func() error {
+		return publishSessionLocked(root, &session, false)
+	})
+}
+
+// publishSessionLocked writes the private definition before the mapping.
+// A reservation claim already loaded the current mapping under this lock.
+func publishSessionLocked(root string, session *Session, reserved bool) error {
 	path, err := sessionPath(root, session.Name)
 	if err != nil {
 		return err
 	}
-	return withSessionLock(root, session.Name, func() error {
-		if len(session.SessionMCPServers) > 0 && session.SessionMCPID == "" {
+	allocated := false
+	if len(session.SessionMCPServers) > 0 {
+		if !reserved && session.SessionMCPID == "" {
 			var existing Session
 			if readErr := readJSON(path, &existing); readErr == nil {
 				session.SessionMCPID = existing.SessionMCPID
 			}
 		}
-		return publishSessionMCPServers(root, &session, func() error {
-			return writeJSONAtomic(path, session)
-		})
-	})
+		if session.SessionMCPID == "" {
+			session.SessionMCPID, err = newUUID()
+			if err != nil {
+				return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", err)
+			}
+			allocated = true
+		}
+		spec, pathErr := privateSessionSpecPath(root, session.SessionMCPID)
+		if pathErr != nil {
+			return pathErr
+		}
+		session.SessionMCPDigest, err = writePrivateSessionMCPServers(spec, session.SessionMCPServers)
+	}
+	if err == nil {
+		err = writeJSONAtomic(path, session)
+		if err != nil && reserved {
+			err = wrapExitError(ExitConfig, "claim reserved dispatch mapping", err)
+		}
+	}
+	// A failed private write may have renamed the file before syncing its
+	// directory. Never remove an ID that the previous mapping may reference.
+	if err != nil && allocated {
+		if cleanup := removePrivateSessionMCPServers(root, session.SessionMCPID); cleanup != nil {
+			return retainedSessionMCPError{withSecondaryFailure(err, "unpublished session MCP definition was not removed", cleanup)}
+		}
+	}
+	return err
 }
 
 // persistOwnedSession updates worker-owned fields on the current on-disk

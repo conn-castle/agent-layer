@@ -373,9 +373,8 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		return cause
 	}
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
-		var retained *retainedSessionMCPError
-		if !errors.As(cause, &retained) {
-			cause = nil // Cancellation replaces failures that leave nothing behind.
+		if _, retained := errors.AsType[retainedSessionMCPError](cause); !retained {
+			cause = nil
 		}
 		return finishDispatchCancellation(request, cause)
 	}
@@ -407,13 +406,8 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 			_, _ = fmt.Fprintf(writerOrDiscard(request.Stderr), "warning: dispatch run %s failed and session MCP runtime cleanup failed: %v\n", request.Run.Record.ID, rmErr)
 		}
 	}
-	if writeErr != nil {
-		cause = withSecondaryFailure(cause, "record dispatch failure", writeErr)
-	}
-	if err := releaseIfConfirmed(request.Root, request.Run.Record); err != nil {
-		cause = withSecondaryFailure(cause, "release dispatch conversation", err)
-	}
-	return cause
+	cause = withSecondaryFailure(cause, "record dispatch failure", writeErr)
+	return withSecondaryFailure(cause, "release dispatch conversation", releaseIfConfirmed(request.Root, request.Run.Record))
 }
 
 func setDispatchFailure(record *RunRecord, cause error, recovery string, now time.Time) {
@@ -536,10 +530,7 @@ func finishDispatchCancellation(request dispatchExecution, cleanupErr error) err
 	if err := releaseIfConfirmed(request.Root, updated); err != nil {
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("release dispatch conversation: %w", err))
 	}
-	if cleanupErr != nil {
-		return withSecondaryFailure(cancelled, "cleanup failed", cleanupErr)
-	}
-	return cancelled
+	return withSecondaryFailure(cancelled, "cleanup failed", cleanupErr)
 }
 
 func terminalExitCode(err error) int {

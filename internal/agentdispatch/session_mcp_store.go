@@ -220,49 +220,11 @@ func readPrivateVerifiedJSON(path string, expectedDigest string, dst any) error 
 	return nil
 }
 
-// retainedSessionMCPError marks a failed publication whose private definition is
-// still on disk, so a concurrent cancellation reports it instead of dropping it.
-type retainedSessionMCPError struct{ err error }
+// Cancellation must still report a private definition left on disk.
+type retainedSessionMCPError struct{ error }
 
-func (e *retainedSessionMCPError) Error() string { return e.err.Error() }
-func (e *retainedSessionMCPError) Unwrap() error { return e.err }
+func (e retainedSessionMCPError) Unwrap() error { return e.error }
 
-// publishSessionMCPServers writes the session's private server definition, then
-// calls publishMapping to write the mapping that references it. The caller holds
-// the session lock. Only the mapping makes a newly allocated definition
-// reachable, so any earlier error removes it, including a write error reported
-// after the file became visible. A reused definition may belong to the current
-// mapping and is never removed.
-func publishSessionMCPServers(root string, session *Session, publishMapping func() error) error {
-	if len(session.SessionMCPServers) == 0 {
-		return publishMapping()
-	}
-	allocated := session.SessionMCPID == ""
-	if allocated {
-		id, err := newUUID()
-		if err != nil {
-			return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", err)
-		}
-		session.SessionMCPID = id
-	}
-	path, err := privateSessionSpecPath(root, session.SessionMCPID)
-	if err != nil {
-		return err
-	}
-	session.SessionMCPDigest, err = writePrivateSessionMCPServers(path, session.SessionMCPServers)
-	if err == nil {
-		err = publishMapping()
-	}
-	if err != nil && allocated {
-		if removeErr := removePrivateSessionMCPServers(root, session.SessionMCPID); removeErr != nil {
-			return &retainedSessionMCPError{err: withSecondaryFailure(err, "unpublished session MCP definition was not removed", removeErr)}
-		}
-	}
-	return err
-}
-
-// writePrivateSessionSpec publishes a private server definition. Tests may
-// override it to inject failures around publication.
 var writePrivateSessionSpec = fsutil.WriteFileAtomic
 
 func writePrivateSessionMCPServers(path string, servers []SessionMCPServer) (string, error) {

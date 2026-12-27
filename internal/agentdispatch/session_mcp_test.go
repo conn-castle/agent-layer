@@ -610,8 +610,9 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	if err := hydrateSessionMCPServers(root, &afterContinue); err != nil {
 		t.Fatal(err)
 	}
-	if afterContinue.SessionMCPID != sessionMCPID || !reflect.DeepEqual(afterContinue.SessionMCPServers, wantServers) {
-		t.Fatalf("session MCP changed after Continue: id=%q want %q servers=%#v", afterContinue.SessionMCPID, sessionMCPID, afterContinue.SessionMCPServers)
+	require.Equal(t, sessionMCPID, afterContinue.SessionMCPID)
+	if !reflect.DeepEqual(afterContinue.SessionMCPServers, wantServers) {
+		t.Fatalf("SessionMCPServers changed after Continue: %#v", afterContinue.SessionMCPServers)
 	}
 
 	// 4b. Deleting a conversation's private session MCP file must NOT brick
@@ -691,12 +692,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}
 }
 
-// TestFailedStartRollsBackPrivateSessionMCP fails starts once the private
-// definition is visible: either its own write reports an error or the mapping
-// write that follows cannot reach the state directory.
 func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
-	write := writePrivateSessionSpec
-	t.Cleanup(func() { writePrivateSessionSpec = write })
 	for name, tc := range map[string]struct {
 		reserved, reusedID, failMapping, failRollback, cancel bool
 		wantCode, wantFiles                                   int
@@ -712,36 +708,39 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateSessionMCPCacheDir(t)
-			writePrivateSessionSpec = write
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			stateDir := dispatchStatePath(root)
 			var launches atomic.Int32
 			opts := StartOptions{
 				Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Hello", Env: []string{},
+				LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: fakeWorkerLauncher(&launches),
 				SessionMCPServers: []SessionMCPServer{{Name: "wf", Command: "/bin/wf", Env: map[string]string{"TOKEN": "server-secret"}}},
-				LookPath:          alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: fakeWorkerLauncher(&launches),
 			}
 			if tc.reserved {
 				opts.Reservation = new(reserveInTest(t, root).Handle)
 			}
-			if tc.reusedID {
-				session, err := loadSession(root, *opts.Reservation)
+			mapping := func() Session {
+				sessions, err := listSessions(root)
 				require.NoError(t, err)
+				require.Len(t, sessions, 1)
+				return sessions[0]
+			}
+			if tc.reusedID {
+				session := mapping()
 				session.SessionMCPServers = opts.SessionMCPServers
 				require.NoError(t, persistSession(root, session))
 			}
-			var before []Session
+
+			var before Session
 			var privateDir string
+			t.Cleanup(func() { writePrivateSessionSpec = fsutil.WriteFileAtomic })
 			writePrivateSessionSpec = func(path string, data []byte, perm os.FileMode) error {
-				var err error
-				before, err = listSessions(root)
-				require.NoError(t, err)
-				privateDir = filepath.Dir(path)
+				before, privateDir = mapping(), filepath.Dir(path)
+				require.NoError(t, fsutil.WriteFileAtomic(path, data, perm))
 				if tc.cancel {
-					_, _, _, err = beginCancellation(root, before[0].RunID, nil)
+					_, _, _, err := beginCancellation(root, before.RunID, nil)
 					require.NoError(t, err)
 				}
-				require.NoError(t, write(path, data, perm))
 				if tc.failRollback { // A non-empty directory cannot be unlinked.
 					require.NoError(t, os.Remove(path))
 					require.NoError(t, os.MkdirAll(filepath.Join(path, "child"), 0o700))
@@ -752,37 +751,34 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 				require.NoError(t, os.Rename(stateDir, stateDir+".aside"))
 				return os.WriteFile(stateDir, nil, 0o600)
 			}
-			startErr := Start(opts)
-			require.Error(t, startErr)
+			failure := Start(opts)
+			require.Zero(t, launches.Load())
 			if tc.failMapping {
 				require.NoError(t, os.Remove(stateDir))
 				require.NoError(t, os.Rename(stateDir+".aside", stateDir))
 			}
-
-			require.Zero(t, launches.Load())
 			files, err := os.ReadDir(privateDir)
 			require.NoError(t, err)
 			require.Len(t, files, tc.wantFiles)
-			after, err := listSessions(root)
-			require.NoError(t, err)
-			require.Len(t, after, 1)
-			before[0].ActiveRunID = after[0].ActiveRunID // Failure handling may release the claim.
+			after := mapping()
+			before.ActiveRunID = after.ActiveRunID // Failure handling may release the claim.
 			require.Equal(t, before, after)
-			require.NoError(t, hydrateSessionMCPServers(root, &after[0]))
-			record, err := loadRunRecord(root, after[0].RunID)
+			require.NoError(t, hydrateSessionMCPServers(root, &after))
+
+			record, err := loadRunRecord(root, after.RunID)
 			require.NoError(t, err)
 			require.Equal(t, tc.cancel, record.State == dispatchStateCancelled)
 			require.True(t, record.LaunchFenced)
 			require.Equal(t, tc.wantCode, record.TerminalExitCode)
-			require.Equal(t, tc.failRollback, strings.Contains(record.TerminalReason, "definition was not removed"), record.TerminalReason)
-			require.NotContains(t, record.TerminalReason, "server-secret")
-			var exit *ExitError
-			if errors.As(startErr, &exit) {
-				startErr = exit // The CLI prints only this error.
+			if exit, ok := errors.AsType[*ExitError](failure); ok {
+				failure = exit // The CLI prints only this error.
 			}
-			require.Equal(t, tc.wantCode, terminalExitCode(startErr))
-			require.Contains(t, startErr.Error(), strings.TrimPrefix(record.TerminalReason, terminalReasonCancelledByCaller+"\n"))
-			require.Equal(t, tc.failMapping, strings.Contains(startErr.Error(), "release dispatch conversation"), startErr.Error())
+			require.Equal(t, tc.wantCode, terminalExitCode(failure))
+			require.Equal(t, !tc.failMapping, strings.Contains(record.TerminalReason, "sync directory failed"))
+			require.ErrorContains(t, failure, strings.TrimPrefix(record.TerminalReason, terminalReasonCancelledByCaller+"\n"))
+			require.NotContains(t, failure.Error(), "server-secret")
+			require.Equal(t, tc.failRollback, strings.Contains(record.TerminalReason, "definition was not removed"))
+			require.Equal(t, tc.failMapping, strings.Contains(failure.Error(), "release dispatch conversation"))
 		})
 	}
 }

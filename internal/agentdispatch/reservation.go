@@ -879,16 +879,7 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.SessionSkills = cloneSessionSkills(sessionSkills)
 			session.State = sessionStatePending
 			session.LastUsedAt = time.Now().UTC()
-			path, err := sessionPath(root, name)
-			if err != nil {
-				return err
-			}
-			if err := publishSessionMCPServers(root, &session, func() error {
-				if err := writeJSONAtomic(path, session); err != nil {
-					return wrapExitError(ExitConfig, "claim reserved dispatch mapping", err)
-				}
-				return nil
-			}); err != nil {
+			if err := publishSessionLocked(root, &session, true); err != nil {
 				return err
 			}
 			claimed = session

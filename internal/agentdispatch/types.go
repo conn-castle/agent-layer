@@ -119,13 +119,14 @@ func wrapExitError(code int, message string, err error) *ExitError {
 	return &ExitError{Code: code, Message: message, Err: err}
 }
 
-// withSecondaryFailure adds a later failure to err as text only, so exit codes
-// and errors.Is still classify err. The CLI prints just the ExitError it finds,
-// so that error must carry the text.
+// Keep secondary failures out of error classification, but include their
+// text in the ExitError printed by the CLI.
 func withSecondaryFailure(err error, message string, secondary error) error {
+	if secondary == nil {
+		return err
+	}
 	combined := fmt.Errorf("%w; %s: %v", err, message, secondary)
-	var exit *ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*ExitError](err); ok {
 		return wrapExitError(exit.Code, combined.Error(), err)
 	}
 	return combined
