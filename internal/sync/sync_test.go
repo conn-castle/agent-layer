@@ -121,6 +121,39 @@ func TestRunGolden(t *testing.T) {
 	}
 }
 
+func TestSharedSkillsStayWithOriginalDirectoryDuringClaudePublication(t *testing.T) {
+	for outcome, failure := range map[string]error{"publish": nil, "rollback": os.ErrPermission} {
+		t.Run(outcome, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			parent := filepath.Join(root, ".agents")
+			writeSkillDir(t, filepath.Join(parent, "skills", "old"), "old", "previous")
+			for _, dir := range []string{"skills", "skills.al-discard"} {
+				writeSkillDir(t, filepath.Join(outside, dir, "personal"), "personal", dir)
+			}
+			sys := &MockSystem{Fallback: RealSystem{}, SymlinkFunc: func(target, path string) error {
+				require.NoError(t, os.Rename(parent, parent+".old"))
+				require.NoError(t, os.Symlink(outside, parent))
+				if failure != nil {
+					return failure
+				}
+				return os.Symlink(target, path)
+			}}
+			err := writeLinkedSkillRoots(sys, root, []config.Skill{projectionSkill(t, "new", projectionManifest("new"))})
+			if failure != nil {
+				require.ErrorIs(t, err, failure)
+				require.FileExists(t, filepath.Join(parent+".old", "skills", "old", "SKILL.md"))
+			} else {
+				require.ErrorContains(t, err, parent)
+				require.FileExists(t, filepath.Join(parent+".old", "skills", "new", "SKILL.md"))
+			}
+			for _, dir := range []string{"skills", "skills.al-discard"} {
+				require.Contains(t, readTestFile(t, filepath.Join(outside, dir, "personal", "SKILL.md")), "\n"+dir+"\n")
+			}
+			require.NoDirExists(t, filepath.Join(parent+".old", "skills.al-discard"))
+		})
+	}
+}
+
 func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 	for _, rel := range []string{".vscode/settings.json", ".vscode/mcp.json", ".github/copilot-instructions.md", ".agents/skills.al-stage", ".agents/skills.al-discard"} {
 		t.Run(rel, func(t *testing.T) {

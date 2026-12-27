@@ -150,7 +150,7 @@ func TestRunLaunchesProviderWithSkillsInSuppliedWorkingDirectory(t *testing.T) {
 	writeDispatchStub(t, binDir, "codex", `printf 'PWD=%s\n' "$PWD" >> "$AL_TEST_LOG"
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'`)
 
-	if err := executeFreshDispatch(dispatchExecRequest{
+	req := dispatchExecRequest{
 		Root:     root,
 		WorkDir:  workingDir,
 		Agent:    AgentCodex,
@@ -158,7 +158,8 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\
 		Prompt:   "work in caller checkout",
 		Env:      []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath},
 		LookPath: mockLookPath(binDir),
-	}); err != nil {
+	}
+	if err := executeFreshDispatch(req); err != nil {
 		t.Fatalf("dispatch error: %v", err)
 	}
 
@@ -170,6 +171,18 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\
 	if _, err := os.Stat(filepath.Join(workingDir, ".agents", "skills", "review-plan", "SKILL.md")); err != nil {
 		t.Fatalf("stat working-directory skill projection: %v", err)
 	}
+
+	req.WorkDir = t.TempDir()
+	parent := filepath.Join(req.WorkDir, ".agents")
+	if err := os.Symlink(filepath.Join(workingDir, ".agents"), parent); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(parent, "skills", "personal")
+	writeTestFile(t, sentinel, "keep", 0o600)
+	if err := executeFreshDispatch(req); err == nil || !strings.Contains(err.Error(), parent) {
+		t.Fatalf("dispatch with a symlinked .agents returned %v", err)
+	}
+	assertFileContains(t, sentinel, "keep")
 }
 
 func TestBuildOptionsJSONShape(t *testing.T) {

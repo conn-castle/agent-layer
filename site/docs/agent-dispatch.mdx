@@ -240,6 +240,8 @@ Restrict which effective skills a conversation loads without modifying shared ch
 
 `start` validates allowlisted names against effective skills before launch (and rejects `--skill <name>` if excluded by the session skill scope). The scope is persisted on the conversation and reused on every `continue` without rechecking skills removed later (if a previously allowlisted skill is later removed from the composed configuration, any leftover stale projection stays disabled on `continue`), across all five dispatch providers (`codex`, `claude`, `muse`, `grok`, and `antigravity`), reported via `session_skills.supported` in `options`. See [session-scoped skills](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#session-scoped-skills).
 
+When dispatch projects shared skills into a working directory outside the workspace, it replaces that directory’s `.agents/skills` tree. If `.agents` is a symlink or a file, dispatch stops before launching the provider to protect skills stored elsewhere.
+
 ### Isolated sandbox
 
 All five agents support `al dispatch start --sandbox isolated` on macOS and Linux. The default, `--sandbox host`, needs no Docker. The flag is CLI-only and rejects empty values. MCP `dispatch_start` always uses the host.

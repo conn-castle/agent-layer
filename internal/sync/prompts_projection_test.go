@@ -234,6 +234,10 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 	t.Parallel()
 	skill := projectionSkill(t, "alpha", projectionManifest("alpha"))
 	failure := errors.New("injected boundary failure")
+	// Inject faults into the publisher at the same boundary as the rooted filesystem.
+	write := func(sys skillFS, root string) error {
+		return writeSkillRoot(sys, filepath.Join(root, ".agents", "skills"), []config.Skill{skill}, "", false)
+	}
 
 	t.Run("staging cleanup", func(t *testing.T) {
 		root := t.TempDir()
@@ -244,7 +248,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 			}
 			return os.RemoveAll(path)
 		}}
-		if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err == nil || !strings.Contains(err.Error(), stage) {
+		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), stage) {
 			t.Fatalf("cleanup failure was not actionable: %v", err)
 		}
 	})
@@ -258,7 +262,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 			}
 			return os.MkdirAll(path, perm)
 		}}
-		if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err == nil || !strings.Contains(err.Error(), stage) {
+		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), stage) {
 			t.Fatalf("staging creation failure was not actionable: %v", err)
 		}
 	})
@@ -273,7 +277,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 			}
 			return RealSystem{}.WriteFileAtomic(path, data, perm)
 		}}
-		if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err == nil || !strings.Contains(err.Error(), manifest) {
+		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), manifest) {
 			t.Fatalf("skill write failure was not actionable: %v", err)
 		}
 	})
@@ -287,7 +291,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 			}
 			return os.Lstat(path)
 		}}
-		if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err == nil || !strings.Contains(err.Error(), live) {
+		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), live) {
 			t.Fatalf("live inspection failure was not actionable: %v", err)
 		}
 	})
@@ -304,7 +308,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 			}
 			return os.Rename(oldPath, newPath)
 		}}
-		if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err == nil || !strings.Contains(err.Error(), live) {
+		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), live) {
 			t.Fatalf("live move failure was not actionable: %v", err)
 		}
 	})
@@ -324,7 +328,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 			}
 			return os.RemoveAll(path)
 		}}
-		if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err == nil || !strings.Contains(err.Error(), discard) {
+		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), discard) {
 			t.Fatalf("discard cleanup failure was not actionable: %v", err)
 		}
 	})
@@ -434,7 +438,13 @@ func TestClaudeLinksRemainReadableAfterSyncFailure(t *testing.T) {
 				if failure == "disable shared" {
 					project.Config.Agents = agentsForSkillsTest("claude")
 				}
-				if _, err := RunWithProject(sys, root, project); !errors.Is(err, injected) {
+				var err error
+				if failure == "shared publish" {
+					err = publishLinkedSkillRoots(sys, root, sys, filepath.Join(root, ".agents", "skills"), project.Skills)
+				} else {
+					_, err = RunWithProject(sys, root, project)
+				}
+				if !errors.Is(err, injected) {
 					t.Fatalf("sync failure = %v", err)
 				}
 				manifest := filepath.Join(root, ".claude", "skills", "alpha", "SKILL.md")
@@ -718,7 +728,7 @@ func TestSkillDirectoryPermissionFailurePreservesLiveProjection(t *testing.T) {
 	skills = append(skills, projectionSkill(t, "beta", projectionManifest("beta")))
 	injected := errors.New("injected permission failure")
 	sys := &MockSystem{Fallback: RealSystem{}, ChmodFunc: func(string, os.FileMode) error { return injected }}
-	if err := WriteAgentSkills(sys, root, skills); !errors.Is(err, injected) {
+	if err := writeSkillRoot(sys, live, skills, "", false); !errors.Is(err, injected) {
 		t.Fatalf("error=%v", err)
 	}
 	after, err := os.Stat(filepath.Join(live, "alpha", "SKILL.md"))

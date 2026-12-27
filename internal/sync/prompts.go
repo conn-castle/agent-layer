@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -26,14 +27,81 @@ const (
 	projectionDiscardSuffix = ".al-discard"
 )
 
+type sharedSkillFS struct{ *os.Root }
+
+func (s sharedSkillFS) ReadDir(name string) ([]os.DirEntry, error) {
+	return fs.ReadDir(s.FS(), name)
+}
+
+// The whole stage is published by rename. Create each new file exclusively
+// so an existing link or hard link cannot redirect a write.
+func (s sharedSkillFS) WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
+	f, err := s.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
+// Pin the directory inspected by Lstat for the entire operation, including
+// any rollback after publishing Claude links. Cleanup never creates .agents.
+func withSharedSkills(sys System, workspace string, create bool, run func(skillFS, string) error) error {
+	path := filepath.Join(workspace, projection.SharedSkillsDir)
+	parent := filepath.Dir(path)
+	var info os.FileInfo
+	var err error
+	if create {
+		info, err = ensureRealDirectory(sys, parent)
+	} else {
+		info, _, err = inspectRealDirectory(sys, parent)
+	}
+	if err != nil {
+		return fmt.Errorf("prepare %s: %w", path, err)
+	}
+	if !create && info == nil {
+		return nil
+	}
+	base, err := os.OpenRoot(workspace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = base.Close() }()
+	dir, err := base.OpenRoot(filepath.Dir(projection.SharedSkillsDir))
+	if err != nil {
+		return fmt.Errorf("open %s: %w", parent, err)
+	}
+	defer func() { _ = dir.Close() }()
+	check := func(current os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info == nil || !os.SameFile(info, current) {
+			return fmt.Errorf("shared skill directory %s changed during sync", parent)
+		}
+		return nil
+	}
+	if err := check(dir.Stat(".")); err != nil {
+		return err
+	}
+	if err := run(sharedSkillFS{dir}, filepath.Base(path)); err != nil {
+		return fmt.Errorf("sync %s: %w", parent, err)
+	}
+	return check(sys.Lstat(parent))
+}
+
 // WriteAgentSkills replaces the exclusively owned .agents/skills projection
 // with the complete canonical skill snapshot. Like every shared-skill writer,
 // it rejects a .agents symlink so staging and cleanup stay in the workspace.
 func WriteAgentSkills(sys System, root string, skills []config.Skill) error {
-	if err := preflightOutputParent(sys, root, projection.SharedSkillsDir); err != nil {
-		return err
-	}
-	return writeSkillRoot(sys, filepath.Join(root, projection.SharedSkillsDir), skills, "", false)
+	return withSharedSkills(sys, root, true, func(shared skillFS, live string) error {
+		return writeSkillRoot(shared, live, skills, "", false)
+	})
 }
 
 // WriteClaudeSkills replaces the exclusively owned .claude/skills projection
@@ -62,23 +130,25 @@ func writeClaudeSkillLinksWithDiscard(sys System, root string, skills []config.S
 // writeLinkedSkillRoots retains the old shared root while Claude links are
 // replaced, so a failed Claude write can restore their previous targets.
 func writeLinkedSkillRoots(sys System, root string, skills []config.Skill) error {
-	if err := preflightOutputParent(sys, root, projection.SharedSkillsDir); err != nil {
-		return err
-	}
-	sharedRoot := filepath.Join(root, projection.SharedSkillsDir)
-	sharedChanged, err := publishSkillRoot(sys, sharedRoot, skills, "", true)
+	return withSharedSkills(sys, root, true, func(shared skillFS, sharedRoot string) error {
+		return publishLinkedSkillRoots(sys, root, shared, sharedRoot, skills)
+	})
+}
+
+func publishLinkedSkillRoots(sys System, root string, shared skillFS, sharedRoot string, skills []config.Skill) error {
+	sharedChanged, err := publishSkillRoot(shared, sharedRoot, skills, "", true)
 	if err != nil {
 		return err
 	}
 	if err := writeClaudeSkillLinksWithDiscard(sys, root, skills, true); err != nil {
 		if sharedChanged {
-			if restoreErr := restoreSkillRoot(sys, sharedRoot); restoreErr != nil {
+			if restoreErr := restoreSkillRoot(shared, sharedRoot); restoreErr != nil {
 				return errors.Join(err, restoreErr)
 			}
 		}
 		return err
 	}
-	if err := sys.RemoveAll(sharedRoot + projectionDiscardSuffix); err != nil {
+	if err := shared.RemoveAll(sharedRoot + projectionDiscardSuffix); err != nil {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, sharedRoot+projectionDiscardSuffix, err)
 	}
 	claudeRoot := filepath.Join(root, projection.ClaudeSkillsDir)
@@ -88,7 +158,7 @@ func writeLinkedSkillRoots(sys System, root string, skills []config.Skill) error
 	return nil
 }
 
-func restoreSkillRoot(sys System, liveRoot string) error {
+func restoreSkillRoot(sys skillFS, liveRoot string) error {
 	discardRoot := liveRoot + projectionDiscardSuffix
 	_, err := sys.Lstat(discardRoot)
 	if err != nil && !os.IsNotExist(err) {
@@ -121,12 +191,12 @@ func restoreSkillRoot(sys System, liveRoot string) error {
 // writeSkillRoot builds a complete sibling staging tree before it touches the
 // live root. A failed publish restores the previous root so existing Claude links
 // remain usable. Retry rebuilds disposable staging and discard directories.
-func writeSkillRoot(sys System, liveRoot string, skills []config.Skill, linkRoot string, retainPrevious bool) error {
+func writeSkillRoot(sys skillFS, liveRoot string, skills []config.Skill, linkRoot string, retainPrevious bool) error {
 	_, err := publishSkillRoot(sys, liveRoot, skills, linkRoot, retainPrevious)
 	return err
 }
 
-func publishSkillRoot(sys System, liveRoot string, skills []config.Skill, linkRoot string, retainPrevious bool) (bool, error) {
+func publishSkillRoot(sys skillFS, liveRoot string, skills []config.Skill, linkRoot string, retainPrevious bool) (bool, error) {
 	validated, err := validateProjectionSkills(skills)
 	if err != nil {
 		return false, err
@@ -233,7 +303,7 @@ func skillProjectionPaths(root string, skills []config.Skill, linked bool) []str
 	return paths
 }
 
-func createSkillDirectory(sys System, dir string) error {
+func createSkillDirectory(sys skillFS, dir string) error {
 	if err := sys.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, dir, err)
 	}
@@ -243,7 +313,7 @@ func createSkillDirectory(sys System, dir string) error {
 	return nil
 }
 
-func materializeSkillTree(sys System, dir string, tree skilltree.Tree) error {
+func materializeSkillTree(sys skillFS, dir string, tree skilltree.Tree) error {
 	files := tree.Files()
 	dirs := map[string]struct{}{dir: {}}
 	for _, file := range files {
@@ -271,10 +341,7 @@ func materializeSkillTree(sys System, dir string, tree skilltree.Tree) error {
 
 // cleanSharedAgentSkills removes every disposable shared-skill projection path.
 func cleanSharedAgentSkills(sys System, root string) error {
-	if err := preflightOutputParent(sys, root, projection.SharedSkillsDir); err != nil {
-		return err
-	}
-	return removeSkillRoot(sys, filepath.Join(root, projection.SharedSkillsDir))
+	return withSharedSkills(sys, root, false, removeSkillRoot)
 }
 
 // cleanClaudeSkills removes every disposable Claude skill projection path.
@@ -282,7 +349,7 @@ func cleanClaudeSkills(sys System, root string) error {
 	return removeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir))
 }
 
-func removeSkillRoot(sys System, liveRoot string) error {
+func removeSkillRoot(sys skillFS, liveRoot string) error {
 	for _, target := range []string{liveRoot, liveRoot + projectionStageSuffix, liveRoot + projectionDiscardSuffix} {
 		if err := sys.RemoveAll(target); err != nil {
 			return fmt.Errorf(messages.SyncRemoveFailedFmt, target, err)
@@ -379,7 +446,7 @@ func unlinkLegacyEntry(parent *os.File, name string, flags int) error {
 
 // skillRootMatches compares the entire owned projection, including extra entries,
 // modes and link targets. Lstat prevents accepting links in a materialized tree.
-func skillRootMatches(sys System, root string, skills []config.Skill, linkRoot string) (bool, error) {
+func skillRootMatches(sys skillFS, root string, skills []config.Skill, linkRoot string) (bool, error) {
 	type entry struct {
 		mode os.FileMode
 		data []byte

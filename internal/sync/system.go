@@ -9,21 +9,27 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
-// System abstracts system-level operations to enable dependency injection in sync logic.
-type System interface {
-	Stat(name string) (os.FileInfo, error)
+// skillFS is the part of System used to publish a skill tree. Shared skills
+// use paths relative to a pinned directory. Claude uses ordinary paths.
+type skillFS interface {
 	Lstat(name string) (os.FileInfo, error)
 	Readlink(name string) (string, error)
 	Symlink(oldname, newname string) error
 	MkdirAll(path string, perm os.FileMode) error
 	Chmod(path string, perm os.FileMode) error
 	WriteFileAtomic(filename string, data []byte, perm os.FileMode) error
-	MarshalIndent(v any, prefix, indent string) ([]byte, error)
 	ReadFile(name string) ([]byte, error)
 	ReadDir(name string) ([]os.DirEntry, error)
-	Remove(name string) error
 	RemoveAll(path string) error
 	Rename(oldpath string, newpath string) error
+}
+
+// System abstracts system-level operations to enable dependency injection in sync logic.
+type System interface {
+	skillFS
+	Stat(name string) (os.FileInfo, error)
+	MarshalIndent(v any, prefix, indent string) ([]byte, error)
+	Remove(name string) error
 	Close(file *os.File) error
 	Flock(fd int, how int) error
 	Now() time.Time
