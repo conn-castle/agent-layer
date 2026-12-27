@@ -256,12 +256,8 @@ func TestRunMigrations_AppliesAndReportsStatus(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".agent-layer", "legacy.md")); !os.IsNotExist(err) {
 		t.Fatalf("expected legacy source to be removed, stat err = %v", err)
 	}
-	if len(inst.migrations.report.Entries) != 1 {
-		t.Fatalf("expected one migration report entry, got %d", len(inst.migrations.report.Entries))
-	}
-	if inst.migrations.report.Entries[0].Status != UpgradeMigrationStatusApplied {
-		t.Fatalf("migration status = %q, want %q", inst.migrations.report.Entries[0].Status, UpgradeMigrationStatusApplied)
-	}
+	require.Len(t, inst.migrations.report.Entries, 1)
+	require.Equal(t, UpgradeMigrationStatusApplied, inst.migrations.report.Entries[0].Status)
 	if !containsAll(warn.String(), "Migration report:", "rename_managed") {
 		t.Fatalf("expected migration report output in warnings, got %q", warn.String())
 	}

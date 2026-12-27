@@ -139,14 +139,10 @@ type sourceVersionResolution struct {
 }
 
 type migrationPlan struct {
-	// report starts as planned; runMigrations records applied and no-op statuses.
-	report          UpgradeMigrationReport
-	executable      []upgradeMigrationOperation
-	rollbackTargets []string
-	// coveredPaths filters previews built before migrations run.
-	coveredPaths map[string]struct{}
-	// postMigrationCoveredPaths omits renames: once migrations run, a rename
-	// destination's diff describes a pending template overwrite.
+	report                    UpgradeMigrationReport
+	executable                []upgradeMigrationOperation
+	rollbackTargets           []string
+	coveredPaths              map[string]struct{}
 	postMigrationCoveredPaths map[string]struct{}
 	configMigrations          []ConfigKeyMigration
 }
@@ -312,21 +308,17 @@ func (inst *installer) upgradeMigrationTargetVersion() (string, error) {
 }
 
 func (inst *installer) runMigrations() error {
-	// Preparing here would be too late: the snapshot would lack the rollback targets.
-	if inst.migrations == nil {
+	plan := inst.migrations
+	if plan == nil {
 		return errors.New("upgrade migrations were not prepared before execution")
 	}
-	report := &inst.migrations.report
-	if len(report.Entries) == 0 {
-		return nil
-	}
-
-	entryIndex := make(map[string]int, len(report.Entries))
-	for idx, entry := range report.Entries {
+	entries := plan.report.Entries
+	entryIndex := make(map[string]int, len(entries))
+	for idx, entry := range entries {
 		entryIndex[entry.ID] = idx
 	}
 
-	for _, op := range inst.migrations.executable {
+	for _, op := range plan.executable {
 		changed, err := inst.executeUpgradeMigrationOperation(op)
 		if err != nil {
 			return fmt.Errorf("execute migration %s (%s): %w", op.ID, op.Kind, err)
@@ -336,13 +328,13 @@ func (inst *installer) runMigrations() error {
 			continue
 		}
 		if changed {
-			report.Entries[idx].Status = UpgradeMigrationStatusApplied
+			entries[idx].Status = UpgradeMigrationStatusApplied
 			continue
 		}
-		report.Entries[idx].Status = UpgradeMigrationStatusNoop
+		entries[idx].Status = UpgradeMigrationStatusNoop
 	}
 
-	return writeUpgradeMigrationReport(inst.warnOutput(), *report)
+	return writeUpgradeMigrationReport(inst.warnOutput(), plan.report)
 }
 
 func writeUpgradeMigrationReport(out io.Writer, report UpgradeMigrationReport) error {

@@ -76,7 +76,7 @@ func (inst *installer) buildManagedDiffPreviews(entries []string) ([]DiffPreview
 // built after migrations run. Rename sources are gone; destination diffs describe
 // pending template overwrites and must remain visible.
 func (inst *installer) filterMigrationCoveredDiffs(entries []string) []string {
-	if inst.migrations == nil {
+	if inst.migrations == nil || len(inst.migrations.postMigrationCoveredPaths) == 0 || len(entries) == 0 {
 		return entries
 	}
 	filtered := make([]string, 0, len(entries))

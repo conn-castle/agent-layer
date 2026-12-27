@@ -96,11 +96,9 @@ type installer struct {
 	diffMaxLines            int
 	managedDiffPreviews     map[string]DiffPreview
 	memoryDiffPreviews      map[string]DiffPreview
-	// migrations is the plan snapshot capture, execution, and post-migration
-	// reviews share. It is nil until prepareUpgradeMigrations runs.
-	migrations *migrationPlan
-	sys        System
-	converter  PristineConverter
+	migrations              *migrationPlan // Prepared before snapshot capture.
+	sys                     System
+	converter               PristineConverter
 	// conversions are the accepted unmodified shipped copies to convert.
 	conversions        []PristineConversion
 	preparedConversion PreparedConversion

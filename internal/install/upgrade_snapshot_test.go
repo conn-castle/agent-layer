@@ -322,36 +322,25 @@ func TestRunWithOverwrite_RollbackScopesToExecutedStepTargets(t *testing.T) {
 	}
 }
 
-// The paths sit outside every template and unknown-file scan, so only the
-// migration plan can put them in the snapshot.
 func TestRunWithOverwrite_RollbackRestoresPartiallyAppliedMigrations(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
-	for _, name := range []string{"first-old", "second-old", "second-new"} {
-		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(name+"\n"), 0o600))
-	}
-	withMigrationManifestOverride(t, "1.1.0", `{
-  "schema_version": 1,
-  "target_version": "1.1.0",
-  "min_prior_version": "1.0.0",
-  "operations": [
-    {"id": "a-applies", "kind": "rename_file", "rationale": "Move", "from": "first-old", "to": "first-new"},
-    {"id": "b-conflicts", "kind": "rename_file", "rationale": "Conflict", "from": "second-old", "to": "second-new"}
-  ]
-}`)
+	writePinForTest(t, root, "1.0.0")
+	writeTransitionFile(t, root, "first", []byte("one"))
+	writeTransitionFile(t, root, "second", []byte("two"))
+	// Only the first rename can create the conflict, and only migrations snapshot these paths.
+	withMigrationManifestOverride(t, "1.1.0", `{"schema_version":1,"target_version":"1.1.0","min_prior_version":"1.0.0","operations":[
+		{"id":"a","kind":"rename_file","rationale":"Move","from":"first","to":"shared"},
+		{"id":"b","kind":"rename_file","rationale":"Conflict","from":"second","to":"shared"}
+	]}`)
 
 	err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
-	require.ErrorContains(t, err, "execute migration b-conflicts")
-
+	require.ErrorContains(t, err, "rename migration target already exists: shared")
 	snapshot := latestSnapshot(t, root)
 	require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
 	require.Equal(t, "runMigrations", snapshot.FailureStep)
-	for _, name := range []string{"first-old", "second-old", "second-new"} {
-		data, readErr := os.ReadFile(filepath.Join(root, name)) // #nosec G304 -- test-controlled path.
-		require.NoError(t, readErr)
-		require.Equal(t, name+"\n", string(data))
-	}
-	require.NoFileExists(t, filepath.Join(root, "first-new"))
+	assertFileContent(t, filepath.Join(root, "first"), "one")
+	assertFileContent(t, filepath.Join(root, "second"), "two")
+	require.NoFileExists(t, filepath.Join(root, "shared"))
 }
 
 func TestRollbackUpgradeSnapshot_RestoresAppliedSnapshot(t *testing.T) {
