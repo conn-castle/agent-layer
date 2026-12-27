@@ -16,6 +16,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -517,12 +518,12 @@ func collectPostSyncResult(ctx context.Context, sys System, configRoot, workspac
 		}
 	}
 	if linked && (codexEnabled || vscodeEnabled) {
-		for _, prereq := range CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
+		for _, prereq := range providertrust.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
 			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}
 	if config.IsAgentEnabled(agents.Grok.Enabled) {
-		if prereq := CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), project.Env, agents.Grok); prereq != nil {
+		if prereq := providertrust.CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), project.Env, agents.Grok); prereq != nil {
 			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}

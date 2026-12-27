@@ -64,6 +64,12 @@ func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot 
 	return emptyDirs, nil
 }
 
+// IsLinkedWorktreeSynced checks initial sync completion without taking a lock
+// or writing to either checkout.
+func IsLinkedWorktreeSynced(configRoot, workspaceRoot string) (bool, error) {
+	return isLinkedWorktreeSynced(RealSystem{}, configRoot, workspaceRoot)
+}
+
 // isLinkedWorktreeSynced reports whether workspaceRoot (a linked Git worktree
 // of configRoot) has already completed an initial sync.
 //

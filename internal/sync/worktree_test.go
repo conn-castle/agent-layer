@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -189,6 +190,46 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 	if !hasConflict || hasGitignore {
 		t.Fatal("expected a storage conflict and no gitignore warning while Git ignores the paths")
 	}
+}
+
+func TestCheckLinkedWorktreeCodexTrust(t *testing.T) {
+	main, _, wt := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	project, err := config.LoadProjectConfigForWorkspace(main, wt)
+	require.NoError(t, err)
+	managed := filepath.Join(main, ".codex", "config.toml")
+	mainConfig := readTestFile(t, managed)
+	foreign := testutil.PhysicalPath(t, t.TempDir())
+	external := filepath.Join(foreign, "config.toml")
+
+	check := func(home, wantDispatch string, wantAgents ...string) {
+		t.Helper()
+		env := []string{"CODEX_HOME=" + home}
+		before := testutil.SnapshotEvidence(t, main, wt, foreign)
+		prereq := providertrust.CheckLinkedWorktreeCodexTrust(project, env, IsLinkedWorktreeSynced)
+		if wantDispatch == "" {
+			require.Nil(t, prereq)
+		} else {
+			require.NotNil(t, prereq)
+			require.Equal(t, wantDispatch, prereq.ConfigPath)
+		}
+		var got []string
+		for _, p := range providertrust.CheckLinkedWorktreeCodexTrustForAgents(main, wt, env, project.Env, project.Config.Agents) {
+			got = append(got, p.ConfigPath)
+		}
+		require.Equal(t, wantAgents, got)
+		require.Equal(t, before, testutil.SnapshotEvidence(t, main, wt, foreign))
+	}
+
+	// Only dispatch can rely on initial sync seeding the managed home.
+	require.NoError(t, os.Remove(managed))
+	check("", "", managed)
+	check(foreign, external, external, managed) // VS Code still uses main.
+	_, err = RunForWorkspaceContext(t.Context(), main, wt)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(managed))
+	check("", managed, managed)
+	require.NoError(t, os.WriteFile(managed, []byte(mainConfig), 0o600))
+	check("", "") // Trust inherited from the main checkout.
 }
 
 func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {

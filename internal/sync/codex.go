@@ -16,6 +16,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -64,7 +65,7 @@ func shouldWriteMainCodexHome(sys System, configRoot, workspaceRoot string, proj
 		return false
 	}
 	_, err := sys.Stat(filepath.Join(configRoot, ".codex"))
-	return err == nil || vscodeEnabled || codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, cfg)
+	return err == nil || vscodeEnabled || providertrust.CodexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, cfg)
 }
 
 // writeCodexConfigForWorkspace writes the disposable project layer under
@@ -712,7 +713,7 @@ func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentS
 		return nil
 	}
 	appendCodexSectionBreak(builder)
-	block := renderProjectBlock(repoRoot, map[string]any{codexTrustLevelKey: codexTrustLevelTrusted}, trackedWorktreeTrust)
+	block := renderProjectBlock(repoRoot, map[string]any{providertrust.CodexTrustLevelKey: providertrust.CodexTrustLevelTrusted}, trackedWorktreeTrust)
 	builder.WriteString(strings.Join(block, "\n") + "\n")
 	return nil
 }

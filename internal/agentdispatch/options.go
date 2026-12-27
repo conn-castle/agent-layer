@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/quota"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
@@ -180,7 +181,7 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	}
 	for i, agent := range agents {
 		if agent.Agent == AgentCodex && targetEnabled(project.Config, AgentCodex) {
-			prereq := alsync.CheckLinkedWorktreeCodexTrust(project.Root, project.EffectiveWorkspaceRoot(), env, project.Env, project.Config.Agents.Codex)
+			prereq := providertrust.CheckLinkedWorktreeCodexTrust(project, env, alsync.IsLinkedWorktreeSynced)
 			agents[i].LinkedWorktreeTrust = &ReadinessOption{Ready: prereq == nil, Reason: prereq.Message(), Fix: prereq.Fix()}
 		}
 	}

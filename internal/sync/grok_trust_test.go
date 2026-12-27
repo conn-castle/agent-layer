@@ -8,7 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -443,6 +447,13 @@ func TestWriteGrokHomeClaudeCompatFailsLoudly(t *testing.T) {
 func TestCheckGrokTrust(t *testing.T) {
 	t.Parallel()
 	trueVal := true
+	check := func(t *testing.T, root string, env []string, cfg config.GrokConfig, dirs ...string) *providertrust.GrokTrustPrerequisite {
+		t.Helper()
+		before := testutil.SnapshotEvidence(t, dirs...)
+		got := providertrust.CheckGrokTrust(root, root, env, nil, cfg)
+		require.Equal(t, before, testutil.SnapshotEvidence(t, dirs...))
+		return got
+	}
 
 	t.Run("shared home supports ancestor inheritance and explicit untrusted", func(t *testing.T) {
 		parent := t.TempDir()
@@ -452,7 +463,7 @@ func TestCheckGrokTrust(t *testing.T) {
 		}
 		home := t.TempDir()
 		env := []string{"HOME=" + home}
-		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got == nil || got.Untrusted || got.ManagedMainHome {
+		if got := check(t, root, env, config.GrokConfig{}, parent, home); got == nil || got.Untrusted || got.ManagedMainHome {
 			t.Fatalf("missing trust file: got %+v", got)
 		}
 		trustPath := filepath.Join(home, ".grok", "trusted_folders.toml")
@@ -460,24 +471,27 @@ func TestCheckGrokTrust(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Ancestor trusted covers child folder.
-		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = true\n", cleanTrustPath(parent))), 0o600); err != nil {
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = true\n", parent)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got != nil {
+		if got := check(t, root, env, config.GrokConfig{}, parent, home); got != nil {
 			t.Fatalf("trusted ancestor: got %+v, want nil", got)
 		}
+		both := fmt.Appendf(nil, "[folders.%q]\ntrusted = true\n[folders.%q]\ntrusted = false\n", parent, root)
+		require.NoError(t, os.WriteFile(trustPath, both, 0o600))
+		require.Nil(t, check(t, root, env, config.GrokConfig{}, parent, home))
 		// Ancestor untrusted must not misattribute explicit untrusted to child.
-		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", cleanTrustPath(parent))), 0o600); err != nil {
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", parent)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got == nil || got.Untrusted || got.ManagedMainHome {
+		if got := check(t, root, env, config.GrokConfig{}, parent, home); got == nil || got.Untrusted || got.ManagedMainHome {
 			t.Fatalf("untrusted ancestor: got %+v, want missing-trust prereq", got)
 		}
 		// Explicit child untrusted is reported as untrusted.
-		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", cleanTrustPath(root))), 0o600); err != nil {
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", root)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := CheckGrokTrust(root, root, env, nil, config.GrokConfig{}); got == nil || !got.Untrusted || got.ManagedMainHome {
+		if got := check(t, root, env, config.GrokConfig{}, parent, home); got == nil || !got.Untrusted || got.ManagedMainHome {
 			t.Fatalf("untrusted repo: got %+v", got)
 		}
 	})
@@ -485,17 +499,17 @@ func TestCheckGrokTrust(t *testing.T) {
 	t.Run("managed local home reports missing seed and explicit untrusted", func(t *testing.T) {
 		root := t.TempDir()
 		cfg := config.GrokConfig{LocalConfigDir: &trueVal}
-		if got := CheckGrokTrust(root, root, nil, nil, cfg); got == nil || got.Untrusted || !got.ManagedMainHome || !strings.Contains(got.Fix(), "al sync") {
+		if got := check(t, root, nil, cfg, root); got == nil || got.Untrusted || !got.ManagedMainHome || !strings.Contains(got.Fix(), "al sync") {
 			t.Fatalf("managed missing trust: got %+v", got)
 		}
 		trustPath := filepath.Join(root, ".grok-config", "trusted_folders.toml")
 		if err := os.MkdirAll(filepath.Dir(trustPath), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", cleanTrustPath(root))), 0o600); err != nil {
+		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", root)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := CheckGrokTrust(root, root, nil, nil, cfg); got == nil || !got.Untrusted || !got.ManagedMainHome {
+		if got := check(t, root, nil, cfg, root); got == nil || !got.Untrusted || !got.ManagedMainHome {
 			t.Fatalf("managed untrusted repo: got %+v", got)
 		}
 	})

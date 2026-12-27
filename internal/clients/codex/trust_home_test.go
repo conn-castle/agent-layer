@@ -7,6 +7,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -39,6 +40,12 @@ func TestLinkedWorktreeTrustCheckInspectsLauncherHome(t *testing.T) {
 	mainHome := filepath.Join(mainDir, HomeDirName)
 	defaultHome := filepath.Join(userHome, HomeDirName)
 
+	check := func(env []string, cfg config.CodexConfig) *providertrust.CodexTrustPrerequisite {
+		project := &config.ProjectConfig{Root: mainDir, WorkspaceRoot: wtDir}
+		project.Config.Agents.Codex = cfg
+		return providertrust.CheckLinkedWorktreeCodexTrust(project, env, sync.IsLinkedWorktreeSynced)
+	}
+
 	for _, tc := range []struct {
 		name, cwd, codexHome string
 		local                bool
@@ -68,7 +75,7 @@ func TestLinkedWorktreeTrustCheckInspectsLauncherHome(t *testing.T) {
 				}
 				// No home trusts the worktree yet, so the check names the home it read,
 				// except main's managed home, which sync seeds before first launch.
-				prereq := sync.CheckLinkedWorktreeCodexTrust(mainDir, wtDir, env, nil, cfg)
+				prereq := check(env, cfg)
 				if tc.local && tc.want == mainHome {
 					if prereq != nil {
 						t.Fatalf("unsynced worktree with managed home reported %+v", prereq)
@@ -92,13 +99,13 @@ func TestLinkedWorktreeTrustCheckInspectsLauncherHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WithWorkingDir(t, pkgDir, func() {
-		if prereq := sync.CheckLinkedWorktreeCodexTrust(mainDir, wtDir, env, nil, cfg); prereq == nil || prereq.CodexHome != pkgHome {
+		if prereq := check(env, cfg); prereq == nil || prereq.CodexHome != pkgHome {
 			t.Fatalf("untrusted caller-local home was admitted through main's trust: %+v", prereq)
 		}
 		if err := os.WriteFile(filepath.Join(pkgHome, "config.toml"), trusted, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if prereq := sync.CheckLinkedWorktreeCodexTrust(mainDir, wtDir, env, nil, cfg); prereq != nil {
+		if prereq := check(env, cfg); prereq != nil {
 			t.Fatalf("trusted caller-local home was rejected: %+v", prereq)
 		}
 	})

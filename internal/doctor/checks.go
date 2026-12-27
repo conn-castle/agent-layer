@@ -21,6 +21,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/skillvalidator"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -277,7 +278,7 @@ func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectCon
 		})
 	}
 	if cfg.IsLinkedWorktree() {
-		for _, prereq := range alsync.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), cfg.Env, cfg.Config.Agents) {
+		for _, prereq := range providertrust.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), cfg.Env, cfg.Config.Agents) {
 			results = append(results, Result{
 				Status:         StatusWarn,
 				CheckName:      messages.DoctorCheckNameConfig,
@@ -287,7 +288,7 @@ func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectCon
 		}
 	}
 	if config.IsAgentEnabled(cfg.Config.Agents.Grok.Enabled) {
-		if prereq := alsync.CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), cfg.Env, cfg.Config.Agents.Grok); prereq != nil {
+		if prereq := providertrust.CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), cfg.Env, cfg.Config.Agents.Grok); prereq != nil {
 			results = append(results, Result{
 				Status:         StatusWarn,
 				CheckName:      messages.DoctorCheckNameConfig,
