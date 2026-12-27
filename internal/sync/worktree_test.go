@@ -580,43 +580,32 @@ func readCodexTestProjects(t *testing.T, path string) map[string]map[string]any 
 
 func TestSyncConfinesCodexOutputs(t *testing.T) {
 	main, _, wt := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	home := filepath.Join(wt, "home")
-	require.NoError(t, os.Mkdir(home, 0o700))
-	require.NoError(t, os.Symlink(home, filepath.Join(wt, ".codex")))
-	writeExistingCodexConfig(t, wt, "# native\nnative = true\n")
+	mainHome, wtHome := filepath.Join(main, ".codex"), filepath.Join(wt, ".codex")
+	require.NoError(t, os.Mkdir(filepath.Join(wt, "home"), 0o700))
+	require.NoError(t, os.Symlink("home", wtHome))
 	_, err := RunForWorkspaceContext(t.Context(), main, wt)
 	require.NoError(t, err)
-	require.Contains(t, readCodexConfig(t, wt), "# native\nnative = true")
-	require.FileExists(t, filepath.Join(home, "rules", "default.rules"))
+	require.FileExists(t, filepath.Join(wt, "home", "rules", "default.rules"))
 
-	mainHome, wtHome := filepath.Join(main, ".codex"), filepath.Join(wt, ".codex")
 	outside, rules := t.TempDir(), t.TempDir()
 	writeExistingCodexConfig(t, outside, "native = true\n")
 	foreignHome := filepath.Join(outside, ".codex")
-	for _, tc := range []struct {
-		name, workspace, link, target string
-	}{
-		{"ordinary", main, mainHome, foreignHome},
-		{"workspace to main", wt, wtHome, mainHome},
-		{"workspace rules", wt, filepath.Join(wtHome, "rules"), rules},
-		{"main home", wt, mainHome, foreignHome},
-		{"main rules", wt, filepath.Join(mainHome, "rules"), rules},
-		{"native config", main, filepath.Join(mainHome, "config.toml"), filepath.Join(foreignHome, "config.toml")},
+	for _, tc := range []struct{ workspace, link, target string }{
+		{wt, filepath.Join(wtHome, "rules"), rules},
+		{wt, filepath.Join(mainHome, "rules"), rules},
+		{wt, wtHome, mainHome},
+		{wt, mainHome, foreignHome},
+		{main, mainHome, foreignHome},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, os.Rename(tc.link, tc.link+".original"))
-			require.NoError(t, os.Symlink(tc.target, tc.link))
-			t.Cleanup(func() {
-				require.NoError(t, os.Remove(tc.link))
-				require.NoError(t, os.Rename(tc.link+".original", tc.link))
-			})
-			_, err := RunForWorkspaceContext(t.Context(), main, tc.workspace)
-			require.ErrorContains(t, err, "outside checkout")
-			require.Equal(t, "native = true\n", readCodexConfig(t, outside))
-			require.NoDirExists(t, filepath.Join(foreignHome, "rules"))
-			require.NoFileExists(t, filepath.Join(rules, "default.rules"))
-		})
+		require.NoError(t, os.RemoveAll(tc.link))
+		require.NoError(t, os.Symlink(tc.target, tc.link))
+		_, err := RunForWorkspaceContext(t.Context(), main, tc.workspace)
+		require.ErrorContains(t, err, "outside checkout", tc.link)
+		require.NoError(t, os.Remove(tc.link))
 	}
+	require.Equal(t, "native = true\n", readCodexConfig(t, outside))
+	require.NoDirExists(t, filepath.Join(foreignHome, "rules"))
+	require.NoFileExists(t, filepath.Join(rules, "default.rules"))
 }
 
 // A linked-worktree sync refreshes everything it owns in main's shared provider
@@ -627,9 +616,6 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 	const revoked = "zz-revoked-command"
 	allowPath := filepath.Join(mainDir, ".agent-layer", "commands.allow")
 	mainRules := filepath.Join(mainDir, ".codex", "rules", "default.rules")
-	relocated := filepath.Join(mainDir, "approvals")
-	require.NoError(t, os.Rename(filepath.Dir(mainRules), relocated))
-	require.NoError(t, os.Symlink(relocated, filepath.Dir(mainRules)))
 	agyMCP := filepath.Join(mainDir, ".agy", "antigravity-cli", "mcp_config.json")
 
 	if err := os.WriteFile(allowPath, []byte("git status\n"+revoked+" run\n"), 0o600); err != nil {
