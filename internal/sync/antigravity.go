@@ -324,13 +324,22 @@ func ensureAntigravityPathRealParentContained(root string, path string) error {
 		}
 		return fmt.Errorf(messages.InstallFailedStatFmt, agyRoot, rootErr)
 	}
-	parent := filepath.Dir(filepath.Clean(path))
-	realParent, parentErr := filepath.EvalSymlinks(parent)
-	if parentErr != nil {
-		if os.IsNotExist(parentErr) {
-			return nil
+	// MkdirAll follows the deepest existing ancestor. Stop at symlinks,
+	// including dangling ones, so a missing suffix cannot hide an escape.
+	ancestor := filepath.Dir(filepath.Clean(path))
+	for ancestor != agyRoot {
+		_, err := os.Lstat(ancestor)
+		if err == nil {
+			break
 		}
-		return fmt.Errorf(messages.InstallFailedStatFmt, parent, parentErr)
+		if !os.IsNotExist(err) {
+			return fmt.Errorf(messages.InstallFailedStatFmt, ancestor, err)
+		}
+		ancestor = filepath.Dir(ancestor)
+	}
+	realParent, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return fmt.Errorf(messages.InstallFailedStatFmt, ancestor, err)
 	}
 	realAgyRoot = filepath.Clean(realAgyRoot)
 	realParent = filepath.Clean(realParent)

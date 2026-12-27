@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -641,41 +643,43 @@ func TestWriteAntigravityMCPConfigUpdatesMigratedSymlinkTarget(t *testing.T) {
 	}
 }
 
-func TestWriteAntigravityMCPConfigRejectsEscapedMigratedSymlinkParent(t *testing.T) {
+func TestWriteAntigravityMCPConfigMigratedSymlinkParent(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	outside := t.TempDir()
-	legacyPath := filepath.Join(root, ".agy", "antigravity-cli", "mcp_config.json")
-	configPath := filepath.Join(root, ".agy", "config")
-	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o700); err != nil {
-		t.Fatalf("mkdir legacy dir: %v", err)
-	}
-	if err := os.Symlink(outside, configPath); err != nil {
-		t.Fatalf("seed escaped config symlink: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(outside, "mcp_config.json"), []byte(`{"mcpServers":{"old":{}}}`), 0o600); err != nil {
-		t.Fatalf("seed outside config: %v", err)
-	}
-	if err := os.Symlink(filepath.Join("..", "config", "mcp_config.json"), legacyPath); err != nil {
-		t.Fatalf("seed legacy symlink: %v", err)
-	}
+	for _, tc := range []struct {
+		name, subdir string
+		escape       bool
+	}{
+		{"existing outside", "", true},
+		{"missing outside", "new", true},
+		{"missing inside", "new", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			legacyPath := filepath.Join(root, projection.AntigravityMCPConfigPath)
+			dir := filepath.Dir(legacyPath)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			const original = `{"mcpServers":{"old":{}}}`
+			if tc.escape {
+				dir = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "mcp_config.json"), []byte(original), 0o600))
+			}
+			require.NoError(t, os.Symlink(dir, filepath.Join(root, ".agy", "config")))
+			target := filepath.Join("..", "config", tc.subdir, "mcp_config.json")
+			require.NoError(t, os.Symlink(target, legacyPath))
 
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "updated", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://updated.example", Clients: []string{projection.ClientAntigravity}},
-			}},
-		},
-	}
-
-	err := writeAntigravityMCPConfig(RealSystem{}, root, project)
-	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
-		t.Fatalf("expected escaped symlink parent error, got %v", err)
-	}
-	outsideContent := readFileForTest(t, filepath.Join(outside, "mcp_config.json"))
-	if strings.Contains(outsideContent, `"updated"`) {
-		t.Fatalf("outside config must not be updated, got:\n%s", outsideContent)
+			err := writeAntigravityMCPConfig(RealSystem{}, root, &config.ProjectConfig{})
+			if tc.escape {
+				require.ErrorContains(t, err, "resolves outside .agy")
+				require.Equal(t, original, readFileForTest(t, filepath.Join(dir, "mcp_config.json")))
+				require.NoDirExists(t, filepath.Join(dir, "new"))
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, readFileForTest(t, filepath.Join(dir, tc.subdir, "mcp_config.json")), `"mcpServers"`)
+			link, err := os.Readlink(legacyPath)
+			require.NoError(t, err)
+			require.Equal(t, target, link)
+		})
 	}
 }
 
