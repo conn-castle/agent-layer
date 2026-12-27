@@ -229,7 +229,7 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	run.Record.Role = strings.TrimSpace(opts.Role)
 	run.Record.Sandbox = sandbox
 	run.Record.IsolatedHomeID = isolatedHomeID
-	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
+	if parent, ok := clients.GetEnv(env, clients.EnvRunID); ok {
 		run.Record.ParentRunID = parent
 	}
 	if run.Record.ParentRunID != "" || sandbox != "" {
@@ -438,7 +438,7 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 	run.Record.PromptDelivery = promptNotDelivered
 	run.Record.Sandbox = session.Sandbox
 	run.Record.IsolatedHomeID = session.IsolatedHomeID
-	if parent, ok := clients.GetEnv(env, "AL_RUN_ID"); ok {
+	if parent, ok := clients.GetEnv(env, clients.EnvRunID); ok {
 		run.Record.ParentRunID = parent
 	}
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
