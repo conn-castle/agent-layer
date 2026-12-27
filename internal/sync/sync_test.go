@@ -121,6 +121,59 @@ func TestRunGolden(t *testing.T) {
 	}
 }
 
+func TestSyncRejectsExternalSharedSkillParent(t *testing.T) {
+	for name, clients := range map[string][]string{"disabled": {}, "shared": {"codex"}, "paired": {"codex", "claude"}} {
+		t.Run(name, func(t *testing.T) {
+			main, project := loadSyncFixtureProject(t)
+			project.Config.Agents = agentsForSkillsTest(clients...)
+			workspace, outside := t.TempDir(), t.TempDir()
+			parent := filepath.Join(workspace, ".agents")
+			require.NoError(t, os.Symlink(outside, parent))
+			dirs := []string{"skills", "skills.al-stage", "skills.al-discard"}
+			for _, dir := range dirs {
+				writeSkillDir(t, filepath.Join(outside, dir, "personal"), "personal", dir)
+			}
+
+			// An initialized worktree with a missing stamp needs a User Config refresh.
+			require.NoError(t, syncLinkedWorktreeSharedStorage(RealSystem{}, main, workspace))
+			instructions := filepath.Join(workspace, "AGENTS.md")
+			require.NoError(t, os.WriteFile(instructions, []byte("previous"), 0o600))
+			_, err := EnsureLockedProjectForWorkspace(RealSystem{}, main, workspace, project)
+			require.ErrorContains(t, err, parent)
+			_, err = RunLockedProjectForWorkspace(RealSystem{}, main, workspace, project)
+			require.ErrorContains(t, err, parent)
+			require.Equal(t, "previous", readTestFile(t, instructions))
+			for _, dir := range dirs {
+				require.Contains(t, readTestFile(t, filepath.Join(outside, dir, "personal", "SKILL.md")), "\n"+dir+"\n")
+			}
+		})
+	}
+}
+
+func TestSharedParentReplacedDuringClaudePublication(t *testing.T) {
+	for action, dir := range map[string]string{"rollback": "skills", "cleanup": "skills.al-discard"} {
+		t.Run(action, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			parent := filepath.Join(root, ".agents")
+			writeSkillDir(t, filepath.Join(outside, dir), "personal", "keep")
+			sys := &MockSystem{Fallback: RealSystem{}, SymlinkFunc: func(target, path string) error {
+				require.NoError(t, os.Rename(parent, parent+".old"))
+				require.NoError(t, os.Symlink(outside, parent))
+				if action == "rollback" {
+					return os.ErrPermission
+				}
+				return os.Symlink(target, path)
+			}}
+			err := writeLinkedSkillRoots(sys, root, []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))})
+			require.ErrorContains(t, err, parent)
+			if action == "rollback" {
+				require.ErrorIs(t, err, os.ErrPermission)
+			}
+			require.Contains(t, readTestFile(t, filepath.Join(outside, dir, "SKILL.md")), "keep")
+		})
+	}
+}
+
 func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 	for _, rel := range []string{".vscode/settings.json", ".vscode/mcp.json", ".github/copilot-instructions.md"} {
 		t.Run(rel, func(t *testing.T) {

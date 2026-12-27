@@ -29,13 +29,62 @@ const (
 // WriteAgentSkills replaces the exclusively owned .agents/skills projection
 // with the complete canonical skill snapshot.
 func WriteAgentSkills(sys System, root string, skills []config.Skill) error {
-	return writeSkillRoot(sys, filepath.Join(root, projection.SharedSkillsDir), skills, "", false)
+	_, err := sharedSkillRoot(sys, root).publish(skills, "", false)
+	return err
 }
 
 // WriteClaudeSkills replaces the exclusively owned .claude/skills projection
 // with the complete canonical skill snapshot.
 func WriteClaudeSkills(sys System, root string, skills []config.Skill) error {
-	return writeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir), skills, "", false)
+	_, err := claudeSkillRoot(sys, root).publish(skills, "", false)
+	return err
+}
+
+// Keep the parent policy with the projection through staging, publication,
+// and rollback. Only Claude supports a user-relocated parent directory.
+type skillRoot struct {
+	sys            System
+	workspace, rel string
+}
+
+func sharedSkillRoot(sys System, workspace string) skillRoot {
+	return skillRoot{sys, workspace, projection.SharedSkillsDir}
+}
+
+func claudeSkillRoot(sys System, workspace string) skillRoot {
+	return skillRoot{sys, workspace, projection.ClaudeSkillsDir}
+}
+
+func (r skillRoot) path() string {
+	return filepath.Join(r.workspace, r.rel)
+}
+
+func (r skillRoot) checkParent() error {
+	if r.rel == projection.ClaudeSkillsDir {
+		return nil
+	}
+	return preflightOutputParent(r.sys, r.workspace, r.rel)
+}
+
+// Recheck before each destructive operation, including after Claude writes
+// and on error paths where the original parent may no longer be in place.
+func (r skillRoot) remove(paths ...string) error {
+	for _, path := range paths {
+		if err := r.checkParent(); err != nil {
+			return err
+		}
+		if err := r.sys.RemoveAll(path); err != nil {
+			return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
+		}
+	}
+	return nil
+}
+
+func (r skillRoot) rename(from, to string) error {
+	if err := r.checkParent(); err != nil {
+		return err
+	}
+	return r.sys.Rename(from, to)
 }
 
 func writeClaudeSkillLinksWithDiscard(sys System, root string, skills []config.Skill, retainPrevious bool) error {
@@ -52,85 +101,75 @@ func writeClaudeSkillLinksWithDiscard(sys System, root string, skills []config.S
 			return fmt.Errorf("resolve shared skill directory: %w", err)
 		}
 	}
-	return writeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir), skills, linkRoot, retainPrevious)
+	_, err = claudeSkillRoot(sys, root).publish(skills, linkRoot, retainPrevious)
+	return err
 }
 
 // writeLinkedSkillRoots retains the old shared root while Claude links are
 // replaced, so a failed Claude write can restore their previous targets.
 func writeLinkedSkillRoots(sys System, root string, skills []config.Skill) error {
-	sharedRoot := filepath.Join(root, projection.SharedSkillsDir)
-	sharedChanged, err := publishSkillRoot(sys, sharedRoot, skills, "", true)
+	shared := sharedSkillRoot(sys, root)
+	sharedChanged, err := shared.publish(skills, "", true)
 	if err != nil {
 		return err
 	}
 	if err := writeClaudeSkillLinksWithDiscard(sys, root, skills, true); err != nil {
 		if sharedChanged {
-			if restoreErr := restoreSkillRoot(sys, sharedRoot); restoreErr != nil {
+			if restoreErr := shared.restore(); restoreErr != nil {
 				return errors.Join(err, restoreErr)
 			}
 		}
 		return err
 	}
-	if err := sys.RemoveAll(sharedRoot + projectionDiscardSuffix); err != nil {
-		return fmt.Errorf(messages.SyncRemoveFailedFmt, sharedRoot+projectionDiscardSuffix, err)
+	if err := shared.remove(shared.path() + projectionDiscardSuffix); err != nil {
+		return err
 	}
-	claudeRoot := filepath.Join(root, projection.ClaudeSkillsDir)
-	if err := sys.RemoveAll(claudeRoot + projectionDiscardSuffix); err != nil {
-		return fmt.Errorf(messages.SyncRemoveFailedFmt, claudeRoot+projectionDiscardSuffix, err)
-	}
-	return nil
+	claude := claudeSkillRoot(sys, root)
+	return claude.remove(claude.path() + projectionDiscardSuffix)
 }
 
-func restoreSkillRoot(sys System, liveRoot string) error {
+func (r skillRoot) restore() error {
+	if err := r.checkParent(); err != nil {
+		return err
+	}
+	liveRoot := r.path()
 	discardRoot := liveRoot + projectionDiscardSuffix
-	_, err := sys.Lstat(discardRoot)
+	_, err := r.sys.Lstat(discardRoot)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, discardRoot, err)
 	}
 	if os.IsNotExist(err) {
-		if err := sys.RemoveAll(liveRoot); err != nil {
-			return fmt.Errorf(messages.SyncRemoveFailedFmt, liveRoot, err)
-		}
-		return nil
+		return r.remove(liveRoot)
 	}
 
 	stageRoot := liveRoot + projectionStageSuffix
-	if err := sys.Rename(liveRoot, stageRoot); err != nil {
+	if err := r.rename(liveRoot, stageRoot); err != nil {
 		return fmt.Errorf(messages.SyncRenameFailedFmt, liveRoot, stageRoot, err)
 	}
-	if err := sys.Rename(discardRoot, liveRoot); err != nil {
+	if err := r.rename(discardRoot, liveRoot); err != nil {
 		restoreErr := fmt.Errorf("restore skill root %s: %w", liveRoot, err)
-		if replaceErr := sys.Rename(stageRoot, liveRoot); replaceErr != nil {
+		if replaceErr := r.rename(stageRoot, liveRoot); replaceErr != nil {
 			return errors.Join(restoreErr, fmt.Errorf("recover published skill root %s: %w", liveRoot, replaceErr))
 		}
 		return restoreErr
 	}
-	if err := sys.RemoveAll(stageRoot); err != nil {
-		return fmt.Errorf(messages.SyncRemoveFailedFmt, stageRoot, err)
-	}
-	return nil
+	return r.remove(stageRoot)
 }
 
-// writeSkillRoot builds a complete sibling staging tree before it touches the
-// live root. A failed publish restores the previous root so existing Claude links
+// publish builds a complete sibling staging tree before it touches the live
+// root. A failed publish restores the previous root so existing Claude links
 // remain usable. Retry rebuilds disposable staging and discard directories.
-func writeSkillRoot(sys System, liveRoot string, skills []config.Skill, linkRoot string, retainPrevious bool) error {
-	_, err := publishSkillRoot(sys, liveRoot, skills, linkRoot, retainPrevious)
-	return err
-}
-
-func publishSkillRoot(sys System, liveRoot string, skills []config.Skill, linkRoot string, retainPrevious bool) (bool, error) {
+func (r skillRoot) publish(skills []config.Skill, linkRoot string, retainPrevious bool) (bool, error) {
 	validated, err := validateProjectionSkills(skills)
 	if err != nil {
 		return false, err
 	}
 
+	sys, liveRoot := r.sys, r.path()
 	stageRoot := liveRoot + projectionStageSuffix
 	discardRoot := liveRoot + projectionDiscardSuffix
-	for _, scratch := range []string{stageRoot, discardRoot} {
-		if err := sys.RemoveAll(scratch); err != nil {
-			return false, fmt.Errorf(messages.SyncRemoveFailedFmt, scratch, err)
-		}
+	if err := r.remove(stageRoot, discardRoot); err != nil {
+		return false, err
 	}
 	matches, err := skillRootMatches(sys, liveRoot, validated, linkRoot)
 	if err != nil {
@@ -139,7 +178,12 @@ func publishSkillRoot(sys System, liveRoot string, skills []config.Skill, linkRo
 	if matches {
 		return false, nil
 	}
-	if err := createSkillDirectory(sys, stageRoot); err != nil {
+	if r.rel == projection.SharedSkillsDir {
+		if _, err := ensureRealDirectory(sys, filepath.Dir(liveRoot)); err != nil {
+			return false, fmt.Errorf("prepare %s: %w", r.rel, err)
+		}
+	}
+	if err := r.createDirectory(stageRoot); err != nil {
 		return false, err
 	}
 	for _, skill := range validated {
@@ -151,37 +195,34 @@ func publishSkillRoot(sys System, liveRoot string, skills []config.Skill, linkRo
 				err = fmt.Errorf("link Claude skill %s to %s: %w", dest, target, err)
 			}
 		} else {
-			err = materializeSkillTree(sys, dest, skill.Tree)
+			err = r.materialize(dest, skill.Tree)
 		}
 		if err != nil {
-			_ = sys.RemoveAll(stageRoot)
-			return false, err
+			return false, errors.Join(err, r.remove(stageRoot))
 		}
 	}
 
 	hadLiveRoot := false
 	if _, statErr := sys.Lstat(liveRoot); statErr == nil {
-		if err := sys.Rename(liveRoot, discardRoot); err != nil {
-			_ = sys.RemoveAll(stageRoot)
-			return false, fmt.Errorf(messages.SyncRenameFailedFmt, liveRoot, discardRoot, err)
+		if err := r.rename(liveRoot, discardRoot); err != nil {
+			return false, errors.Join(fmt.Errorf(messages.SyncRenameFailedFmt, liveRoot, discardRoot, err), r.remove(stageRoot))
 		}
 		hadLiveRoot = true
 	} else if !os.IsNotExist(statErr) {
-		_ = sys.RemoveAll(stageRoot)
-		return false, fmt.Errorf(messages.SyncReadFailedFmt, liveRoot, statErr)
+		return false, errors.Join(fmt.Errorf(messages.SyncReadFailedFmt, liveRoot, statErr), r.remove(stageRoot))
 	}
-	if err := sys.Rename(stageRoot, liveRoot); err != nil {
+	if err := r.rename(stageRoot, liveRoot); err != nil {
 		publishErr := fmt.Errorf(messages.SyncRenameFailedFmt, stageRoot, liveRoot, err)
 		if hadLiveRoot {
-			if restoreErr := sys.Rename(discardRoot, liveRoot); restoreErr != nil {
+			if restoreErr := r.rename(discardRoot, liveRoot); restoreErr != nil {
 				return false, errors.Join(publishErr, fmt.Errorf("restore skill root %s: %w", liveRoot, restoreErr))
 			}
 		}
 		return false, publishErr
 	}
 	if !retainPrevious {
-		if err := sys.RemoveAll(discardRoot); err != nil {
-			return false, fmt.Errorf(messages.SyncRemoveFailedFmt, discardRoot, err)
+		if err := r.remove(discardRoot); err != nil {
+			return false, err
 		}
 	}
 	return true, nil
@@ -226,17 +267,23 @@ func skillProjectionPaths(root string, skills []config.Skill, linked bool) []str
 	return paths
 }
 
-func createSkillDirectory(sys System, dir string) error {
-	if err := sys.MkdirAll(dir, 0o755); err != nil {
+func (r skillRoot) createDirectory(dir string) error {
+	if err := r.checkParent(); err != nil {
+		return err
+	}
+	if err := r.sys.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, dir, err)
 	}
-	if err := sys.Chmod(dir, 0o755); err != nil {
+	if err := r.checkParent(); err != nil {
+		return err
+	}
+	if err := r.sys.Chmod(dir, 0o755); err != nil {
 		return fmt.Errorf(messages.FsutilSetPermissionsFmt, dir, err)
 	}
 	return nil
 }
 
-func materializeSkillTree(sys System, dir string, tree skilltree.Tree) error {
+func (r skillRoot) materialize(dir string, tree skilltree.Tree) error {
 	files := tree.Files()
 	dirs := map[string]struct{}{dir: {}}
 	for _, file := range files {
@@ -249,13 +296,16 @@ func materializeSkillTree(sys System, dir string, tree skilltree.Tree) error {
 	}
 	sortedDirs := slices.Sorted(maps.Keys(dirs))
 	for _, path := range sortedDirs {
-		if err := createSkillDirectory(sys, path); err != nil {
+		if err := r.createDirectory(path); err != nil {
 			return err
 		}
 	}
 	for _, file := range files {
 		target := filepath.Join(dir, filepath.FromSlash(file.Path))
-		if err := sys.WriteFileAtomic(target, file.Data, file.FileMode()); err != nil {
+		if err := r.checkParent(); err != nil {
+			return err
+		}
+		if err := r.sys.WriteFileAtomic(target, file.Data, file.FileMode()); err != nil {
 			return fmt.Errorf(messages.SyncWriteFileFailedFmt, target, err)
 		}
 	}
@@ -264,21 +314,17 @@ func materializeSkillTree(sys System, dir string, tree skilltree.Tree) error {
 
 // cleanSharedAgentSkills removes every disposable shared-skill projection path.
 func cleanSharedAgentSkills(sys System, root string) error {
-	return removeSkillRoot(sys, filepath.Join(root, projection.SharedSkillsDir))
+	return sharedSkillRoot(sys, root).clean()
 }
 
 // cleanClaudeSkills removes every disposable Claude skill projection path.
 func cleanClaudeSkills(sys System, root string) error {
-	return removeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir))
+	return claudeSkillRoot(sys, root).clean()
 }
 
-func removeSkillRoot(sys System, liveRoot string) error {
-	for _, target := range []string{liveRoot, liveRoot + projectionStageSuffix, liveRoot + projectionDiscardSuffix} {
-		if err := sys.RemoveAll(target); err != nil {
-			return fmt.Errorf(messages.SyncRemoveFailedFmt, target, err)
-		}
-	}
-	return nil
+func (r skillRoot) clean() error {
+	live := r.path()
+	return r.remove(live, live+projectionStageSuffix, live+projectionDiscardSuffix)
 }
 
 // cleanLegacySkillOutputs removes retired projections while preserving native

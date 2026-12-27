@@ -197,7 +197,7 @@ func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, sys System,
 // roots in workspaceRoot when machine-level User Config changed, leaving
 // unrelated worktree files (.gitignore, MCP configs, client settings) untouched.
 func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
-	if err := preflightOutputParent(sys, workspaceRoot, copilotInstructionsPath); err != nil {
+	if err := preflightInstructionAndSkillParents(sys, workspaceRoot); err != nil {
 		return err
 	}
 	agents := project.Config.Agents
@@ -262,6 +262,15 @@ func runReadOnlyPreflights(configRoot, workspaceRoot string, project *config.Pro
 		return err
 	}
 	return preflightMuseApprovals(project)
+}
+
+// Both full sync and User Config refresh touch shared skills even when all
+// consumers are disabled, because they remove the previous projection.
+func preflightInstructionAndSkillParents(sys System, workspaceRoot string) error {
+	if err := preflightOutputParent(sys, workspaceRoot, copilotInstructionsPath); err != nil {
+		return err
+	}
+	return preflightOutputParent(sys, workspaceRoot, projection.SharedSkillsDir)
 }
 
 // Check selected output directories before running any steps. Writers still
@@ -341,7 +350,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 		steps = append(steps, write)
 		outputs = append(outputs, paths...)
 	}
-	if err := preflightOutputParent(sys, workspaceRoot, copilotInstructionsPath); err != nil {
+	if err := preflightInstructionAndSkillParents(sys, workspaceRoot); err != nil {
 		return nil, err
 	}
 	projectFiles(func() error {
