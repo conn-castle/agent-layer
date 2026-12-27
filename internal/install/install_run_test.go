@@ -508,7 +508,7 @@ func TestShouldOverwrite_UsesMemoryPrompt(t *testing.T) {
 			}
 			called := false
 			inst := &installer{
-				root: root, overwrite: true, sys: RealSystem{},
+				root: root, overwrite: true, sys: RealSystem{}, discovery: newTemplateDiscovery(root, RealSystem{}),
 				prompter: &PromptFuncs{
 					OverwriteAllUnifiedPreviewFunc: func(managed, memory []DiffPreview) (bool, bool, error) {
 						called = true
@@ -544,7 +544,7 @@ func TestListManagedDiffs_ReportsGitignoreBlockHash(t *testing.T) {
 		t.Fatalf("write gitignore.block: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := newInstaller(root, RealSystem{})
 	diffs, err := inst.listManagedDiffs()
 	if err != nil {
 		t.Fatalf("listManagedDiffs: %v", err)
@@ -578,7 +578,7 @@ func TestListManagedDiffs_GitignoreBlockTrackingSettingsAreNotDiffs(t *testing.T
 		t.Fatalf("write gitignore.block: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := newInstaller(root, RealSystem{})
 	diffs, err := inst.listManagedDiffs()
 	if err != nil {
 		t.Fatalf("listManagedDiffs: %v", err)

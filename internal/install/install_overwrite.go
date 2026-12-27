@@ -80,9 +80,15 @@ func (inst *installer) resolveOverwriteAllDecisions() error {
 }
 
 func (inst *installer) relativePath(path string) string {
+	return relativePath(inst.root, path)
+}
+
+// relativePath returns path relative to root, or path unchanged when root is
+// empty or no relative form exists.
+func relativePath(root string, path string) string {
 	rel := path
-	if inst.root != "" {
-		if candidate, err := filepath.Rel(inst.root, path); err == nil {
+	if root != "" {
+		if candidate, err := filepath.Rel(root, path); err == nil {
 			rel = candidate
 		}
 	}
@@ -101,9 +107,9 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 		return preview, nil
 	}
 	category := diffPreviewCategoryForPath(relPath)
-	paths := inst.managedTemplatePathByRel
+	paths := inst.discovery.managedTemplatePathByRel
 	if category == DiffPreviewCategoryMemory {
-		paths = inst.memoryTemplatePathByRel
+		paths = inst.discovery.memoryTemplatePathByRel
 	}
 	templatePathByRel, err := paths()
 	if err != nil {

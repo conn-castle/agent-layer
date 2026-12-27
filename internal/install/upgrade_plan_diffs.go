@@ -33,14 +33,11 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 	if opts.System == nil {
 		return nil, fmt.Errorf(messages.InstallSystemRequired)
 	}
-	inst := &installer{
-		root:         root,
-		sys:          opts.System,
-		pinVersion:   plan.PinVersionChange.Target,
-		diffMaxLines: normalizeDiffMaxLines(opts.MaxDiffLines),
-	}
+	inst := newInstaller(root, opts.System)
+	inst.pinVersion = plan.PinVersionChange.Target
+	inst.diffMaxLines = normalizeDiffMaxLines(opts.MaxDiffLines)
 
-	templatePathByRel, err := inst.allTemplatePathByRel()
+	templatePathByRel, err := inst.discovery.allTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +50,7 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 		if err != nil {
 			return nil, err
 		}
-		ungatedTemplatePaths, err = inst.ungatedTemplatePathByRel()
+		ungatedTemplatePaths, err = inst.discovery.ungatedTemplatePathByRel()
 		if err != nil {
 			return nil, err
 		}
@@ -177,12 +174,12 @@ func (inst *installer) additionPreviewBytes(relPath string, templatePathByRel ma
 	return templateBytes, statuslineSeedOriginTemplate, nil
 }
 
-func (inst *installer) allTemplatePathByRel() (map[string]string, error) {
-	managed, err := inst.managedTemplatePathByRel()
+func (d *templateDiscovery) allTemplatePathByRel() (map[string]string, error) {
+	managed, err := d.managedTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
-	memory, err := inst.memoryTemplatePathByRel()
+	memory, err := d.memoryTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}

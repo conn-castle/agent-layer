@@ -486,7 +486,7 @@ func checkSupportedSource(root string, sys System) error {
 			return err
 		}
 	}
-	resolution := (&installer{root: root, sys: sys}).resolveUpgradeMigrationSourceVersion()
+	resolution := newInstaller(root, sys).resolveUpgradeMigrationSourceVersion()
 	if resolution.origin != UpgradeMigrationSourceUnknown {
 		cmp, err := version.Compare(resolution.version, skillmigration.MinimumCLI)
 		if err != nil {

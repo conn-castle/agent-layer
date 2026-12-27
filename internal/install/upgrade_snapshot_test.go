@@ -1960,7 +1960,8 @@ func TestCreateUpgradeSnapshot_SuccessAndCaptureError(t *testing.T) {
 	}
 
 	var warn bytes.Buffer
-	inst := &installer{root: root, sys: RealSystem{}, warnWriter: &warn}
+	inst := newInstaller(root, RealSystem{})
+	inst.warnWriter = &warn
 	snapshot, err := inst.createUpgradeSnapshot()
 	if err != nil {
 		t.Fatalf("createUpgradeSnapshot: %v", err)
@@ -1975,7 +1976,7 @@ func TestCreateUpgradeSnapshot_SuccessAndCaptureError(t *testing.T) {
 	faults := newFaultSystem(RealSystem{})
 	versionPath := filepath.Join(root, ".agent-layer", "al.version")
 	faults.lstatErrs[normalizePath(versionPath)] = errors.New("lstat failed")
-	inst = &installer{root: root, sys: faults}
+	inst = newInstaller(root, faults)
 	if _, err := inst.createUpgradeSnapshot(); err == nil {
 		t.Fatal("expected createUpgradeSnapshot error")
 	}
@@ -2707,9 +2708,10 @@ func TestUpgradeSnapshotTargetPaths_ExcludesAgentLayerTmp(t *testing.T) {
 	}
 
 	inst := &installer{
-		root:     root,
-		sys:      RealSystem{},
-		unknowns: []string{tmpDir, tmpFile, otherUnknown},
+		root:      root,
+		sys:       RealSystem{},
+		discovery: newTemplateDiscovery(root, RealSystem{}),
+		unknowns:  []string{tmpDir, tmpFile, otherUnknown},
 	}
 	paths := inst.upgradeSnapshotTargetPaths(nil)
 	for _, p := range paths {
@@ -2749,7 +2751,7 @@ func TestUpgradeScansSkipLocalStorage(t *testing.T) {
 		t.Fatalf("write keep: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := newInstaller(root, RealSystem{})
 	unknowns, err := inst.scanCurrentUnknowns()
 	if err != nil {
 		t.Fatal(err)

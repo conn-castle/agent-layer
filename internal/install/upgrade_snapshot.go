@@ -88,7 +88,7 @@ func ListUpgradeSnapshots(root string, sys System) ([]UpgradeSnapshotMetadata, e
 	if sys == nil {
 		return nil, fmt.Errorf(messages.InstallSystemRequired)
 	}
-	inst := &installer{root: root, sys: sys}
+	inst := newInstaller(root, sys)
 	files, err := inst.listUpgradeSnapshotFiles()
 	if err != nil {
 		return nil, err
@@ -362,7 +362,7 @@ func (inst *installer) rollbackUpgradeSnapshot(snapshot *upgradeSnapshot, target
 }
 
 func (inst *installer) captureUpgradeSnapshotEntries() ([]upgradeSnapshotEntry, error) {
-	catalogDirs, err := inst.installedCatalogSkillTemplateDirs()
+	catalogDirs, err := inst.discovery.installedCatalogSkillTemplateDirs()
 	if err != nil {
 		return nil, err
 	}
@@ -516,28 +516,28 @@ func (inst *installer) writeVersionFileTargetPaths() []string {
 }
 
 func (inst *installer) writeTemplateFilesTargetPaths() []string {
-	paths := make([]string, 0, len(inst.managedTemplateFiles())+len(inst.agentOnlyFiles())+1)
+	paths := make([]string, 0, len(inst.discovery.managedTemplateFiles())+len(inst.discovery.agentOnlyFiles())+1)
 	allowPath := filepath.Join(inst.root, filepath.FromSlash(commandsAllowRelPath))
 	// Roll back a newly seeded allowlist. The writer skips existing files and
 	// returns any inspection error before trying to seed the path.
 	if missing, err := inst.seedFileMissing(allowPath); err == nil && missing {
 		paths = append(paths, allowPath)
 	}
-	for _, file := range inst.managedTemplateFiles() {
+	for _, file := range inst.discovery.managedTemplateFiles() {
 		paths = append(paths, file.path)
 	}
-	for _, file := range inst.agentOnlyFiles() {
+	for _, file := range inst.discovery.agentOnlyFiles() {
 		paths = append(paths, file.path)
 	}
 	return uniqueNormalizedPaths(paths)
 }
 
 func (inst *installer) writeTemplateDirsTargetPaths(catalogDirs []templateDir) []string {
-	paths := make([]string, 0, len(inst.managedTemplateDirs())+len(inst.memoryTemplateDirs()))
-	for _, dir := range inst.managedTemplateDirs() {
+	paths := make([]string, 0, len(inst.discovery.managedTemplateDirs())+len(inst.discovery.memoryTemplateDirs()))
+	for _, dir := range inst.discovery.managedTemplateDirs() {
 		paths = append(paths, dir.destRoot)
 	}
-	for _, dir := range inst.memoryTemplateDirs() {
+	for _, dir := range inst.discovery.memoryTemplateDirs() {
 		paths = append(paths, dir.destRoot)
 	}
 	for _, dir := range catalogDirs {
