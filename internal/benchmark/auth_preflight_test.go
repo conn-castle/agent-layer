@@ -589,55 +589,6 @@ func TestRunStudyStagesTreatmentBundlesAfterAuthenticationForMissingWork(t *test
 	}
 }
 
-func TestConcurrentTreatmentStudiesStageAndReuseOnlyTheirOwnBundles(t *testing.T) {
-	for _, hash := range []string{"first-bundle", "second-bundle"} {
-		t.Run(hash, func(t *testing.T) {
-			root := t.TempDir()
-			writeParsedTreatmentStudy(t, root, "luna:low")
-			bundle := fakeStudyTreatmentBundle()
-			bundle.ManifestHash = hash
-			checks, preparedCalls := stubStudyInfrastructure(t, root)
-			checks.preflight = func([]parsedSelection) error {
-				t.Parallel() // Resume only after every study has entered preparation.
-				return nil
-			}
-			stageCalls := 0
-			checks.stageBundles = func(gotRoot string, _ *preparedStudy) ([]*TreatmentBundle, error) {
-				stageCalls++
-				if gotRoot != root {
-					return nil, fmt.Errorf("unexpected staging root %q", gotRoot)
-				}
-				return []*TreatmentBundle{bundle}, nil
-			}
-			executor := &studyWorkflowExecutor{}
-			options := StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}
-			first, err := checks.runStudy(t.Context(), options, executor)
-			if err != nil {
-				t.Fatal(err)
-			}
-			calls := executor.requests()
-			if first.Completed != 2 || first.Missing != 0 || len(calls) != 2 || stageCalls != 1 || *preparedCalls != 1 {
-				t.Fatalf("fresh study=%#v provider calls=%d staged=%d prepared=%d", first, len(calls), stageCalls, *preparedCalls)
-			}
-			for _, call := range calls {
-				if call.Bundle == nil || call.Bundle.ManifestHash != hash {
-					t.Fatalf("study %q executed another bundle: %#v", hash, call.Bundle)
-				}
-			}
-
-			cachedChecks := blockStudyPreparation(t)
-			cachedChecks.stageBundles = checks.stageBundles
-			second, err := cachedChecks.runStudy(t.Context(), options, executor)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stageCalls != 2 || len(executor.requests()) != 2 || second.StudyID != first.StudyID || second.Completed != 2 || second.JSONPath == "" {
-				t.Fatalf("cached study=%#v provider calls=%d staged=%d", second, len(executor.requests()), stageCalls)
-			}
-		})
-	}
-}
-
 func TestRunStudyDoesNotUseCachedPathForIncompleteReports(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
@@ -830,38 +781,62 @@ func TestRunStudyRejectsAuthenticationProvenanceFromUnrelatedPriorReport(t *test
 	}
 }
 
-func TestRunStudyRegeneratesCompletedTreatmentStudyWithoutReport(t *testing.T) {
+func TestConcurrentTreatmentStudiesStageAndReuseOnlyTheirOwnBundles(t *testing.T) {
+	t.Run("with-report", func(t *testing.T) { testTreatmentStudyCache(t, "first-bundle", false) })
+	t.Run("without-report", func(t *testing.T) { testTreatmentStudyCache(t, "second-bundle", true) })
+}
+
+func testTreatmentStudyCache(t *testing.T, hash string, withoutReport bool) {
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	bundle := fakeStudyTreatmentBundle()
+	bundle.ManifestHash = hash
 	bundle.TemplatesCommit = "current-templates"
-	checks.stageBundles = stageTestBundles(bundle)
-	first, err := runTestStudy(t, checks, root)
+	checks.preflight = func([]parsedSelection) error {
+		t.Parallel() // Both studies enter preparation before either stages bundles.
+		return nil
+	}
+	stageCalls := 0
+	checks.stageBundles = func(gotRoot string, _ *preparedStudy) ([]*TreatmentBundle, error) {
+		stageCalls++
+		if gotRoot != root {
+			return nil, fmt.Errorf("unexpected staging root %q", gotRoot)
+		}
+		return []*TreatmentBundle{bundle}, nil
+	}
+	options := StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}
+	fresh := &studyWorkflowExecutor{}
+	first, err := checks.runStudy(t.Context(), options, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Completed != 2 || first.Missing != 0 {
 		t.Fatalf("seeded study=%#v", first)
 	}
-	removeStudyReport(t, root, first.StudyID)
-
-	stageCalls := 0
-	checks = blockStudyPreparation(t)
-	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		stageCalls++
-		return []*TreatmentBundle{bundle}, nil
+	calls := fresh.requests()
+	if stageCalls != 1 || *preparedCalls != 1 || len(calls) != 2 {
+		t.Fatalf("fresh study staged=%d prepared=%d provider calls=%d", stageCalls, *preparedCalls, len(calls))
 	}
+	for _, call := range calls {
+		if got := bundleManifestHash(call.Bundle); got != hash {
+			t.Fatalf("executed bundle %q, want %q", got, hash)
+		}
+	}
+	if withoutReport {
+		removeStudyReport(t, root, first.StudyID)
+	}
+
+	stageCalls = 0
+	cached := blockStudyPreparation(t)
+	cached.stageBundles = checks.stageBundles
 	executor := &studyWorkflowExecutor{}
-	second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	second, err := cached.runStudy(t.Context(), options, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stageCalls != 1 {
 		t.Fatalf("treatment cache verification staged %d times", stageCalls)
-	}
-	if *preparedCalls != 1 {
-		t.Fatalf("cached regeneration prepared tasks %d times", *preparedCalls)
 	}
 	if calls := executor.requests(); len(calls) != 0 {
 		t.Fatalf("cached regeneration reached provider execution: %#v", calls)
