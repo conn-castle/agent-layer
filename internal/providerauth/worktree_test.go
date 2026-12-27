@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func TestCodexQuota_LinkedWorktreeLiveAgentSpecificOverlay(t *testing.T) {
+func TestCodexLinkedWorktreeLiveAgentSpecificOverlay(t *testing.T) {
 	base := t.TempDir()
 	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main"))
 	if err := os.MkdirAll(filepath.Join(mainDir, ".agent-layer"), 0o750); err != nil {
@@ -78,9 +78,9 @@ func TestCodexQuota_LinkedWorktreeLiveAgentSpecificOverlay(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(userHome, ".codex", "config.toml"), []byte(tc.nativeConfig), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, fail := loadCredential(context.Background(), Request{Project: tc.proj, WorkDir: tc.workDir, Env: []string{"HOME=" + userHome}}, Source{Agent: agentCodex})
-			if got := fail.status == statusNonSubscription && fail.reason == reasonAPIKey; got != tc.wantOverlay {
-				t.Fatalf("forced_login_method applied = %t, want %t (status %q, reason %q)", got, tc.wantOverlay, fail.status, fail.reason)
+			_, fail := Load(context.Background(), Request{Agent: agentCodex, Project: tc.proj, WorkDir: tc.workDir, Env: []string{"HOME=" + userHome}})
+			if got := fail.Status == StatusNonSubscription && fail.Reason == ReasonAPIKey; got != tc.wantOverlay {
+				t.Fatalf("forced_login_method applied = %t, want %t (status %q, reason %q)", got, tc.wantOverlay, fail.Status, fail.Reason)
 			}
 		})
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 func TestQuotaCodexLockoutWireReasons(t *testing.T) {
@@ -43,13 +44,13 @@ func TestQuotaCodexLockoutWireReasons(t *testing.T) {
 			require.Equal(t, ResponseComplete, out.Status)
 			result := out.Results[0]
 			assert.Equal(t, ptr(true), result.Blocked)
-			assert.Equal(t, unixSeconds(tc.clear), result.ClearsAt)
+			assert.Equal(t, clients.UnixSeconds(tc.clear), result.ClearsAt)
 			if tc.kind == "future_enum_value" {
 				assert.Empty(t, result.BlockReason)
 			} else {
 				assert.Equal(t, tc.kind, result.BlockReason)
 			}
-			assert.Equal(t, unixSeconds(1795716000), result.Pools[0].ClearsAt)
+			assert.Equal(t, clients.UnixSeconds(1795716000), result.Pools[0].ClearsAt)
 			assert.Equal(t, "codex_special", result.Pools[1].ID)
 			assert.Equal(t, "Special model", result.Pools[1].Label)
 			assert.Equal(t, result.ClearsAt, findModel(t, result, "special-model").ClearsAt)
@@ -142,7 +143,7 @@ func TestQuotaAntigravityWorkspaceModelCounter(t *testing.T) {
 		"gemini-4-neon-disabled":{}
 	}}`), &catalog))
 	r := Result{Agent: agentAntigravity}
-	normalizeAntigravity(summary, agyLegacy{}, catalog, agyCredits{}, credential{}, &r)
+	normalizeAntigravity(summary, agyLegacy{}, catalog, agyCredits{}, providerauth.Credential{}, &r)
 	r.evaluateModels([]string{"Gemini 4 Hydrogen (XHigh)", "gemini-4-neon-high"})
 	require.Len(t, r.Pools, 1)
 	assert.Equal(t, "gemini-4-hydrogen-xhigh", r.Pools[0].ID)
@@ -191,13 +192,13 @@ func TestQuotaAntigravityPendingAndExplicitAdmission(t *testing.T) {
 	assert.False(t, agySummaryWindowPending(bucket))
 	w := agyWindow("test", bucket, hours5, windowFixed, ptr(true))
 	assert.Equal(t, ptr(true), w.Blocked)
-	assert.Equal(t, parseTime("2026-12-03T12:00:00Z"), w.ClearsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), w.ClearsAt)
 	bucket.Started = ptr(false)
 	assert.True(t, agySummaryWindowPending(bucket))
 }
 
 func TestQuotaAntigravityExhaustionWithAndWithoutCredits(t *testing.T) {
-	reset := parseTime("2026-12-03T12:00:00Z")
+	reset := clients.ParseTime("2026-12-03T12:00:00Z")
 	bucket := agyQuota{Remaining: ptr(0.0), Reset: json.RawMessage(`"2026-12-03T12:00:00Z"`)}
 	withoutCredits := agyWindow("test", bucket, week, windowFixed, ptr(false))
 	assert.Equal(t, knownBlocked(reset), withoutCredits.Admission)
@@ -226,7 +227,7 @@ func TestQuotaClaudeRevocationAndUnknownRenewal(t *testing.T) {
 		return response(http.StatusUnauthorized, `{"error":{"code":"refresh_token_revoked"}}`)
 	})
 	out = query(t.Context(), Request{Sources: []Source{source}}, h)
-	assert.Equal(t, parseTime("2030-01-01T00:00:00Z"), out.Results[0].LoginExpiresAt)
+	assert.Equal(t, clients.ParseTime("2030-01-01T00:00:00Z"), out.Results[0].LoginExpiresAt)
 	assert.Equal(t, statusLoginExpired, out.Results[0].Status)
 	assert.Equal(t, credentialRevoked, out.Results[0].Reason)
 	assert.Equal(t, ptr(true), out.Results[0].Reauth)
@@ -332,14 +333,14 @@ func TestQuotaCredentialRetryDiscardsFirstAttemptMetadata(t *testing.T) {
 	r := Result{Agent: agentAntigravity, AttemptedAt: fixedTime()}
 	h := fixtureHTTP(nil)
 	observed := fixedTime().Add(time.Second)
-	read := func(_ context.Context, _ *httpReader, auth credential, result *Result) failure {
-		if auth.token == fakeToken {
+	read := func(_ context.Context, _ *httpReader, auth providerauth.Credential, result *Result) failure {
+		if auth.Token() == fakeToken {
 			result.ObservedAt = ptr(fixedTime())
 			result.Missing = []string{"quota_summary"}
 			updated := source.File + ".new"
 			writeFixture(t, updated, `{"auth_method":"consumer","token":{"access_token":"new-fixture"}}`)
 			require.NoError(t, os.Rename(updated, source.File))
-			fail := auth.authenticationFailure(credentialRejected, fixedTime())
+			fail := fromAuthFailure(auth.AuthenticationFailure(credentialRejected, fixedTime()))
 			fail.remote = true
 			return fail
 		}
@@ -447,76 +448,6 @@ func TestQuotaClaudeAccountAliasRequiresPersonalOrganization(t *testing.T) {
 	}
 }
 
-func TestQuotaClaudeSubdirectoryUsesProjectSettings(t *testing.T) {
-	useClaudeManagedSettings(t, "")
-	root, home := t.TempDir(), t.TempDir()
-	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
-	req := Request{
-		Project: &config.ProjectConfig{Root: root},
-		WorkDir: filepath.Join(root, "subdir"),
-		Env:     []string{claudeConfigEnv + "=" + home},
-	}
-	source := Source{Agent: agentClaude}
-	// Stale generated <root>/.claude/settings.json must be ignored for read-only
-	// inspection when removed from config, but must disable native renewal.
-	writeFixture(t, filepath.Join(root, ".claude", "settings.json"), `{"env":{"ANTHROPIC_API_KEY":"stale-api"}}`)
-	auth, fail := loadCredential(t.Context(), req, source)
-	assert.Empty(t, fail.status)
-	assert.Nil(t, auth.native)
-
-	// Removing stale settings restores native renewal.
-	require.NoError(t, os.Remove(filepath.Join(root, ".claude", "settings.json")))
-	auth, fail = loadCredential(t.Context(), req, source)
-	assert.Empty(t, fail.status)
-	assert.NotNil(t, auth.native)
-
-	req.Project.Config.Agents.Claude.AgentSpecific = map[string]any{
-		"env": map[string]any{"ANTHROPIC_BASE_URL": "https://fixture.example"},
-	}
-	_, fail = loadCredential(t.Context(), req, source)
-	assert.Equal(t, reasonCustomEndpoint, fail.reason)
-
-	// Subdirectory settings.json is applied before repo-root settings.local.json.
-	writeFixture(t, filepath.Join(root, "subdir", ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://subdir.example"}}`)
-	writeFixture(t, filepath.Join(root, ".claude", "settings.local.json"), `{"env":{"ANTHROPIC_BASE_URL":"","CLAUDE_CONFIG_DIR":"other"}}`)
-	_, fail = loadCredential(t.Context(), req, source)
-	assert.Equal(t, reasonCustomAuth, fail.reason)
-
-	// More-specific subdirectory settings.local.json must override repo-root settings.local.json.
-	writeFixture(t, filepath.Join(root, "subdir", ".claude", "settings.local.json"), fmt.Sprintf(`{"env":{"CLAUDE_CONFIG_DIR":%q}}`, home))
-	_, fail = loadCredential(t.Context(), req, source)
-	assert.Empty(t, fail.status)
-}
-
-func TestQuotaClaudeBooleanProviderFlags(t *testing.T) {
-	useClaudeManagedSettings(t, "")
-	root, home := t.TempDir(), t.TempDir()
-	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
-	for _, tc := range []struct {
-		name   string
-		env    []string
-		reason string
-	}{
-		{"falsey flags ignored", []string{"CLAUDE_CODE_USE_BEDROCK=0", "CLAUDE_CODE_USE_VERTEX=false", "CLAUDE_CODE_USE_FOUNDRY= FALSE "}, ""},
-		{"off and no flags ignored", []string{"CLAUDE_CODE_USE_BEDROCK=off", "CLAUDE_CODE_USE_VERTEX=no"}, ""},
-		{"truthy bedrock flag rejected", []string{"CLAUDE_CODE_USE_BEDROCK=1"}, reasonCustomEndpoint},
-		{"truthy vertex flag rejected", []string{"CLAUDE_CODE_USE_VERTEX=true"}, reasonCustomEndpoint},
-		{"truthy yes flag rejected", []string{"CLAUDE_CODE_USE_BEDROCK=yes"}, reasonCustomEndpoint},
-		{"truthy on flag rejected", []string{"CLAUDE_CODE_USE_FOUNDRY= ON "}, reasonCustomEndpoint},
-		{"custom oauth url rejected", []string{"CLAUDE_CODE_CUSTOM_OAUTH_URL=https://oauth.example"}, reasonCustomEndpoint},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := Request{
-				Project: &config.ProjectConfig{Root: root},
-				WorkDir: root,
-				Env:     append([]string{claudeConfigEnv + "=" + home}, tc.env...),
-			}
-			_, fail := loadCredential(t.Context(), req, Source{Agent: agentClaude})
-			assert.Equal(t, tc.reason, fail.reason)
-		})
-	}
-}
-
 func TestQuotaClaudeLegacyDoesNotOverrideStructuredRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -567,7 +498,7 @@ func TestQuotaAntigravityStructuredWithoutFractionPreservesLegacy(t *testing.T) 
 		{"modelId":"gemini-other","tokenType":"WTUS","remainingFraction":0.2}
 	]}`), &legacy))
 	r := Result{Agent: agentAntigravity}
-	normalizeAntigravity(summary, legacy, agyCatalog{}, agyCredits{}, credential{}, &r)
+	normalizeAntigravity(summary, legacy, agyCatalog{}, agyCredits{}, providerauth.Credential{}, &r)
 	assert.True(t, r.hasUsage())
 	r.evaluateModels([]string{"gemini-flash", "gemini-other"})
 	assert.Contains(t, findModel(t, r, "gemini-flash").Pools, "gemini-flash")
@@ -580,12 +511,11 @@ func TestQuotaCodexGlobalHomeNativeProjectAndLoginPrecedence(t *testing.T) {
 	project, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	home := t.TempDir()
-	req := Request{Project: &config.ProjectConfig{Root: project}, WorkDir: project}
-	source := Source{Agent: agentCodex}
-	userConfig := filepath.Join(home, nativeConfig)
-	projectConfig := filepath.Join(project, ".codex", nativeConfig)
+	req := providerauth.Request{Agent: agentCodex, Project: &config.ProjectConfig{Root: project}, WorkDir: project}
+	userConfig := filepath.Join(home, "config.toml")
+	projectConfig := filepath.Join(project, ".codex", "config.toml")
 	idToken := "a." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"launch-workspace"}}`)) + ".b"
-	writeFixture(t, filepath.Join(home, authFilename), fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"id_token":%q,"access_token":"fixture-token","account_id":"launch-workspace"}}`, idToken))
+	writeFixture(t, filepath.Join(home, "auth.json"), fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"id_token":%q,"access_token":"fixture-token","account_id":"launch-workspace"}}`, idToken))
 	for _, tc := range []struct {
 		name, homeSettings, projectSettings, trust, env, reason string
 	}{
@@ -596,26 +526,26 @@ func TestQuotaCodexGlobalHomeNativeProjectAndLoginPrecedence(t *testing.T) {
 		{"untrusted project restriction ignored", "", `forced_login_method = "chatgpt"`, "untrusted", "CODEX_API_KEY=fixture-api", reasonAPIKey},
 		{"native denies repo routing overrides", "", `model_provider = "repo-defined"`, "trusted", "", ""},
 		{"selected home custom model provider", `model_provider = "private"`, "", "trusted", "", "custom_model_provider"},
-		{"unknown selected profile", `profile = "missing"`, "", "trusted", "", reasonCustomAuth},
-		{"external access token", "", "", "trusted", "CODEX_ACCESS_TOKEN=fixture-external", reasonCustomAuth},
+		{"unknown selected profile", `profile = "missing"`, "", "trusted", "", "custom_auth"},
+		{"external access token", "", "", "trusted", "CODEX_ACCESS_TOKEN=fixture-external", "custom_auth"},
 		{"blank ambient key", "", "", "trusted", "CODEX_API_KEY= ", ""},
-		{"required vault does not fall through to an auth file", "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true", "", "trusted", "", reasonMissingCredential},
+		{"required vault does not fall through to an auth file", "cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = true", "", "trusted", "", "missing_credentials"},
 		{"automatic store falls back when vault is absent", "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = true", "", "trusted", "", ""},
-		{"vault feature must be a boolean", "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = \"true\"", "", "trusted", "", reasonCustomAuth},
+		{"vault feature must be a boolean", "cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = \"true\"", "", "trusted", "", "custom_auth"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFixture(t, userConfig, tc.homeSettings+fmt.Sprintf("\n[projects.%q]\ntrust_level = %q\n", project, tc.trust))
 			writeFixture(t, projectConfig, tc.projectSettings)
-			req.Env = []string{codexHomeEnv + "=" + home}
+			req.Env = []string{"CODEX_HOME=" + home}
 			if tc.env != "" {
 				req.Env = append(req.Env, tc.env)
 			}
-			auth, fail := loadCredential(t.Context(), req, source)
-			assert.Equal(t, tc.reason, fail.reason)
+			auth, fail := providerauth.Load(t.Context(), req)
+			assert.Equal(t, tc.reason, fail.Reason)
 			if tc.reason == "" {
-				assert.Equal(t, "launch-workspace", auth.account)
+				assert.Equal(t, "launch-workspace", auth.Account)
 			} else {
-				assert.Empty(t, auth.token)
+				assert.Empty(t, auth.Token())
 			}
 		})
 	}
@@ -660,7 +590,7 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 	require.Equal(t, ResponseComplete, out.Status)
 	result := out.Results[0]
 	assert.Equal(t, ptr(true), result.Blocked)
-	assert.Equal(t, unixSeconds(1795701600), result.ClearsAt)
+	assert.Equal(t, clients.UnixSeconds(1795701600), result.ClearsAt)
 	assert.Equal(t, "rate_limit_reached", result.BlockReason)
 	assert.Equal(t, ptr(true), result.Pools[0].Blocked)
 
@@ -670,13 +600,13 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 	assert.Equal(t, []string{agentCodex}, creditModel.Pools)
 
 	assert.Equal(t, ptr(true), findModel(t, result, "blocked-model").Blocked)
-	assert.Equal(t, unixSeconds(1795701600), findModel(t, result, "blocked-model").ClearsAt)
+	assert.Equal(t, clients.UnixSeconds(1795701600), findModel(t, result, "blocked-model").ClearsAt)
 	assert.Equal(t, ptr(true), findModel(t, result, "unlisted-model").Blocked)
 	assert.Equal(t, ptr(true), findModel(t, result, "available-only-model").Blocked)
 
 	specialBlocked := findModel(t, result, "special-blocked-model")
 	assert.Equal(t, ptr(true), specialBlocked.Blocked)
-	assert.Equal(t, unixSeconds(1795716000), specialBlocked.ClearsAt)
+	assert.Equal(t, clients.UnixSeconds(1795716000), specialBlocked.ClearsAt)
 	assert.Equal(t, []string{agentCodex, "special-blocked-pool"}, specialBlocked.Pools)
 
 	specialAllowed := findModel(t, result, "special-allowed-model")
@@ -721,19 +651,19 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 			name:    "workspace member usage limit overrides credit-backed model with reset",
 			payload: `{"account_id":"workspace-fixture","plan_type":"business","user_id":"seat1","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"rate_limit_reached_type":{"type":"workspace_member_usage_limit_reached"},"spend_control":{"reached":true,"individual_limit":{"reset_at":1795720000}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":true}}`,
 			blocked: ptr(true),
-			clear:   unixSeconds(1795720000),
+			clear:   clients.UnixSeconds(1795720000),
 		},
 		{
 			name:    "overage limit reached keeps credit-backed model blocked",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":true,"overage_limit_reached":true}}`,
 			blocked: ptr(true),
-			clear:   unixSeconds(1795701600),
+			clear:   clients.UnixSeconds(1795701600),
 		},
 		{
 			name:    "unknown lockout reason does not bypass included exhaustion",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"rate_limit_reached_type":{"type":"future_billing_restriction"},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":true}}`,
 			blocked: ptr(true),
-			clear:   unixSeconds(1795701600),
+			clear:   clients.UnixSeconds(1795701600),
 		},
 		{
 			name:    "omitted credit eligibility keeps credit-backed model admission unknown",
@@ -744,19 +674,19 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 			name:    "omitted credit eligibility still enforces independent model pool block",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[{"limit_id":"model-pool","normal_model_slug":"credit-model","rate_limit":{"allowed":false,"primary_window":{"used_percent":100,"reset_at":1795716000}}}],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}}}`,
 			blocked: ptr(true),
-			clear:   unixSeconds(1795716000),
+			clear:   clients.UnixSeconds(1795716000),
 		},
 		{
 			name:    "explicit has_credits false blocks credit-backed model",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":false}}`,
 			blocked: ptr(true),
-			clear:   unixSeconds(1795701600),
+			clear:   clients.UnixSeconds(1795701600),
 		},
 		{
 			name:    "available true with credit hint does not bypass exhausted included pool",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":true,"credits_would_enable":true}},"credits":{"has_credits":true}}`,
 			blocked: ptr(true),
-			clear:   unixSeconds(1795701600),
+			clear:   clients.UnixSeconds(1795701600),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -772,7 +702,7 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 
 func TestQuotaAntigravityClearsFailedPartialDecode(t *testing.T) {
 	root := t.TempDir()
-	agy := filepath.Join(root, ".agy", agyProfileDirectory)
+	agy := filepath.Join(root, ".agy", "antigravity-cli")
 	writeFixture(t, filepath.Join(agy, "antigravity-oauth-token"), `{"auth_method":"consumer","token":{"access_token":"fixture-token"}}`)
 	writeFixture(t, filepath.Join(agy, "settings.json"), `{"useG1Credits":true}`)
 	project := &config.ProjectConfig{Root: root}
@@ -807,16 +737,16 @@ func TestQuotaAntigravityClearsFailedPartialDecode(t *testing.T) {
 
 func TestQuotaAntigravityAgentSpecificOverridesSettingsFile(t *testing.T) {
 	root := t.TempDir()
-	agy := filepath.Join(root, ".agy", agyProfileDirectory)
-	writeFixture(t, filepath.Join(agy, "antigravity-oauth-token"), `{"auth_method":"consumer","token":{"access_token":"fixture-token"}}`)
+	agy := filepath.Join(root, ".agy", "antigravity-cli")
+	writeFixture(t, filepath.Join(agy, "antigravity-oauth-token"), `{"auth_method":"consumer","token":{"access_token":"fixture-token","refresh_token":"fixture-refresh"}}`)
 	writeFixture(t, filepath.Join(agy, "settings.json"), `{"useG1Credits":true}`)
 	project := &config.ProjectConfig{Root: root}
 	project.Config.Agents.Antigravity.AgentSpecific = map[string]any{"useG1Credits": false}
-	req := Request{Project: project, WorkDir: root}
-	auth, fail := loadCredential(t.Context(), req, Source{Agent: agentAntigravity})
-	require.Empty(t, fail.status)
-	assert.Equal(t, ptr(false), auth.useCredits)
-	assert.NotNil(t, auth.native)
+	authReq := providerauth.Request{Agent: agentAntigravity, Project: project, WorkDir: root}
+	auth, fail := providerauth.Load(t.Context(), authReq)
+	require.Empty(t, fail.Status)
+	assert.Equal(t, ptr(false), auth.UseCredits)
+	assert.True(t, auth.CanRenewNative(fixedTime()))
 
 	routes := allFixtureRoutes(t)
 	routes[agyBase+"retrieveUserQuotaSummary"] = `{"groups":[{"displayName":"Gemini Models","modelIds":["gemini-4-neon-high"],"buckets":[
@@ -836,21 +766,21 @@ func TestQuotaAntigravityAgentSpecificOverridesSettingsFile(t *testing.T) {
 	assert.Equal(t, ptr(true), findModel(t, out.Results[0], "gemini-4-neon-high").Blocked)
 
 	project.Config.Agents.Antigravity.AgentSpecific = map[string]any{"modelProvider": "gemini"}
-	_, fail = loadCredential(t.Context(), req, Source{Agent: agentAntigravity})
-	assert.Equal(t, statusNonSubscription, fail.status)
-	assert.Equal(t, reasonAPIKey, fail.reason)
+	_, fail = providerauth.Load(t.Context(), authReq)
+	assert.Equal(t, statusNonSubscription, fail.Status)
+	assert.Equal(t, reasonAPIKey, fail.Reason)
 
 	writeFixture(t, filepath.Join(agy, "settings.json"), `{"modelProvider":"gemini"}`)
 	project.Config.Agents.Antigravity.AgentSpecific = map[string]any{"modelProvider": "antigravity"}
-	auth, fail = loadCredential(t.Context(), req, Source{Agent: agentAntigravity})
-	assert.Empty(t, fail.status)
-	assert.Nil(t, auth.native)
+	auth, fail = providerauth.Load(t.Context(), authReq)
+	assert.Empty(t, fail.Status)
+	assert.False(t, auth.CanRenewNative(fixedTime()))
 
 	writeFixture(t, filepath.Join(agy, "settings.json"), `{"security":{"auth":{"selectedType":"oauth-personal"}}}`)
 	project.Config.Agents.Antigravity.AgentSpecific = map[string]any{"security": map[string]any{"auth": map[string]any{"selectedType": "gemini-api-key"}}}
-	_, fail = loadCredential(t.Context(), req, Source{Agent: agentAntigravity})
-	assert.Equal(t, statusNonSubscription, fail.status)
-	assert.Equal(t, reasonAPIKey, fail.reason)
+	_, fail = providerauth.Load(t.Context(), authReq)
+	assert.Equal(t, statusNonSubscription, fail.Status)
+	assert.Equal(t, reasonAPIKey, fail.Reason)
 }
 
 func TestQuotaAntigravityNullTimestampsAndGroupMembershipOrder(t *testing.T) {
@@ -872,40 +802,18 @@ func TestQuotaAntigravityNullTimestampsAndGroupMembershipOrder(t *testing.T) {
 		]
 	}`), &summary))
 	r := Result{Agent: agentAntigravity}
-	normalizeAntigravity(summary, agyLegacy{}, agyCatalog{}, agyCredits{}, credential{}, &r)
+	normalizeAntigravity(summary, agyLegacy{}, agyCatalog{}, agyCredits{}, providerauth.Credential{}, &r)
 	r.evaluateModels([]string{"model-a", "model-b"})
 	require.Len(t, r.Pools, 2)
 	assert.Equal(t, []string{"model-a"}, r.Pools[0].Models)
 	assert.Equal(t, []string{"model-b"}, r.Pools[1].Models)
 	require.Len(t, r.Pools[1].Windows, 2)
-	assert.Equal(t, parseTime("2026-12-03T12:00:00Z"), r.Pools[1].Windows[0].ResetsAt)
-	assert.Equal(t, parseTime("2026-12-03T14:00:00Z"), r.Pools[1].Windows[0].ClearsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), r.Pools[1].Windows[0].ResetsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T14:00:00Z"), r.Pools[1].Windows[0].ClearsAt)
 	modelB := findModel(t, r, "model-b")
 	assert.Equal(t, coverageComplete, modelB.Coverage)
 	assert.Equal(t, ptr(true), modelB.Blocked)
-	assert.Equal(t, parseTime("2026-12-03T14:00:00Z"), modelB.ClearsAt)
-}
-
-func TestQuotaClaudeUnverifiedAccountOnlyIdentityUnset(t *testing.T) {
-	auth, fail := parseClaudeCredential([]byte(`{"claudeAiOauth":{"accessToken":"fixture-token","accountUuid":"acct-1","subscriptionType":"max"}}`))
-	require.Empty(t, fail.status)
-	require.NotNil(t, auth.identity)
-	assert.Empty(t, auth.identity.ID)
-	assert.False(t, auth.identity.Verified)
-	assert.Equal(t, "max", auth.identity.Tier)
-}
-
-func TestQuotaCappedWriterEnforcesLimitUnderIOCopy(t *testing.T) {
-	var w cappedWriter
-	_, err := io.Copy(&w, io.LimitReader(strings.NewReader(strings.Repeat("a", maxPayloadSize+1)), int64(maxPayloadSize)+1))
-	require.Error(t, err)
-	assert.Empty(t, w.Bytes(), "overflow must discard the captured prefix")
-
-	var ok cappedWriter
-	n, err := io.Copy(&ok, io.LimitReader(strings.NewReader("fixture"), 7))
-	require.NoError(t, err)
-	assert.Equal(t, int64(7), n)
-	assert.Equal(t, "fixture", string(ok.Bytes()))
+	assert.Equal(t, clients.ParseTime("2026-12-03T14:00:00Z"), modelB.ClearsAt)
 }
 
 func TestQuotaAntigravityLegacyFallbackAndPoolIDUniqueness(t *testing.T) {
@@ -922,7 +830,7 @@ func TestQuotaAntigravityLegacyFallbackAndPoolIDUniqueness(t *testing.T) {
 			{"modelId":"gemini-flash","tokenType":"REQUESTS","remainingFraction":0,"resetTime":"2026-12-03T12:00:00Z"}
 		]}`), &legacy))
 		r := Result{Agent: agentAntigravity}
-		normalizeAntigravity(summary, legacy, agyCatalog{}, agyCredits{CanUse: ptr(false)}, credential{}, &r)
+		normalizeAntigravity(summary, legacy, agyCatalog{}, agyCredits{CanUse: ptr(false)}, providerauth.Credential{}, &r)
 		r.evaluateModels([]string{"gemini-flash"})
 		m := findModel(t, r, "gemini-flash")
 		assert.Equal(t, coverageComplete, m.Coverage)
@@ -944,7 +852,7 @@ func TestQuotaAntigravityLegacyFallbackAndPoolIDUniqueness(t *testing.T) {
 			{"modelId":"gemini-4-hydrogen-xhigh","tokenType":"REQUESTS","remainingFraction":0.4}
 		]}`), &legacy))
 		r := Result{Agent: agentAntigravity}
-		normalizeAntigravity(summary, legacy, catalog, agyCredits{}, credential{}, &r)
+		normalizeAntigravity(summary, legacy, catalog, agyCredits{}, providerauth.Credential{}, &r)
 		r.evaluateModels([]string{"gemini-4-hydrogen-xhigh"})
 		require.Len(t, r.Pools, 1)
 		assert.Equal(t, "gemini-4-hydrogen-xhigh", r.Pools[0].ID)
@@ -963,7 +871,7 @@ func TestQuotaAntigravityLegacyFallbackAndPoolIDUniqueness(t *testing.T) {
 			{"bucketId":"w","window":"5h","modelIds":["m3"],"remainingFraction":0.5}
 		]}]}`), &summary))
 		r := Result{Agent: agentAntigravity}
-		normalizeAntigravity(summary, agyLegacy{}, agyCatalog{}, agyCredits{}, credential{}, &r)
+		normalizeAntigravity(summary, agyLegacy{}, agyCatalog{}, agyCredits{}, providerauth.Credential{}, &r)
 		require.Len(t, r.Pools, 3)
 		assert.Equal(t, []string{"G", "G:w", "G:w:2"}, []string{r.Pools[0].ID, r.Pools[1].ID, r.Pools[2].ID})
 	})

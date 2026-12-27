@@ -26,7 +26,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
-	"github.com/conn-castle/agent-layer/internal/quota"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -526,7 +526,7 @@ func applyClaudeDispatchEnv(env []string, settings config.ProviderPassthrough) (
 // Check only fresh conversations. Inconclusive status commands leave the
 // decision to the provider. Never expose provider diagnostic text.
 func checkFreshLogin(command providerCommand, project *config.ProjectConfig) error {
-	if !quota.LoginFileMissing(command.Provider, project, command.WorkDir, command.Env) {
+	if !providerauth.LoginFileMissing(command.Provider, project, command.WorkDir, command.Env) {
 		return nil
 	}
 	if command.Provider == AgentMuse {

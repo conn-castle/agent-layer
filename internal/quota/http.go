@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -14,14 +15,16 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const (
 	maxPayloadSize     = 2 << 20
 	credentialRejected = "credentials_rejected"
-	credentialRevoked  = "revoked_credentials" // #nosec G101 -- public result reason.
+	credentialRevoked  = providerauth.ReasonRevokedCredentials
 	maxRetryHint       = 24 * time.Hour
-	reasonTimeout      = "timeout"
+	reasonTimeout      = providerauth.ReasonTimeout
 )
 
 type httpReader struct {
@@ -44,7 +47,7 @@ func newHTTPReader() *httpReader {
 	}
 }
 
-func (h *httpReader) fetch(ctx context.Context, auth credential, method, endpoint, body string, headers http.Header, output any) (*time.Time, failure) {
+func (h *httpReader) fetch(ctx context.Context, auth providerauth.Credential, method, endpoint, body string, headers http.Header, output any) (*time.Time, failure) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, strings.NewReader(body))
 	if err != nil || req.URL.Scheme != "https" {
 		return nil, unavailable("request_failed")
@@ -53,7 +56,7 @@ func (h *httpReader) fetch(ctx context.Context, auth credential, method, endpoin
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
-	req.Header.Set("Authorization", "Bearer "+auth.token)
+	req.Header.Set("Authorization", "Bearer "+auth.Token())
 	req.Header.Set("Accept", "application/json")
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -103,7 +106,7 @@ func quotaAttemptContext(ctx context.Context, attemptsLeft int) (context.Context
 	return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(min(attemptsLeft, 3)))
 }
 
-func (h *httpReader) fetchAttempt(req *http.Request, auth credential, output any) (*time.Time, failure) {
+func (h *httpReader) fetchAttempt(req *http.Request, auth providerauth.Credential, output any) (*time.Time, failure) {
 	ctx := req.Context()
 	response, err := h.client.Do(req)
 	if err != nil {
@@ -157,7 +160,7 @@ func quotaNetworkFailure(ctx context.Context, err error) failure {
 	return transientFailure("network_error")
 }
 
-func quotaHTTPFailure(response *http.Response, host string, auth credential, now time.Time) failure {
+func quotaHTTPFailure(response *http.Response, host string, auth providerauth.Credential, now time.Time) failure {
 	var fail failure
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -233,7 +236,7 @@ func contextFailure(ctx context.Context) failure {
 	if ctx.Err() == context.DeadlineExceeded {
 		return transientFailure(reasonTimeout)
 	}
-	return transientFailure("canceled")
+	return transientFailure(providerauth.ReasonCanceled)
 }
 
 func retainRead(r *Result, observed *time.Time, failed failure, component string) {
@@ -247,7 +250,7 @@ func retainRead(r *Result, observed *time.Time, failed failure, component string
 }
 
 // Match known provider errors without returning provider response bodies.
-func httpAuthFailure(response *http.Response, host string, auth credential, now time.Time) failure {
+func httpAuthFailure(response *http.Response, host string, auth providerauth.Credential, now time.Time) failure {
 	var body struct {
 		Code    string          `json:"code"`
 		Type    string          `json:"type"`
@@ -270,19 +273,19 @@ func httpAuthFailure(response *http.Response, host string, auth credential, now 
 			(strings.Contains(nested.Message, "OAuth token has been revoked") || strings.Contains(body.Message, "OAuth token has been revoked")) {
 			return failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 		}
-		switch textFrom(nested.Code, nested.Type, code, body.Code, body.Type) {
+		switch cmp.Or(nested.Code, nested.Type, code, body.Code, body.Type) {
 		case "session_revoked", "refresh_token_revoked":
 			return failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
 		case "token_revoked", "revoked_token":
-			return auth.authenticationFailure(credentialRevoked, now)
+			return fromAuthFailure(auth.AuthenticationFailure(credentialRevoked, now))
 		case "token_expired", "expired_token":
-			return auth.authenticationFailure(reasonExpiredCredentials, now)
+			return fromAuthFailure(auth.AuthenticationFailure(providerauth.ReasonExpiredCredentials, now))
 		case "insufficient_scope":
-			return unsupportedAuth("oauth_scope_unavailable")
+			return unsupportedAuth(providerauth.ReasonOAuthScopeUnavailable)
 		}
 	}
 	if response.StatusCode == http.StatusUnauthorized {
-		return auth.authenticationFailure(credentialRejected, now)
+		return fromAuthFailure(auth.AuthenticationFailure(credentialRejected, now))
 	}
 	return unavailable("provider_denied_access")
 }

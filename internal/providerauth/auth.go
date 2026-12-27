@@ -1,4 +1,6 @@
-package quota
+// Package providerauth loads, renews, and projects native subscription
+// credentials for dispatch and quota telemetry.
+package providerauth
 
 import (
 	"bytes"
@@ -30,75 +32,149 @@ import (
 )
 
 const (
-	jsonExt                  = ".json"
-	authFilename             = "auth.json"
-	nativeConfig             = "config.toml"
-	claudeCredentials        = ".credentials.json"
-	claudeConfigEnv          = "CLAUDE_CONFIG_DIR"
-	codexHomeEnv             = "CODEX_HOME"
-	codexChatGPT             = "chatgpt"
-	grokIssuer               = "https://auth.x.ai"
-	keyringUnavailable       = "credential_store_unavailable"
-	credentialStoreFile      = "file"
-	credentialStoreKeychain  = "keychain"
-	credentialStoreAuto      = "auto"
-	keyringServiceAttr       = "service"
-	keyringUsernameAttr      = "username"
-	flagYes                  = "yes"
-	reasonExpiredCredentials = "expired_credentials"       // #nosec G101 -- public result reason.
-	reasonAccessExpired      = "access_token_expired"      // #nosec G101 -- public result reason.
-	reasonScopeMismatch      = "credential_scope_mismatch" // #nosec G101 -- public result reason.
+	// StatusUnsupported reports an unsupported provider or authentication configuration.
+	StatusUnsupported = "unsupported"
+	// StatusNonSubscription reports an API-key or non-subscription authentication mode.
+	StatusNonSubscription = "non_subscription"
+	// StatusCredentialsUnavailable reports missing, invalid, or expired access credentials.
+	StatusCredentialsUnavailable = "credentials_unavailable"
+	// StatusLoginExpired reports a login that can no longer be renewed without signing in again.
+	StatusLoginExpired = "login_expired"
+	// StatusAccountMismatch reports that a rotated or observed credential belongs to another account.
+	StatusAccountMismatch = "account_mismatch"
+	// StatusUnavailable reports a transient or operational failure reading credentials.
+	StatusUnavailable = "unavailable"
+
+	// ReasonAPIKey reports API-key authentication instead of a subscription login.
+	ReasonAPIKey = "api_key"
+	// ReasonExpiredCredentials reports an expired login that requires re-authentication.
+	ReasonExpiredCredentials = "expired_credentials" // #nosec G101 -- public result reason.
+	// ReasonAccessTokenExpired reports an expired access token whose renewal state is renewable or unknown.
+	ReasonAccessTokenExpired = "access_token_expired" // #nosec G101 -- public result reason.
+	// ReasonRevokedCredentials reports a login explicitly revoked by the provider.
+	ReasonRevokedCredentials = "revoked_credentials" // #nosec G101 -- public result reason.
+	// ReasonCredentialScopeMismatch reports an account or workspace mismatch across credential fields or reloads.
+	ReasonCredentialScopeMismatch = "credential_scope_mismatch" // #nosec G101 -- public result reason.
+	// ReasonOAuthScopeUnavailable reports that the login lacks the OAuth scope required for the operation.
+	ReasonOAuthScopeUnavailable = "oauth_scope_unavailable"
+	// ReasonTimeout reports that an operation exceeded its context deadline.
+	ReasonTimeout = "timeout"
+	// ReasonCanceled reports that an operation stopped due to context cancellation.
+	ReasonCanceled = "canceled"
 )
 
-type credential struct {
+const (
+	agentCodex              = "codex"
+	agentClaude             = "claude"
+	agentGrok               = "grok"
+	agentMuse               = "muse"
+	agentAntigravity        = "antigravity"
+	maxPayloadSize          = 2 << 20
+	jsonExt                 = ".json"
+	authFilename            = "auth.json"
+	nativeConfig            = "config.toml"
+	claudeCredentials       = ".credentials.json"
+	claudeConfigEnv         = "CLAUDE_CONFIG_DIR"
+	codexHomeEnv            = "CODEX_HOME"
+	codexChatGPT            = "chatgpt"
+	grokIssuer              = "https://auth.x.ai"
+	platformDarwin          = "darwin"
+	reasonMissingCredential = "missing_credentials"
+	reasonCustomEndpoint    = "custom_endpoint"
+	reasonCustomAuth        = "custom_auth"
+	reasonCredentialPath    = "credential_path_unavailable" // #nosec G101 -- sanitized status reason.
+	keyringUnavailable      = "credential_store_unavailable"
+	credentialStoreFile     = "file"
+	credentialStoreKeychain = "keychain"
+	credentialStoreAuto     = "auto"
+	keyringServiceAttr      = "service"
+	keyringUsernameAttr     = "username"
+	flagYes                 = "yes"
+)
+
+// Request identifies a native subscription credential source to load or renew.
+type Request struct {
+	Agent           string
+	Project         *config.ProjectConfig
+	WorkDir         string
+	Env             []string
+	File            string
+	ConfiguredModel string
+}
+
+// Identity holds a hashed, unverified principal derived from local login metadata.
+type Identity struct {
+	ID   string
+	Tier string
+}
+
+// Credential holds a loaded subscription credential and its renewal metadata.
+// The bearer token is unexported so formatters and encoders omit it.
+type Credential struct {
 	token          string
-	account        string
+	Account        string `json:"-"`
 	workspaceClaim string
 	expires        *time.Time
 	refreshExpires *time.Time
 	refreshable    bool
 	renewalUnknown bool
-	loginExpires   *time.Time // Set by loadCredential.
-	identity       *Subscription
-	modelAuth      map[string]string
-	useCredits     *bool
+	LoginExpiresAt *time.Time // Set by Load.
+	Identity       *Identity
+	ModelAuth      map[string]string
+	UseCredits     *bool
 	native         *nativeCredential
-	noQuotaScope   bool // The login can run sessions but not read usage.
+	NoQuotaScope   bool // The login can run sessions but not read usage.
 }
 
-func (c credential) expired(now time.Time) bool {
+// Token returns the bearer access token.
+func (c Credential) Token() string { return c.token }
+
+// Format redacts the bearer token under every formatting verb.
+func (c Credential) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "Credential{token: %d bytes}", len(c.token))
+}
+
+// Expired reports whether the credential's access token has expired at now.
+func (c Credential) Expired(now time.Time) bool {
 	return c.expires != nil && !now.Before(*c.expires)
 }
 
-func (c credential) authenticationFailure(reason string, now time.Time) failure {
+// CanRenewNative reports whether the credential supports host-side native renewal at now.
+func (c Credential) CanRenewNative(now time.Time) bool {
+	return c.native != nil && c.canRenew(now)
+}
+
+// AuthenticationFailure classifies a credential rejection or expiration using
+// local renewal metadata.
+func (c Credential) AuthenticationFailure(reason string, now time.Time) Failure {
 	hasRenewal := c.canRenew(now)
-	if reason == reasonExpiredCredentials {
+	if reason == ReasonExpiredCredentials {
 		if !hasRenewal && !c.renewalUnknown {
-			return failure{status: statusLoginExpired, reason: reason, reauth: ptr(true)}
+			return Failure{Status: StatusLoginExpired, Reason: reason, Reauth: ptr(true)}
 		}
-		fail := failure{status: statusCredentials, reason: reasonAccessExpired}
+		fail := Failure{Status: StatusCredentialsUnavailable, Reason: ReasonAccessTokenExpired}
 		if hasRenewal && c.refreshExpires != nil {
-			fail.reauth = ptr(false)
+			fail.Reauth = ptr(false)
 		}
 		return fail
 	}
 	if hasRenewal || c.renewalUnknown {
 		// Rejection alone does not establish whether the refresh grant survives.
-		return failure{status: statusCredentials, reason: reason}
+		return Failure{Status: StatusCredentialsUnavailable, Reason: reason}
 	}
-	if reason == credentialRevoked {
-		return failure{status: statusLoginExpired, reason: reason, reauth: ptr(true)}
+	if reason == ReasonRevokedCredentials {
+		return Failure{Status: StatusLoginExpired, Reason: reason, Reauth: ptr(true)}
 	}
-	return failure{status: statusCredentials, reason: reason, reauth: ptr(true)}
+	return Failure{Status: StatusCredentialsUnavailable, Reason: reason, Reauth: ptr(true)}
 }
 
-func (c credential) canRenew(now time.Time) bool {
+func (c Credential) canRenew(now time.Time) bool {
 	return c.refreshable && (c.refreshExpires == nil || now.Before(*c.refreshExpires))
 }
 
 // loginDeadline returns when a person must sign in again, if known. A renewable
 // login ends at its renewal limit, or with an access token that outlives it.
-func (c credential) loginDeadline() *time.Time {
+func (c Credential) loginDeadline() *time.Time {
 	if c.renewalUnknown || c.refreshable && c.refreshExpires == nil {
 		return nil
 	}
@@ -108,20 +184,58 @@ func (c credential) loginDeadline() *time.Time {
 	return c.expires
 }
 
-func missingCredentials() failure {
-	return failure{status: statusCredentials, reason: reasonMissingCredential, reauth: ptr(true)}
+// Failure describes a sanitized credential loading or renewal failure without
+// exposing credential content.
+type Failure struct {
+	Status    string
+	Reason    string
+	Reauth    *bool
+	Retryable bool
+	renewal   string // Why native renewal could not finish, without credential content.
 }
 
-func invalidCredentials() failure {
-	return failure{status: statusCredentials, reason: "invalid_credentials", reauth: ptr(true)}
+// HashPrincipal returns the canonical hashed principal identifier for an agent.
+func HashPrincipal(agent, principal string) string {
+	if principal == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(principal))
+	return fmt.Sprintf("%s:%x", agent, sum[:])
 }
 
-func nonSubscription(reason string) failure {
-	return failure{status: statusNonSubscription, reason: reason, reauth: ptr(false)}
+func localIdentity(agent, principal, tier string) *Identity {
+	return &Identity{ID: HashPrincipal(agent, principal), Tier: tier}
 }
 
-func unsupportedAuth(reason string) failure {
-	return failure{status: statusUnsupported, reason: reason}
+func missingCredentials() Failure {
+	return Failure{Status: StatusCredentialsUnavailable, Reason: reasonMissingCredential, Reauth: ptr(true)}
+}
+
+func invalidCredentials() Failure {
+	return Failure{Status: StatusCredentialsUnavailable, Reason: "invalid_credentials", Reauth: ptr(true)}
+}
+
+func nonSubscription(reason string) Failure {
+	return Failure{Status: StatusNonSubscription, Reason: reason, Reauth: ptr(false)}
+}
+
+func unsupportedAuth(reason string) Failure {
+	return Failure{Status: StatusUnsupported, Reason: reason}
+}
+
+func unavailable(reason string) Failure {
+	return Failure{Status: StatusUnavailable, Reason: reason}
+}
+
+func transientFailure(reason string) Failure {
+	return Failure{Status: StatusUnavailable, Reason: reason, Retryable: true}
+}
+
+func contextFailure(ctx context.Context) Failure {
+	if ctx.Err() == context.DeadlineExceeded {
+		return transientFailure(ReasonTimeout)
+	}
+	return transientFailure(ReasonCanceled)
 }
 
 type credentialSource struct {
@@ -156,17 +270,21 @@ func launchCredentialSource(project *config.ProjectConfig, workDir string, env [
 	return s
 }
 
-func loadCredential(ctx context.Context, req Request, source Source) (credential, failure) {
+// Load reads the selected native or detached subscription credential for req.
+func Load(ctx context.Context, req Request) (Credential, Failure) {
 	if ctx.Err() != nil {
-		return credential{}, contextFailure(ctx)
+		return Credential{}, contextFailure(ctx)
 	}
-	s := credentialSource{file: source.File, workDir: req.WorkDir}
-	if source.File == "" {
-		s = launchCredentialSource(req.Project, req.WorkDir, req.Env, source.Agent, source.ConfiguredModel)
+	s := credentialSource{file: req.File, workDir: req.WorkDir}
+	if req.File == "" {
+		if req.Project == nil {
+			return Credential{}, unsupportedAuth(reasonCredentialPath)
+		}
+		s = launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.ConfiguredModel)
 	}
-	var auth credential
-	var fail failure
-	switch source.Agent {
+	var auth Credential
+	var fail Failure
+	switch req.Agent {
 	case agentCodex:
 		auth, _, fail = codexCredential(ctx, s)
 	case agentClaude:
@@ -177,11 +295,13 @@ func loadCredential(ctx context.Context, req Request, source Source) (credential
 		auth, _, _, fail = antigravityCredential(ctx, s)
 	case agentMuse:
 		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
+	default:
+		return Credential{}, unsupportedAuth("provider_not_supported")
 	}
 	if ctx.Err() != nil {
-		return credential{}, contextFailure(ctx)
+		return Credential{}, contextFailure(ctx)
 	}
-	auth.loginExpires = auth.loginDeadline()
+	auth.LoginExpiresAt = auth.loginDeadline()
 	return auth, fail
 }
 
@@ -252,7 +372,7 @@ func readBoundedFile(path string) ([]byte, error) {
 	return raw, err
 }
 
-func credentialFile(path string) ([]byte, failure) {
+func credentialFile(path string) ([]byte, Failure) {
 	if path == "" {
 		return nil, unsupportedAuth(reasonCredentialPath)
 	}
@@ -261,16 +381,16 @@ func credentialFile(path string) ([]byte, failure) {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, missingCredentials()
 	case err != nil:
-		return nil, failure{status: statusCredentials, reason: "credential_file_unreadable"}
+		return nil, Failure{Status: StatusCredentialsUnavailable, Reason: "credential_file_unreadable"}
 	default:
-		return raw, failure{}
+		return raw, Failure{}
 	}
 }
 
-func settingsFile(path string, output any) failure {
+func settingsFile(path string, output any) Failure {
 	raw, err := readBoundedFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return failure{}
+		return Failure{}
 	}
 	if err == nil {
 		if filepath.Ext(path) == jsonExt {
@@ -282,7 +402,7 @@ func settingsFile(path string, output any) failure {
 	if err != nil {
 		return unsupportedAuth("provider_settings_unreadable")
 	}
-	return failure{}
+	return Failure{}
 }
 
 func table(values map[string]any, key string) map[string]any {
@@ -304,6 +424,13 @@ func textFrom(values ...string) string {
 	return ""
 }
 
+func ptr[T any](v T) *T { return &v }
+
+func rawJSONAbsent(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed == "" || trimmed == "null"
+}
+
 func decodeJWTClaims(token string, claims any) bool {
 	_, rest, ok := strings.Cut(token, ".")
 	payload, _, end := strings.Cut(rest, ".")
@@ -320,7 +447,7 @@ func jwtExpiry(token string) *time.Time {
 		return nil
 	}
 	// Unverified claims check local eligibility. The provider verifies identity.
-	return unixSeconds(data.Exp)
+	return clients.UnixSeconds(data.Exp)
 }
 
 func macOSKeyring() keyringReader {
@@ -330,7 +457,7 @@ func macOSKeyring() keyringReader {
 	return nil
 }
 
-func readKeyring(ctx context.Context, service, account string) ([]byte, failure) {
+func readKeyring(ctx context.Context, service, account string) ([]byte, Failure) {
 	var path string
 	var args []string
 	lookupTimeout := 2 * time.Second
@@ -380,7 +507,7 @@ func readKeyring(ctx context.Context, service, account string) ([]byte, failure)
 		}
 		raw = decoded
 	}
-	return raw, failure{}
+	return raw, Failure{}
 }
 
 type cappedWriter struct{ buf bytes.Buffer }
@@ -397,49 +524,49 @@ func (w *cappedWriter) Len() int      { return w.buf.Len() }
 func (w *cappedWriter) Bytes() []byte { return w.buf.Bytes() }
 
 // codexCredential also returns the selected login record.
-func codexCredential(ctx context.Context, s credentialSource) (credential, []byte, failure) {
+func codexCredential(ctx context.Context, s credentialSource) (Credential, []byte, Failure) {
 	if s.file != "" {
 		var raw []byte
-		var fail failure
+		var fail Failure
 		if filepath.Base(s.file) == codexVaultFilename && filepath.Base(filepath.Dir(s.file)) == codexSecretsDirectory {
 			raw, fail = readCodexVault(ctx, s.file, filepath.Dir(filepath.Dir(s.file)), readCodexKeyring)
 		} else {
 			raw, fail = credentialFile(s.file)
 		}
-		if fail.status != "" {
-			return credential{}, nil, fail
+		if fail.Status != "" {
+			return Credential{}, nil, fail
 		}
 		auth, fail := parseCodexCredential(raw)
 		return auth, raw, fail
 	}
 	settings, fail := codexLaunchSettings(s)
-	if fail.status != "" {
-		return credential{}, nil, fail
+	if fail.Status != "" {
+		return Credential{}, nil, fail
 	}
 	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
-	if fail.status != "" {
-		return credential{}, nil, fail
+	if fail.Status != "" {
+		return Credential{}, nil, fail
 	}
 	auth, fail := parseCodexCredential(raw)
-	if fail.status != "" {
-		if settings.forceChatGPT && fail.status == statusNonSubscription {
-			return credential{}, nil, failure{status: statusCredentials, reason: "codex_chatgpt_login_required", reauth: ptr(true)}
+	if fail.Status != "" {
+		if settings.forceChatGPT && fail.Status == StatusNonSubscription {
+			return Credential{}, nil, Failure{Status: StatusCredentialsUnavailable, Reason: "codex_chatgpt_login_required", Reauth: ptr(true)}
 		}
-		return credential{}, nil, fail
+		return Credential{}, nil, fail
 	}
 	if settings.workspaces != nil && (!slices.Contains(settings.workspaces, auth.workspaceClaim) ||
-		auth.account != "" && auth.account != auth.workspaceClaim) {
-		return credential{}, nil, failure{status: statusCredentials, reason: "credential_workspace_mismatch", reauth: ptr(true)}
+		auth.Account != "" && auth.Account != auth.workspaceClaim) {
+		return Credential{}, nil, Failure{Status: StatusCredentialsUnavailable, Reason: "credential_workspace_mismatch", Reauth: ptr(true)}
 	}
 	lockDir := settings.home
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
 		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
 	}
 	auth.native = s.native(lockDir, codexHomeEnv, settings.home)
-	return auth, raw, failure{}
+	return auth, raw, Failure{}
 }
 
-func parseCodexCredential(raw []byte) (credential, failure) {
+func parseCodexCredential(raw []byte) (Credential, Failure) {
 	var data struct {
 		Mode   string `json:"auth_mode"`
 		APIKey string `json:"OPENAI_API_KEY"`
@@ -451,28 +578,28 @@ func parseCodexCredential(raw []byte) (credential, failure) {
 		} `json:"tokens"`
 	}
 	if json.Unmarshal(raw, &data) != nil {
-		return credential{}, invalidCredentials()
+		return Credential{}, invalidCredentials()
 	}
 	switch data.Mode {
-	case "apikey", reasonAPIKey:
-		return credential{}, nonSubscription(reasonAPIKey)
+	case "apikey", ReasonAPIKey:
+		return Credential{}, nonSubscription(ReasonAPIKey)
 	case "":
 		if data.APIKey != "" {
-			return credential{}, nonSubscription(reasonAPIKey)
+			return Credential{}, nonSubscription(ReasonAPIKey)
 		}
 	case codexChatGPT, "chatgptAuthTokens", "chatgpt_auth_tokens":
 	default:
-		return credential{}, unsupportedAuth(reasonCustomAuth)
+		return Credential{}, unsupportedAuth(reasonCustomAuth)
 	}
 	if data.Tokens.Access == "" {
-		return credential{}, invalidCredentials()
+		return Credential{}, invalidCredentials()
 	}
-	return credential{
-		token: data.Tokens.Access, account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
+	return Credential{
+		token: data.Tokens.Access, Account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
 		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
 			(data.Mode == "" || data.Mode == codexChatGPT),
-		identity: subscription(agentCodex, data.Tokens.Account, "", false),
-	}, failure{}
+		Identity: localIdentity(agentCodex, data.Tokens.Account, ""),
+	}, Failure{}
 }
 
 func codexJWTAccount(token string) string {
@@ -496,7 +623,7 @@ type codexSettings struct {
 // environment. Alternate or uncertain routes always defer to the provider.
 // Only check file metadata, never open the credential store.
 func LoginFileMissing(agent string, project *config.ProjectConfig, workDir string, env []string) bool {
-	if project != nil && config.UsesAPIKeyAuth(project.Config, agent) {
+	if project == nil || config.UsesAPIKeyAuth(project.Config, agent) {
 		return false
 	}
 	s := credentialSource{root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, env: env}
@@ -508,7 +635,7 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 		}
 		s.config = project.Config.Agents.Codex.AgentSpecific
 		settings, fail := codexLaunchSettings(s)
-		if fail.status != "" || settings.vault || (settings.store != "" && settings.store != credentialStoreFile) {
+		if fail.Status != "" || settings.vault || (settings.store != "" && settings.store != credentialStoreFile) {
 			return false
 		}
 		path = filepath.Join(settings.home, authFilename)
@@ -518,10 +645,10 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 		}
 		home := s.home(claudeConfigEnv, ".claude")
 		launch, settings, fail := claudeLaunchSettings(s, home, true)
-		if fail.status != "" {
+		if fail.Status != "" {
 			return false
 		}
-		if token, fail := claudeValidateSettings(s, home, s.value(claudeConfigEnv), launch, settings); token != "" || fail.status != "" {
+		if token, fail := claudeValidateSettings(s, home, s.value(claudeConfigEnv), launch, settings); token != "" || fail.Status != "" {
 			return false
 		}
 		if dir, ok := clients.GetEnv(launch, claudeSecureStorageEnv); ok {
@@ -536,14 +663,14 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 			return false
 		}
 		file, keychain, fail := museCredentialPath(s, runtime.GOOS == platformDarwin)
-		if keychain || fail.status != "" {
+		if keychain || fail.Status != "" {
 			return false
 		}
 		// A custom transport can authenticate independently of Muse's login file.
 		var settings struct {
 			EndpointTransport json.RawMessage `json:"endpoint_transport"`
 		}
-		if fail := settingsFile(filepath.Join(filepath.Dir(file), "settings.json"), &settings); fail.status != "" || settings.EndpointTransport != nil {
+		if fail := settingsFile(filepath.Join(filepath.Dir(file), "settings.json"), &settings); fail.Status != "" || settings.EndpointTransport != nil {
 			return false
 		}
 		path = file
@@ -554,18 +681,18 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 	return errors.Is(err, os.ErrNotExist)
 }
 
-func codexLaunchSettings(s credentialSource) (codexSettings, failure) {
+func codexLaunchSettings(s credentialSource) (codexSettings, Failure) {
 	home := s.home(codexHomeEnv, codex.HomeDirName)
 	if home == "" {
 		return codexSettings{}, unsupportedAuth(reasonCredentialPath)
 	}
 	var system, native map[string]any
 	if runtime.GOOS != "windows" {
-		if fail := settingsFile(codexSystemConfig, &system); fail.status != "" {
+		if fail := settingsFile(codexSystemConfig, &system); fail.Status != "" {
 			return codexSettings{}, fail
 		}
 	}
-	if fail := settingsFile(filepath.Join(home, nativeConfig), &native); fail.status != "" {
+	if fail := settingsFile(filepath.Join(home, nativeConfig), &native); fail.Status != "" {
 		return codexSettings{}, fail
 	}
 	// The managed project file serves as user config only when it is also
@@ -580,7 +707,7 @@ func codexLaunchSettings(s credentialSource) (codexSettings, failure) {
 	}
 	native = mergeSettings(native, profile)
 	native, fail := codexProjectSettings(s, home, native)
-	if fail.status != "" {
+	if fail.Status != "" {
 		return codexSettings{}, fail
 	}
 	return parseCodexSettings(s, home, native)
@@ -596,7 +723,7 @@ func codexProfile(native map[string]any) (map[string]any, bool) {
 	return profile, ok && profile != nil
 }
 
-func parseCodexSettings(s credentialSource, home string, native map[string]any) (codexSettings, failure) {
+func parseCodexSettings(s credentialSource, home string, native map[string]any) (codexSettings, Failure) {
 	for _, key := range []string{"forced_login_method", "chatgpt_base_url", "model_provider", "openai_base_url", "cli_auth_credentials_store"} {
 		if value, exists := native[key]; exists {
 			if _, ok := value.(string); !ok {
@@ -607,7 +734,7 @@ func parseCodexSettings(s credentialSource, home string, native map[string]any) 
 	method := setting(native, "forced_login_method")
 	switch method {
 	case "api":
-		return codexSettings{}, nonSubscription(reasonAPIKey)
+		return codexSettings{}, nonSubscription(ReasonAPIKey)
 	case "", codexChatGPT:
 	default:
 		return codexSettings{}, unsupportedAuth(reasonCustomAuth)
@@ -625,9 +752,9 @@ func parseCodexSettings(s credentialSource, home string, native map[string]any) 
 		if method == codexChatGPT {
 			// The supported Codex release selects the environment key, then
 			// rejects it under forced ChatGPT. Avoid its logout side effect.
-			return codexSettings{}, failure{status: statusCredentials, reason: "codex_login_method_conflict", reauth: ptr(false)}
+			return codexSettings{}, Failure{Status: StatusCredentialsUnavailable, Reason: "codex_login_method_conflict", Reauth: ptr(false)}
 		}
-		return codexSettings{}, nonSubscription(reasonAPIKey)
+		return codexSettings{}, nonSubscription(ReasonAPIKey)
 	}
 	if strings.TrimSpace(s.value("CODEX_ACCESS_TOKEN")) != "" {
 		return codexSettings{}, unsupportedAuth(reasonCustomAuth)
@@ -649,7 +776,7 @@ func parseCodexSettings(s credentialSource, home string, native map[string]any) 
 	return codexSettings{
 		home: home, store: setting(native, "cli_auth_credentials_store"), workspaces: workspaces,
 		forceChatGPT: method == codexChatGPT, vault: vault,
-	}, failure{}
+	}, Failure{}
 }
 
 func codexWorkspaceIDs(raw any) ([]string, bool) {
@@ -673,7 +800,7 @@ func codexWorkspaceIDs(raw any) ([]string, bool) {
 	}
 }
 
-func codexProjectSettings(s credentialSource, home string, native map[string]any) (map[string]any, failure) {
+func codexProjectSettings(s credentialSource, home string, native map[string]any) (map[string]any, Failure) {
 	workspaceRoot := textFrom(s.workspaceRoot, s.root)
 	cwd := clients.ResolvePath(textFrom(s.workDir, workspaceRoot))
 	projectRoot, found, err := root.FindGitRoot(cwd)
@@ -708,7 +835,7 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 			continue
 		}
 		var layer map[string]any
-		if fail := settingsFile(filepath.Join(folder, nativeConfig), &layer); fail.status != "" {
+		if fail := settingsFile(filepath.Join(folder, nativeConfig), &layer); fail.Status != "" {
 			return nil, fail
 		}
 		if clients.SamePath(dir, workspaceRoot) {
@@ -720,7 +847,7 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 		}
 		native = mergeSettings(native, layer)
 	}
-	return native, failure{}
+	return native, Failure{}
 }
 
 // codexMainCheckoutTrust returns the trust level the selected Codex home
@@ -767,14 +894,14 @@ func codexTrustLevel(projects map[string]any, dir string) string {
 	return matched
 }
 
-func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, failure) {
+func codexStoredCredential(ctx context.Context, settings codexSettings, read keyringReader) ([]byte, Failure) {
 	home := settings.home
 	switch settings.store {
 	case "", credentialStoreFile:
 		return credentialFile(filepath.Join(home, authFilename))
 	case "keyring", credentialStoreAuto:
 		var raw []byte
-		var fail failure
+		var fail Failure
 		if settings.vault {
 			raw, fail = readCodexVault(ctx, filepath.Join(home, codexSecretsDirectory, codexVaultFilename), home, read)
 		} else {
@@ -783,10 +910,10 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 		if ctx.Err() != nil {
 			return nil, contextFailure(ctx)
 		}
-		if fail.status == "" {
-			return raw, failure{}
+		if fail.Status == "" {
+			return raw, Failure{}
 		}
-		if settings.store == credentialStoreAuto && fail.reason == reasonMissingCredential {
+		if settings.store == credentialStoreAuto && fail.Reason == reasonMissingCredential {
 			return credentialFile(filepath.Join(home, authFilename))
 		}
 		// Our helper cannot establish that Codex itself could not open an

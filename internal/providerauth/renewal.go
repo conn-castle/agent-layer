@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import (
 	"context"
@@ -13,9 +13,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
+	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
@@ -47,8 +47,8 @@ func (s credentialSource) native(lockDir, envKey, envValue string) *nativeCreden
 }
 
 // Use an advisory lock on the directory inode, which stays stable across
-// atomic credential-file replacements. Separate quota processes can share
-// the same login and lock without creating anything in its store.
+// atomic credential-file replacements. Separate processes can share the same
+// login and lock without creating anything in its store.
 func (n *nativeCredential) lock(ctx context.Context) (func(), error) {
 	dir, err := os.Open(n.lockDir) // #nosec G304 -- selected native credential directory.
 	if err != nil {
@@ -76,44 +76,53 @@ func (n *nativeCredential) lock(ctx context.Context) (func(), error) {
 	return nil, ctx.Err()
 }
 
+// Reload checks whether an external rotation replaced prior with a fresh token
+// for the same account. Without one, it returns prior with the latest login
+// expiration so account checks and renewal still use the login that was sent.
+func Reload(ctx context.Context, req Request, prior Credential, now func() time.Time) (Credential, bool, Failure) {
+	return reloadCredential(ctx, req, prior, now, false)
+}
+
 // reloadCredential returns a replacement login and whether its new access token
 // is ready to retry the request. Without one, it returns prior with the latest
 // login deadline, so account checks and renewal still use the login that was sent.
-func reloadCredential(ctx context.Context, req Request, source Source, prior credential, now func() time.Time, afterRenewal bool) (credential, bool, failure) {
-	next, fail := loadCredential(ctx, req, source)
+func reloadCredential(ctx context.Context, req Request, prior Credential, now func() time.Time, afterRenewal bool) (Credential, bool, Failure) {
+	next, fail := Load(ctx, req)
 	if ctx.Err() != nil {
 		return prior, false, contextFailure(ctx)
 	}
 	// A client can remove a refused login and leave only an API key in use.
-	if afterRenewal && (fail.reason == reasonMissingCredential || fail.reason == reasonAPIKey) {
-		return credential{}, false, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+	if afterRenewal && (fail.Reason == reasonMissingCredential || fail.Reason == ReasonAPIKey) {
+		return Credential{}, false, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
-	if fail.status == statusUnsupported || fail.status == statusNonSubscription || fail.status == statusMismatch ||
-		fail.status == statusLoginExpired {
+	if fail.Status == StatusUnsupported || fail.Status == StatusNonSubscription || fail.Status == StatusAccountMismatch ||
+		fail.Status == StatusLoginExpired {
 		return next, false, fail
 	}
-	if fail.status != "" {
-		return prior, false, failure{}
+	if fail.Status != "" {
+		return prior, false, Failure{}
 	}
-	if prior.identity != nil && next.identity != nil && prior.identity.ID != "" &&
-		next.identity.ID != "" && prior.identity.ID != next.identity.ID {
-		return credential{}, false, failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
+	if prior.Identity != nil && next.Identity != nil && prior.Identity.ID != "" &&
+		next.Identity.ID != "" && prior.Identity.ID != next.Identity.ID {
+		return Credential{}, false, Failure{Status: StatusAccountMismatch, Reason: ReasonCredentialScopeMismatch, Reauth: ptr(false)}
 	}
-	if prior.account != "" && next.account != "" && prior.account != next.account {
-		return credential{}, false, failure{status: statusMismatch, reason: reasonScopeMismatch, reauth: ptr(false)}
+	if prior.Account != "" && next.Account != "" && prior.Account != next.Account {
+		return Credential{}, false, Failure{Status: StatusAccountMismatch, Reason: ReasonCredentialScopeMismatch, Reauth: ptr(false)}
 	}
-	if next.token == "" || next.token == prior.token || next.expired(now()) {
-		prior.loginExpires = next.loginExpires
-		return prior, false, failure{}
+	if next.token == "" || next.token == prior.token || next.Expired(now()) {
+		prior.LoginExpiresAt = next.LoginExpiresAt
+		return prior, false, Failure{}
 	}
-	return next, true, failure{}
+	return next, true, Failure{}
 }
 
-func renewCredential(ctx context.Context, req Request, source Source, auth credential, now func() time.Time) (credential, failure) {
-	expired := auth.authenticationFailure(reasonExpiredCredentials, now())
-	if auth.native == nil || !auth.canRenew(now()) {
-		next, rotated, fail := reloadCredential(ctx, req, source, auth, now, false)
-		if !rotated && fail.status == "" {
+// Renew refreshes auth under a directory flock using the provider's native
+// non-turn CLI workflow, returning the rotated credential or a sanitized failure.
+func Renew(ctx context.Context, req Request, auth Credential, now func() time.Time) (Credential, Failure) {
+	expired := auth.AuthenticationFailure(ReasonExpiredCredentials, now())
+	if !auth.CanRenewNative(now()) {
+		next, rotated, fail := Reload(ctx, req, auth, now)
+		if !rotated && fail.Status == "" {
 			fail = expired
 		}
 		return next, fail
@@ -122,7 +131,7 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	// conclude (lock failure, insufficient remaining deadline, missing binary,
 	// timeout, or transient error) must report reauth_required as unknown (null),
 	// even if the local credential records a future refresh-token expiration.
-	expired.reauth = nil
+	expired.Reauth = nil
 	release, err := auth.native.lock(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -131,43 +140,47 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 		return auth, expired
 	}
 	defer release()
-	auth, rotated, fail := reloadCredential(ctx, req, source, auth, now, false)
-	if rotated || fail.status != "" {
+	auth, rotated, fail := Reload(ctx, req, auth, now)
+	if rotated || fail.Status != "" {
 		return auth, fail
 	}
-	// Leave part of the caller's deadline for the actual quota request.
+	// Leave part of the caller's deadline for the actual request.
 	budget := nativeRenewalMaxBudget
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		// Avoid starting a token exchange when there is little time for the
 		// provider to commit its replacement. Leave time for cleanup and HTTP.
 		if remaining < 10*time.Second {
-			expired.retryable, expired.renewal = true, "too little time was left after waiting for the renewal lock"
+			expired.Retryable, expired.renewal = true, "too little time was left after waiting for the renewal lock"
 			return auth, expired
 		}
 		budget = min(budget, remaining-3*nativeRenewalGrace)
 	}
 	renewalCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	err = auth.native.refresh(renewalCtx, source.Agent, req.Project.Root)
-	completed := renewalCompleted(source.Agent, renewalCtx, err)
-	auth, rotated, fail = reloadCredential(ctx, req, source, auth, now, completed)
-	if !rotated && fail.status == "" && completed && source.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
-		// `agy models` does not say why sign-in failed; the login status does.
-		err = auth.native.antigravity(renewalCtx, req.Project.Root, "login", "--status")
-		completed = renewalCompleted(source.Agent, renewalCtx, err)
-		auth, rotated, fail = reloadCredential(ctx, req, source, auth, now, completed)
+	var projectRoot string
+	if req.Project != nil {
+		projectRoot = req.Project.Root
 	}
-	if rotated || fail.status != "" {
+	err = auth.native.refresh(renewalCtx, req.Agent, projectRoot)
+	completed := renewalCompleted(req.Agent, renewalCtx, err)
+	auth, rotated, fail = reloadCredential(ctx, req, auth, now, completed)
+	if !rotated && fail.Status == "" && completed && req.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
+		// `agy models` does not say why sign-in failed; the login status does.
+		err = auth.native.antigravity(renewalCtx, projectRoot, "login", "--status")
+		completed = renewalCompleted(req.Agent, renewalCtx, err)
+		auth, rotated, fail = reloadCredential(ctx, req, auth, now, completed)
+	}
+	if rotated || fail.Status != "" {
 		return auth, fail
 	}
 	if completed && errors.Is(err, errRefreshRevoked) {
-		return auth, failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
+		return auth, Failure{Status: StatusLoginExpired, Reason: ReasonRevokedCredentials, Reauth: ptr(true)}
 	}
 	if completed && errors.Is(err, errRefreshExpired) {
-		return auth, failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+		return auth, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
-	expired.retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
+	expired.Retryable = renewalCtx.Err() != nil || errors.Is(err, errRefreshTransient)
 	// Other errors can quote provider output, so they are not reported.
 	switch {
 	case renewalCtx.Err() != nil:
@@ -180,6 +193,38 @@ func renewCredential(ctx context.Context, req Request, source Source, auth crede
 	return auth, expired
 }
 
+// RunMuseUsage runs `muse usage --json` under the credential's flock with
+// clean network and non-interactive environment settings. It returns the
+// bounded stdout bytes and whether the process exited normally with a
+// non-zero status (in which case Muse may still emit structured JSON).
+func (c Credential) RunMuseUsage(ctx context.Context) ([]byte, bool, Failure) {
+	if c.native == nil {
+		return nil, false, unavailable("muse_usage_failed")
+	}
+	n := *c.native
+	release, err := n.lock(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, contextFailure(ctx)
+		}
+		return nil, false, unavailable("muse_usage_failed")
+	}
+	defer release()
+	n.cleanNetworkEnv()
+	var stdout cappedWriter
+	err = n.museUsage(ctx, &stdout)
+	if ctx.Err() != nil {
+		return nil, false, contextFailure(ctx)
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, false, unsupportedAuth("muse_cli_unavailable")
+	}
+	if !isCompletedProcess(err) {
+		return nil, false, unavailable("muse_usage_failed")
+	}
+	return stdout.Bytes(), err != nil, Failure{}
+}
+
 func (n *nativeCredential) cleanNetworkEnv() {
 	// Keep the native call on the selected store and first-party network path.
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
@@ -190,10 +235,15 @@ func (n *nativeCredential) cleanNetworkEnv() {
 
 func (n nativeCredential) refresh(ctx context.Context, agent, root string) error {
 	n.cleanNetworkEnv()
-	if agent == agentClaude {
-		return agentoptions.RefreshClaudeCredentials(ctx, n.dir, n.env, nativeRenewalGrace)
-	}
 	switch agent {
+	case agentClaude:
+		path, err := exec.LookPath(agentClaude)
+		if err != nil {
+			return err
+		}
+		cmd := claude.ProbeCommand(ctx, path)
+		cmd.Dir, cmd.Env, cmd.WaitDelay = n.dir, n.env, nativeRenewalGrace
+		return errors.Join(claude.Probe(ctx, cmd, nil))
 	case agentCodex:
 		return refreshCodex(ctx, &n)
 	case agentGrok:

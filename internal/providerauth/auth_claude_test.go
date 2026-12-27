@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import (
 	"context"
@@ -79,7 +79,7 @@ func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 			}
 
 			auth, fail := claudeCredentialFrom(t.Context(), s, nil)
-			require.Empty(t, fail.status, "failure: %+v", fail)
+			require.Empty(t, fail.Status, "failure: %+v", fail)
 			assert.Equal(t, fakeToken, auth.token)
 			require.NotNil(t, auth.native)
 			assert.Equal(t, wantDir, auth.native.lockDir)
@@ -118,12 +118,12 @@ func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 				config: map[string]any{"env": map[string]any{claudeSecureStorageEnv: "./projected-store"}},
 			}
 			var keychainService string
-			read := func(_ context.Context, service, _ string) ([]byte, failure) {
+			read := func(_ context.Context, service, _ string) ([]byte, Failure) {
 				keychainService = service
 				return nil, missingCredentials()
 			}
 			auth, fail := claudeCredentialFrom(t.Context(), s, read)
-			require.Empty(t, fail.status, "failure: %+v", fail)
+			require.Empty(t, fail.Status, "failure: %+v", fail)
 			assert.Equal(t, fakeToken, auth.token)
 			digest := sha256.Sum256([]byte(store))
 			assert.Equal(t, fmt.Sprintf("Claude Code-credentials-%x", digest[:4]), keychainService)
@@ -146,7 +146,7 @@ func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
 	writeFixture(t, filepath.Join(configDir, "settings.json"), fmt.Sprintf(`{"env":{"%s":"","HOME":%q}}`, claudeSecureStorageEnv, otherHome))
 	s := credentialSource{root: root, workDir: root, env: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + configDir}}
 	auth, fail := claudeCredentialFrom(t.Context(), s, nil)
-	require.Empty(t, fail.status, "failure: %+v", fail)
+	require.Empty(t, fail.Status, "failure: %+v", fail)
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
 	assert.Equal(t, store, auth.native.lockDir)
@@ -159,11 +159,11 @@ func TestQuotaClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(store, claudeCredentials), claudeOAuthFixture)
 	s := credentialSource{root: home, env: []string{"HOME=" + home, claudeSecureStorageEnv + "=" + store}}
-	read := func(context.Context, string, string) ([]byte, failure) {
+	read := func(context.Context, string, string) ([]byte, Failure) {
 		return nil, missingCredentials()
 	}
 	auth, fail := claudeCredentialFrom(t.Context(), s, read)
-	require.Empty(t, fail.status, "failure: %+v", fail)
+	require.Empty(t, fail.Status, "failure: %+v", fail)
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
 	assert.Equal(t, store, auth.native.lockDir)
@@ -174,17 +174,19 @@ func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
 	t.Setenv("HOME", "")
 	dir := t.TempDir()
 	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_SECURESTORAGE_CONFIG_DIR="}
+	assert.False(t, LoginFileMissing(agentClaude, nil, dir, env),
+		"a nil project must defer to the provider")
 	assert.False(t, LoginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
 		"an unresolved credential directory must defer to the provider")
 }
 
 func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
 	useClaudeManagedSettings(t, "")
-	loginExpired := failure{status: statusLoginExpired, reason: reasonExpiredCredentials, reauth: ptr(true)}
+	loginExpired := Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	for _, tc := range []struct {
 		name, file string
-		keychain   failure
-		want       failure
+		keychain   Failure
+		want       Failure
 	}{
 		{name: "time limit with empty tokens", keychain: unsupportedAuth(keyringUnavailable),
 			file: `{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"loginEnded":"time_limit"}}`, want: loginExpired},
@@ -201,12 +203,91 @@ func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
 			if tc.file != "" {
 				writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), tc.file)
 			}
-			read := func(context.Context, string, string) ([]byte, failure) { return nil, tc.keychain }
+			read := func(context.Context, string, string) ([]byte, Failure) { return nil, tc.keychain }
 			auth, fail := claudeCredentialFrom(t.Context(), credentialSource{root: home, env: []string{"HOME=" + home}}, read)
 			assert.Equal(t, tc.want, fail)
-			if tc.want.status == "" {
+			if tc.want.Status == "" {
 				assert.Equal(t, fakeToken, auth.token)
 			}
 		})
 	}
+}
+
+func TestClaudeSubdirectoryUsesProjectSettings(t *testing.T) {
+	useClaudeManagedSettings(t, "")
+	root, home := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
+	req := Request{
+		Agent:   agentClaude,
+		Project: &config.ProjectConfig{Root: root},
+		WorkDir: filepath.Join(root, "subdir"),
+		Env:     []string{claudeConfigEnv + "=" + home},
+	}
+	// Stale generated <root>/.claude/settings.json must be ignored for read-only
+	// inspection when removed from config, but must disable native renewal.
+	writeFixture(t, filepath.Join(root, ".claude", "settings.json"), `{"env":{"ANTHROPIC_API_KEY":"stale-api"}}`)
+	auth, fail := Load(t.Context(), req)
+	assert.Empty(t, fail.Status)
+	assert.Nil(t, auth.native)
+
+	// Removing stale settings restores native renewal.
+	require.NoError(t, os.Remove(filepath.Join(root, ".claude", "settings.json")))
+	auth, fail = Load(t.Context(), req)
+	assert.Empty(t, fail.Status)
+	assert.NotNil(t, auth.native)
+
+	req.Project.Config.Agents.Claude.AgentSpecific = map[string]any{
+		"env": map[string]any{"ANTHROPIC_BASE_URL": "https://fixture.example"},
+	}
+	_, fail = Load(t.Context(), req)
+	assert.Equal(t, reasonCustomEndpoint, fail.Reason)
+
+	// Subdirectory settings.json is applied before repo-root settings.local.json.
+	writeFixture(t, filepath.Join(root, "subdir", ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://subdir.example"}}`)
+	writeFixture(t, filepath.Join(root, ".claude", "settings.local.json"), `{"env":{"ANTHROPIC_BASE_URL":"","CLAUDE_CONFIG_DIR":"other"}}`)
+	_, fail = Load(t.Context(), req)
+	assert.Equal(t, reasonCustomAuth, fail.Reason)
+
+	// More-specific subdirectory settings.local.json must override repo-root settings.local.json.
+	writeFixture(t, filepath.Join(root, "subdir", ".claude", "settings.local.json"), fmt.Sprintf(`{"env":{"CLAUDE_CONFIG_DIR":%q}}`, home))
+	_, fail = Load(t.Context(), req)
+	assert.Empty(t, fail.Status)
+}
+
+func TestClaudeBooleanProviderFlags(t *testing.T) {
+	useClaudeManagedSettings(t, "")
+	root, home := t.TempDir(), t.TempDir()
+	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
+	for _, tc := range []struct {
+		name   string
+		env    []string
+		reason string
+	}{
+		{"falsey flags ignored", []string{"CLAUDE_CODE_USE_BEDROCK=0", "CLAUDE_CODE_USE_VERTEX=false", "CLAUDE_CODE_USE_FOUNDRY= FALSE "}, ""},
+		{"off and no flags ignored", []string{"CLAUDE_CODE_USE_BEDROCK=off", "CLAUDE_CODE_USE_VERTEX=no"}, ""},
+		{"truthy bedrock flag rejected", []string{"CLAUDE_CODE_USE_BEDROCK=1"}, reasonCustomEndpoint},
+		{"truthy vertex flag rejected", []string{"CLAUDE_CODE_USE_VERTEX=true"}, reasonCustomEndpoint},
+		{"truthy yes flag rejected", []string{"CLAUDE_CODE_USE_BEDROCK=yes"}, reasonCustomEndpoint},
+		{"truthy on flag rejected", []string{"CLAUDE_CODE_USE_FOUNDRY= ON "}, reasonCustomEndpoint},
+		{"custom oauth url rejected", []string{"CLAUDE_CODE_CUSTOM_OAUTH_URL=https://oauth.example"}, reasonCustomEndpoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{
+				Agent:   agentClaude,
+				Project: &config.ProjectConfig{Root: root},
+				WorkDir: root,
+				Env:     append([]string{claudeConfigEnv + "=" + home}, tc.env...),
+			}
+			_, fail := Load(t.Context(), req)
+			assert.Equal(t, tc.reason, fail.Reason)
+		})
+	}
+}
+
+func TestClaudeUnverifiedAccountOnlyIdentityUnset(t *testing.T) {
+	auth, fail := parseClaudeCredential([]byte(`{"claudeAiOauth":{"accessToken":"fixture-token","accountUuid":"acct-1","subscriptionType":"max"}}`))
+	require.Empty(t, fail.Status)
+	require.NotNil(t, auth.Identity)
+	assert.Empty(t, auth.Identity.ID)
+	assert.Equal(t, "max", auth.Identity.Tier)
 }

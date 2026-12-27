@@ -51,9 +51,12 @@ const (
 	// ExitReservationCancelled means the reservation was cancelled before it
 	// started. It never launched, and it never will.
 	ExitReservationCancelled = 83
+	// ExitQuotaPartial means at least one quota reading succeeded and at least one did not.
+	ExitQuotaPartial = 84
+	// ExitQuotaNone means no valid quota reading was returned.
+	ExitQuotaNone = 85
 	// ExitReservationNeverStarted means continuation targeted a reserved
 	// conversation whose first invocation never started. Nothing was launched.
-	// (Exit codes 84 and 85 are reserved for `al dispatch quota` in quota.go.)
 	ExitReservationNeverStarted = 86
 	// ExitContinuationAcceptanceUnknown means continuation targeted a
 	// conversation with no recorded provider session ID and unknown provider

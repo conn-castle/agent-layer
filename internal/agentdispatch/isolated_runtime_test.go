@@ -28,7 +28,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
-	"github.com/conn-castle/agent-layer/internal/quota"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -371,7 +371,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 	run.Record.Sandbox = SandboxIsolated
 	run.Record.IsolatedHomeID = homeID
-	cred := quota.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
+	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	img := isolatedImage{ImageID: "sha256:abc123", ProviderVersion: isolatedClaudeVersion, Arch: "amd64", DaemonID: "daemon-1"}
 	mcpSrv := SessionMCPServer{Name: "my-tool", Command: "/bin/echo", Env: map[string]string{"SECRET_TOKEN": "top-secret"}}
 	claudeTarget, _ := lookupTarget(AgentClaude)
@@ -502,7 +502,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 		}
 		target, _ := lookupTarget(agent)
 		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
-			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, quota.IsolatedCredential{RelativePath: "login.json"})
+			overrides, run, isolatedImage{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, providerauth.IsolatedCredential{RelativePath: "login.json"})
 		rtDir, dirErr := sessionMCPRuntimeDirPath(run.Dir)
 		mustNoErr(t, dirErr)
 		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
@@ -1675,7 +1675,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	mustNoErr(t, err)
 	sid, err := newUUID()
 	mustNoErr(t, err)
-	cred := quota.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
+	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
 	rawCred := []byte(`{"claudeAiOauth":{"accessToken":"ephemeral-tok","expiresAt":9999999999000}}`)
 	img := isolatedImage{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedClaudeVersion, Arch: arch, DaemonID: info.DaemonID}
@@ -1811,10 +1811,10 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 			isolatedRun.Record.IsolatedHomeID, err = newUUID()
 			require.NoError(t, err)
 
-			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, quota.IsolatedCredential{})
+			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{})
 			requireDispatchExitCode(t, err, ExitConfig)
 
-			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, quota.IsolatedCredential{RelativePath: ".sub/login.json"})
+			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
 			require.NoError(t, err)
 			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.allowedHost)
 			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)

@@ -1,4 +1,4 @@
-package quota
+package providerauth
 
 import "github.com/conn-castle/agent-layer/internal/testutil"
 

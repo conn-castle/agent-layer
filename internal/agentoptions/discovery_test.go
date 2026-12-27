@@ -108,13 +108,6 @@ func runModelHarness(mode string) {
 			return
 		}
 	}
-	if mode == "stdout-silent-exit" {
-		return
-	}
-	if mode == "stdout-exit" {
-		fmt.Print(strings.Repeat(" ", maxDiscoveryBytes+1))
-		return
-	}
 	if strings.HasPrefix(mode, "claude-refresh-") {
 		runClaudeRefreshHarness(mode)
 		return
@@ -818,81 +811,6 @@ func TestCancelledCleanupWaitRetainsShutdownError(t *testing.T) {
 	}
 	if err := cleanup.Close(); !errors.Is(err, failure) {
 		t.Fatalf("owner lost shutdown error: %v", err)
-	}
-}
-
-func TestClaudeCleanupStopsDrainingAfterNativeExit(t *testing.T) {
-	t.Parallel()
-	path, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reader.Close(); _ = writer.Close() }()
-	// Keep the parent's write end open, simulating a descendant that inherited
-	// stdout. The child also fills the pipe, requiring a concurrent drain.
-	cmd := exec.Command(path) // #nosec G204 -- the hermetic test executable.
-	cmd.Env = []string{"AL_TEST_MODEL_HARNESS=stdout-exit"}
-	cmd.Stdout = writer
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		drainErr, waitErr := waitForClaudeExit(cmd.Wait, reader)
-		done <- errors.Join(drainErr, waitErr)
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(3 * time.Second):
-		_ = writer.Close()
-		<-done
-		t.Fatal("cleanup waited for inherited stdout after native exit")
-	}
-}
-
-func TestClaudeCancellationReleasesInheritedStdoutBeforeReply(t *testing.T) {
-	t.Parallel()
-	req := harnessRequest(t, "stdout-silent-exit")
-	path, err := req.LookPath(agentClaude)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reader.Close(); _ = writer.Close() }()
-	cmd := exec.Command(path) // #nosec G204 -- the hermetic test executable.
-	cmd.Env = req.Env
-	cmd.Stdout = writer
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	wait := claudeProcessWait(ctx, cmd, reader)
-	defer func() { _ = wait() }()
-	done := make(chan error, 1)
-	go func() {
-		var reply any
-		done <- json.NewDecoder(reader).Decode(&reply)
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, os.ErrClosed) {
-			t.Fatalf("parser was not released by cancellation after native exit: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		_ = writer.Close()
-		<-done
-		t.Fatal("parser waited for inherited stdout beyond cancellation")
 	}
 }
 

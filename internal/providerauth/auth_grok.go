@@ -1,14 +1,16 @@
-package quota
+package providerauth
 
 import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 )
 
-const grokBase = "https://cli-chat-proxy.grok.com/v1"
+// GrokBase is the official Grok subscription endpoint.
+const GrokBase = "https://cli-chat-proxy.grok.com/v1"
 
 type grokSession struct {
 	Key       string          `json:"key"`
@@ -24,51 +26,51 @@ type grokSession struct {
 
 // grokCredential loads the Grok login for s. stored reads the login file the
 // launch settings select; ordinary selection passes grokFileCredential.
-func grokCredential(s credentialSource, stored func(path, client string) (credential, failure)) (credential, failure) {
+func grokCredential(s credentialSource, stored func(path, client string) (Credential, Failure)) (Credential, Failure) {
 	if s.file != "" {
 		return grokFileCredential(s.file, "")
 	}
 	home := s.home("GROK_HOME", ".grok")
 	settings, fail := grokSettings(home)
-	if fail.status != "" {
-		return credential{}, fail
+	if fail.Status != "" {
+		return Credential{}, fail
 	}
 	options := table(settings, "grok_com_config")
 	endpoints := table(settings, "endpoints")
 	authConfig := table(settings, "auth")
 	if s.has("GROK_DEPLOYMENT_KEY") || setting(endpoints, "deployment_key") != "" ||
-		customEndpoint(textFrom(s.value("GROK_CLI_CHAT_PROXY_BASE_URL"), setting(endpoints, "cli_chat_proxy_base_url")), grokBase) {
-		return credential{}, unsupportedAuth(reasonCustomEndpoint)
+		customEndpoint(textFrom(s.value("GROK_CLI_CHAT_PROXY_BASE_URL"), setting(endpoints, "cli_chat_proxy_base_url")), GrokBase) {
+		return Credential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	if textFrom(s.value("GROK_MODELS_BASE_URL"), setting(endpoints, "models_base_url")) != "" ||
 		customEndpoint(textFrom(s.value("GROK_XAI_API_BASE_URL"), setting(endpoints, "xai_api_base_url")), "https://api.x.ai/v1") {
-		return credential{}, nonSubscription("custom_model_endpoint")
+		return Credential{}, nonSubscription("custom_model_endpoint")
 	}
 	if textFrom(s.value("GROK_AUTH_PROVIDER_COMMAND"), setting(authConfig, "auth_provider_command"), setting(options, "auth_provider_command")) != "" {
-		return credential{}, unsupportedAuth(reasonCustomAuth)
+		return Credential{}, unsupportedAuth(reasonCustomAuth)
 	}
 	oidc := table(options, "oidc")
 	issuer := textFrom(s.value("GROK_OIDC_ISSUER"), setting(oidc, "issuer"), grokIssuer)
 	if strings.TrimRight(issuer, "/") != grokIssuer {
-		return credential{}, unsupportedAuth("enterprise_oidc")
+		return Credential{}, unsupportedAuth("enterprise_oidc")
 	}
 	modelAuth := grokModelAuth(settings)
 	model := textFrom(s.model, setting(table(settings, "models"), "default"))
 	if mode := modelAuth[model]; mode != "" {
-		if mode == statusNonSubscription {
-			return credential{}, nonSubscription("model_api_key")
+		if mode == StatusNonSubscription {
+			return Credential{}, nonSubscription("model_api_key")
 		}
-		return credential{}, unsupportedAuth("model_custom_auth")
+		return Credential{}, unsupportedAuth("model_custom_auth")
 	}
 	client := textFrom(s.value("GROK_OIDC_CLIENT_ID"), setting(oidc, "client_id"))
-	var auth credential
+	var auth Credential
 	if inline := s.value("GROK_AUTH"); inline != "" {
 		var data grokSession
 		if json.Unmarshal([]byte(inline), &data) != nil {
-			return credential{}, unsupportedAuth(reasonCustomAuth)
+			return Credential{}, unsupportedAuth(reasonCustomAuth)
 		}
 		if client != "" && data.Client != client {
-			return credential{}, unsupportedAuth(reasonCustomAuth)
+			return Credential{}, unsupportedAuth(reasonCustomAuth)
 		}
 		auth, fail = parseGrokSession(data)
 	} else {
@@ -80,23 +82,23 @@ func grokCredential(s credentialSource, stored func(path, client string) (creden
 		auth.native = s.native(filepath.Dir(path), grok.EnvAuthPath, path)
 	}
 	// The installed CLI uses an active session ahead of an API-key fallback.
-	if fail.reason == reasonMissingCredential && s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
-		return credential{}, nonSubscription(reasonAPIKey)
+	if fail.Reason == reasonMissingCredential && s.has("XAI_API_KEY", "GROK_CODE_XAI_API_KEY") {
+		return Credential{}, nonSubscription(ReasonAPIKey)
 	}
-	auth.modelAuth = modelAuth
+	auth.ModelAuth = modelAuth
 	return auth, fail
 }
 
-func grokSettings(home string) (map[string]any, failure) {
+func grokSettings(home string) (map[string]any, Failure) {
 	var result map[string]any
 	for _, name := range []string{"managed_config.toml", nativeConfig, "requirements.toml"} {
 		var layer map[string]any
-		if fail := settingsFile(filepath.Join(home, name), &layer); fail.status != "" {
+		if fail := settingsFile(filepath.Join(home, name), &layer); fail.Status != "" {
 			return nil, fail
 		}
 		result = mergeSettings(result, layer)
 	}
-	return result, failure{}
+	return result, Failure{}
 }
 
 func grokModelAuth(settings map[string]any) map[string]string {
@@ -106,32 +108,32 @@ func grokModelAuth(settings map[string]any) map[string]string {
 		model := table(models, id)
 		switch {
 		case setting(model, "auth_provider") != "" || setting(model, "model_provider") != "":
-			modes[id] = statusUnsupported
-		case setting(model, reasonAPIKey) != "" || model["env_key"] != nil ||
+			modes[id] = StatusUnsupported
+		case setting(model, ReasonAPIKey) != "" || model["env_key"] != nil ||
 			setting(model, "base_url") != "" || setting(model, "api_base_url") != "" || model["extra_headers"] != nil || model["env_http_headers"] != nil:
-			modes[id] = statusNonSubscription
+			modes[id] = StatusNonSubscription
 		}
 	}
 	return modes
 }
 
-func grokFileCredential(path, client string) (credential, failure) {
+func grokFileCredential(path, client string) (Credential, Failure) {
 	raw, fail := credentialFile(path)
-	if fail.status != "" {
-		return credential{}, fail
+	if fail.Status != "" {
+		return Credential{}, fail
 	}
 	var entries map[string]grokSession
 	if json.Unmarshal(raw, &entries) != nil {
-		return credential{}, invalidCredentials()
+		return Credential{}, invalidCredentials()
 	}
 	if client != "" {
 		if chosen, ok := entries[grokIssuer+"::"+client]; ok {
 			if chosen.Client != "" && chosen.Client != client || customEndpoint(chosen.Issuer, grokIssuer) {
-				return credential{}, invalidCredentials()
+				return Credential{}, invalidCredentials()
 			}
 			return parseGrokSession(chosen)
 		}
-		return credential{}, missingCredentials()
+		return Credential{}, missingCredentials()
 	}
 	var chosen *grokSession
 	for slot, entry := range entries {
@@ -140,40 +142,41 @@ func grokFileCredential(path, client string) (credential, failure) {
 			continue
 		}
 		if chosen != nil {
-			return credential{}, unsupportedAuth(reasonAmbiguousSlot)
+			return Credential{}, unsupportedAuth(reasonAmbiguousSlot)
 		}
 		chosen = ptr(entry)
 	}
 	if chosen == nil {
 		if len(entries) > 0 {
-			return credential{}, unsupportedAuth(reasonCustomAuth)
+			return Credential{}, unsupportedAuth(reasonCustomAuth)
 		}
-		return credential{}, missingCredentials()
+		return Credential{}, missingCredentials()
 	}
 	return parseGrokSession(*chosen)
 }
 
-func parseGrokSession(data grokSession) (credential, failure) {
+func parseGrokSession(data grokSession) (Credential, Failure) {
 	switch data.Mode {
-	case reasonAPIKey, "apikey":
-		return credential{}, nonSubscription(reasonAPIKey)
+	case ReasonAPIKey, "apikey":
+		return Credential{}, nonSubscription(ReasonAPIKey)
 	case "oidc":
 		if customEndpoint(data.Issuer, grokIssuer) {
-			return credential{}, unsupportedAuth("enterprise_oidc")
+			return Credential{}, unsupportedAuth("enterprise_oidc")
 		}
 	default:
-		return credential{}, unsupportedAuth(reasonCustomAuth)
+		return Credential{}, unsupportedAuth(reasonCustomAuth)
 	}
 	if data.Key == "" {
-		return credential{}, invalidCredentials()
+		return Credential{}, invalidCredentials()
 	}
-	return credential{
-		token: data.Key, expires: optionalTime(data.Expires), refreshable: data.Refresh != "",
-		identity: subscription(agentGrok, grokPrincipal(data.User, data.Principal, data.Team), "", false),
-	}, failure{}
+	return Credential{
+		token: data.Key, expires: clients.OptionalTime(data.Expires), refreshable: data.Refresh != "",
+		Identity: localIdentity(agentGrok, GrokPrincipal(data.User, data.Principal, data.Team), ""),
+	}, Failure{}
 }
 
-func grokPrincipal(user, principal, team string) string {
+// GrokPrincipal identifies the same account in login metadata and provider responses.
+func GrokPrincipal(user, principal, team string) string {
 	id := textFrom(principal, user)
 	if id == "" {
 		return ""

@@ -1,12 +1,16 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const (
@@ -60,7 +64,7 @@ type claudeExtra struct {
 	CreditsCanPay string `json:"credits_can_pay"`
 }
 
-func readClaude(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readClaude(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{}
 	headers.Set("anthropic-beta", "oauth-2025-04-20")
 	headers.Set(userAgentHeader, "claude-code/2.1.207")
@@ -88,9 +92,9 @@ func readClaude(ctx context.Context, h *httpReader, auth credential, r *Result) 
 	} else {
 		tier := profile.Organization.Type
 		if r.Subscription != nil {
-			tier = textFrom(r.Subscription.Tier, tier)
+			tier = cmp.Or(r.Subscription.Tier, tier)
 		}
-		principal := claudePrincipal(profile.Organization.ID, profile.Account.ID)
+		principal := providerauth.ClaudePrincipal(profile.Organization.ID, profile.Account.ID)
 		aliases := []string{principal}
 		switch profile.Organization.Type {
 		case "claude_free", "claude_pro", "claude_max":
@@ -124,7 +128,7 @@ func normalizeClaude(data claudeUsageResponse, r *Result) {
 			}
 			continue
 		}
-		window := makeClaudeWindow(item.id, item.window.Utilization, item.duration, optionalTime(item.window.Reset), item.window.State,
+		window := makeClaudeWindow(item.id, item.window.Utilization, item.duration, clients.OptionalTime(item.window.Reset), item.window.State,
 			item.window.LockedReason, "", data.Extra, item.scope != scopeAll)
 		if item.scope == scopeAll {
 			r.Pools[0].Windows = append(r.Pools[0].Windows, window)
@@ -143,7 +147,7 @@ func normalizeClaude(data claudeUsageResponse, r *Result) {
 	slices.Sort(keys)
 	for _, id := range keys {
 		raw := data.LegacyCounters[id]
-		window := makeClaudeWindow(id, raw.Utilization, week, optionalTime(raw.Reset), raw.State, raw.LockedReason, "", data.Extra, true)
+		window := makeClaudeWindow(id, raw.Utilization, week, clients.OptionalTime(raw.Reset), raw.State, raw.LockedReason, "", data.Extra, true)
 		r.Pools = append(r.Pools, Pool{ID: id, Scope: scopeUnknown, Windows: []Window{window}})
 	}
 	for _, limit := range data.Limits {
@@ -159,7 +163,7 @@ func normalizeClaude(data claudeUsageResponse, r *Result) {
 }
 
 func addClaudeLimit(r *Result, limit claudeLimit, extra *claudeExtra) {
-	id, model := limit.Kind, textFrom(limit.Scope.Model.ID, modelName(limit.Scope.Model.Display))
+	id, model := limit.Kind, cmp.Or(limit.Scope.Model.ID, modelName(limit.Scope.Model.Display))
 	if id == "" {
 		return
 	}
@@ -169,7 +173,7 @@ func addClaudeLimit(r *Result, limit claudeLimit, extra *claudeExtra) {
 		if limit.Kind == "weekly_all" {
 			windowID = "seven_day"
 		}
-		window := makeClaudeWindow(windowID, limit.Percent, duration, optionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, false)
+		window := makeClaudeWindow(windowID, limit.Percent, duration, clients.OptionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, false)
 		rejected := claudeWindowRejected(limit.LockedReason, limit.Severity)
 		for i := range r.Pools[0].Windows {
 			if r.Pools[0].Windows[i].ID == windowID {
@@ -190,7 +194,7 @@ func addClaudeLimit(r *Result, limit claudeLimit, extra *claudeExtra) {
 		// A named surface may not cover ordinary dispatch turns.
 		scope = scopeUnknown
 	}
-	window := makeClaudeWindow(limit.Kind, limit.Percent, duration, optionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, true)
+	window := makeClaudeWindow(limit.Kind, limit.Percent, duration, clients.OptionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, true)
 	rejected := claudeWindowRejected(limit.LockedReason, limit.Severity)
 	for i := 1; i < len(r.Pools); i++ {
 		pool := &r.Pools[i]
@@ -238,7 +242,7 @@ func makeClaudeWindow(id string, used *float64, length time.Duration, reset *tim
 	}
 	w := newWindow(id, used, length, reset, state)
 	enforced := extra != nil && (extra.Enabled != nil && !*extra.Enabled || extra.UserDisabled || extra.SpendLimit || extra.CreditsCanPay == "no")
-	canPay := !scoped && extra != nil && extra.Enabled != nil && *extra.Enabled && !extra.UserDisabled && !extra.SpendLimit && extra.CreditsCanPay == flagYes
+	canPay := !scoped && extra != nil && extra.Enabled != nil && *extra.Enabled && !extra.UserDisabled && !extra.SpendLimit && extra.CreditsCanPay == "yes"
 	rejected := claudeWindowRejected(locked, severity)
 	switch {
 	case state == windowPending, canPay:

@@ -236,3 +236,34 @@ func TestDispatchQuotaUsesEffectiveProjectNoNetwork(t *testing.T) {
 		require.NoError(t, cmd.ExecuteContext(t.Context()))
 	}
 }
+
+func TestDispatchQuotaProjectSources(t *testing.T) {
+	var cfg config.Config
+	cfg.Agents.Codex.Enabled, cfg.Agents.Codex.Model = new(true), "  gpt-5.4  "
+	cfg.Agents.Claude.Enabled, cfg.Agents.Claude.Model = new(false), "opus"
+	for _, tc := range []struct {
+		flags dispatchQuotaFlags
+		want  quota.Source
+	}{
+		{dispatchQuotaFlags{expected: []string{"CODEX=acct-1"}, models: []string{"codex=extra"}},
+			quota.Source{Agent: "codex", Selector: "codex", ConfiguredModel: "gpt-5.4", Expected: "acct-1", Models: []string{"extra"}}},
+		{dispatchQuotaFlags{agents: []string{"claude"}},
+			quota.Source{Agent: "claude", Selector: "claude", ConfiguredModel: "opus", Disabled: true}},
+		{dispatchQuotaFlags{expected: []string{"claude=id"}}, quota.Source{}},
+		{dispatchQuotaFlags{models: []string{"claude=opus"}}, quota.Source{}},
+	} {
+		o := tc.flags
+		o.timeout = time.Second
+		sources, err := o.sources()
+		require.NoError(t, err)
+		got, err := o.bindProject(sources, cfg)
+		if tc.want.Agent == "" {
+			var exit *agentdispatch.ExitError
+			require.ErrorAs(t, err, &exit)
+			assert.Equal(t, agentdispatch.ExitUsage, exit.Code)
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, []quota.Source{tc.want}, got)
+		}
+	}
+}

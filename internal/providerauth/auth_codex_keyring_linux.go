@@ -1,6 +1,6 @@
 //go:build linux
 
-package quota
+package providerauth
 
 import (
 	"context"
@@ -40,7 +40,7 @@ type dbusSecretService struct {
 	session dbus.ObjectPath
 }
 
-func readCodexKeyring(ctx context.Context, service, account string) ([]byte, failure) {
+func readCodexKeyring(ctx context.Context, service, account string) ([]byte, Failure) {
 	if ctx.Err() != nil {
 		return nil, contextFailure(ctx)
 	}

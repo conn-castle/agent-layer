@@ -1,14 +1,18 @@
 package quota
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
+
+const museBase = providerauth.MuseBase
 
 type museUsage struct {
 	Active *bool  `json:"is_subs_active"`
@@ -29,10 +33,14 @@ type museWindow struct {
 	State   string          `json:"window_state"`
 }
 
-func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	// Only Keychain-backed logins delegate token access to Muse.
-	if auth.token == "" {
-		return readMuseUsage(ctx, h, *auth.native, r)
+	if auth.Token() == "" {
+		raw, nonZero, fail := auth.RunMuseUsage(ctx)
+		if fail.Status != "" {
+			return fromAuthFailure(fail)
+		}
+		return parseMuseUsage(h, raw, nonZero, r)
 	}
 	headers := http.Header{userAgentHeader: {"muse-build/0.1.0"}}
 	headers.Set("x-api-version", "1.0.0")
@@ -47,7 +55,7 @@ func readMuse(ctx context.Context, h *httpReader, auth credential, r *Result) fa
 	if data.Email != "" {
 		tier := data.Tier
 		if data.Usage != nil {
-			tier = textFrom(tier, data.Usage.Tier)
+			tier = cmp.Or(tier, data.Usage.Tier)
 		}
 		r.Subscription = subscription(r.Agent, strings.ToLower(data.Email), tier, true, data.Email)
 	}
@@ -69,31 +77,7 @@ type museCLIWindow struct {
 	Reset   int64           `json:"resetsAtMs"`
 }
 
-func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Result) failure {
-	release, err := n.lock(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return contextFailure(ctx)
-		}
-		return unavailable("muse_usage_failed")
-	}
-	defer release()
-	n.cleanNetworkEnv()
-	var stdout cappedWriter
-	err = n.museUsage(ctx, &stdout)
-	if ctx.Err() != nil {
-		return contextFailure(ctx)
-	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return unsupportedAuth("muse_cli_unavailable")
-	}
-	if err != nil {
-		// A joined error can include both an exit status and a cleanup failure.
-		exit, ok := err.(*exec.ExitError)
-		if !ok || !exit.Exited() {
-			return unavailable("muse_usage_failed")
-		}
-	}
+func parseMuseUsage(h *httpReader, raw []byte, exitedNonZero bool, r *Result) failure {
 	var data struct {
 		Version   int    `json:"schemaVersion"`
 		Reason    string `json:"reason"`
@@ -105,8 +89,8 @@ func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Re
 		} `json:"allowance"`
 	}
 	// Muse can report a structured reason even on a non-zero exit.
-	decodeErr := json.Unmarshal(stdout.Bytes(), &data)
-	if err != nil && (decodeErr != nil || data.Version != 1 || data.Allowance != nil || data.Reason == "") {
+	decodeErr := json.Unmarshal(raw, &data)
+	if exitedNonZero && (decodeErr != nil || data.Version != 1 || data.Allowance != nil || data.Reason == "") {
 		return unavailable("muse_usage_failed")
 	}
 	if decodeErr != nil {
@@ -127,7 +111,7 @@ func readMuseUsage(ctx context.Context, h *httpReader, n nativeCredential, r *Re
 		}
 	}
 	r.Subscription.Tier = a.Tier
-	r.ObservedAt = millis(a.Observed)
+	r.ObservedAt = clients.UnixMillis(a.Observed)
 	if r.ObservedAt == nil {
 		r.ObservedAt = ptr(h.now())
 	}
@@ -149,14 +133,14 @@ func (raw *museCLIWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), millis(raw.Reset), windowFixed)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), clients.UnixMillis(raw.Reset), windowFixed)
 }
 
 func (raw *museWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), optionalTime(raw.Reset), raw.State)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), clients.OptionalTime(raw.Reset), raw.State)
 }
 
 func makeMuseWindow(id string, length time.Duration, used *float64, minutes int64, reset *time.Time, state string) Window {

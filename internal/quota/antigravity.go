@@ -10,6 +10,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const agyBase = "https://daily-cloudcode-pa.googleapis.com/v1internal:"
@@ -84,7 +87,7 @@ type agyUser struct {
 	Verified bool   `json:"verified_email"`
 }
 
-func readAntigravity(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readAntigravity(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{userAgentHeader: {agyUserAgent}}
 	var summary agySummary
 	var perModel agyLegacy
@@ -123,7 +126,7 @@ func readAntigravity(ctx context.Context, h *httpReader, auth credential, r *Res
 		if account.Verified {
 			aliases = append(aliases, account.Email)
 		}
-		r.Subscription = subscription(r.Agent, account.ID, textFrom(credits.PaidTier.ID, credits.Tier.ID), true, aliases...)
+		r.Subscription = subscription(r.Agent, account.ID, cmp.Or(credits.PaidTier.ID, credits.Tier.ID), true, aliases...)
 	}
 	r.identityFailure = reads[3].fail
 	if reads[0].fail.status != "" && reads[1].fail.status != "" {
@@ -148,9 +151,9 @@ func antigravityQuotaFailure(summary, perModel failure) failure {
 	return summary
 }
 
-func normalizeAntigravity(summary agySummary, legacy agyLegacy, catalog agyCatalog, credits agyCredits, auth credential, r *Result) {
+func normalizeAntigravity(summary agySummary, legacy agyLegacy, catalog agyCatalog, credits agyCredits, auth providerauth.Credential, r *Result) {
 	r.ModelCoverage = coveragePartial
-	creditBypass := agyCreditBypass(credits, auth.useCredits)
+	creditBypass := agyCreditBypass(credits, auth.UseCredits)
 	covered := make(map[string]bool)
 	explicitAllowed := make(map[string]bool)
 	addSummary := func(group, description string, modelIDs []string, bucket agyQuota) {
@@ -189,7 +192,7 @@ func normalizeAntigravity(summary agySummary, legacy agyLegacy, catalog agyCatal
 				bucket = mergeAgySummaryBucket(bucket, peer)
 				delete(flat, bucket.ID)
 			}
-			addSummary(textFrom(group.ID, group.Name, bucket.ID), group.Description, group.ModelIDs, bucket)
+			addSummary(cmp.Or(group.ID, group.Name, bucket.ID), group.Description, group.ModelIDs, bucket)
 		}
 	}
 	for _, bucket := range summary.Buckets {
@@ -203,7 +206,7 @@ func normalizeAntigravity(summary agySummary, legacy agyLegacy, catalog agyCatal
 			continue
 		}
 		ids := agyAliases(catalog, []string{bucket.Model})
-		window := agyWindow(textFrom(bucket.TokenType, "provider_window"), bucket, 0, windowUnknown, creditBypass)
+		window := agyWindow(cmp.Or(bucket.TokenType, "provider_window"), bucket, 0, windowUnknown, creditBypass)
 		if explicitAllowed[bucket.Model] && bucket.Blocked == nil && bucket.Allowed == nil {
 			window.Admission = knownAllowed()
 		}
@@ -279,8 +282,8 @@ func rawJSONAbsent(raw json.RawMessage) bool {
 }
 
 func mergeAgySummaryBucket(group, flat agyQuota) agyQuota {
-	group.Model = textFrom(group.Model, flat.Model)
-	group.Window = textFrom(group.Window, flat.Window)
+	group.Model = cmp.Or(group.Model, flat.Model)
+	group.Window = cmp.Or(group.Window, flat.Window)
 	group.Remaining = cmp.Or(group.Remaining, flat.Remaining)
 	group.Disabled = cmp.Or(group.Disabled, flat.Disabled)
 	group.Allowed = cmp.Or(group.Allowed, flat.Allowed)
@@ -433,11 +436,11 @@ func agyWindow(id string, q agyQuota, length time.Duration, state string, credit
 	if q.Pending != nil && *q.Pending {
 		state = windowPending
 	}
-	w := newWindow(id, used, length, optionalTime(q.Reset), state)
+	w := newWindow(id, used, length, clients.OptionalTime(q.Reset), state)
 	w.Disabled = q.Disabled
 	switch {
 	case q.Blocked != nil && *q.Blocked || q.Allowed != nil && !*q.Allowed:
-		clear := optionalTime(q.Clears)
+		clear := clients.OptionalTime(q.Clears)
 		if clear == nil && (q.Disabled == nil || !*q.Disabled) {
 			clear = w.ResetsAt
 		}

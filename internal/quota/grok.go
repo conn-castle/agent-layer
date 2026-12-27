@@ -6,7 +6,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
+
+const grokBase = providerauth.GrokBase
 
 type grokAccount struct {
 	HasBuildAccess *bool             `json:"hasGrokCodeAccess"`
@@ -60,7 +65,7 @@ type grokTopUp struct {
 	CapReached *bool `json:"capReached"`
 }
 
-func readGrok(ctx context.Context, h *httpReader, auth credential, r *Result) failure {
+func readGrok(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	headers := http.Header{userAgentHeader: {"grok-build"}}
 	var billing struct {
 		Config *grokBilling `json:"config"`
@@ -77,9 +82,9 @@ func readGrok(ctx context.Context, h *httpReader, auth credential, r *Result) fa
 	if accountRead {
 		accountAdmission = grokAccountAdmission(user)
 	}
-	if principal := grokPrincipal(user.User, user.Principal, user.Team); accountRead && principal != "" {
+	if principal := providerauth.GrokPrincipal(user.User, user.Principal, user.Team); accountRead && principal != "" {
 		// An email or bare user ID cannot distinguish seats on different teams.
-		aliases := []string{grokPrincipal(user.User, user.Principal, user.Team)}
+		aliases := []string{principal}
 		if user.Team == "" {
 			aliases = append(aliases, user.User, user.Principal, user.Email)
 		}
@@ -153,7 +158,7 @@ func grokIncludedWindow(cfg *grokBilling) Window {
 	var start, end *time.Time
 	used := cfg.Percent
 	if cfg.Period != nil {
-		start, end = optionalTime(cfg.Period.Start), optionalTime(cfg.Period.End)
+		start, end = clients.OptionalTime(cfg.Period.Start), clients.OptionalTime(cfg.Period.End)
 		switch cfg.Period.Type {
 		case "USAGE_PERIOD_TYPE_WEEKLY", weeklyID:
 			id, state, length = weeklyID, windowFixed, week
@@ -164,7 +169,7 @@ func grokIncludedWindow(cfg *grokBilling) Window {
 		}
 	} else if (cfg.Unified == nil || !*cfg.Unified) && (strings.EqualFold(cfg.BillingCycle, monthlyID) || cfg.MonthlyLimit != nil) {
 		id, state = monthlyID, windowFixed
-		start, end = optionalTime(cfg.BillingStart), optionalTime(cfg.BillingEnd)
+		start, end = clients.OptionalTime(cfg.BillingStart), clients.OptionalTime(cfg.BillingEnd)
 		if used == nil && cfg.MonthlyLimit != nil && cfg.MonthlyLimit.Amount != nil && *cfg.MonthlyLimit.Amount > 0 &&
 			cfg.IncludedUsed != nil && cfg.IncludedUsed.Amount != nil {
 			used = ptr(*cfg.IncludedUsed.Amount / *cfg.MonthlyLimit.Amount * 100)
@@ -195,7 +200,7 @@ func grokOnDemand(cfg *grokBilling) *bool {
 	}
 }
 
-func grokPrepaid(ctx context.Context, h *httpReader, auth credential, cfg *grokBilling, headers http.Header, exhausted bool, r *Result) *bool {
+func grokPrepaid(ctx context.Context, h *httpReader, auth providerauth.Credential, cfg *grokBilling, headers http.Header, exhausted bool, r *Result) *bool {
 	if cfg.SpendCapped != nil && *cfg.SpendCapped {
 		// The cap can clear on a different schedule than included usage.
 		return nil

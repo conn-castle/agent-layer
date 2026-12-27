@@ -48,14 +48,6 @@ func HasModelDiscovery(agent string) bool {
 	return slices.Contains([]string{agentAntigravity, agentClaude, agentCodex, agentCopilotCLI, agentGrok, agentMuse}, agent)
 }
 
-// RefreshClaudeCredentials initializes Claude's print protocol and waits for
-// its credential-safe shutdown. Env is the already resolved launch environment.
-func RefreshClaudeCredentials(ctx context.Context, dir string, env []string, grace time.Duration) error {
-	request := DiscoveryRequest{Context: ctx, Env: env, LookPath: exec.LookPath, workDir: dir, shutdownGrace: grace}
-	_, err := discoverCommandModels(agentClaude, request, nil, nil)
-	return err
-}
-
 // DiscoverModels queries the harness without sync or inference. It uses the same
 // project environment and provider configuration helpers as launch and dispatch.
 // A returned catalog describes selectable models, not guaranteed account access.
@@ -283,9 +275,6 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 			env = clients.SetUniqueEnv(env, antigravity.EnvAPIKey, apiKey)
 		}
 	case agentClaude:
-		args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-			"--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-			"--settings", `{"disableAllHooks":true}`, "--tools", ""}
 		if apiKey != "" {
 			env = claude.ApplyAPIKeyEnv(env, apiKey)
 		}
@@ -310,14 +299,12 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
-		cmd = exec.CommandContext(req.Context, path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
-		cmd.WaitDelay = req.shutdownGrace
+		cmd = claude.ProbeCommand(req.Context, path)
 	} else {
 		//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
 		cmd = exec.Command(path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
 	}
 	cmd.Env = env
-	cmd.Dir = req.workDir
 	if req.Project != nil {
 		cmd.Dir = req.Project.EffectiveWorkspaceRoot()
 	}
@@ -434,9 +421,23 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 	if agent == agentGrok && grokLogin != nil {
 		*grokLogin = inspectGrokLogin(cmd)
 	}
-	// Own this pipe: Claude's Wait must observe native exit independently of any
-	// descendant that inherited stdout, and an owned reap must not discard
-	// buffered replies by closing the reader.
+	if agent == agentClaude {
+		lookupErr, shutdownErr := claude.Probe(ctx, cmd, func(catalog []string) error {
+			models, err = normalizeModels(agentClaude, catalog)
+			if err == nil && observer != nil {
+				observer.ready(models)
+			}
+			return err
+		})
+		if observer != nil {
+			observer.shutdown(shutdownErr)
+		}
+		if err := errors.Join(lookupErr, shutdownErr); err != nil {
+			return nil, err
+		}
+		return models, nil
+	}
+	// Own the pipe so reaping the process cannot discard buffered replies.
 	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -446,22 +447,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 	// agy models takes no input, so it keeps the null-device stdin of a nil cmd.Stdin.
 	var stdin io.WriteCloser
 	var stdinReader *os.File
-	if agent == agentClaude {
-		if stdin, err = cmd.StdinPipe(); err != nil {
-			return nil, err
-		}
-		// EOF enters Claude's graceful shutdown, which waits for a held OAuth
-		// refresh before exiting. SIGKILL can spend the refresh token before its
-		// replacement is saved. Use EOF on cancellation too. Model discovery
-		// waits for native exit, while the quota probe supplies a bounded grace.
-		cmd.Cancel = func() error {
-			if err := stdin.Close(); errors.Is(err, os.ErrClosed) {
-				return os.ErrProcessDone
-			} else {
-				return err
-			}
-		}
-	} else if agent != agentAntigravity {
+	if agent != agentAntigravity {
 		var writer *os.File
 		stdinReader, writer, err = os.Pipe()
 		if err != nil {
@@ -475,28 +461,17 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 			_ = stdin.Close()
 		}
 	}
-	var waitProcess func() error
-	if agent == agentClaude {
-		if err := cmd.Start(); err != nil {
-			return nil, err
-		}
-		_ = stdoutWriter.Close()
-		waitProcess = claudeProcessWait(ctx, cmd, stdout)
-	} else {
-		waitProcess, err = startOwnedProcess(ctx, cmd)
-		_ = stdoutWriter.Close()
-		if stdinReader != nil {
-			_ = stdinReader.Close()
-		}
-		if err != nil {
-			return nil, err
-		}
+	waitProcess, err := startOwnedProcess(ctx, cmd)
+	_ = stdoutWriter.Close()
+	if stdinReader != nil {
+		_ = stdinReader.Close()
+	}
+	if err != nil {
+		return nil, err
 	}
 	stopClose := context.AfterFunc(ctx, func() {
 		closeStdin()
-		if agent != agentClaude {
-			_ = stdout.Close()
-		}
+		_ = stdout.Close()
 	})
 	defer stopClose()
 	waited := false
@@ -557,37 +532,6 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 	if agent == agentMuse {
 		return readMuseModels(decoder, encoder)
 	}
-	if agent == agentClaude {
-		models, err := readClaudeModels(decoder, encoder)
-		if err == nil {
-			models, err = normalizeModels(agentClaude, models)
-		}
-		// The lookup deadline ends at the reply, not at native shutdown.
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		closeStdin()
-		if observer != nil && err == nil {
-			observer.ready(models)
-		}
-		// Drain after success or a protocol error so shutdown cannot block on
-		// a full stdout pipe while credential persistence is still running.
-		drainErr, waitErr := waitForClaudeExit(waitProcess, stdout)
-		waited = true
-		if ctx.Err() != nil && errors.Is(waitErr, ctx.Err()) {
-			waitErr = nil
-		}
-		if observer != nil {
-			observer.shutdown(errors.Join(drainErr, waitErr))
-		}
-		if err != nil {
-			return nil, errors.Join(err, drainErr, waitErr)
-		}
-		if shutdownErr := errors.Join(drainErr, waitErr); shutdownErr != nil {
-			return nil, shutdownErr
-		}
-		return models, nil
-	}
 	return readCodexModels(decoder, encoder, apiKey)
 }
 
@@ -610,47 +554,6 @@ func redactDiscoveryError(err error, secrets ...string) error {
 		return err
 	}
 	return errors.New(redacted)
-}
-
-func claudeProcessWait(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func() error {
-	exited := make(chan struct{})
-	var exitErr error
-	go func() {
-		exitErr = cmd.Wait()
-		close(exited)
-	}()
-	readClosed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		defer close(readClosed)
-		// Release a parser waiting on inherited stdout only after native exit.
-		// Buffered replies remain readable until the lookup is cancelled.
-		<-exited
-		_ = stdout.Close()
-	})
-	return func() error {
-		<-exited
-		if !stop() {
-			<-readClosed
-		}
-		return exitErr
-	}
-}
-
-func waitForClaudeExit(wait func() error, stdout io.ReadCloser) (drainErr, waitErr error) {
-	drained := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, stdout)
-		drained <- err
-	}()
-	waitErr = wait()
-	// Claude is now gone, so closing the reader cannot interrupt its
-	// credential writes. Descendants need not keep cleanup blocked.
-	_ = stdout.Close()
-	drainErr = <-drained
-	if errors.Is(drainErr, os.ErrClosed) {
-		drainErr = nil
-	}
-	return drainErr, waitErr
 }
 
 func readMuseModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, error) {
@@ -783,40 +686,6 @@ func readAntigravityModels(output []byte, configValues bool) ([]string, error) {
 		return nil, err
 	}
 	return models, nil
-}
-
-func readClaudeModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, error) {
-	if err := encoder.Encode(map[string]any{"type": "control_request", "request_id": modelsCommand, "request": map[string]any{"subtype": initializeMethod}}); err != nil {
-		return nil, err
-	}
-	for {
-		var msg struct {
-			Type     string `json:"type"`
-			Response struct {
-				ID       string `json:"request_id"`
-				Subtype  string `json:"subtype"`
-				Response struct {
-					Models []struct {
-						Value string `json:"value"`
-					} `json:"models"`
-				} `json:"response"`
-			} `json:"response"`
-		}
-		if err := decoder.Decode(&msg); err != nil {
-			return nil, fmt.Errorf("read initialization response: %w", err)
-		}
-		if msg.Type != "control_response" || msg.Response.ID != modelsCommand {
-			continue
-		}
-		if msg.Response.Subtype != "success" {
-			return nil, errors.New("harness rejected initialization; check Claude authentication and configuration")
-		}
-		models := make([]string, 0, len(msg.Response.Response.Models))
-		for _, model := range msg.Response.Response.Models {
-			models = append(models, model.Value)
-		}
-		return models, nil
-	}
 }
 
 func codexRequest(decoder *json.Decoder, encoder *json.Encoder, id int, method string, params any, result any) error {

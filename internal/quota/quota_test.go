@@ -3,7 +3,7 @@ package quota
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 const (
@@ -44,7 +46,7 @@ func response(status int, body string) (*http.Response, error) {
 
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", name+jsonExt)) // #nosec G304 -- named quota fixture.
+	raw, err := os.ReadFile(filepath.Join("testdata", name+".json")) // #nosec G304 -- named quota fixture.
 	require.NoError(t, err)
 	return string(raw)
 }
@@ -57,7 +59,7 @@ func writeFixture(t *testing.T, target, body string) {
 
 func detachedFixture(t *testing.T, dir, label, agent, data string) Source {
 	t.Helper()
-	path := filepath.Join(dir, label+jsonExt)
+	path := filepath.Join(dir, label+".json")
 	writeFixture(t, path, data)
 	return Source{Selector: label, Agent: agent, File: path}
 }
@@ -158,7 +160,7 @@ func TestQuotaProviderFixtures(t *testing.T) {
 	assert.Equal(t, weeklyID, grok.Pools[0].Windows[0].ID)
 	assert.Equal(t, ptr(float64(79)), grok.Pools[0].Windows[0].UsedPercent)
 	assert.Equal(t, ptr(int64(604800)), grok.Pools[0].Windows[0].DurationSeconds)
-	assert.Equal(t, parseTime("2026-12-03T12:00:00Z"), grok.Pools[0].Windows[0].ResetsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), grok.Pools[0].Windows[0].ResetsAt)
 	require.Len(t, agy.Pools, 3)
 	assert.Equal(t, []string{"Claude and GPT models"}, findModel(t, agy, "claude-opus-5-5-high").Pools)
 	assert.Equal(t, ptr(false), findModel(t, agy, "claude-opus-5-5-high").Blocked)
@@ -168,8 +170,8 @@ func TestQuotaProviderFixtures(t *testing.T) {
 	assert.Nil(t, findModel(t, agy, "gemini-flash").Blocked)
 	assert.Equal(t, scopeUnknown, findModel(t, agy, "unlisted-model").Coverage)
 	assert.Equal(t, ptr(true), muse.Blocked)
-	assert.Equal(t, parseTime("2026-12-03T12:00:00Z"), muse.ClearsAt)
-	assert.Equal(t, parseTime("2026-11-26T12:00:00Z"), muse.Pools[0].Windows[0].StartsAt)
+	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), muse.ClearsAt)
+	assert.Equal(t, clients.ParseTime("2026-11-26T12:00:00Z"), muse.Pools[0].Windows[0].StartsAt)
 	raw, err := json.Marshal(out)
 	require.NoError(t, err)
 	for _, hidden := range []string{fakeToken, "fixture-api-key-to-discard", "workspace-fixture", "claude@example.test"} {
@@ -215,7 +217,7 @@ func TestQuotaLockoutsAndWindowStates(t *testing.T) {
 		Primary:   &codexWindow{Used: ptr(float64(100)), Reset: json.RawMessage("1795701600")},
 		Secondary: &codexWindow{Started: &started},
 	})
-	assert.Equal(t, unixSeconds(1795701600), pool.ClearsAt)
+	assert.Equal(t, clients.UnixSeconds(1795701600), pool.ClearsAt)
 	assert.Equal(t, windowPending, pool.Windows[1].State)
 	assert.Nil(t, pool.Windows[1].UsedPercent)
 
@@ -249,12 +251,12 @@ func TestQuotaDetachedAccountsAndPartialFailures(t *testing.T) {
 	assert.Equal(t, ptr(false), out.Results[1].Reauth)
 	assert.Equal(t, out.Results[0].Subscription.ID, out.Results[2].Subscription.ID)
 	assert.NotEqual(t, out.Results[0].Subscription.ID, out.Results[1].Subscription.ID)
-	assert.Equal(t, reasonMissingCredential, out.Results[3].Reason)
+	assert.Equal(t, "missing_credentials", out.Results[3].Reason)
 	assert.Nil(t, out.Results[3].ObservedAt)
 	assert.Equal(t, "invalid_response", out.Results[4].Reason)
 	assert.Equal(t, []MissingReading{
 		{Selector: "second", Agent: agentCodex, Status: statusMismatch, Reason: "unexpected_account"},
-		{Selector: "missing", Agent: agentCodex, Status: statusCredentials, Reason: reasonMissingCredential},
+		{Selector: "missing", Agent: agentCodex, Status: statusCredentials, Reason: "missing_credentials"},
 		{Selector: "malformed", Agent: agentCodex, Status: statusUnavailable, Reason: "invalid_response"},
 	}, out.Missing)
 	raw, err := json.Marshal(out)
@@ -318,10 +320,13 @@ func TestQuotaTransportDoesNotRedirect(t *testing.T) {
 		http.Redirect(w, req, "/forwarded", http.StatusFound)
 	}))
 	defer server.Close()
+	source := detachedFixture(t, t.TempDir(), "redirect", agentCodex, codexCredentialFixture("fixture"))
+	auth, fail := providerauth.Load(t.Context(), providerauth.Request{Agent: source.Agent, File: source.File})
+	require.Empty(t, fail.Status)
 	h := newHTTPReader()
 	h.client.Transport = server.Client().Transport
 	var payload any
-	_, failed := h.fetch(t.Context(), credential{token: fakeToken}, http.MethodGet, server.URL, "", nil, &payload)
+	_, failed := h.fetch(t.Context(), auth, http.MethodGet, server.URL, "", nil, &payload)
 	assert.Equal(t, "provider_http_error", failed.reason)
 	assert.False(t, forwarded.Load())
 }
@@ -351,62 +356,15 @@ func TestAntigravityOAuthFiles(t *testing.T) {
 			if tc.override {
 				source.File = legacy
 			}
-			auth, fail := loadCredential(t.Context(), Request{Project: &config.ProjectConfig{Root: root}}, source)
-			assert.Empty(t, fail.status)
-			assert.Equal(t, tc.want, auth.token)
+			routes := allFixtureRoutes(t)
+			h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				assert.Equal(t, "Bearer "+tc.want, req.Header.Get("Authorization"))
+				return response(http.StatusOK, routes[req.URL.String()])
+			})
+			out := query(t.Context(), Request{Project: &config.ProjectConfig{Root: root}, Sources: []Source{source}}, h)
+			require.Equal(t, ResponseComplete, out.Status, out.Results)
 		})
 	}
-}
-
-func TestQuotaAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
-	useClaudeManagedSettings(t, "")
-	root := t.TempDir()
-	foreign := t.TempDir()
-	foreignGrok := t.TempDir()
-	project := &config.ProjectConfig{Root: root}
-	project.Config.Agents.Codex.LocalConfigDir = ptr(true)
-	project.Config.Agents.Claude.LocalConfigDir = ptr(true)
-	project.Config.Agents.Grok.LocalConfigDir = ptr(true)
-	codexFile := filepath.Join(foreign, authFilename)
-	writeFixture(t, codexFile, codexCredentialFixture("foreign"))
-	modelAuthFile := filepath.Join(foreignGrok, nativeConfig)
-	writeFixture(t, modelAuthFile, "[model.external]\nenv_key = 'OTHER_API_KEY'\n")
-	grokFile := filepath.Join(foreignGrok, authFilename)
-	writeFixture(t, grokFile, `{"https://auth.x.ai::primary":{"key":"fixture-token","auth_mode":"oidc"}}`)
-	req := Request{Project: project, WorkDir: root, Env: []string{
-		codexHomeEnv + "=" + foreign, "OPENAI_API_KEY=unselected",
-		"GROK_HOME=" + foreignGrok, "XAI_API_KEY=unselected", "GEMINI_API_KEY=unselected",
-	}}
-	auth, fail := loadCredential(t.Context(), req, Source{Agent: agentCodex})
-	assert.Empty(t, fail.status)
-	assert.Equal(t, "foreign", auth.account)
-	_, err := os.Stat(filepath.Join(root, ".codex"))
-	assert.True(t, errors.Is(err, os.ErrNotExist))
-
-	auth, fail = loadCredential(t.Context(), req, Source{Agent: agentGrok})
-	assert.Empty(t, fail.status)
-	assert.Equal(t, fakeToken, auth.token)
-	_, fail = loadCredential(t.Context(), req, Source{Agent: agentGrok, ConfiguredModel: "external"})
-	assert.Equal(t, statusNonSubscription, fail.status)
-	_, err = os.Stat(filepath.Join(root, ".grok-config"))
-	assert.True(t, errors.Is(err, os.ErrNotExist))
-	_, fail = loadCredential(t.Context(), req, Source{Agent: agentClaude})
-	assert.Equal(t, reasonMissingCredential, fail.reason)
-	_, err = os.Stat(filepath.Join(root, ".claude-config"))
-	assert.True(t, errors.Is(err, os.ErrNotExist))
-
-	agy := filepath.Join(root, ".agy", agyProfileDirectory)
-	writeFixture(t, filepath.Join(agy, "antigravity-oauth-token"), `{"auth_method":"consumer","token":{"access_token":"fixture-token"}}`)
-	auth, fail = loadCredential(t.Context(), req, Source{Agent: agentAntigravity})
-	assert.Empty(t, fail.status)
-	assert.Equal(t, fakeToken, auth.token)
-	writeFixture(t, filepath.Join(agy, "settings.json"), `{"modelProvider":"gemini"}`)
-	_, fail = loadCredential(t.Context(), req, Source{Agent: agentAntigravity})
-	assert.Equal(t, statusNonSubscription, fail.status)
-
-	req.Env = append(req.Env, "CODEX_API_KEY=selected")
-	_, fail = loadCredential(t.Context(), req, Source{Agent: agentCodex})
-	assert.Equal(t, statusNonSubscription, fail.status)
 }
 
 func TestQuotaTimeoutKeepsCompletedReading(t *testing.T) {
@@ -552,12 +510,102 @@ func TestQuotaAPIKeyAuthReturnsNonSubscription(t *testing.T) {
 		assert.Equal(t, statusNonSubscription, res.Status, agent)
 		assert.Equal(t, reasonAPIKey, res.Reason, agent)
 		assert.Equal(t, ptr(false), res.Reauth, agent)
-		assert.False(t, LoginFileMissing(agent, project, project.Root, nil), agent)
-		_, err := SelectIsolatedCredential(t.Context(), IsolatedCredentialRequest{Agent: agent, Project: project})
-		var credErr *IsolatedCredentialError
+		assert.False(t, providerauth.LoginFileMissing(agent, project, project.Root, nil), agent)
+		_, err := providerauth.SelectIsolatedCredential(t.Context(), providerauth.IsolatedCredentialRequest{Agent: agent, Project: project})
+		var credErr *providerauth.IsolatedCredentialError
 		require.ErrorAs(t, err, &credErr)
 		assert.Equal(t, statusNonSubscription, credErr.Status, agent)
 		assert.Equal(t, reasonAPIKey, credErr.Reason, agent)
 		assert.False(t, credErr.IsAuthRequired(), agent)
 	}
+}
+
+func TestQuotaMuseUsageResults(t *testing.T) {
+	const fullUsage = `{"schemaVersion":1,"allowance":{"tier":"power","observedAtMs":1795694400123,"window":{"usedPercent":100,"resetsAtMs":1795700000456},"weekly":{"usedPercent":14.5,"windowDurationMins":9000}}}`
+	r := Result{Agent: agentMuse, Subscription: subscription(agentMuse, "local@example.test", "", false)}
+	fail := parseMuseUsage(fixtureHTTP(nil), []byte(fullUsage), false, &r)
+	require.Empty(t, fail.status)
+	assert.Equal(t, subscription(agentMuse, "local@example.test", "power", false), r.Subscription)
+	assert.Equal(t, ptr(time.UnixMilli(1795694400123).UTC()), r.ObservedAt)
+	assert.Equal(t, ptr(true), r.Blocked)
+	require.Len(t, r.Pools, 1)
+	windows := r.Pools[0].Windows
+	require.Len(t, windows, 2)
+	assert.Equal(t, fiveHourID, windows[0].ID)
+	assert.Equal(t, ptr(int64(18000)), windows[0].DurationSeconds)
+	assert.Equal(t, ptr(time.UnixMilli(1795700000456).UTC()), windows[0].ResetsAt)
+	assert.Equal(t, weeklyID, windows[1].ID)
+	assert.Equal(t, ptr(14.5), windows[1].UsedPercent)
+	assert.Equal(t, ptr(int64(540000)), windows[1].DurationSeconds)
+	r.Status = statusOK
+	r.checkAccount("local@example.test", fixedTime())
+	assert.Equal(t, "account_unverified", r.Reason)
+
+	for _, tc := range []struct {
+		name, stdout, status, reason string
+		exitedNonZero                bool
+	}{
+		{name: "failed", stdout: "", exitedNonZero: true, status: statusUnavailable, reason: "muse_usage_failed"},
+		{name: "failed with allowance", stdout: `{"schemaVersion":1,"allowance":{"window":{"usedPercent":10}}}`, exitedNonZero: true, status: statusUnavailable, reason: "muse_usage_failed"},
+		{name: "invalid", stdout: "bad", status: statusUnavailable, reason: "muse_usage_invalid"},
+		{name: "future", stdout: `{"schemaVersion":2}`, status: statusUnsupported, reason: "muse_usage_schema_unsupported"},
+		{name: "API key", stdout: `{"schemaVersion":1,"allowance":null,"reason":"api_key"}`, exitedNonZero: true, status: statusNonSubscription, reason: reasonAPIKey},
+		{name: "no usage", stdout: `{"schemaVersion":1,"allowance":null,"reason":"server_sent_no_usage"}`, status: statusUnavailable, reason: reasonNoUsage},
+		{name: "no allowance", stdout: `{"schemaVersion":1,"allowance":null,"reason":"no_allowance"}`, status: statusNonSubscription, reason: "no_allowance"},
+		{name: "unknown", stdout: `{"schemaVersion":1,"allowance":null,"reason":"private"}`, status: statusUnavailable, reason: "muse_usage_unavailable"},
+		{name: "fallback time", stdout: `{"schemaVersion":1,"allowance":{"weekly":{"usedPercent":1,"windowDurationMins":9000.5}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Result{Subscription: &Subscription{}}
+			got := parseMuseUsage(fixtureHTTP(nil), []byte(tc.stdout), tc.exitedNonZero, &res)
+			assert.Equal(t, tc.status, got.status)
+			assert.Equal(t, tc.reason, got.reason)
+			if tc.status == "" {
+				assert.Equal(t, ptr(fixedTime()), res.ObservedAt)
+				assert.Equal(t, ptr(int64(604800)), res.Pools[0].Windows[1].DurationSeconds)
+			}
+		})
+	}
+}
+
+func TestQuotaQueryRenewal(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, ".grok-config", "auth.json")
+	const login = `{"https://auth.x.ai::public-client":{"key":"stale","auth_mode":"oidc","refresh_token":"refresh","expires_at":%q}}`
+	const script = `#!/bin/sh
+set -eu
+printf '%s' '{"https://auth.x.ai::public-client":{"key":"fixture-token","auth_mode":"oidc"}}' > "$GROK_AUTH_PATH"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(root, agentGrok), []byte(script), 0o700)) // #nosec G306 -- private test harness.
+	t.Setenv("PATH", root)
+	project := &config.ProjectConfig{Root: root}
+	project.Config.Agents.Grok.LocalConfigDir = new(true)
+	req := Request{Project: project, WorkDir: root, Env: []string{"HOME=" + root}, Sources: []Source{{Agent: agentGrok}}}
+	routes := allFixtureRoutes(t)
+	for wantRejections, offset := range []time.Duration{-time.Hour, time.Hour} {
+		writeFixture(t, store, fmt.Sprintf(login, fixedTime().Add(offset).Format(time.RFC3339)))
+		rejected := 0
+		h := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Authorization") == "Bearer stale" {
+				rejected++
+				return response(http.StatusUnauthorized, "{}")
+			}
+			assert.Equal(t, "Bearer "+fakeToken, req.Header.Get("Authorization"))
+			return response(http.StatusOK, routes[req.URL.String()])
+		})
+		out := query(t.Context(), req, h)
+		require.Equal(t, ResponseComplete, out.Status, out.Results)
+		assert.Equal(t, wantRejections, rejected)
+	}
+}
+
+func TestQuotaClaudeMissingScope(t *testing.T) {
+	// Login lacking Claude's user:profile scope fails before HTTP or renewal.
+	scoped := detachedFixture(t, t.TempDir(), "claude-no-profile", agentClaude,
+		`{"claudeAiOauth":{"accessToken":"fixture-token","scopes":["user:inference"]}}`)
+	out := query(t.Context(), Request{Sources: []Source{scoped}}, fixtureHTTP(func(*http.Request) (*http.Response, error) {
+		t.Error("quota sent HTTP for a login without user:profile scope")
+		return response(http.StatusOK, "{}")
+	}))
+	assert.Equal(t, providerauth.ReasonOAuthScopeUnavailable, out.Results[0].Reason)
 }

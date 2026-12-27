@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
 func TestQuotaRetriesRecoverOnlyFailedReads(t *testing.T) {
@@ -78,7 +80,7 @@ func TestQuotaHTTPRetryPolicy(t *testing.T) {
 		{name: "limit reached", code: http.StatusBadGateway, max: 2, calls: 3, reason: "provider_unavailable", retryable: true},
 		{name: "zero retries", code: http.StatusTooManyRequests, calls: 1, reason: "throttled", retryable: true},
 		{name: "unauthorized", code: http.StatusUnauthorized, max: 2, calls: 1, reason: credentialRejected},
-		{name: "provider confirmed login expiry", code: http.StatusUnauthorized, body: `{"error":"expired_token"}`, max: 2, calls: 1, reason: reasonExpiredCredentials},
+		{name: "provider confirmed login expiry", code: http.StatusUnauthorized, body: `{"error":"expired_token"}`, max: 2, calls: 1, reason: providerauth.ReasonExpiredCredentials},
 		{name: "forbidden", code: http.StatusForbidden, max: 2, calls: 1, reason: "provider_denied_access"},
 		{name: "not found", code: http.StatusNotFound, max: 2, calls: 1, reason: "provider_http_error"},
 		{name: "unsupported HTTP method", code: http.StatusNotImplemented, max: 2, calls: 1, reason: "provider_http_error"},
@@ -117,7 +119,7 @@ func TestQuotaHTTPRetryPolicy(t *testing.T) {
 				} else {
 					assert.Nil(t, row.ObservedAt)
 				}
-				if tc.reason == reasonExpiredCredentials {
+				if tc.reason == providerauth.ReasonExpiredCredentials {
 					assert.Equal(t, statusLoginExpired, row.Status)
 					assert.Equal(t, ptr(true), row.Reauth)
 				}
@@ -226,30 +228,6 @@ func TestQuotaCancelDuringBackoff(t *testing.T) {
 		assert.Zero(t, row.Retries)
 		assert.True(t, row.Retryable)
 	})
-}
-
-func TestQuotaExpiredLoginAndAccessToken(t *testing.T) {
-	now := fixedTime()
-	for _, tc := range []struct {
-		name           string
-		credential     credential
-		status, reason string
-		reauth         *bool
-	}{
-		{"no renewal", credential{}, statusLoginExpired, reasonExpiredCredentials, ptr(true)},
-		{"renewal expired", credential{refreshable: true, refreshExpires: ptr(now)}, statusLoginExpired, reasonExpiredCredentials, ptr(true)},
-		{"renewal lifetime known", credential{refreshable: true, refreshExpires: ptr(now.Add(time.Hour))}, statusCredentials, "access_token_expired", ptr(false)},
-		{"renewal lifetime unknown", credential{refreshable: true}, statusCredentials, "access_token_expired", nil},
-		{"external token source", credential{renewalUnknown: true}, statusCredentials, "access_token_expired", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fail := tc.credential.authenticationFailure(reasonExpiredCredentials, now)
-			assert.Equal(t, tc.status, fail.status)
-			assert.Equal(t, tc.reason, fail.reason)
-			assert.Equal(t, tc.reauth, fail.reauth)
-			assert.False(t, fail.retryable)
-		})
-	}
 }
 
 func TestQuotaExpiredLoginRotationIsNotANetworkRetry(t *testing.T) {

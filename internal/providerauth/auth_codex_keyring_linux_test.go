@@ -1,6 +1,6 @@
 //go:build linux
 
-package quota
+package providerauth
 
 import (
 	"context"
