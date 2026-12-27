@@ -381,14 +381,21 @@ func TestDoctorCommand_IndependentChecks(t *testing.T) {
 	failing.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		return []warnings.Warning{{Code: warnings.CodeMCPServerUnreachable, Subject: "srv", Message: "mcp failed"}}, warnings.MCPSummary{}
 	}
-	out, err := runDoctor(t, root, failing)
-	require.EqualError(t, err, messages.DoctorFailureError)
-	require.Contains(t, out, "custom discovery")
-	require.Contains(t, out, "mcp failed")
-	out, err = runDoctor(t, root, healthy)
-	require.NoError(t, err, out)
-	require.NotContains(t, out, "custom discovery")
-	require.NotContains(t, out, "mcp failed")
+
+	// Construct both before running either so a shared override would affect the first command.
+	failingCmd := newDoctorCmdWithChecks(failing)
+	healthyCmd := newDoctorCmdWithChecks(healthy)
+	t.Chdir(root)
+	var failedOut, healthyOut bytes.Buffer
+	failingCmd.SetOut(&failedOut)
+	healthyCmd.SetOut(&healthyOut)
+
+	require.EqualError(t, failingCmd.RunE(failingCmd, nil), messages.DoctorFailureError)
+	require.Contains(t, failedOut.String(), "custom discovery")
+	require.Contains(t, failedOut.String(), "mcp failed")
+	require.NoError(t, healthyCmd.RunE(healthyCmd, nil), healthyOut.String())
+	require.NotContains(t, healthyOut.String(), "custom discovery")
+	require.NotContains(t, healthyOut.String(), "mcp failed")
 	require.Equal(t, 2, *calls)
 }
 
