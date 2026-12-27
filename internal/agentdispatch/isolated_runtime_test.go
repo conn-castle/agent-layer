@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +25,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
@@ -33,98 +34,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-func testEchoProxy(t *testing.T, ips ...netip.Addr) *isolatedConnectProxy {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			data, _ := io.ReadAll(conn)
-			_, _ = conn.Write(append([]byte("echo:"), data...))
-			_ = conn.Close()
-		}
-	}()
-	p := newIsolatedConnectProxy("api.anthropic.com")
-	p.lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
-		if host != "api.anthropic.com." {
-			return nil, fmt.Errorf("expected absolute DNS name, got %q", host)
-		}
-		return ips, nil
-	}
-	p.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if address != "93.184.216.34:443" {
-			return nil, fmt.Errorf("unexpected dial target %q", address)
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
-	}
-	return p
-}
-
-func TestIsolatedConnectProxy(t *testing.T) {
+func TestIsolatedAllowedHost(t *testing.T) {
 	for _, target := range targetRegistry() {
 		for _, apiKey := range []bool{false, true} {
 			if host, err := isolatedAllowedHost(target.Name, apiKey); err != nil || host == "" {
 				t.Fatalf("provider %s (api_key=%t) allowed host: %q, %v", target.Name, apiKey, host, err)
 			}
 		}
-	}
-	const connect = "CONNECT api.anthropic.com:443 HTTP/1.1\r\n"
-	public := netip.MustParseAddr("93.184.216.34")
-	// Send payload with the headers and require a reply after FIN.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
-	conn, err := net.Dial("tcp", ln.Addr().String())
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	server, err := ln.Accept()
-	mustNoErr(t, err)
-	go testEchoProxy(t, public).handleConn(t.Context(), server)
-	mustNoErr(t, conn.SetDeadline(time.Now().Add(3*time.Second)))
-	_, err = io.WriteString(conn, connect+"Host: api.anthropic.com:443\r\n\r\nhello-half-close")
-	mustNoErr(t, err)
-	mustNoErr(t, conn.(*net.TCPConn).CloseWrite())
-	reply, err := io.ReadAll(conn)
-	mustNoErr(t, err)
-	if string(reply) != "HTTP/1.1 200 Connection Established\r\n\r\necho:hello-half-close" {
-		t.Fatalf("half-close reply = %q", reply)
-	}
-
-	for _, tc := range []struct{ name, req, want string }{
-		{"other host", "CONNECT evil.example:443 HTTP/1.1\r\n\r\n", "403"},
-		{"wrong port", "CONNECT api.anthropic.com:80 HTTP/1.1\r\n\r\n", "403"},
-		{"host mismatch", connect + "Host: evil.example:443\r\n\r\n", "403"},
-		{"non-connect", "GET https://api.anthropic.com/ HTTP/1.1\r\n\r\n", "405"},
-		{"oversized header", connect + "X-Pad: " + strings.Repeat("a", isolatedProxyMaxHeaderBytes) + "\r\n\r\n", "431"},
-		{"unterminated over limit", connect + "X-Pad: " + strings.Repeat("a", isolatedProxyMaxHeaderBytes-len(connect)), "431"},
-		{"body", connect + "Content-Length: 1\r\n\r\n", "400"},
-		{"chunked", connect + "Transfer-Encoding: chunked\r\n\r\n", "400"},
-	} {
-		t.Run(tc.name, func(t *testing.T) { checkProxyDenial(t, testEchoProxy(t, public), tc.req, tc.want) })
-	}
-	for _, ip := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "::ffff:127.0.0.1", "::ffff:10.0.0.5", "::ffff:169.254.169.254", "::1", "224.0.0.1", "0.0.0.0"} {
-		t.Run(ip, func(t *testing.T) {
-			checkProxyDenial(t, testEchoProxy(t, public, netip.MustParseAddr(ip)), connect+"\r\n", "403")
-		})
-	}
-}
-
-func checkProxyDenial(t *testing.T, p *isolatedConnectProxy, req, want string) {
-	t.Helper()
-	client, server := net.Pipe()
-	defer func() { _ = client.Close() }()
-	mustNoErr(t, client.SetDeadline(time.Now().Add(3*time.Second)))
-	go p.handleConn(t.Context(), server)
-	go func() { _, _ = io.WriteString(client, req) }()
-	line, err := bufio.NewReader(client).ReadString('\n')
-	mustNoErr(t, err)
-	if !strings.HasPrefix(line, "HTTP/1.1 "+want+" ") {
-		t.Fatalf("status = %q, want %s", line, want)
 	}
 }
 
@@ -183,7 +99,7 @@ exit 7
 		done := make(chan int, 1)
 		go func() { done <- runIsolatedBridgeServer(t.Context(), cfg, server, os.Stderr) }()
 		launch := &isolatedProviderLaunch{
-			Handshake: handshake, Proxy: newIsolatedConnectProxy("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
+			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
 			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
 		}
 		host, err := startIsolatedMuxHost(t.Context(), client, launch, prompt, writer, rpc, onErr)
@@ -1731,8 +1647,6 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
-	testProxy := testEchoProxy(t, netip.MustParseAddr("93.184.216.34"))
-
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeTestFile(t, filepath.Join(root, "HOST_SECRET_FILE.txt"), "do-not-expose", 0o600)
 	project, err := config.LoadProjectConfig(root)
@@ -1769,7 +1683,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		cmd, cerr := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
 		mustNoErr(t, cerr)
 		cmd.Isolated.Handshake.CredentialBytes = rawCred
-		cmd.Isolated.Proxy = testProxy
+		cmd.Isolated.Proxy = proxytest.Echo(t, cmd.Isolated.Proxy.AllowedHost())
 		res, eerr := executeProvider(cmd, []byte(prompt), run, root, nil, func(string) error { return nil })
 		mustNoErr(t, eerr)
 		recordCheckpoint(cmd, run)
@@ -1889,7 +1803,7 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 
 			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedImage{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
 			require.NoError(t, err)
-			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.allowedHost)
+			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.AllowedHost())
 			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)
 			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, alVar))
 			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, tc.nativeVar))

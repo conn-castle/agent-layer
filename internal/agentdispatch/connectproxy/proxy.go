@@ -1,10 +1,10 @@
-package agentdispatch
+// Package connectproxy handles HTTP CONNECT tunnels to a single HTTPS destination.
+package connectproxy
 
 import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -14,65 +14,59 @@ import (
 )
 
 const (
-	isolatedProxyPort           = "443"
-	isolatedProxyMaxTunnels     = 64
-	isolatedProxyMaxHeaderBytes = 16 * 1024
-	isolatedProxySetupTimeout   = 15 * time.Second
-	isolatedProxyDialTimeout    = 15 * time.Second
-	isolatedProxyIdleTimeout    = 10 * time.Minute
-	httpStatusBadRequest        = "400 Bad Request"
-	httpStatusForbidden         = "403 Forbidden"
+	httpsPort            = "443"
+	maxTunnels           = 64
+	maxHeaderBytes       = 16 * 1024
+	setupTimeout         = 15 * time.Second
+	dialTimeout          = 15 * time.Second
+	idleTimeout          = 10 * time.Minute
+	httpStatusBadRequest = "400 Bad Request"
+	httpStatusForbidden  = "403 Forbidden"
 )
 
-// Each run allows exactly one HTTPS destination, selected by billing method.
-var isolatedProviderHosts = map[string]struct{ subscription, apiKey string }{
-	AgentClaude:      {"api.anthropic.com", "api.anthropic.com"},
-	AgentCodex:       {"chatgpt.com", "api.openai.com"},
-	AgentAntigravity: {"daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"},
-	AgentGrok:        {"cli-chat-proxy.grok.com", "api.x.ai"},
-	AgentMuse:        {"api.meta.ai", "api.meta.ai"},
-}
-
-func isolatedAllowedHost(agent string, apiKey bool) (string, error) {
-	host, ok := isolatedProviderHosts[agent]
-	if !ok {
-		return "", fmt.Errorf("isolated dispatch has no allowed destination host for provider %q", agent)
-	}
-	if apiKey {
-		return host.apiKey, nil
-	}
-	return host.subscription, nil
-}
-
-// isIsolatedPublicIP rejects any non-public address using Go's netip.Addr
+// isPublicIP rejects any non-public address using Go's netip.Addr
 // classification without hand-rolled prefix tables.
-func isIsolatedPublicIP(ip netip.Addr) bool {
+func isPublicIP(ip netip.Addr) bool {
 	// Global unicast excludes invalid, unspecified, loopback, multicast and
 	// link-local addresses, but includes private networks.
 	return ip.Zone() == "" && ip.IsGlobalUnicast() && !ip.IsPrivate()
 }
 
-// isolatedConnectProxy is a minimal host-side HTTP CONNECT tunnel proxy that
-// allows opaque TLS connections to exactly one hardcoded destination host on
-// port 443.
-type isolatedConnectProxy struct {
+// Proxy tunnels opaque TLS connections to one configured host on port 443.
+type Proxy struct {
 	allowedHost string
 	lookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
 	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
 	sem         chan struct{}
 }
 
-func newIsolatedConnectProxy(allowedHost string) *isolatedConnectProxy {
-	dialer := &net.Dialer{Timeout: isolatedProxyDialTimeout, KeepAlive: 30 * time.Second}
-	return &isolatedConnectProxy{
+// New creates a proxy for one run, restricted to allowedHost on port 443.
+func New(allowedHost string) *Proxy {
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	return NewWithNetwork(allowedHost, net.DefaultResolver.LookupNetIP, dialer.DialContext)
+}
+
+// NewWithNetwork uses the supplied DNS lookup and TCP dial functions.
+// The proxy checks the entire DNS answer before passing a numeric address to dial.
+func NewWithNetwork(
+	allowedHost string,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) *Proxy {
+	return &Proxy{
 		allowedHost: allowedHost,
-		lookupNetIP: net.DefaultResolver.LookupNetIP,
-		dialContext: dialer.DialContext,
-		sem:         make(chan struct{}, isolatedProxyMaxTunnels),
+		lookupNetIP: lookup,
+		dialContext: dial,
+		sem:         make(chan struct{}, maxTunnels),
 	}
 }
 
-func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) {
+// AllowedHost returns the single destination configured for this run.
+func (p *Proxy) AllowedHost() string { return p.allowedHost }
+
+// ServeConn handles one CONNECT request and closes client when the tunnel ends.
+// Concurrent calls share the proxy's tunnel limit.
+func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
 	select {
 	case p.sem <- struct{}{}:
@@ -88,10 +82,10 @@ func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) 
 	})
 	defer stopClient()
 
-	_ = client.SetDeadline(time.Now().Add(isolatedProxySetupTimeout))
+	_ = client.SetDeadline(time.Now().Add(setupTimeout))
 	// Bound the entire request, including read-ahead on an unterminated
 	// line. Any buffered tunnel payload is forwarded before direct relay.
-	br := bufio.NewReaderSize(io.LimitReader(client, isolatedProxyMaxHeaderBytes+1), isolatedProxyMaxHeaderBytes)
+	br := bufio.NewReaderSize(io.LimitReader(client, maxHeaderBytes+1), maxHeaderBytes)
 	if status := p.validateConnect(br); status != "" {
 		writeConnectResponse(client, status)
 		return
@@ -118,11 +112,11 @@ func (p *isolatedConnectProxy) handleConn(ctx context.Context, client net.Conn) 
 			return
 		}
 	}
-	relayConnsWithIdleTimeout(client, upstream, isolatedProxyIdleTimeout)
+	Relay(client, upstream, idleTimeout)
 }
 
-func (p *isolatedConnectProxy) validateConnect(br *bufio.Reader) string {
-	remaining := isolatedProxyMaxHeaderBytes
+func (p *Proxy) validateConnect(br *bufio.Reader) string {
+	remaining := maxHeaderBytes
 	readLine := func() (string, string) {
 		line, err := br.ReadSlice('\n')
 		remaining -= len(line)
@@ -172,9 +166,9 @@ func (p *isolatedConnectProxy) validateConnect(br *bufio.Reader) string {
 		}
 	}
 
-	authority := net.JoinHostPort(p.allowedHost, isolatedProxyPort)
+	authority := net.JoinHostPort(p.allowedHost, httpsPort)
 	host, port, err := net.SplitHostPort(parts[1])
-	if err != nil || port != isolatedProxyPort || !strings.EqualFold(host, p.allowedHost) {
+	if err != nil || port != httpsPort || !strings.EqualFold(host, p.allowedHost) {
 		return httpStatusForbidden
 	}
 	if hostHeader != "" && !strings.EqualFold(hostHeader, p.allowedHost) && !strings.EqualFold(hostHeader, authority) {
@@ -183,8 +177,8 @@ func (p *isolatedConnectProxy) validateConnect(br *bufio.Reader) string {
 	return ""
 }
 
-func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
-	dialCtx, cancel := context.WithTimeout(ctx, isolatedProxyDialTimeout)
+func (p *Proxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
 	// Resolve with a trailing dot so host search domains cannot redirect DNS.
@@ -194,7 +188,7 @@ func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, s
 	}
 	// Reject the entire answer before dialing any address.
 	for _, addr := range addrs {
-		if !isIsolatedPublicIP(addr) {
+		if !isPublicIP(addr) {
 			return nil, httpStatusForbidden
 		}
 	}
@@ -202,7 +196,7 @@ func (p *isolatedConnectProxy) dialAllowedHost(ctx context.Context) (net.Conn, s
 		if dialCtx.Err() != nil {
 			break
 		}
-		conn, dialErr := p.dialContext(dialCtx, "tcp", net.JoinHostPort(ip.Unmap().String(), isolatedProxyPort))
+		conn, dialErr := p.dialContext(dialCtx, "tcp", net.JoinHostPort(ip.Unmap().String(), httpsPort))
 		if dialErr == nil {
 			return conn, ""
 		}
@@ -214,7 +208,8 @@ func writeConnectResponse(w io.Writer, status string) {
 	_, _ = io.WriteString(w, "HTTP/1.1 "+status+"\r\nConnection: close\r\n\r\n")
 }
 
-func halfCloseWrite(c net.Conn) {
+// HalfCloseWrite sends EOF to the peer while preserving reads where supported.
+func HalfCloseWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 		return
@@ -223,10 +218,10 @@ func halfCloseWrite(c net.Conn) {
 	_ = c.Close()
 }
 
-// relayConnsWithIdleTimeout bidirectionally copies bytes between a and b,
+// Relay copies bytes in both directions and closes both connections on return,
 // propagating half-close on clean EOF and enforcing an idle deadline across
 // both directions when idle > 0.
-func relayConnsWithIdleTimeout(a, b net.Conn, idle time.Duration) {
+func Relay(a, b net.Conn, idle time.Duration) {
 	bump := func() {
 		if idle <= 0 {
 			return
@@ -257,7 +252,7 @@ func relayConnsWithIdleTimeout(a, b net.Conn, idle time.Duration) {
 			}
 			if rerr != nil {
 				if errors.Is(rerr, io.EOF) {
-					halfCloseWrite(dst)
+					HalfCloseWrite(dst)
 				} else {
 					abort()
 				}

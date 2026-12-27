@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 )
 
 // IsolatedBridgeCommand is the hidden `al` subcommand invoked inside isolated
@@ -348,7 +350,7 @@ func serveBridgeForwarder(ctx context.Context, wg *sync.WaitGroup, ln net.Listen
 			if err := json.NewEncoder(stream).Encode(header); err != nil {
 				return
 			}
-			relayConnsWithIdleTimeout(conn, stream, 0)
+			connectproxy.Relay(conn, stream, 0)
 		})
 	}
 }
@@ -442,7 +444,7 @@ func runIsolatedMCPSocketRelay(ctx context.Context, socketPath string, stdin io.
 
 	go func() {
 		_, _ = io.Copy(conn, stdin)
-		halfCloseWrite(conn)
+		connectproxy.HalfCloseWrite(conn)
 	}()
 	_, copyErr := io.Copy(stdout, conn)
 	if copyErr != nil && ctx.Err() == nil {
@@ -611,7 +613,7 @@ func (launch *isolatedProviderLaunch) handleContainerStream(ctx context.Context,
 	_ = stream.SetReadDeadline(time.Time{})
 	switch hdr.Kind {
 	case isolatedMuxStreamKindProxy:
-		launch.Proxy.handleConn(ctx, stream)
+		launch.Proxy.ServeConn(ctx, stream)
 	case isolatedMuxStreamKindMCP:
 		if launch.StagedMCP.Executable != "" && slices.Contains(launch.Handshake.AllowedMCPServers, hdr.Server) {
 			select {

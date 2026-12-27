@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -89,6 +90,26 @@ var isolatedDockerProxyEnv = []string{
 // local sessions, for both `muse exec` and the offline `muse serve` helper.
 var isolatedMuseConfigArgs = []string{"-c", "telemetry.enabled=false", "-c", "feature_config.enabled=false", "-c", "local_session_messaging.enabled=false"}
 
+// Each run allows exactly one HTTPS destination, selected by billing method.
+var isolatedProviderHosts = map[string]struct{ subscription, apiKey string }{
+	AgentClaude:      {"api.anthropic.com", "api.anthropic.com"},
+	AgentCodex:       {"chatgpt.com", "api.openai.com"},
+	AgentAntigravity: {"daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"},
+	AgentGrok:        {"cli-chat-proxy.grok.com", "api.x.ai"},
+	AgentMuse:        {"api.meta.ai", "api.meta.ai"},
+}
+
+func isolatedAllowedHost(agent string, apiKey bool) (string, error) {
+	host, ok := isolatedProviderHosts[agent]
+	if !ok {
+		return "", fmt.Errorf("isolated dispatch has no allowed destination host for provider %q", agent)
+	}
+	if apiKey {
+		return host.apiKey, nil
+	}
+	return host.subscription, nil
+}
+
 // isolatedProviderLaunch carries the container creation arguments, bridge
 // handshake, proxy destination, and host session MCP metadata for one isolated
 // invocation executed by runner.go.
@@ -99,7 +120,7 @@ type isolatedProviderLaunch struct {
 	StagedMCP  stagedSessionMCP
 	HostMCPEnv []string
 	RunDir     string
-	Proxy      *isolatedConnectProxy
+	Proxy      *connectproxy.Proxy
 	// RunID, ImageID, SessionDir, and SessionMountTarget let a helper container join the run.
 	RunID              string
 	ImageID            string
@@ -770,7 +791,7 @@ func buildIsolatedProviderCommand(
 	}
 	launch := &isolatedProviderLaunch{
 		DaemonID: image.DaemonID, ImageID: image.ImageID, RunID: run.Record.ID, RunDir: run.Dir,
-		Proxy: newIsolatedConnectProxy(allowedHost), StagedMCP: staged, HostMCPEnv: sessionMCPBaseEnvironment(childEnv),
+		Proxy: connectproxy.New(allowedHost), StagedMCP: staged, HostMCPEnv: sessionMCPBaseEnvironment(childEnv),
 		VerifyMCPHandshake: command.UseACP,
 	}
 	h := &launch.Handshake
