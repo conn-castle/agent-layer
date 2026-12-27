@@ -67,9 +67,6 @@ func Start(opts StartOptions) error {
 }
 
 func startConversation(opts StartOptions, source *forkSource, publish publishResult) error {
-	if opts.Context == nil {
-		opts.Context = context.Background()
-	}
 	if strings.TrimSpace(opts.Agent) == "" || strings.TrimSpace(opts.Agent) == AgentRandom {
 		return exitError(ExitUsage, "dispatch start requires an explicit --agent")
 	}
@@ -288,6 +285,9 @@ func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, s
 // projections under the project lock (always syncing in main checkouts;
 // initial sync only in linked Git worktrees).
 func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, stderr io.Writer, depth int, caps ...int) (*config.ProjectConfig, targetMeta, string, []byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	workspaceRoot := effectiveWorkspaceRoot(opts.Root, opts.WorkspaceRoot)
 	var project *config.ProjectConfig
 	var target targetMeta
@@ -295,15 +295,12 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 	var prompt []byte
 	policy := sync.PolicyForEnv(opts.Env)
 	err := policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
 		}
 		var prepareErr error
-		target, version, prompt, prepareErr = prepareFresh(ctx, project, requested, opts)
+		target, version, prompt, prepareErr = prepareFresh(project, requested, opts)
 		if prepareErr != nil {
 			return prepareErr
 		}
@@ -316,20 +313,14 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 		if err := checkProviderTrust(project, target.Name, opts.Env); err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		projectionRoot, err := prepareTargetProjection(project, workspaceRoot, opts.WorkDir, target)
 		if err != nil {
 			return err
 		}
 		return validateSkillProjection(projectionRoot, target, opts.Skill)
 	})
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err != nil && errors.Is(err, ctx.Err()) {
-		err = dispatchRequestEnded(err)
+	if ctx.Err() != nil {
+		err = dispatchRequestEnded(ctx)
 	}
 	return project, target, version, prompt, err
 }
@@ -340,9 +331,6 @@ func Continue(opts ContinueOptions) error {
 }
 
 func continueConversation(opts ContinueOptions, publish publishResult) error {
-	if opts.Context == nil {
-		opts.Context = context.Background()
-	}
 	if opts.Reservation != nil {
 		return continueReservation(opts, publish)
 	}
@@ -529,6 +517,9 @@ func resolvePromptSource(ctx context.Context, prompt string, promptFile string) 
 		}
 		return prompt, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	data, err := readPromptFile(ctx, fsutil.ResolvePaddedPath(promptFile))
 	if err != nil {
 		return "", err
@@ -539,15 +530,15 @@ func resolvePromptSource(ctx context.Context, prompt string, promptFile string) 
 	return string(data), nil
 }
 
-func dispatchRequestEnded(err error) error {
-	return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", err)
+func dispatchRequestEnded(ctx context.Context) error {
+	return wrapExitError(ExitUnavailable, "dispatch request ended before the agent was started; nothing was sent to the provider", ctx.Err())
 }
 
 func publishInvocation(ctx context.Context, root string, run *dispatchRun, session Session, request workerRequest, publish publishResult, launcher workerLauncher) error {
 	// An MCP caller that cancelled or timed out during preparation never
 	// receives the handle, so its worker must not be launched.
-	if err := ctx.Err(); err != nil {
-		return failBeforePublication(root, run, session, dispatchRequestEnded(err))
+	if ctx != nil && ctx.Err() != nil {
+		return failBeforePublication(root, run, session, dispatchRequestEnded(ctx))
 	}
 	requestPath := filepath.Join(run.Dir, workerRequestFile)
 	if err := writeJSONAtomic(requestPath, request); err != nil {
@@ -773,11 +764,11 @@ func loadWorkerProject(root string) (*config.ProjectConfig, error) {
 }
 
 func loadWorkerProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	project, err := sync.LoadLockedSourcesForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, env)
 	if err != nil {
-		if errors.Is(err, ctx.Err()) {
-			return nil, dispatchRequestEnded(err)
-		}
 		return nil, wrapExitError(ExitConfig, err.Error(), err)
 	}
 	return project, nil

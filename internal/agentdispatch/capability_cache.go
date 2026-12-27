@@ -1,7 +1,6 @@
 package agentdispatch
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -31,7 +30,7 @@ type capabilityCacheEntry struct {
 // matching cache entries only while their check time is less than one hour old.
 // Missing or future check times force a fresh probe; an injected lookup bypasses
 // the cache.
-func compatibleTargetVersionCached(ctx context.Context, root string, path string, target targetMeta, lookup func(string, string) (string, error)) (targetMeta, string, error) {
+func compatibleTargetVersionCached(root string, path string, target targetMeta, lookup func(string, string) (string, error)) (targetMeta, string, error) {
 	if lookup != nil {
 		return compatibleTargetVersion(path, target, lookup)
 	}
@@ -56,12 +55,7 @@ func compatibleTargetVersionCached(ctx context.Context, root string, path string
 				return nil
 			}
 		}
-		resolved, resolveErr := requireSupportedVersion(path, target.Name, func(path, agent string) (string, error) {
-			return providerVersionWithContext(ctx, path, agent)
-		})
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+		resolved, resolveErr := requireSupportedVersion(path, target.Name, nil)
 		if resolveErr != nil {
 			return resolveErr
 		}

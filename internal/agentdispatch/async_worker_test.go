@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -33,17 +32,14 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
 	}
 	var stdout bytes.Buffer
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	if err := Start(StartOptions{
-		Context: ctx, Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
+		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
 		Stdout: &stdout, Env: []string{"PATH=" + testPath(binDir)}, LookPath: alwaysFound,
 		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
 		launchWorker:  launcher,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cancel() // The published worker outlives the request.
 	t.Cleanup(func() { _ = gate.Close() })
 
 	var response Result

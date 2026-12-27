@@ -28,7 +28,7 @@ func TestCapabilityCacheReprobesDelegatedBinaryAfterMaxAge(t *testing.T) {
 	}
 	resolve := func() string {
 		t.Helper()
-		_, version, err := compatibleTargetVersionCached(t.Context(), root, launcher, target, nil)
+		_, version, err := compatibleTargetVersionCached(root, launcher, target, nil)
 		if err != nil {
 			t.Fatalf("resolve version: %v", err)
 		}

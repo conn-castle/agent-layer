@@ -740,7 +740,7 @@ func checkDispatchOperationAllowed(root string, env []string, extraCaps ...int) 
 	return state, nil
 }
 
-func prepareFresh(ctx context.Context, project *config.ProjectConfig, target targetMeta, opts runOptions) (targetMeta, string, []byte, error) {
+func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOptions) (targetMeta, string, []byte, error) {
 	if strings.TrimSpace(opts.Model) != "" && !agentoptions.Supports(target.Name, agentoptions.KindModel) {
 		return targetMeta{}, "", nil, exitError(ExitUsage, fmt.Sprintf("%s does not support --model", target.Name))
 	}
@@ -793,7 +793,7 @@ func prepareFresh(ctx context.Context, project *config.ProjectConfig, target tar
 	if err != nil {
 		return targetMeta{}, "", nil, exitError(ExitUnavailable, providerLookupMessage(target.Name, target.Binary, path, err))
 	}
-	target, version, err := compatibleTargetVersionCached(ctx, project.Root, path, target, opts.VersionLookup)
+	target, version, err := compatibleTargetVersionCached(project.Root, path, target, opts.VersionLookup)
 	if err != nil {
 		return targetMeta{}, "", nil, redactError(err, config.CollectAPIKeySecrets(opts.Env, project.Env)...)
 	}

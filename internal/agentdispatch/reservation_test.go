@@ -140,11 +140,10 @@ func TestPreparationFailuresLeaveReservationStartable(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 					defer cancel()
 					start := time.Now()
-					err := launch(ctx)
-					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
-						t.Fatalf("dispatch behind writer returned after %s: %v", time.Since(start), err)
+					requireDispatchExitCode(t, launch(ctx), ExitUnavailable)
+					if waited := time.Since(start); waited > 2*time.Second {
+						t.Fatalf("cancelled dispatch waited %s behind the writer", waited)
 					}
-					requireDispatchExitCode(t, err, ExitUnavailable)
 					return nil
 				}))
 			})
@@ -263,7 +262,7 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
-	if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(current *RunRecord) {
+	if _, claimed, err := claimReservation(root, reservation.InvocationID, func(current *RunRecord) {
 		current.Agent = AgentCodex
 	}); err != nil || !claimed {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)
@@ -313,7 +312,7 @@ func TestRepeatedStartAfterInterruptedClaimGuidesInspect(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
-	if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(current *RunRecord) {
+	if _, claimed, err := claimReservation(root, reservation.InvocationID, func(current *RunRecord) {
 		current.Agent = AgentCodex
 	}); err != nil || !claimed {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)

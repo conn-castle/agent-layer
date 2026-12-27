@@ -125,18 +125,19 @@ provider work remains active while the caller never learns its handle.
 `dispatch_inspect` and `dispatch_output` can read that invocation by ID when
 the ID is known; evidence remains in the [run directory](../site/docs/reference.mdx#ephemeral-artifacts-under-agent-layertmp).
 
-Start, continue and fork honor request cancellation while waiting for the
-project lock and between sync steps. Cancellation during the lock wait
-leaves generated files untouched and any unclaimed reservation available
-for retry.
+`dispatch_start`, `dispatch_continue` and `dispatch_fork` honor request
+cancellation during preparation, including the wait for the project lock and
+sync. A request cancelled there writes no generated files and leaves an
+unclaimed reservation available for retry.
 
-At publication, dispatch checks the request context again before writing
-the worker request or launching the worker. If it detects cancellation or
-the server's hard tool timeout, the request fails without launching a worker
-or contacting the provider. `dispatch_continue` keeps the conversation's
-current invocation. Cancellation or timeout after that check, including in
-the gap before the launch call, can still return an error to the caller
-while the worker launches and the agent runs.
+After preparation, `dispatch_start`, `dispatch_continue` and `dispatch_fork` check the request
+context again at the start of publication, before writing the worker request or
+launching the worker. If cancellation or the server's hard tool timeout is
+observed at that checkpoint, the request fails without launching a worker or
+contacting the provider; `dispatch_continue` keeps the conversation's current
+invocation. Cancellation or timeout after that check, including in the gap
+before the launch call, can still return an error to the caller while the
+worker launches and the agent runs.
 
 ## Commands
 

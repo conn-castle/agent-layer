@@ -455,8 +455,8 @@ func saveIsolatedCheckpoint(runDir, sessionDir string) error {
 // Retention removes the fork checkpoint file before the rest of an invocation,
 // so a file that outlives the copy proves the copy is complete.
 func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir string) error {
-	if err := ctx.Err(); err != nil {
-		return dispatchRequestEnded(err)
+	if ctx != nil && ctx.Err() != nil {
+		return dispatchRequestEnded(ctx)
 	}
 	target, err := isolatedSessionDirPath(root, homeID)
 	if err != nil {
@@ -466,8 +466,8 @@ func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir stri
 		return wrapExitError(ExitConfig, "create isolated fork session directory", err)
 	}
 	copyErr := copyIsolatedTree(ctx, filepath.Join(sourceRunDir, isolatedCheckpointDir), target)
-	if err := ctx.Err(); err != nil {
-		return dispatchRequestEnded(err)
+	if ctx != nil && ctx.Err() != nil {
+		return dispatchRequestEnded(ctx)
 	}
 	if _, err := os.Stat(filepath.Join(sourceRunDir, forkCheckpointFile)); err != nil {
 		return exitError(ExitUnavailable, fmt.Sprintf("invocation %s expired during the fork", filepath.Base(sourceRunDir)))

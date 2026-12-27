@@ -18,7 +18,7 @@ func TestCancelledReservationCannotReopenSession(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			reservation := reserveInTest(t, root)
-			if _, claimed, err := claimReservation(t.Context(), root, reservation.InvocationID, func(record *RunRecord) {
+			if _, claimed, err := claimReservation(root, reservation.InvocationID, func(record *RunRecord) {
 				record.Agent = AgentCodex
 			}); err != nil || !claimed {
 				t.Fatalf("claim reservation = %t, %v", claimed, err)

@@ -1647,7 +1647,7 @@ func TestContinuationReservationExpiresDuringClaimPreparation(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		record, _, claimed, err := claimContinuationReservation(t.Context(), root, session.Name, reserved.InvocationID, dispatchDepthState{}, func(r *RunRecord, _ Session, _ RunRecord) {
+		record, _, claimed, err := claimContinuationReservation(root, session.Name, reserved.InvocationID, func(r *RunRecord, _ Session, _ RunRecord) {
 			time.Sleep(time.Until(deadline))
 			r.ProviderVersion = "launch metadata"
 		}, writeJSONAtomic)
@@ -1668,7 +1668,7 @@ func TestContinuationReservationMappingWriteFailureIsRetrySafe(t *testing.T) {
 	session, predecessor := completedConversationForTest(t, root, AgentCodex, "inherited", false)
 	reserved := reserveContinuationInTest(t, root, session.Name)
 	competing := make(chan error, 1)
-	result, _, claimed, err := claimContinuationReservation(t.Context(), root, session.Name, reserved.InvocationID, dispatchDepthState{}, func(r *RunRecord, mapping Session, _ RunRecord) {
+	result, _, claimed, err := claimContinuationReservation(root, session.Name, reserved.InvocationID, func(r *RunRecord, mapping Session, _ RunRecord) {
 		r.ProviderSessionID = mapping.ProviderSessionID
 	}, func(string, any) error {
 		go func() {

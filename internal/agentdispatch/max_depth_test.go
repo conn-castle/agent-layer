@@ -1105,7 +1105,7 @@ func TestClaimChecksTightenedSessionCapUnderLock(t *testing.T) {
 		t.Fatalf("rejected claim mutated session: active=%q run=%q", session.ActiveRunID, session.RunID)
 	}
 
-	// claimContinuationReservation rejects a depth-2 caller against session.MaxDepth=2
+	// claimContinuationReservationWithMaxDepth rejects a depth-2 caller against session.MaxDepth=2
 	// without transitioning the reservation out of reserved state.
 	var resOut bytes.Buffer
 	if err := Reserve(ReserveOptions{Root: root, ContinueHandle: &startRes.Handle, Stdout: &resOut, Env: []string{}}); err != nil {
@@ -1115,10 +1115,10 @@ func TestClaimChecksTightenedSessionCapUnderLock(t *testing.T) {
 	if err := json.Unmarshal(resOut.Bytes(), &reserved); err != nil {
 		t.Fatal(err)
 	}
-	_, _, claimed, err := claimContinuationReservation(t.Context(), root, startRes.Handle, reserved.InvocationID, dispatchDepthState{Depth: 2}, func(*RunRecord, Session, RunRecord) {}, writeJSONAtomic)
+	_, _, claimed, err := claimContinuationReservationWithMaxDepth(root, startRes.Handle, reserved.InvocationID, 2, 0, func(*RunRecord, Session, RunRecord) {}, writeJSONAtomic)
 	requireDispatchExitCode(t, err, ExitNested)
 	if claimed {
-		t.Fatal("claimContinuationReservation reported claimed=true on ExitNested")
+		t.Fatal("claimContinuationReservationWithMaxDepth reported claimed=true on ExitNested")
 	}
 	rec, err := loadRunRecord(root, reserved.InvocationID)
 	if err != nil {
