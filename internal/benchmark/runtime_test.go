@@ -730,16 +730,30 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		t.Fatalf("Codex baseline did not use exact populated cache-write evidence: %#v", exactResult)
 	}
 
-	incomplete := filepath.Join(t.TempDir(), "session.jsonl")
-	content := "{\"type\":\"session_meta\",\"payload\":{\"id\":\"session\"}}\n" +
-		"{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.6-luna\"}}\n" +
-		"{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":1}}}}\n"
-	if err := os.WriteFile(incomplete, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
+	const header = `{"type":"session_meta","payload":{"id":"session"}}
+{"type":"turn_context","payload":{"model":"gpt-5.6-luna"}}
+`
+	const event = `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":%s,"total_token_usage":%s}}}` + "\n"
+	const last = `{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}`
+	const total = `{"input_tokens":0,"output_tokens":0}`
+	session := header + fmt.Sprintf(event, last, total)
+	got, err := parseCodexSessionCost(writeTempSession(t, []byte(session)), table)
+	if err != nil || !got.hasCompleteUsage || got.cost != (pricing.CostRange{}) {
+		t.Fatalf("explicit zero usage = %#v, err = %v", got, err)
 	}
-	if _, err := parseCodexSessionCost(incomplete, table); err == nil ||
-		!strings.Contains(err.Error(), "incomplete request-level") {
-		t.Fatalf("incomplete usage error = %v", err)
+	for _, tc := range []struct{ last, total string }{
+		{`{}`, `{}`},
+		{`{"cached_input_tokens":0,"output_tokens":0}`, total},
+		{`{"input_tokens":0,"cached_input_tokens":null,"output_tokens":0}`, total},
+		{`{"input_tokens":0,"cached_input_tokens":0}`, total},
+		{last, `{"output_tokens":0}`},
+		{last, `{"input_tokens":0,"output_tokens":null}`},
+	} {
+		repeat := fmt.Sprintf(event, tc.last, tc.total)
+		_, err := parseCodexSessionCost(writeTempSession(t, []byte(session+repeat)), table)
+		if err == nil || !strings.Contains(err.Error(), "incomplete request-level") {
+			t.Errorf("incomplete repeat %+v: error = %v", tc, err)
+		}
 	}
 }
 
