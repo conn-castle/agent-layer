@@ -371,8 +371,9 @@ func SharedAgentSkillsEnabled(agents AgentsConfig) bool {
 // detection. See docs/SKILL-CLIENT-SPEC.md "Ownership of legacy projection
 // paths" for the rationale.
 type LegacySkillProjection struct {
-	Dir    []string
-	Suffix string
+	// Parent and Name are individual directory names relative to the workspace.
+	Parent, Name string
+	Suffix       string
 	// PreservedEntries belong to the native client, not the retired projection.
 	PreservedEntries []string
 }
@@ -381,11 +382,11 @@ type LegacySkillProjection struct {
 // It is the single source of truth consumed by both the sync cleanup helper
 // and the upgrade-readiness check.
 var LegacySkillProjections = []LegacySkillProjection{
-	{Dir: []string{".codex", skillsDirName}, Suffix: skillManifestName, PreservedEntries: []string{".system"}},
-	{Dir: []string{".agent", skillsDirName}, Suffix: skillManifestName},
-	{Dir: []string{".gemini", skillsDirName}, Suffix: skillManifestName},
-	{Dir: []string{".github", skillsDirName}, Suffix: skillManifestName},
-	{Dir: []string{".vscode", "prompts"}, Suffix: ".prompt.md"},
+	{Parent: ".codex", Name: skillsDirName, Suffix: skillManifestName, PreservedEntries: []string{".system"}},
+	{Parent: ".agent", Name: skillsDirName, Suffix: skillManifestName},
+	{Parent: ".gemini", Name: skillsDirName, Suffix: skillManifestName},
+	{Parent: ".github", Name: skillsDirName, Suffix: skillManifestName},
+	{Parent: ".vscode", Name: "prompts", Suffix: ".prompt.md"},
 }
 
 // InstructionFile holds a single instruction fragment.

@@ -335,7 +335,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 		func() error { return cleanCodexInstructions(sys, workspaceRoot) },
 		func() error { return cleanClaudeRootInstructions(sys, workspaceRoot) },
 		func() error {
-			skipped, err := cleanLegacySkillOutputs(sys, workspaceRoot)
+			skipped, err := cleanLegacySkillOutputs(workspaceRoot)
 			extraWarnings = append(extraWarnings, skipped...)
 			return err
 		},

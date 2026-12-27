@@ -3,61 +3,41 @@ package sync
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestLegacyCleanupPreservesCodexCacheInstalledDuringCleanup(t *testing.T) {
-	root := t.TempDir()
+	root, outside := t.TempDir(), t.TempDir()
 	skills := filepath.Join(root, ".codex", "skills")
-	legacy := filepath.Join(skills, "old", "SKILL.md")
-	cache := filepath.Join(skills, ".system", "native", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
-		t.Fatal(err)
+	legacy := filepath.Join("old", "SKILL.md")
+	for _, dir := range []string{skills, outside} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "old"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, legacy), []byte("retired"), 0o600))
 	}
-	if err := os.WriteFile(legacy, []byte("retired"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	install := func() {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(cache), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cache, []byte("native bytes"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sys := &MockSystem{Fallback: RealSystem{}}
-	sys.ReadDirFunc = func(path string) ([]os.DirEntry, error) {
-		entries, err := os.ReadDir(path)
-		if path == skills {
-			install()
-		}
-		return entries, err
-	}
-	sys.RemoveAllFunc = func(path string) error {
-		if path == skills {
-			install()
-			return &os.PathError{Op: "remove", Path: path, Err: syscall.ENOTEMPTY}
-		}
-		return os.RemoveAll(path)
-	}
-	if _, err := cleanLegacySkillOutputs(sys, root); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(cache) // #nosec G304 -- test-owned native cache fixture.
-	if err != nil || string(got) != "native bytes" {
-		t.Fatalf("native cache removed: %q %v", got, err)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("retired skill remains: %v", err)
-	}
-	if _, err := cleanLegacySkillOutputs(RealSystem{}, root); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(cache); err != nil || string(got) != "native bytes" { // #nosec G304 -- test-owned native cache fixture.
-		t.Fatalf("retry removed cache: %q %v", got, err)
-	}
+	dir, err := os.Open(skills) // #nosec G304 -- test-owned temporary directory.
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	names, err := dir.Readdirnames(-1)
+	require.NoError(t, err)
+
+	// After enumeration Codex installs its cache and the path is redirected.
+	cache := filepath.Join(".system", "native", "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Join(skills, filepath.Dir(cache)), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(skills, cache), []byte("native bytes"), 0o600))
+	moved := skills + ".moved"
+	require.NoError(t, os.Rename(skills, moved))
+	require.NoError(t, os.Symlink(outside, skills))
+	require.NoError(t, cleanLegacyChildren(dir, names, []string{".system"}))
+	require.NoFileExists(t, filepath.Join(moved, legacy))
+	require.Equal(t, "retired", readFileForTest(t, filepath.Join(outside, legacy)))
+
+	require.NoError(t, os.Remove(skills))
+	require.NoError(t, os.Rename(moved, skills))
+	_, err = cleanLegacySkillOutputs(root)
+	require.NoError(t, err)
+	require.Equal(t, "native bytes", readFileForTest(t, filepath.Join(skills, cache)))
 }
 
 func TestLegacyCodexCleanupDoesNotFollowRootSymlink(t *testing.T) {
@@ -73,7 +53,7 @@ func TestLegacyCodexCleanupDoesNotFollowRootSymlink(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cleanLegacySkillOutputs(RealSystem{}, root); err != nil {
+	if _, err := cleanLegacySkillOutputs(root); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -82,4 +62,20 @@ func TestLegacyCodexCleanupDoesNotFollowRootSymlink(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(target, "keep")); err != nil {
 		t.Fatalf("link target touched: %v", err)
 	}
+}
+
+func TestLegacyCleanupUsesOpenParent(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), ".gemini")
+	outside := t.TempDir()
+	for _, dir := range []string{parent, outside} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "skills"), 0o700))
+	}
+	dir, err := os.Open(parent) // #nosec G304 -- test-owned temporary directory.
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	require.NoError(t, os.Rename(parent, parent+".moved"))
+	require.NoError(t, os.Symlink(outside, parent))
+	require.NoError(t, cleanLegacySkillOutput(dir, "skills", nil))
+	require.NoDirExists(t, filepath.Join(parent+".moved", "skills"))
+	require.DirExists(t, filepath.Join(outside, "skills"))
 }

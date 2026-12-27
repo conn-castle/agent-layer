@@ -1,7 +1,6 @@
 package install
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,14 +48,17 @@ func TestReadinessMuseVSCodeSharedMCPWithoutClaude(t *testing.T) {
 }
 
 func TestReadinessSharedSkillsDoNotRequireGeneratedMarker(t *testing.T) {
-	for _, projected := range []bool{false, true} {
-		t.Run(fmt.Sprint(projected), func(t *testing.T) {
+	for _, state := range []string{"missing", "projected", "linked parent"} {
+		t.Run(state, func(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, Run(root, Options{System: RealSystem{}}))
 			configPath := filepath.Join(root, ".agent-layer", "config.toml")
 			require.NoError(t, os.WriteFile(configPath, []byte("[agents.vscode]\nenabled = true\n"), 0o600))
+			if state == "linked parent" {
+				require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, ".agents")))
+			}
 			paths := []string{".agent-layer/skills/alpha/SKILL.md"}
-			if projected {
+			if state != "missing" {
 				paths = append(paths, ".agents/skills/alpha/SKILL.md")
 			}
 			for _, rel := range paths {
@@ -70,7 +72,7 @@ func TestReadinessSharedSkillsDoNotRequireGeneratedMarker(t *testing.T) {
 			checks, err := buildUpgradeReadinessChecks(&installer{root: root, sys: RealSystem{}})
 			require.NoError(t, err)
 			check := findReadinessCheckByID(checks, readinessCheckVSCodeNoSyncStaleOutput)
-			if projected {
+			if state != "missing" {
 				require.Nil(t, check)
 			} else {
 				require.NotNil(t, check)

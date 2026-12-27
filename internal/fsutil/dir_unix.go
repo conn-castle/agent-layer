@@ -5,6 +5,9 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 
@@ -12,8 +15,8 @@ import (
 )
 
 const (
-	privateDirOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	privateDirMode      = uint32(privateDirPerm)
+	dirOpenFlags   = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	privateDirMode = uint32(privateDirPerm)
 )
 
 var privateDirFchmod = unix.Fchmod
@@ -40,9 +43,9 @@ func ensurePrivateDir(path, parent, name string) error {
 		return nil
 	}
 
-	fd, err := unix.Openat(parentFD, name, privateDirOpenFlags, 0)
+	fd, err := unix.Openat(parentFD, name, dirOpenFlags, 0)
 	if err != nil {
-		if isNoFollowTypeError(err) {
+		if IsNoFollowTypeError(err) {
 			return fmt.Errorf(messages.FsutilPrivateDirNotDirectoryFmt, path)
 		}
 		return fmt.Errorf(messages.FsutilPrivateDirStatFmt, path, err)
@@ -68,6 +71,25 @@ func isPrivateDirMode(st unix.Stat_t) bool {
 	return st.Mode&unix.S_IFMT == unix.S_IFDIR
 }
 
-func isNoFollowTypeError(err error) bool {
+// IsNoFollowTypeError reports a symlink or non-directory encountered during a no-follow directory open.
+func IsNoFollowTypeError(err error) bool {
 	return errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)
+}
+
+// OpenDirAt opens one child directory without following a symlink.
+func OpenDirAt(parent *os.File, name string) (*os.File, error) {
+	return openChild(parent, name, dirOpenFlags)
+}
+
+func openChild(parent *os.File, name string, flags int) (*os.File, error) {
+	if !validPathComponent(name) {
+		return nil, fmt.Errorf("invalid child name %q", name)
+	}
+	path := filepath.Join(parent.Name(), name)
+	fd, err := unix.Openat(int(parent.Fd()), name, flags, 0) //nolint:gosec // File descriptors fit in int on Unix.
+	runtime.KeepAlive(parent)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil //nolint:gosec // Openat returned a valid descriptor.
 }

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -73,4 +76,23 @@ func TestReadRegularFileRefusesSpecialFiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadRegularFileAtRejectsReplacedMarker(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	path := filepath.Join(dir.Name(), "SKILL.md")
+	require.NoError(t, os.WriteFile(path, []byte("original"), 0o600))
+	entries, err := dir.ReadDir(-1)
+	require.NoError(t, err)
+	read := func() error {
+		_, err := ReadRegularFileAt(dir, entries[0].Name())
+		return err
+	}
+	require.NoError(t, os.Rename(path, path+".old"))
+	require.NoError(t, os.Symlink("SKILL.md.old", path))
+	require.ErrorIs(t, read(), unix.ELOOP)
+	require.NoError(t, os.Remove(path))
+	require.ErrorIs(t, testutil.BoundedFIFO(t, testutil.MakeFIFO(t, path, false), read), ErrNotRegularFile)
 }

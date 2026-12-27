@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envfile"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -419,11 +421,11 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 		if skillCount > 0 {
 			// Current skill projections preserve source bytes without a generated marker.
 			sharedSkillsDir := filepath.Join(inst.root, projection.SharedSkillsDir)
-			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, sharedSkillsDir, skillManifestFileName, false)
+			newestSkill, skillsErr := newestSharedSkill(inst, sharedSkillsDir)
 			if skillsErr != nil {
 				return nil, skillsErr
 			}
-			if len(skillFiles) == 0 {
+			if newestSkill.IsZero() {
 				details = append(details, "missing generated shared skills under "+projection.SharedSkillsDir)
 			} else {
 				latestGenerated = maxModTime(latestGenerated, newestSkill)
@@ -494,14 +496,23 @@ func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*Upgrade
 			details = append(details, fmt.Sprintf("%s: %s", artifact.Client, artifact.RelPath))
 		}
 	}
+	workspace, err := os.Open(inst.root)
+	if err != nil {
+		return nil, readinessErr("open", inst.root, err)
+	}
+	defer func() { _ = workspace.Close() }()
 	for _, legacy := range config.LegacySkillProjections {
-		dir := filepath.Join(inst.root, filepath.Join(legacy.Dir...))
-		paths, _, err := listReadinessFilesWithSuffix(inst, dir, legacy.Suffix, true, legacy.PreservedEntries...)
+		parent, err := fsutil.OpenDirAt(workspace, legacy.Parent)
+		if errors.Is(err, os.ErrNotExist) || fsutil.IsNoFollowTypeError(err) {
+			continue
+		}
+		if err != nil {
+			return nil, readinessErr("open", legacy.Parent, err)
+		}
+		err = inst.scanLegacySkills(parent, legacy.Name, legacy.Suffix, legacy.PreservedEntries, &details)
+		_ = parent.Close()
 		if err != nil {
 			return nil, err
-		}
-		for _, path := range paths {
-			details = append(details, "legacy-skills: "+filepath.ToSlash(inst.relativePath(path)))
 		}
 	}
 	return newReadinessCheck(readinessCheckDisabledArtifacts, details), nil
@@ -521,11 +532,21 @@ func (inst *installer) hasDisabledArtifact(artifact projection.ClientArtifact) (
 		}
 		return true, nil
 	}
-	info, _, err := projection.InspectArtifact(inst.root, artifact.RelPath, inst.sys.Lstat)
-	if err != nil || info == nil || !info.Mode().IsRegular() {
-		return false, err
+	current := inst.root
+	parts := strings.Split(artifact.RelPath, "/")
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, err := inst.sys.Lstat(current)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, readinessErr("lstat", current, err)
+		}
+		if leaf := i == len(parts)-1; (leaf && !info.Mode().IsRegular()) || (!leaf && !info.IsDir()) {
+			return false, nil
+		}
 	}
-	current := filepath.Join(inst.root, artifact.RelPath)
 	data, err := inst.sys.ReadFile(current)
 	if err != nil {
 		return false, readinessErr("read", current, err)
@@ -570,52 +591,77 @@ func countMarkdownFiles(inst *installer, root string) (int, error) {
 	return count, nil
 }
 
-func listReadinessFilesWithSuffix(inst *installer, root string, suffix string, requireMarker bool, preservedEntries ...string) ([]string, time.Time, error) {
-	rootInfo, _, err := projection.InspectArtifact(inst.root, inst.relativePath(root), inst.sys.Lstat)
-	if err != nil || rootInfo == nil || !rootInfo.IsDir() {
-		return nil, time.Time{}, err
+// scanLegacySkills follows only opened directories. Entry types are hints:
+// both the directory and the marker file can change after ReadDir.
+func (inst *installer) scanLegacySkills(parent *os.File, name, suffix string, preserved []string, details *[]string) error {
+	dir, err := fsutil.OpenDirAt(parent, name)
+	if errors.Is(err, os.ErrNotExist) || fsutil.IsNoFollowTypeError(err) {
+		return nil
 	}
+	if err != nil {
+		return readinessErr("open", filepath.Join(parent.Name(), name), err)
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return readinessErr("list", dir.Name(), err)
+	}
+	for _, entry := range entries {
+		if slices.Contains(preserved, entry.Name()) {
+			continue
+		}
+		if entry.IsDir() {
+			if err := inst.scanLegacySkills(dir, entry.Name(), suffix, nil, details); err != nil {
+				return err
+			}
+			continue
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), suffix) {
+			continue
+		}
+		path := filepath.Join(dir.Name(), entry.Name())
+		data, err := fsutil.ReadRegularFileAt(dir, entry.Name())
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, fsutil.ErrNotRegularFile) || errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return readinessErr("read", path, err)
+		}
+		if projection.HasGeneratedFileMarker(data) {
+			*details = append(*details, "legacy-skills: "+filepath.ToSlash(inst.relativePath(path)))
+		}
+	}
+	return nil
+}
 
-	paths := make([]string, 0)
+// Live shared skills may have a relocated .agents parent. Only their
+// timestamps are needed, so no marker files are opened.
+func newestSharedSkill(inst *installer, root string) (time.Time, error) {
+	if _, err := inst.sys.Stat(root); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, readinessErr("stat", root, err)
+	}
 	latest := time.Time{}
-	err = inst.sys.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	err := inst.sys.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if filepath.Dir(path) == root && slices.Contains(preservedEntries, entry.Name()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), skillManifestFileName) {
 			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
-		if !strings.HasSuffix(entry.Name(), suffix) {
-			return nil
-		}
-		if requireMarker {
-			data, err := inst.sys.ReadFile(path)
-			if err != nil {
-				return readinessErr("read", path, err)
-			}
-			if !projection.HasGeneratedFileMarker(data) {
-				return nil
-			}
 		}
 		info, err := inst.sys.Stat(path)
 		if err != nil {
 			return readinessErr("stat", path, err)
 		}
-		paths = append(paths, path)
 		latest = maxModTime(latest, info.ModTime())
 		return nil
 	})
 	if err != nil {
-		return nil, time.Time{}, readinessErr("walk", root, err)
+		return time.Time{}, readinessErr("walk", root, err)
 	}
-	sort.Strings(paths)
-	return paths, latest, nil
+	return latest, nil
 }
 
 func maxModTime(current time.Time, candidate time.Time) time.Time {
