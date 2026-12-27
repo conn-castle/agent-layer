@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -11,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestCheckInstructions_AgentsMD(t *testing.T) {
@@ -94,17 +97,42 @@ func TestCheckInstructions_NoFiles(t *testing.T) {
 	assert.Equal(t, "local and imported", summary.Subject)
 }
 
-func TestCheckInstructions_AgentsMDReadError(t *testing.T) {
-	tmpDir := t.TempDir()
-	threshold := 4000
-	agentsPath := filepath.Join(tmpDir, "AGENTS.md")
-
-	// Create a directory with the same name to cause ReadFile to fail
-	err := os.Mkdir(agentsPath, 0700)
-	require.NoError(t, err)
-
-	_, _, err = CheckInstructionsContext(t.Context(), tmpDir, tmpDir, &threshold, nil)
-	require.Error(t, err)
+func TestCheckInstructions_AgentsMDLookup(t *testing.T) {
+	fallback := &InstructionFallback{Instructions: []config.InstructionFile{{Content: "fallback"}}}
+	for kind, wantErr := range map[string]error{
+		"missing": nil, "directory": fsutil.ErrNotRegularFile, "symlink loop": syscall.ELOOP,
+		"fifo": fsutil.ErrNotRegularFile, "linked fifo": fsutil.ErrNotRegularFile,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "AGENTS.md")
+			var summary InstructionSummary
+			check := func() (err error) {
+				_, summary, err = CheckInstructionsContext(t.Context(), root, root, nil, fallback)
+				return err
+			}
+			var err error
+			switch kind {
+			case "fifo", "linked fifo":
+				err = testutil.BoundedFIFO(t, testutil.MakeFIFO(t, path, kind == "linked fifo"), check)
+			case "directory":
+				require.NoError(t, os.Mkdir(path, 0o700))
+				err = check()
+			case "symlink loop":
+				require.NoError(t, os.Symlink(path, path))
+				err = check()
+			default:
+				err = check()
+			}
+			if wantErr == nil {
+				require.NoError(t, err)
+				require.Equal(t, InstructionSummary{Tokens: EstimateTokens("fallback"), Subject: "local and imported"}, summary)
+				return
+			}
+			require.ErrorIs(t, err, wantErr)
+			require.ErrorContains(t, err, path)
+		})
+	}
 }
 
 func TestCheckInstructions_InstructionsDirReadError(t *testing.T) {
