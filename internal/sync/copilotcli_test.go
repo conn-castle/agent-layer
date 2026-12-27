@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -202,34 +204,38 @@ func TestWriteCopilotMCPConfigEmptyServersKeepsTopLevelKey(t *testing.T) {
 	}
 }
 
-func TestCleanCopilotOutputsRemovesMCPConfig(t *testing.T) {
+func TestCopilotMCPRejectsSymlinkedDirectory(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	sys := RealSystem{}
+	for name, enabled := range map[string]bool{"write": true, "cleanup": false} {
+		t.Run(name, func(t *testing.T) {
+			root, project := loadSyncFixtureProject(t)
+			project.Config.Agents.CopilotCLI.Enabled = &enabled
+			outside := t.TempDir()
+			path := filepath.Join(outside, "mcp-config.json")
+			const original = `{"mcpServers":{"personal":{}}}`
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			require.NoError(t, os.Symlink(outside, filepath.Join(root, ".copilot")))
 
-	// Set up artifacts as if Copilot were previously enabled.
-	copilotDir := filepath.Join(root, ".copilot")
-	if err := os.MkdirAll(copilotDir, 0o700); err != nil {
-		t.Fatalf("mkdir .copilot: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(copilotDir, "mcp-config.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatalf("write mcp-config: %v", err)
-	}
-
-	if err := cleanCopilotOutputs(sys, root); err != nil {
-		t.Fatalf("cleanCopilotOutputs error: %v", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(copilotDir, "mcp-config.json")); !os.IsNotExist(err) {
-		t.Fatalf("expected mcp-config.json to be removed")
+			_, err := RunWithProject(RealSystem{}, root, project)
+			require.Equal(t, original, readTestFile(t, path))
+			require.ErrorContains(t, err, ".copilot")
+		})
 	}
 }
 
-func TestCleanCopilotOutputsNoArtifacts(t *testing.T) {
+func TestCleanCopilotOutputs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	// No .copilot/ exists — should not error.
-	if err := cleanCopilotOutputs(RealSystem{}, root); err != nil {
-		t.Fatalf("cleanCopilotOutputs error on clean dir: %v", err)
-	}
+	sys := RealSystem{}
+	copilotDir := filepath.Join(root, ".copilot")
+	path := filepath.Join(copilotDir, "mcp-config.json")
+
+	require.NoError(t, cleanCopilotOutputs(sys, root))
+	require.NoDirExists(t, copilotDir)
+
+	require.NoError(t, os.Mkdir(copilotDir, 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(`{}`), 0o600))
+	require.NoError(t, cleanCopilotOutputs(sys, root))
+	require.NoFileExists(t, path)
+	require.NoError(t, cleanCopilotOutputs(sys, root))
 }

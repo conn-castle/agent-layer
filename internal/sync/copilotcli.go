@@ -38,12 +38,11 @@ func (p Policy) writeCopilotMCPConfig(sys System, root string, project *config.P
 	}
 	data = append(data, '\n')
 
-	copilotDir := filepath.Join(root, ".copilot")
-	if err := sys.MkdirAll(copilotDir, 0o755); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, copilotDir, err)
+	path := filepath.Join(root, projection.CopilotMCPConfigPath)
+	if _, err := ensureRealDirectory(sys, filepath.Dir(path)); err != nil {
+		return fmt.Errorf("prepare Copilot config directory: %w", err)
 	}
 
-	path := filepath.Join(root, projection.CopilotMCPConfigPath)
 	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -88,6 +87,13 @@ func buildCopilotMCPConfig(project *config.ProjectConfig, options projection.Dis
 // Call this when agents.copilot_cli is disabled so stale config does not persist.
 func cleanCopilotOutputs(sys System, root string) error {
 	mcpConfigPath := filepath.Join(root, projection.CopilotMCPConfigPath)
+	_, exists, err := inspectRealDirectory(sys, filepath.Dir(mcpConfigPath))
+	if err != nil {
+		return fmt.Errorf("inspect Copilot config directory: %w", err)
+	}
+	if !exists {
+		return nil
+	}
 	if err := sys.Remove(mcpConfigPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, mcpConfigPath, err)
 	}
