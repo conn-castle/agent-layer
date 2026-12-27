@@ -358,6 +358,7 @@ type providerPipes struct {
 	stdout, stderr, stdoutWrite    *os.File
 	acpRead, acpWrite              *os.File
 	transport                      *isolatedStdioRWC
+	bridge                         atomic.Pointer[isolatedMuxHost]
 }
 
 // close also covers partial setup and failures before cmd.Start.
@@ -424,6 +425,23 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.childIn, p.childOut, p.stderrWrite
 	return nil
+}
+
+func (p *providerPipes) startMux(launch *isolatedProviderLaunch, prompt []byte, termination *providerTermination, onMuxErr func(error)) {
+	host, err := startIsolatedMuxHost(context.Background(), p.transport, launch, prompt, p.stdoutWrite, p.acpRead, onMuxErr)
+	if err != nil {
+		_ = p.stdoutWrite.Close()
+		if p.acpRead != nil {
+			_ = p.acpRead.Close()
+		}
+		onMuxErr(err)
+		return
+	}
+	p.bridge.Store(host)
+	// A stop request may have raced the handshake.
+	if termination.hasRequested() {
+		host.close()
+	}
 }
 
 // Sanitize before persisting or interpreting events. Rewriting an identifier
@@ -573,9 +591,8 @@ func executeProviderWithTermination(
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
-	var bridge atomic.Pointer[isolatedMuxHost]
 	if command.Isolated != nil {
-		termination.onBeforeStop = func() { bridge.Load().close() }
+		termination.onBeforeStop = func() { pipes.bridge.Load().close() }
 		termination.onStop = func() error {
 			return removeIsolatedContainers(context.Background(), command.Env, run.Record)
 		}
@@ -596,7 +613,8 @@ func executeProviderWithTermination(
 	var preExecutionRejection bool
 	var lastPersisted time.Time
 	var lastEvent providerEvent
-	var stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
+	var stdoutDrained, stderrDrained, stderrReaderDone, pipesForceClosed atomic.Bool
+	stdoutReaderDone := make(chan struct{})
 	semanticTerminal := func() bool {
 		resultMu.Lock()
 		defer resultMu.Unlock()
@@ -616,7 +634,12 @@ func executeProviderWithTermination(
 		resultMu.Unlock()
 		snapshot.ObservedAt = time.Now().UTC()
 		snapshot.StdoutDrained, snapshot.StderrDrained = stdoutDrained.Load(), stderrDrained.Load()
-		snapshot.StdoutReaderDone, snapshot.StderrReaderDone = stdoutReaderDone.Load(), stderrReaderDone.Load()
+		select {
+		case <-stdoutReaderDone:
+			snapshot.StdoutReaderDone = true
+		default:
+		}
+		snapshot.StderrReaderDone = stderrReaderDone.Load()
 		snapshot.StdoutWritersClosed = snapshot.StdoutDrained || providerPipeWritersClosed(stdoutPipe)
 		snapshot.StderrWritersClosed = snapshot.StderrDrained || providerPipeWritersClosed(stderrPipe)
 		snapshot.Build = buildIdentity
@@ -800,7 +823,7 @@ func executeProviderWithTermination(
 			}, command.MuseBaseline)
 		}
 		stdoutDrained.Store(err == nil)
-		stdoutReaderDone.Store(true)
+		close(stdoutReaderDone)
 		err = filterForcedPipeClose(err, &pipesForceClosed)
 		if err != nil {
 			setFailure(err)
@@ -818,20 +841,21 @@ func executeProviderWithTermination(
 		stderrErr <- err
 	}()
 	if command.Isolated != nil {
-		host, err := startIsolatedMuxHost(context.Background(), pipes.transport, command.Isolated, prompt, pipes.stdoutWrite, pipes.acpRead, setFailure)
-		if err != nil {
-			_ = pipes.stdoutWrite.Close()
-			if pipes.acpRead != nil {
-				_ = pipes.acpRead.Close()
+		onMuxErr := func(err error) {
+			if command.Provider == AgentClaude && command.RunMode == dispatchModeFresh && errors.Is(err, errIsolatedPromptClosed) {
+				// Only a closed session guarantees the reader will reach EOF.
+				// Let it classify any rejection before requesting termination.
+				<-stdoutReaderDone
+				resultMu.Lock()
+				rejected := preExecutionRejection
+				resultMu.Unlock()
+				if rejected {
+					return
+				}
 			}
 			setFailure(err)
-		} else {
-			bridge.Store(host)
-			// A stop request may have raced the handshake.
-			if termination.hasRequested() {
-				host.close()
-			}
 		}
+		pipes.startMux(command.Isolated, prompt, termination, onMuxErr)
 	}
 
 	var (
@@ -851,13 +875,18 @@ func executeProviderWithTermination(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
 		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
 	)
-	host := bridge.Load()
+	host := pipes.bridge.Load()
 	host.close()
 	stopSessionMCPAsync()
 	<-sessionMCPDone
 	if host != nil {
 		_ = pipes.stdout.Close()
 		host.wg.Wait()
+		// A mux failure waiting for stdout can request termination after
+		// the leader was reaped. Join that cleanup before proving shutdown.
+		if terminationErr == nil && termination.hasRequested() {
+			terminationErr = termination.providerStopped()
+		}
 	}
 	// Stop the observer first: an isolated observer runs in a helper container
 	// that the run-wide removal below would otherwise kill underneath it.

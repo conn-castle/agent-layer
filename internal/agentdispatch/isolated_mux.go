@@ -55,6 +55,8 @@ const (
 // processes an isolated container may spawn over the mux.
 var isolatedMuxMaxMCPStreams = 32
 
+var errIsolatedPromptClosed = errors.New("isolated provider input closed before the prompt was fully written")
+
 type isolatedBridgeConfig struct {
 	HomeDir         string
 	WorkDir         string
@@ -512,12 +514,24 @@ func startIsolatedMuxHost(
 	}
 
 	host.wg.Go(func() {
+		defer func() { _ = providerStream.Close() }()
+		// Copy handles short writes and treats source EOF as a clean half-close.
+		var input io.Reader = bytes.NewReader(prompt)
 		if acpStdinRead != nil {
-			_, _ = io.Copy(providerStream, acpStdinRead)
-		} else {
-			_, _ = providerStream.Write(prompt)
+			input = acpStdinRead
 		}
-		_ = providerStream.Close()
+		n, err := io.Copy(providerStream, input)
+		if err == nil || muxCtx.Err() != nil || onMuxErr == nil {
+			return
+		}
+		// A provider may exit after writing a rejection without reading the
+		// entire prompt. A closed session still has buffered output to drain.
+		if acpStdinRead == nil && session.IsClosed() {
+			onMuxErr(fmt.Errorf("%w (wrote %d of %d bytes)", errIsolatedPromptClosed, n, len(prompt)))
+			return
+		}
+		// Transport diagnostics can include the failed write's contents.
+		onMuxErr(fmt.Errorf("isolated provider input transfer failed after %d bytes", n))
 	})
 
 	host.wg.Go(func() {

@@ -174,7 +174,7 @@ exit 7
 	seedDir := filepath.Join(dir, "seed")
 	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
 	cfg := isolatedBridgeConfig{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
-	start := func(handshake isolatedBridgeHandshake, wrapper string) (*os.File, func() int) {
+	startMux := func(handshake isolatedBridgeHandshake, wrapper string, prompt []byte, rpc *os.File, onErr func(error)) (*os.File, func() int) {
 		t.Helper()
 		client, server := net.Pipe()
 		out, writer, err := os.Pipe()
@@ -186,7 +186,7 @@ exit 7
 			Handshake: handshake, Proxy: newIsolatedConnectProxy("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
 			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
 		}
-		host, err := startIsolatedMuxHost(t.Context(), client, launch, []byte("hello-prompt"), writer, nil, nil)
+		host, err := startIsolatedMuxHost(t.Context(), client, launch, prompt, writer, rpc, onErr)
 		mustNoErr(t, err)
 		stop := sync.OnceValue(func() int {
 			stopped := make(chan int, 1)
@@ -205,6 +205,10 @@ exit 7
 		})
 		t.Cleanup(func() { stop() })
 		return out, stop
+	}
+	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
+	start := func(handshake isolatedBridgeHandshake, wrapper string) (*os.File, func() int) {
+		return startMux(handshake, wrapper, []byte("hello-prompt"), nil, unexpected)
 	}
 	outR, stop := start(isolatedBridgeHandshake{ // #nosec G101 -- synthetic credential.
 		CredentialRelPath: ".claude/.credentials.json", CredentialBytes: []byte(`{"ok":true}`),
@@ -229,11 +233,43 @@ exit 7
 		t.Fatalf("credential mode = %o, want 0600", info.Mode().Perm())
 	}
 
+	rpcInput := func(data string) *os.File {
+		r, w, err := os.Pipe()
+		mustNoErr(t, err)
+		go func() { _, _ = io.WriteString(w, data); _ = w.Close() }()
+		return r
+	}
+	echo, stopEcho := startMux(isolatedBridgeHandshake{ProviderPath: "/bin/cat"}, "", nil, rpcInput("rpc"), unexpected)
+	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
+	replyRPC, err := io.ReadAll(echo)
+	mustNoErr(t, err)
+	require.Equal(t, "rpc", string(replyRPC))
+	require.Zero(t, stopEcho())
+
+	// Exit after one line with more than a full yamux window still pending.
+	input := "private-input\n" + strings.Repeat("x", 2<<20)
+	earlyExit := isolatedBridgeHandshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
+	for _, tc := range []struct {
+		prompt []byte
+		rpc    *os.File
+	}{{[]byte(input), nil}, {nil, rpcInput(input)}} {
+		failures := make(chan error, 2)
+		_, stopInput := startMux(earlyExit, "", tc.prompt, tc.rpc, func(err error) { failures <- err })
+		select {
+		case failure := <-failures:
+			require.ErrorContains(t, failure, "isolated provider input")
+			require.NotContains(t, failure.Error(), "private-input")
+		case <-time.After(3 * time.Second):
+			t.Fatalf("input interruption was not reported (RPC=%t)", tc.rpc != nil)
+		}
+		stopInput()
+	}
+
 	// Child process group is killed promptly when the mux closes.
 	pidFile := filepath.Join(dir, "child.pid")
 	sleeper := filepath.Join(dir, "sleep.sh")
 	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
-	_, stopSleeper := start(isolatedBridgeHandshake{ProviderPath: sleeper}, "")
+	_, stopSleeper := startMux(isolatedBridgeHandshake{ProviderPath: sleeper}, "", []byte(input), nil, unexpected)
 	waitForTestPath(t, pidFile)
 	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
 	mustNoErr(t, err)
@@ -1288,6 +1324,21 @@ esac
 	require.Equal(t, currentBuildIdentity(), finished.AgentLayerBuild)
 	if !finished.TerminationConfirmed {
 		t.Fatal("expected confirmed termination after container removal")
+	}
+
+	// Only a proven rejection allows a fresh retry after an interrupted write.
+	for _, tc := range []struct{ script, reason, delivery string }{
+		{"exit 0", "isolated provider input", statusUnknown},
+		{stubClaudeSession + claudeAuthFailureSequence, "Failed to authenticate", promptNotDelivered},
+	} {
+		run, cmd := prepare(t, start("early exit"), dispatchModeFresh, runtimeSessionID)
+		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "early-exit")
+		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n"+tc.script)
+		_, err := executeProvider(cmd, bytes.Repeat([]byte("x"), 2<<20), run, root, nil, func(string) error { return nil })
+		require.ErrorContains(t, err, tc.reason)
+		require.ErrorIs(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run, Env: env}, err), err)
+		require.True(t, run.Record.TerminationConfirmed)
+		require.Equal(t, tc.delivery, run.Record.promptDelivery(), "%v", err)
 	}
 
 	// Continue rejects mismatched SandboxHost and succeeds inheriting SandboxIsolated.
