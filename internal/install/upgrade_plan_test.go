@@ -831,7 +831,7 @@ func TestBuildUpgradePlan_RemovalEvidenceFailuresBeforeFiltering(t *testing.T) {
 				absPath := filepath.Join(root, filepath.FromSlash(path))
 				require.NoError(t, os.WriteFile(absPath, []byte("local\n"), 0o600))
 				inst := &installer{root: root, sys: RealSystem{}}
-				entries, err := inst.currentTemplateEntries()
+				entries, err := inst.templates().currentTemplateEntries()
 				require.NoError(t, err)
 				for _, entry := range entries {
 					_, err := os.Stat(filepath.Join(root, filepath.FromSlash(entry.relPath)))

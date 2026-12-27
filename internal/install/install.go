@@ -91,7 +91,7 @@ type installer struct {
 	diffs                   []string
 	unknowns                []string
 	pinVersion              string
-	templateEntries         map[string][]templateEntry
+	discovery               *templateDiscovery
 	templateMatchCache      map[string]matchCacheEntry
 	diffMaxLines            int
 	managedDiffPreviews     map[string]DiffPreview
@@ -291,7 +291,7 @@ func (inst *installer) upgradeTransactionSteps(catalogDirs []templateDir) []tran
 }
 
 func (inst *installer) runUpgradeTransaction(snapshot *upgradeSnapshot) error {
-	catalogDirs, err := inst.installedCatalogSkillTemplateDirs()
+	catalogDirs, err := inst.templates().installedCatalogSkillTemplateDirs()
 	if err != nil {
 		return err
 	}
@@ -383,7 +383,8 @@ func (inst *installer) writeVSCodeLaunchers() error {
 }
 
 func (inst *installer) writeTemplateFiles() error {
-	for _, file := range inst.userOwnedSeedFiles() {
+	d := inst.templates()
+	for _, file := range d.userOwnedSeedFiles() {
 		missing, err := inst.seedFileMissing(file.path)
 		if err != nil {
 			return err
@@ -398,14 +399,14 @@ func (inst *installer) writeTemplateFiles() error {
 
 	// Agent-owned internal files: always overwrite to enforce safety invariants.
 	alwaysOverwrite := func(string) (bool, error) { return true, nil }
-	for _, file := range inst.agentOnlyFiles() {
+	for _, file := range d.agentOnlyFiles() {
 		if err := inst.writeTemplateFile(file.path, file.template, file.perm, alwaysOverwrite, nil); err != nil {
 			return err
 		}
 	}
 
 	// Upgrade-managed files: overwrite behavior is controlled by init/upgrade flags.
-	for _, file := range inst.managedTemplateFiles() {
+	for _, file := range d.managedTemplateFiles() {
 		if err := inst.writeTemplateFile(file.path, file.template, file.perm, inst.shouldOverwrite, inst.recordDiff); err != nil {
 			return err
 		}
@@ -461,7 +462,7 @@ func (inst *installer) writeVersionFile() error {
 }
 
 func (inst *installer) writeTemplateDirs() error {
-	dirs, err := inst.activeAllTemplateDirs()
+	dirs, err := inst.templates().activeAllTemplateDirs()
 	if err != nil {
 		return err
 	}

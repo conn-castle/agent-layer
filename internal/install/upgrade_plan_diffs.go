@@ -40,7 +40,7 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 		diffMaxLines: normalizeDiffMaxLines(opts.MaxDiffLines),
 	}
 
-	templatePathByRel, err := inst.allTemplatePathByRel()
+	templatePathByRel, err := inst.templates().allTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 		if err != nil {
 			return nil, err
 		}
-		ungatedTemplatePaths, err = inst.ungatedTemplatePathByRel()
+		ungatedTemplatePaths, err = inst.templates().ungatedTemplatePathByRel()
 		if err != nil {
 			return nil, err
 		}
@@ -177,12 +177,12 @@ func (inst *installer) additionPreviewBytes(relPath string, templatePathByRel ma
 	return templateBytes, statuslineSeedOriginTemplate, nil
 }
 
-func (inst *installer) allTemplatePathByRel() (map[string]string, error) {
-	managed, err := inst.managedTemplatePathByRel()
+func (d *templateDiscovery) allTemplatePathByRel() (map[string]string, error) {
+	managed, err := d.managedTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
-	memory, err := inst.memoryTemplatePathByRel()
+	memory, err := d.memoryTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
