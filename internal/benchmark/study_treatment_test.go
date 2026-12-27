@@ -917,7 +917,7 @@ func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing
 	checks, _ := stubStudyInfrastructure(t, root)
 
 	runtimePreflights := 0
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
+	checks.preflightRuntime = func(context.Context, ExecutionRequest) error {
 		runtimePreflights++
 		return nil
 	}
