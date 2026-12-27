@@ -178,6 +178,10 @@ type previewFS struct {
 	skills []fs.DirEntry
 }
 
+// Stat keeps the wrapped filesystem's non-opening Stat; without it fs.Stat falls
+// back to Open, which blocks on a FIFO.
+func (p *previewFS) Stat(name string) (fs.FileInfo, error) { return fs.Stat(p.FS, name) }
+
 func (p *previewFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	if name != filepath.ToSlash(config.DefaultPaths("").SkillsDir) {
 		return fs.ReadDir(p.FS, name)

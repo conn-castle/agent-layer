@@ -65,6 +65,22 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 	}
 }
 
+func TestLoadSourcesForInspectRefusesSkillLockFIFO(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		root := newSourcesTestRoot(t)
+		writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills-imported", "remote"), "remote", "Body")
+		path := config.DefaultPaths(root).SkillsLockPath
+		fifo := testutil.MakeFIFO(t, path, linked)
+		err := testutil.BoundedFIFO(t, fifo, func() error {
+			_, err := LoadSourcesForInspect(t.Context(), RealSystem{}, root, root)
+			return err
+		})
+		if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
+			t.Fatalf("linked=%v: error = %v, want non-regular path %s", linked, err, path)
+		}
+	}
+}
+
 func TestNativeConfigReadersMergeRegularSymlinks(t *testing.T) {
 	for _, relative := range []string{".codex/config.toml", ".grok-config/trusted_folders.toml", ".vscode/settings.json"} {
 		t.Run(relative, func(t *testing.T) {

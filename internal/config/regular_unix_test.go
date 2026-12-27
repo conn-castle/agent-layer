@@ -15,7 +15,7 @@ import (
 )
 
 func TestDocumentReadersRefuseFIFO(t *testing.T) {
-	for _, reader := range []string{"config-fs", "env-fs", "commands-fs", "instruction-lock-fs", "instruction-file-fs", "env", "lenient"} {
+	for _, reader := range []string{"config-fs", "env-fs", "commands-fs", "instruction-lock-fs", "instruction-file-fs", "project-skill-lock-fs", "user-skill-lock-fs", "env", "lenient"} {
 		for _, linked := range []bool{false, true} {
 			name := reader + "/direct"
 			if linked {
@@ -63,6 +63,26 @@ func TestDocumentReadersRefuseFIFO(t *testing.T) {
 						t.Fatal(err)
 					}
 					read = func() error { _, err := readFileFS(os.DirFS(root), root, path); return err }
+				case "project-skill-lock-fs", "user-skill-lock-fs":
+					read = func() error { _, err := CombineImportedSkillsFS(os.DirFS(root), root, nil); return err }
+					if reader == "user-skill-lock-fs" {
+						paths = UserPaths(root)
+						if err := os.WriteFile(paths.ConfigPath, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						read = func() error { _, err := LoadUserConfig(root); return err }
+					}
+					path = paths.SkillsLockPath
+					skill := filepath.Join(paths.ImportedSkillsDir, "alpha")
+					if err := os.MkdirAll(skill, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: alpha\ndescription: Imported.\n---\n\nBody"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := read(); err == nil || !strings.Contains(err.Error(), "have no entry in") {
+						t.Fatalf("missing lock error = %v, want orphan diagnostic", err)
+					}
 				case "env":
 					read = func() error { _, err := LoadEnv(path); return err }
 				case "lenient":

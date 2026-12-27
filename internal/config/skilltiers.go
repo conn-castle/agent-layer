@@ -94,13 +94,10 @@ func importedDirectoryNames(fsys fs.FS, root string, dir string) ([]string, erro
 
 // loadSkillLockNames returns the locked skill names. A missing lockfile yields
 // an empty set so every present imported directory is reported as an orphan; a
-// malformed lockfile fails loudly rather than being treated as empty.
+// malformed or non-regular lockfile fails loudly rather than being treated as
+// empty.
 func loadSkillLockNames(fsys fs.FS, root string, lockPath string) (map[string]struct{}, error) {
-	rel, err := filepath.Rel(root, lockPath)
-	if err != nil {
-		return nil, fmt.Errorf(messages.SyncReadFailedFmt, lockPath, err)
-	}
-	data, err := fs.ReadFile(fsys, filepath.ToSlash(rel))
+	data, err := readFileFS(fsys, root, lockPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return map[string]struct{}{}, nil
