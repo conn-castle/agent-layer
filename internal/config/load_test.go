@@ -786,13 +786,32 @@ enabled = true
 	}
 }
 
-func TestParseConfig_TOMLSyntaxErrorIsNotValidationError(t *testing.T) {
-	_, err := ParseConfig([]byte(`{{{`), "test")
-	if err == nil {
-		t.Fatal("expected TOML syntax error")
-	}
-	if errors.Is(err, ErrConfigValidation) {
-		t.Fatalf("TOML syntax error should not match ErrConfigValidation, got: %v", err)
+func TestParseConfig_DecodePrecedence(t *testing.T) {
+	const alias = `mcp.servers = [{clients = ["codex", "gemini"]}]`
+	for _, tc := range []struct {
+		data, message       string
+		validation, upgrade bool
+	}{
+		{`{{{`, "invalid config test", false, false},
+		{"[agents.gemini]\n[agents.codex]\nenabled = 1", "invalid config test", false, false},
+		{alias, "test contains configuration", true, true},
+		{`mcp.servers = [{clients = ["gemini"], Clients = ["codex"]}]`, "test contains configuration", true, true},
+		{"[[mcp.servers]]\n" + `clients = ["g\u0065mini"]`, "test contains configuration", true, true},
+		{`mcp.servers = [{Clients = ["gemini"]}]`, "test: approvals.mode", true, false},
+		{alias + "\n[agents.gemini]", "test contains configuration", true, true},
+		{"[agents.gemini]\n[agents.claude-vscode]", "test contains configuration", true, true},
+		{"[agents.codex.dispatch]\n[agents.gemini]", "test: agents.gemini", true, true},
+		{"unknown = true\n[agents.claude.dispatch]", "test: agents.<agent>.dispatch", true, true},
+		{`unknown = "gemini"`, "test: unrecognized config keys", true, false},
+	} {
+		t.Run(tc.data, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tc.data), "test")
+			require.ErrorContains(t, err, tc.message)
+			require.Equal(t, tc.validation, errors.Is(err, ErrConfigValidation))
+			require.Equal(t, tc.upgrade, errors.Is(err, ErrConfigNeedsUpgrade))
+			_, err = ParseConfigLenient([]byte(tc.data), "test")
+			require.Equal(t, tc.validation, err == nil)
+		})
 	}
 }
 

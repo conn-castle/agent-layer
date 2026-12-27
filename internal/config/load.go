@@ -86,21 +86,33 @@ func filterAgentLayerEnv(env map[string]string) map[string]string {
 // data is the TOML content; source is used in error messages.
 func ParseConfig(data []byte, source string) (*Config, error) {
 	var cfg Config
-	if err := toml.Unmarshal(data, &cfg); err != nil {
+	decoder := toml.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(&cfg)
+	if _, unknown := errors.AsType[*toml.StrictMissingError](err); err != nil && !unknown {
 		return nil, fmt.Errorf(messages.ConfigInvalidConfigFmt, source, err)
 	}
-	if HasRetiredConfigAliases(data) {
+
+	// Retired tables trigger strict errors. A "gemini" client is a valid
+	// string, and case-insensitive struct decoding can overwrite clients
+	// with Clients. Only skip the raw check when the value cannot occur,
+	// including via TOML escapes.
+	var raw rawConfig
+	if err != nil || bytes.Contains(data, []byte(legacyGemini)) || bytes.IndexByte(data, '\\') >= 0 {
+		raw = decodeRawConfig(data)
+	}
+	if raw.hasRetiredAliases() {
 		return nil, fmt.Errorf("%w: %w: "+messages.TransitionConfigFmt, ErrConfigValidation, ErrConfigNeedsUpgrade, source)
 	}
-	if err := decodeStrict(data); err != nil {
-		if HasLegacyGeminiConfig(data) {
+	if err != nil {
+		if raw.hasLegacyGemini() {
 			// Wrap ErrConfigNeedsUpgrade so repair tools redirect to `al upgrade`.
 			// The message already embeds the `al upgrade` guidance, so the generic
 			// ConfigValidationGuidance suffix (which suggests `al wizard` can fix
 			// it) is omitted here — the wizard cannot rewrite this legacy key.
 			return nil, fmt.Errorf("%w: %w: "+messages.ConfigLegacyGeminiUnsupportedFmt, ErrConfigValidation, ErrConfigNeedsUpgrade, source)
 		}
-		if HasLegacyDispatchConfig(data) {
+		if raw.hasLegacyDispatch() {
 			return nil, fmt.Errorf("%w: %w: "+messages.ConfigLegacyDispatchUnsupportedFmt, ErrConfigValidation, ErrConfigNeedsUpgrade, source)
 		}
 		return nil, fmt.Errorf("%w: "+messages.ConfigUnrecognizedKeysFmt+" "+messages.ConfigValidationGuidance, ErrConfigValidation, source, err)
@@ -138,15 +150,27 @@ func IsRetiredConfigKeyPath(path string) bool {
 	return false
 }
 
+type rawConfig map[string]any
+
+// Legacy probes treat undecodable input as no match, leaving the typed
+// decoder responsible for reporting syntax and type errors.
+func decodeRawConfig(data []byte) rawConfig {
+	var raw rawConfig
+	if err := toml.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	return raw
+}
+
 // HasLegacyGeminiConfig reports whether `data` contains a legacy `[agents.gemini]`
 // table or any subkey under it. Parses the raw TOML map so whitespace, tabs,
 // comments, and TOML inline-table forms are all handled correctly — the previous
 // space-strip substring scan missed tab-indented and comment-style configs.
 func HasLegacyGeminiConfig(data []byte) bool {
-	var raw map[string]any
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		return false
-	}
+	return decodeRawConfig(data).hasLegacyGemini()
+}
+
+func (raw rawConfig) hasLegacyGemini() bool {
 	agents, ok := raw["agents"].(map[string]any)
 	if !ok {
 		return false
@@ -158,10 +182,10 @@ func HasLegacyGeminiConfig(data []byte) bool {
 // HasLegacyDispatchConfig reports whether data contains retired per-agent
 // dispatch default tables that must be removed by al upgrade.
 func HasLegacyDispatchConfig(data []byte) bool {
-	var raw map[string]any
-	if err := toml.Unmarshal(data, &raw); err != nil {
-		return false
-	}
+	return decodeRawConfig(data).hasLegacyDispatch()
+}
+
+func (raw rawConfig) hasLegacyDispatch() bool {
 	agents, ok := raw["agents"].(map[string]any)
 	if !ok {
 		return false
@@ -176,16 +200,6 @@ func HasLegacyDispatchConfig(data []byte) bool {
 		}
 	}
 	return false
-}
-
-// decodeStrict re-decodes the TOML data with strict unknown-field rejection.
-// This catches keys that toml.Unmarshal silently ignores (e.g. model on
-// enable-only agents whose struct has no Model field).
-func decodeStrict(data []byte) error {
-	var cfg Config
-	decoder := toml.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(&cfg)
 }
 
 // ParseConfigLenient parses config TOML data without validation.
@@ -212,10 +226,10 @@ func LoadConfigLenient(path string) (*Config, error) {
 
 // HasRetiredConfigAliases recognizes aliases no longer converted by this CLI.
 func HasRetiredConfigAliases(data []byte) bool {
-	var raw map[string]any
-	if toml.Unmarshal(data, &raw) != nil {
-		return false
-	}
+	return decodeRawConfig(data).hasRetiredAliases()
+}
+
+func (raw rawConfig) hasRetiredAliases() bool {
 	agents, _ := raw["agents"].(map[string]any)
 	if _, ok := agents[legacyClaudeVSCode]; ok {
 		return true
