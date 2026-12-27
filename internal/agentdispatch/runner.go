@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -359,8 +360,6 @@ type providerPipes struct {
 	stdout, stderr, stdoutWrite    *os.File
 	acpRead, acpWrite              *os.File
 	transport                      *isolatedbridge.Stdio
-	bridge                         atomic.Pointer[isolatedMuxHost]
-	inputErr                       error // written by the input pump, read after host.wg.Wait
 }
 
 // close also covers partial setup and failures before cmd.Start.
@@ -429,38 +428,29 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	return nil
 }
 
-func (p *providerPipes) startMux(command providerCommand, prompt []byte, termination *providerTermination, setFailure func(error)) {
-	if command.Provider == AgentMuse {
-		// stageIsolatedMuseConfig supplies the entire prompt via --prompt-file.
-		prompt = nil
+func (p *providerPipes) startMux(
+	ctx context.Context, command providerCommand, prompt []byte, requestStop func(), setFailure func(error),
+) (*isolatedbridge.Host, error) {
+	launch := command.Isolated
+	cfg := isolatedbridge.HostConfig{
+		Handshake: launch.Handshake, Proxy: launch.Proxy, Stdout: p.stdoutWrite,
+		RequestStop: requestStop, OutputError: setFailure,
 	}
-	onMuxErr := func(err error) {
-		input, ok := err.(*isolatedInputError)
-		if !ok {
-			setFailure(err)
-			return
+	if p.acpRead != nil {
+		cfg.Stdin = p.acpRead
+	} else {
+		if command.Provider == AgentMuse {
+			// stageIsolatedMuseConfig supplies the prompt via --prompt-file.
+			prompt = nil
 		}
-		p.inputErr = input
-		// A disconnected session already ends stdout. Let the runner
-		// drain it and collect the provider's own exit status.
-		if !input.sessionEnded {
-			termination.request()
-		}
+		cfg.Stdin = io.NopCloser(bytes.NewReader(prompt))
 	}
-	host, err := startIsolatedMuxHost(context.Background(), p.transport, command.Isolated, prompt, p.stdoutWrite, p.acpRead, onMuxErr)
-	if err != nil {
-		_ = p.stdoutWrite.Close()
-		if p.acpRead != nil {
-			_ = p.acpRead.Close()
-		}
-		setFailure(err)
-		return
+	if launch.StagedMCP.Executable != "" {
+		cfg.MCPCommand = launch.mcpCommand
 	}
-	p.bridge.Store(host)
-	// A stop request may have raced the handshake.
-	if termination.hasRequested() {
-		host.close()
-	}
+	transport := p.transport
+	p.transport, p.acpRead, p.stdoutWrite = nil, nil, nil
+	return isolatedbridge.StartHost(ctx, transport, cfg)
 }
 
 // Sanitize before persisting or interpreting events. Rewriting an identifier
@@ -610,8 +600,13 @@ func executeProviderWithTermination(
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
+	var muxCtx context.Context
 	if command.Isolated != nil {
-		termination.onBeforeStop = func() { pipes.bridge.Load().close() }
+		// Install cancellation before starting the handshake.
+		var cancel context.CancelFunc
+		muxCtx, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		termination.onBeforeStop = cancel
 		termination.onStop = func() error {
 			return isolatedRunContainers(command.Env, run.Record).Remove()
 		}
@@ -853,8 +848,12 @@ func executeProviderWithTermination(
 		}
 		stderrErr <- err
 	}()
+	var host *isolatedbridge.Host
 	if command.Isolated != nil {
-		pipes.startMux(command, prompt, termination, setFailure)
+		host, err = pipes.startMux(muxCtx, command, prompt, termination.request, setFailure)
+		if err != nil {
+			setFailure(err)
+		}
 	}
 
 	var (
@@ -874,18 +873,18 @@ func executeProviderWithTermination(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
 		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
 	)
-	host := pipes.bridge.Load()
-	bridgeDrained := host.finish()
 	stopSessionMCPAsync()
-	<-sessionMCPDone
+	bridgeDrained := command.Isolated == nil
+	var inputErr error
 	if host != nil {
 		_ = pipes.stdout.Close()
-		host.wg.Wait()
+		bridgeDrained, inputErr = host.Finish()
 		// Join any termination requested by the last input write.
 		if terminationErr == nil && termination.hasRequested() {
 			terminationErr = termination.providerStopped()
 		}
 	}
+	<-sessionMCPDone
 	// Stop the observer first: an isolated observer runs in a helper container
 	// that the run-wide removal below would otherwise kill underneath it.
 	if err := approvalObserver.stop(); err != nil {
@@ -911,7 +910,7 @@ func executeProviderWithTermination(
 	result.Usage = usage
 	resultMu.Unlock()
 	primaryErr := resolveProviderPrimaryError(command.Provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
-	if inputErr := pipes.inputErr; inputErr != nil && signal == nil && !rejectedBeforeExecution {
+	if inputErr != nil && signal == nil && !rejectedBeforeExecution {
 		if primaryErr == nil {
 			primaryErr = withProviderDiagnostic(providerSemanticError(command.Provider, inputErr, false), diagnostic)
 		} else {

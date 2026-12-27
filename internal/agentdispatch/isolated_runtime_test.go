@@ -115,7 +115,8 @@ exit 7
 	} {
 		bad.CredentialBytes = []byte("private-credential")
 		client, done := serve(nil)
-		_, err := startIsolatedMuxHost(t.Context(), client, &isolatedProviderLaunch{Handshake: bad}, nil, nil, nil, nil)
+		in, out := io.Pipe()
+		_, err := isolatedbridge.StartHost(t.Context(), client, isolatedbridge.HostConfig{Handshake: bad, Stdin: in, Stdout: out})
 		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
 		require.NotContains(t, err.Error(), "private-credential")
 		require.Equal(t, 1, <-done)
@@ -123,23 +124,40 @@ exit 7
 		require.NoFileExists(t, filepath.Join(dir, "escape"))
 	}
 
-	startMux := func(handshake isolatedbridge.Handshake, wrapper string, prompt []byte, rpc *os.File, onErr func(error)) (*os.File, func() int) {
+	unexpectedStop := func() { t.Error("unexpected mux stop request") }
+	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
+	startMux := func(
+		ctx context.Context, handshake isolatedbridge.Handshake, wrapper string, input io.ReadCloser, requestStop func(),
+	) (*os.File, *isolatedbridge.Host, <-chan int) {
 		t.Helper()
 		client, done := serve(os.Stderr)
 		out, writer, err := os.Pipe()
 		mustNoErr(t, err)
-		t.Cleanup(func() { _ = out.Close(); _ = writer.Close() })
-		launch := &isolatedProviderLaunch{
-			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"), RunDir: dir, HostMCPEnv: os.Environ(),
-			StagedMCP: stagedSessionMCP{Executable: wrapper, SpecPath: "/unused", Digest: "unused"},
+		t.Cleanup(func() { _ = out.Close() })
+		cfg := isolatedbridge.HostConfig{
+			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"),
+			Stdin: input, Stdout: writer, RequestStop: requestStop, OutputError: unexpected,
 		}
-		host, err := startIsolatedMuxHost(t.Context(), client, launch, prompt, writer, rpc, onErr)
+		if wrapper != "" {
+			cfg.MCPCommand = func(server string) *exec.Cmd {
+				return exec.CommandContext(context.Background(), wrapper, server)
+			}
+		}
+		host, err := isolatedbridge.StartHost(ctx, client, cfg)
 		mustNoErr(t, err)
+		return out, host, done
+	}
+	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
+		ctx, cancel := context.WithCancel(t.Context())
+		out, host, done := startMux(ctx, handshake, wrapper, io.NopCloser(strings.NewReader("hello-prompt")), unexpectedStop)
 		stop := sync.OnceValue(func() int {
 			stopped := make(chan int, 1)
 			go func() {
-				host.close()
-				host.wg.Wait()
+				cancel()
+				_, inputErr := host.Finish()
+				if inputErr != nil {
+					unexpected(inputErr)
+				}
 				stopped <- <-done
 			}()
 			select {
@@ -152,10 +170,6 @@ exit 7
 		})
 		t.Cleanup(func() { stop() })
 		return out, stop
-	}
-	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
-	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
-		return startMux(handshake, wrapper, []byte("hello-prompt"), nil, unexpected)
 	}
 	outR, stop := start(isolatedbridge.Handshake{ // #nosec G101 -- synthetic credential.
 		CredentialRelPath: ".claude/.credentials.json", CredentialBytes: []byte(`{"ok":true}`),
@@ -187,41 +201,60 @@ exit 7
 		go func() { _, _ = io.WriteString(w, data); _ = w.Close() }()
 		return r
 	}
-	echo, stopEcho := startMux(isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", nil, rpcInput("rpc"), unexpected)
+	echo, host, done := startMux(t.Context(), isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput("rpc"), unexpectedStop)
 	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
 	replyRPC, err := io.ReadAll(echo)
 	mustNoErr(t, err)
 	require.Equal(t, "rpc", string(replyRPC))
-	require.Zero(t, stopEcho())
+	drained, inputErr := host.Finish()
+	mustNoErr(t, inputErr)
+	require.True(t, drained)
+	require.Zero(t, <-done)
 
 	// Exit after one line with more than a full yamux window still pending.
 	input := "private-input\n" + strings.Repeat("x", 2<<20)
 	earlyExit := isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
-	for _, tc := range []struct {
-		prompt []byte
-		rpc    *os.File
-	}{{[]byte(input), nil}, {nil, rpcInput(input)}} {
-		failures := make(chan error, 2)
-		_, stopInput := startMux(earlyExit, "", tc.prompt, tc.rpc, func(err error) { failures <- err })
-		select {
-		case failure := <-failures:
-			require.ErrorContains(t, failure, "isolated provider input")
-			require.NotContains(t, failure.Error(), "private-input")
-		case <-time.After(3 * time.Second):
-			t.Fatalf("input interruption was not reported (RPC=%t)", tc.rpc != nil)
-		}
-		stopInput()
+	for _, source := range []io.ReadCloser{io.NopCloser(strings.NewReader(input)), rpcInput(input)} {
+		out, host, done := startMux(t.Context(), earlyExit, "", source, unexpectedStop)
+		mustNoErr(t, out.SetReadDeadline(time.Now().Add(3*time.Second)))
+		_, err := io.ReadAll(out)
+		mustNoErr(t, err)
+		drained, failure := host.Finish()
+		require.ErrorContains(t, failure, "isolated provider input")
+		require.NotContains(t, failure.Error(), "private-input")
+		require.True(t, drained)
+		require.Zero(t, <-done)
 	}
+
+	// A local read failure must request a stop without exposing its cause.
+	broken, writer := io.Pipe()
+	mustNoErr(t, writer.CloseWithError(errors.New("private-input")))
+	failed, stopFailed := context.WithCancel(t.Context())
+	defer stopFailed()
+	_, host, done = startMux(failed, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", broken, stopFailed)
+	select {
+	case <-failed.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("input failure did not request a stop")
+	}
+	_, inputErr = host.Finish()
+	require.EqualError(t, inputErr, "isolated provider input transfer failed after 0 bytes")
+	<-done
 
 	// Child process group is killed promptly when the mux closes.
 	pidFile := filepath.Join(dir, "child.pid")
 	sleeper := filepath.Join(dir, "sleep.sh")
 	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
-	_, stopSleeper := startMux(isolatedbridge.Handshake{ProviderPath: sleeper}, "", []byte(input), nil, unexpected)
+	ctx, cancel := context.WithCancel(t.Context())
+	_, host, done = startMux(ctx, isolatedbridge.Handshake{ProviderPath: sleeper}, "", io.NopCloser(strings.NewReader(input)), unexpectedStop)
 	waitForTestPath(t, pidFile)
 	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
 	mustNoErr(t, err)
-	stopSleeper()
+	cancel()
+	drained, inputErr = host.Finish()
+	mustNoErr(t, inputErr)
+	require.False(t, drained)
+	require.NotZero(t, <-done)
 	if !providerProcessGroupDead(pid) {
 		t.Fatalf("child process group %d survived mux close", pid)
 	}
@@ -249,6 +282,13 @@ exit 7
 			stop()
 		}
 	}
+	// A socket alone cannot launch a server without a staged wrapper.
+	denied, stopDenied := request("")
+	response, err := io.ReadAll(denied)
+	mustNoErr(t, err)
+	require.Empty(t, response)
+	stopDenied()
+
 	mcpConn, stopFast := request(fastMCP)
 	// Confirm the fast MCP server has written and exited under backpressure before reading.
 	waitForTestPath(t, exitedMarker)
@@ -315,30 +355,26 @@ exit 7
 	}
 	stopHalfClosed()
 
-	// Concurrent host MCP stream spawns are bounded by isolatedMuxMaxMCPStreams.
-	savedCap := isolatedMuxMaxMCPStreams
-	isolatedMuxMaxMCPStreams = 1
-	t.Cleanup(func() { isolatedMuxMaxMCPStreams = savedCap })
-	spawnCount := filepath.Join(dir, "mcp-spawns")
+	// Keep all 32 wrapper slots busy. The next request must close without
+	// launching a wrapper, even while the other connections remain open.
 	blockingMCP := filepath.Join(dir, "blocking-mcp")
-	writeExecutable(t, blockingMCP, fmt.Sprintf("#!/bin/sh\necho x >> %q\ncat >/dev/null\n", spawnCount))
-	mcp1, stopCap := request(blockingMCP)
-	waitForTestPath(t, spawnCount)
-	mcp2, err := net.Dial("unix", sockPath)
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = mcp2.Close() })
-	mustNoErr(t, mcp2.SetDeadline(time.Now().Add(2*time.Second)))
-	_, _ = io.WriteString(mcp2, "{}\n")
-	extra, err := io.ReadAll(mcp2)
-	mustNoErr(t, err)
-	if len(extra) != 0 {
-		t.Fatalf("capped MCP stream returned unexpected bytes %q", extra)
+	writeExecutable(t, blockingMCP, "#!/bin/sh\necho ready\nexec cat >/dev/null\n")
+	_, stopCap := start(isolatedbridge.Handshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, blockingMCP)
+	for i := range 33 {
+		conn, err := net.Dial("unix", sockPath)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		mustNoErr(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if i == 32 {
+			require.ErrorIs(t, err, io.EOF)
+			require.Empty(t, line)
+		} else {
+			mustNoErr(t, err)
+			require.Equal(t, "ready\n", line)
+		}
 	}
-	_ = mcp1.Close()
 	stopCap()
-	if n := len(strings.Fields(readTestFile(t, spawnCount))); n != 1 {
-		t.Fatalf("MCP wrapper spawns = %d, want 1", n)
-	}
 }
 
 // failSignal reports a failed write after giving the session time to close.
@@ -393,19 +429,19 @@ func TestIsolatedMuxKeepsOutputWhenInputWriteFails(t *testing.T) {
 					_ = relay.Close()
 				}
 			}()
-			launch := &isolatedProviderLaunch{Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}}}
-			failures := make(chan error, 2)
-			host, err := startIsolatedMuxHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, launch, nil, stdoutWrite, input, func(err error) { failures <- err })
+			host, err := isolatedbridge.StartHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, isolatedbridge.HostConfig{
+				Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}},
+				Stdin:     input, Stdout: stdoutWrite,
+				RequestStop: func() { t.Error("disconnect requested provider termination") },
+				OutputError: func(err error) { t.Error(err) },
+			})
 			mustNoErr(t, err)
-			t.Cleanup(host.close)
 			out, err := io.ReadAll(stdout)
 			mustNoErr(t, err)
 			require.Equal(t, "kept", string(out))
-			var failure *isolatedInputError
-			require.ErrorAs(t, <-failures, &failure)
-			require.True(t, failure.sessionEnded, "a timeout replaced the write error")
-			require.True(t, host.finish(), "drain confirmation was lost")
-			host.wg.Wait()
+			drained, failure := host.Finish()
+			require.ErrorContains(t, failure, "isolated provider input")
+			require.True(t, drained, "drain confirmation was lost")
 		})
 	}
 }
