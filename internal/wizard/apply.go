@@ -25,7 +25,8 @@ type SyncFunc func(ctx context.Context, root string) (*sync.Result, error)
 
 var writeFileAtomic = fsutil.WriteFileAtomic
 
-// applyChanges writes config/env updates and runs sync.
+// applyChanges writes config/env, catalog skill, and statusline source updates
+// under one recovered project lock, then releases the lock before running sync.
 // root/configPath/envPath identify files; c holds wizard selections; runSync is the sync function to call; returns an error on failure.
 func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync SyncFunc, out io.Writer) error {
 	if out == nil {
@@ -33,29 +34,29 @@ func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choi
 	}
 
 	if err := skillmigration.WithCheckedRecovery(ctx, root, func() error { return install.CheckWizardSource(root, install.RealSystem{}) }, func() error {
-		return writeConfigEnv(root, configPath, envPath, c)
-	}); err != nil {
-		return err
-	}
+		if err := writeConfigEnv(root, configPath, envPath, c); err != nil {
+			return err
+		}
 
-	// Embedded skills.
-	// Run before sync so sync sees the final on-disk layout.
-	skillsChangeSet, err := computeSkillsChangeSet(root, c)
-	if err != nil {
-		return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
-	}
-	if err := applySkillsChanges(root, skillsChangeSet); err != nil {
-		return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
-	}
-	cfg, err := config.LoadConfigLenient(configPath)
-	if err != nil {
-		return err
-	}
-	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, cfg)
-	if err != nil {
-		return err
-	}
-	if err := applyStatuslineSourceChanges(root, statuslineSourceChangeSet); err != nil {
+		// Embedded skills.
+		// Run before sync so sync sees the final on-disk layout.
+		skillsChangeSet, err := computeSkillsChangeSet(root, c)
+		if err != nil {
+			return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
+		}
+		if err := applySkillsChanges(root, skillsChangeSet); err != nil {
+			return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
+		}
+		cfg, err := config.LoadConfigLenient(configPath)
+		if err != nil {
+			return err
+		}
+		statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, cfg)
+		if err != nil {
+			return err
+		}
+		return applyStatuslineSourceChanges(root, statuslineSourceChangeSet)
+	}); err != nil {
 		return err
 	}
 

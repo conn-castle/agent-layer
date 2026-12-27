@@ -7,13 +7,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -719,4 +723,52 @@ mode = "none"
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), messages.WizardRunningSync)
 	assert.Contains(t, out.String(), "Test warning message")
+}
+
+func TestApplyChanges_SourceWritesHoldProjectLock(t *testing.T) {
+	catalog, err := templates.LoadCLISkillCatalog()
+	require.NoError(t, err)
+	origWrite := writeFileAtomic
+	t.Cleanup(func() { writeFileAtomic = origWrite })
+	for _, failSkillWrite := range []bool{false, true} {
+		root := t.TempDir()
+		setupRepo(t, root)
+		configPath := filepath.Join(root, ".agent-layer", "config.toml")
+		require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
+		choices := NewChoices()
+		choices.EnabledAgents[AgentClaude] = true
+		choices.EnabledAgentsTouched = true
+		choices.Statusline = true
+		choices.StatuslineTouched = true
+		choices.CLISkillsCatalog = catalog
+		choices.EnabledCLISkills["skill-sync"] = true
+
+		// A separate open file description contends for the flock as another process would.
+		probe, err := os.OpenFile(projectlock.Path(root), os.O_CREATE|os.O_RDWR, 0o600)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = probe.Close() })
+		tryLock := func() error { return unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB) } //nolint:gosec // Unix file descriptors are small non-negative ints.
+		statuslineSeeded, synced := false, false
+		writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+			require.ErrorIs(t, tryLock(), unix.EWOULDBLOCK, "project lock must be held while writing %s", path)
+			if failSkillWrite && strings.Contains(path, "skill-sync") {
+				return errors.New("skill write boom")
+			}
+			statuslineSeeded = statuslineSeeded || filepath.Base(path) == "claude-statusline.sh"
+			return origWrite(path, data, perm)
+		}
+		err = applyChanges(t.Context(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
+			synced = true
+			return &alsync.Result{}, tryLock()
+		}, io.Discard)
+		require.NoError(t, tryLock(), "project lock must be released when apply returns")
+		assert.Equal(t, !failSkillWrite, synced)
+		assert.Equal(t, !failSkillWrite, statuslineSeeded)
+		if failSkillWrite {
+			require.ErrorContains(t, err, "skill write boom")
+			require.ErrorContains(t, err, "config/env writes were applied; statusline source updates and sync were not run")
+		} else {
+			require.NoError(t, err)
+		}
+	}
 }
