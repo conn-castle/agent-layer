@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -57,6 +58,24 @@ func TestReadPinnedVersion(t *testing.T) {
 	if warning != "" {
 		t.Fatalf("unexpected warning: %q", warning)
 	}
+}
+
+func TestReadPinnedVersion_MissingThenRegularLink(t *testing.T) {
+	root := t.TempDir()
+	pin := filepath.Join(root, ".agent-layer", "al.version")
+	require.NoError(t, os.Mkdir(filepath.Dir(pin), 0o700))
+	_, ok, warning, err := ReadPinnedVersion(root)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Empty(t, warning)
+
+	target := filepath.Join(root, "shared.version")
+	require.NoError(t, os.WriteFile(target, []byte("0.5.0\n"), 0o600))
+	require.NoError(t, os.Symlink(target, pin))
+	got, ok, _, err := ReadPinnedVersion(root)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "0.5.0", got)
 }
 
 func TestReadPinnedVersion_CommentsAndBlankLines(t *testing.T) {
@@ -552,6 +571,33 @@ func TestMaybeExec_ReadPinnedVersionError(t *testing.T) {
 	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "0.9.0", root)
 	if err == nil {
 		t.Fatal("expected error reading pinned version")
+	}
+}
+
+func TestPinReadsRefuseFIFO(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		root := t.TempDir()
+		pin := filepath.Join(root, ".agent-layer", "al.version")
+		require.NoError(t, os.Mkdir(filepath.Dir(pin), 0o700))
+		fifo := testutil.MakeFIFO(t, pin, linked)
+		dispatch := func() error {
+			return MaybeExec(context.Background(), RealSystem{}, []string{"al"}, "1.0.0", root)
+		}
+		for name, tc := range map[string]struct {
+			override string
+			read     func() error
+		}{
+			"startup":  {"", dispatch},
+			"override": {"1.0.0", dispatch},
+			"exported": {"", func() error { _, _, _, err := ReadPinnedVersion(root); return err }},
+		} {
+			t.Run(fmt.Sprintf("%s/linked=%t", name, linked), func(t *testing.T) {
+				t.Setenv(EnvVersionOverride, tc.override)
+				err := testutil.BoundedFIFO(t, fifo, tc.read)
+				require.ErrorIs(t, err, fsutil.ErrNotRegularFile)
+				require.ErrorContains(t, err, pin)
+			})
+		}
 	}
 }
 

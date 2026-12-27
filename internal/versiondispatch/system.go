@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/root"
 )
 
@@ -52,9 +53,10 @@ func (RealSystem) UserCacheDir() (string, error) {
 	return os.UserCacheDir()
 }
 
-// ReadFile reads the named file and returns the contents.
+// ReadFile reads the named regular file, following symlinks. It refuses special
+// files because a blocking read here would hang every CLI invocation.
 func (RealSystem) ReadFile(name string) ([]byte, error) {
-	return os.ReadFile(name) // #nosec G304 -- pass-through wrapper for the System abstraction; callers (dispatch internals) are responsible for the path origin.
+	return fsutil.ReadRegularFile(name)
 }
 
 // Getenv returns the value of the environment variable named by key.
