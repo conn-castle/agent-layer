@@ -26,10 +26,10 @@ type nativeCredential struct {
 	env     []string
 }
 
-const nativeRenewalGrace = time.Second
-
-// nativeRenewalMaxBudget bounds a single native renewal attempt; overridden in tests.
-var nativeRenewalMaxBudget = 30 * time.Second
+const (
+	nativeRenewalGrace     = time.Second
+	nativeRenewalMaxBudget = 30 * time.Second
+)
 
 func (s credentialSource) nativeWorkDir() string {
 	return textFrom(s.workDir, s.workspaceRoot, s.root)
@@ -80,14 +80,14 @@ func (n *nativeCredential) lock(ctx context.Context) (func(), error) {
 // for the same account. Without one, it returns prior with the latest login
 // expiration so account checks and renewal still use the login that was sent.
 func Reload(ctx context.Context, req Request, prior Credential, now func() time.Time) (Credential, bool, Failure) {
-	return reloadCredential(ctx, req, prior, now, false)
+	return systemCredentialHost().reloadCredential(ctx, req, prior, now, false)
 }
 
 // reloadCredential returns a replacement login and whether its new access token
 // is ready to retry the request. Without one, it returns prior with the latest
 // login deadline, so account checks and renewal still use the login that was sent.
-func reloadCredential(ctx context.Context, req Request, prior Credential, now func() time.Time, afterRenewal bool) (Credential, bool, Failure) {
-	next, fail := Load(ctx, req)
+func (h credentialHost) reloadCredential(ctx context.Context, req Request, prior Credential, now func() time.Time, afterRenewal bool) (Credential, bool, Failure) {
+	next, fail := h.load(ctx, req)
 	if ctx.Err() != nil {
 		return prior, false, contextFailure(ctx)
 	}
@@ -119,9 +119,13 @@ func reloadCredential(ctx context.Context, req Request, prior Credential, now fu
 // Renew refreshes auth under a directory flock using the provider's native
 // non-turn CLI workflow, returning the rotated credential or a sanitized failure.
 func Renew(ctx context.Context, req Request, auth Credential, now func() time.Time) (Credential, Failure) {
+	return systemCredentialHost().renew(ctx, req, auth, now)
+}
+
+func (h credentialHost) renew(ctx context.Context, req Request, auth Credential, now func() time.Time) (Credential, Failure) {
 	expired := auth.AuthenticationFailure(ReasonExpiredCredentials, now())
 	if !auth.CanRenewNative(now()) {
-		next, rotated, fail := Reload(ctx, req, auth, now)
+		next, rotated, fail := h.reloadCredential(ctx, req, auth, now, false)
 		if !rotated && fail.Status == "" {
 			fail = expired
 		}
@@ -140,12 +144,12 @@ func Renew(ctx context.Context, req Request, auth Credential, now func() time.Ti
 		return auth, expired
 	}
 	defer release()
-	auth, rotated, fail := Reload(ctx, req, auth, now)
+	auth, rotated, fail := h.reloadCredential(ctx, req, auth, now, false)
 	if rotated || fail.Status != "" {
 		return auth, fail
 	}
 	// Leave part of the caller's deadline for the actual request.
-	budget := nativeRenewalMaxBudget
+	budget := h.renewalMaxBudget
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		// Avoid starting a token exchange when there is little time for the
@@ -164,12 +168,12 @@ func Renew(ctx context.Context, req Request, auth Credential, now func() time.Ti
 	}
 	err = auth.native.refresh(renewalCtx, req.Agent, projectRoot)
 	completed := renewalCompleted(req.Agent, renewalCtx, err)
-	auth, rotated, fail = reloadCredential(ctx, req, auth, now, completed)
+	auth, rotated, fail = h.reloadCredential(ctx, req, auth, now, completed)
 	if !rotated && fail.Status == "" && completed && req.Agent == agentAntigravity && !errors.Is(err, errRefreshExpired) {
 		// `agy models` does not say why sign-in failed; the login status does.
 		err = auth.native.antigravity(renewalCtx, projectRoot, "login", "--status")
 		completed = renewalCompleted(req.Agent, renewalCtx, err)
-		auth, rotated, fail = reloadCredential(ctx, req, auth, now, completed)
+		auth, rotated, fail = h.reloadCredential(ctx, req, auth, now, completed)
 	}
 	if rotated || fail.Status != "" {
 		return auth, fail

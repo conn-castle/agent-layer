@@ -84,9 +84,12 @@ func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 
 	t.Run("relative detached path", func(t *testing.T) {
 		t.Chdir(link)
-		raw, fail := readCodexVault(t.Context(), filepath.Join(codexSecretsDirectory, codexVaultFilename), ".", readKey)
+		auth, fail := testCredentialHost(t, readKey).load(t.Context(), Request{
+			Agent: agentCodex, File: filepath.Join(codexSecretsDirectory, codexVaultFilename),
+		})
 		require.Empty(t, fail.Status)
-		assert.Equal(t, authJSON, string(raw))
+		assert.Equal(t, "vault-workspace", auth.Account)
+		assert.Nil(t, auth.native)
 	})
 
 	raw, fail = codexStoredCredential(t.Context(), settings, func(context.Context, string, string) ([]byte, Failure) {
@@ -156,11 +159,14 @@ func TestQuotaMuseMacOSKeychainSelection(t *testing.T) {
 		{name: "endpoint", env: "MUSE_API_BASE_URL=https://example.test", reason: reasonCustomEndpoint},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := credentialSource{env: []string{"XDG_CONFIG_HOME=" + xdg, tc.env}}
+			s := credentialSource{host: testCredentialHost(t, missingKeyring), env: []string{"XDG_CONFIG_HOME=" + xdg, tc.env}}
+			if tc.linux {
+				s.host.museKeyring = nil
+			}
 			if tc.detached {
 				s.file = path
 			}
-			_, fail := museCredential(s, !tc.linux)
+			_, fail := museCredential(s)
 			assert.Equal(t, tc.reason, fail.Reason)
 		})
 	}
@@ -169,29 +175,25 @@ func TestQuotaMuseMacOSKeychainSelection(t *testing.T) {
 func TestQuotaMuseKeychainAPIKey(t *testing.T) {
 	xdg := t.TempDir()
 	writeFixture(t, filepath.Join(xdg, agentMuse, authFilename), `{"providers":{"meta":{"mechanism":"api_key","storage":"keychain"}}}`)
-	_, fail := museCredential(credentialSource{env: []string{"XDG_CONFIG_HOME=" + xdg}}, true)
+	_, fail := museCredential(credentialSource{host: testCredentialHost(t, missingKeyring), env: []string{"XDG_CONFIG_HOME=" + xdg}})
 	assert.Equal(t, StatusNonSubscription, fail.Status)
 	assert.Equal(t, ReasonAPIKey, fail.Reason)
 	assert.Equal(t, ptr(false), fail.Reauth)
 }
 
 func TestMuseKeychainRunUsage(t *testing.T) {
-	realOSUserHome := osUserHome
-	t.Cleanup(func() { osUserHome = realOSUserHome })
-	userHome := t.TempDir()
-	osUserHome = func() string { return userHome }
+	host := testCredentialHost(t, missingKeyring)
 	const usage = `{"schemaVersion":1,"allowance":{"tier":"power"}}`
 	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", museMetadata, "")
 	req.Env = clients.SetUniqueEnv(req.Env, "HOME", filepath.Join(req.WorkDir, "missing"))
 	req.Env = append(req.Env, "HTTPS_PROXY=fixture", "MUSE_NO_AUTO_UPDATE=0", "MUSE_LOGIN=1")
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = usage
-	s := credentialSource{workDir: req.WorkDir, env: clients.BuildEnv(req.Env, req.Project.Env, nil)}
-	auth, fail := museCredential(s, true)
+	auth, fail := host.load(t.Context(), req)
 	require.Empty(t, fail.Status)
 	require.Empty(t, auth.token)
 	require.Nil(t, auth.expires)
 	require.NotNil(t, auth.native)
-	assert.Equal(t, userHome, auth.native.lockDir)
+	assert.Equal(t, host.osUserHome(), auth.native.lockDir)
 	assert.Equal(t, localIdentity(agentMuse, "local@example.test", ""), auth.Identity)
 	raw, exitedNonZero, runFail := auth.RunMuseUsage(t.Context())
 	require.Empty(t, runFail.Status)
@@ -489,25 +491,28 @@ func TestQuotaCodexSecretServiceSelection(t *testing.T) {
 	assert.Equal(t, keyringUnavailable, fail.Reason)
 }
 
-// isolateCredentialSeams points every host-wide credential input at synthetic
-// state. keyring stands in for each OS credential store, absent when nil.
-func isolateCredentialSeams(t *testing.T, keyring keyringReader) {
+func missingKeyring(context.Context, string, string) ([]byte, Failure) {
+	return nil, missingCredentials()
+}
+
+// testCredentialHost never consults host settings, home directories or keyrings.
+func testCredentialHost(t *testing.T, read keyringReader) credentialHost {
 	t.Helper()
-	useClaudeManagedSettings(t, "")
-	claudeRead, museRead := claudeKeyringRead, museKeyringRead
-	codexSystem, codexRead, agyRead := codexSystemConfig, codexKeyringRead, antigravityKeyringRead
-	t.Cleanup(func() {
-		claudeKeyringRead, museKeyringRead = claudeRead, museRead
-		codexSystemConfig, codexKeyringRead, antigravityKeyringRead = codexSystem, codexRead, agyRead
-	})
-	codexSystemConfig = filepath.Join(t.TempDir(), nativeConfig)
-	platformKeyring := keyring
-	claudeKeyringRead = func() keyringReader { return platformKeyring }
-	museKeyringRead = claudeKeyringRead
-	if keyring == nil {
-		keyring = func(context.Context, string, string) ([]byte, Failure) { return nil, missingCredentials() }
+	dir := t.TempDir()
+	h := credentialHost{
+		codexSystemConfig:     filepath.Join(dir, nativeConfig),
+		claudeManagedSettings: filepath.Join(dir, "managed-settings.json"),
+		homeDir:               func() (string, error) { return dir, nil },
+		osUserHome:            func() string { return dir },
+		claudeKeyring:         read,
+		museKeyring:           read,
+		renewalMaxBudget:      nativeRenewalMaxBudget,
 	}
-	codexKeyringRead, antigravityKeyringRead = keyring, keyring
+	if read == nil {
+		read = missingKeyring
+	}
+	h.codexKeyring, h.antigravityKeyring = read, read
+	return h
 }
 
 func TestQuotaAntigravityKeychain(t *testing.T) {
@@ -515,15 +520,15 @@ func TestQuotaAntigravityKeychain(t *testing.T) {
 	check := func(goos string, failures map[string]Failure, reason string, want ...string) {
 		t.Helper()
 		var calls []string
-		isolateCredentialSeams(t, func(_ context.Context, service, account string) ([]byte, Failure) {
+		read := func(_ context.Context, service, account string) ([]byte, Failure) {
 			assert.Equal(t, "gemini", service)
 			calls = append(calls, account)
 			if fail, ok := failures[account]; ok {
 				return nil, fail
 			}
 			return []byte(account), Failure{}
-		})
-		raw, fail := readAntigravityKeyring(t.Context(), goos)
+		}
+		raw, fail := readAntigravityKeyring(t.Context(), goos, read)
 		assert.Equal(t, want, calls)
 		assert.Equal(t, reason, fail.Reason)
 		if reason == "" {
@@ -698,14 +703,14 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "unsupported agent", agent: "copilot", reason: "provider_not_supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateCredentialSeams(t, tc.keyring)
+			host := testCredentialHost(t, tc.keyring)
 			dir := t.TempDir()
 			root, home := filepath.Join(dir, "root"), filepath.Join(dir, "home")
 			require.NoError(t, os.MkdirAll(root, 0o700))
 			for rel, body := range tc.files {
 				writeFixture(t, filepath.Join(dir, rel), body)
 			}
-			cred, err := SelectIsolatedCredential(t.Context(), IsolatedCredentialRequest{
+			cred, err := host.selectIsolatedCredential(t.Context(), IsolatedCredentialRequest{
 				Agent: tc.agent, Project: &config.ProjectConfig{Root: root}, WorkDir: root,
 				Env: append([]string{"HOME=" + home}, tc.env...), MinRemaining: 2 * time.Minute, Now: now,
 			})
@@ -766,13 +771,13 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	// A lookup cancelled while reading the keyring stops without falling back to disk.
 	writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), claudeLogin(secret, fresh.UnixMilli()))
 	ctx, cancel := context.WithCancel(t.Context())
-	isolateCredentialSeams(t, func(context.Context, string, string) ([]byte, Failure) {
+	host := testCredentialHost(t, func(context.Context, string, string) ([]byte, Failure) {
 		cancel()
 		return nil, missingCredentials()
 	})
-	_, claudeFail := claudeCredential(ctx, credentialSource{root: root, workDir: root, env: []string{"HOME=" + home}})
+	_, claudeFail := claudeCredential(ctx, credentialSource{host: host, root: root, workDir: root, env: req.Env})
 	assert.Equal(t, ReasonCanceled, claudeFail.Reason)
-	_, err := SelectIsolatedCredential(ctx, req)
+	_, err := host.selectIsolatedCredential(ctx, req)
 	require.ErrorIs(t, err, context.Canceled)
 	var failed *IsolatedCredentialError
 	require.ErrorAs(t, err, &failed)
@@ -782,7 +787,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	req.Agent = agentMuse
 	ctx, cancel = context.WithCancel(t.Context()) // The keyring stub cancels the current lookup.
 	defer cancel()
-	_, err = SelectIsolatedCredential(ctx, req)
+	_, err = host.selectIsolatedCredential(ctx, req)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorAs(t, err, &failed)
 	assert.Equal(t, ReasonCanceled, failed.Reason)
@@ -790,7 +795,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 }
 
 func TestAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, nil)
 	root := t.TempDir()
 	foreign := t.TempDir()
 	foreignGrok := t.TempDir()
@@ -809,37 +814,37 @@ func TestAuthUsesLaunchEnvironmentWithoutCreatingHomes(t *testing.T) {
 		"GROK_HOME=" + foreignGrok, "XAI_API_KEY=unselected", "GEMINI_API_KEY=unselected",
 	}}
 	req.Agent = agentCodex
-	auth, fail := Load(t.Context(), req)
+	auth, fail := host.load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 	assert.Equal(t, "foreign", auth.Account)
 	assert.NoDirExists(t, filepath.Join(root, ".codex"))
 
 	req.Agent = agentGrok
-	auth, fail = Load(t.Context(), req)
+	auth, fail = host.load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 	assert.Equal(t, fakeToken, auth.Token())
 	req.ConfiguredModel = "external"
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Equal(t, StatusNonSubscription, fail.Status)
 	assert.NoDirExists(t, filepath.Join(root, ".grok-config"))
 	req.Agent, req.ConfiguredModel = agentClaude, ""
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Equal(t, reasonMissingCredential, fail.Reason)
 	assert.NoDirExists(t, filepath.Join(root, ".claude-config"))
 
 	agy := filepath.Join(root, ".agy", agyProfileDirectory)
 	writeFixture(t, filepath.Join(agy, "antigravity-oauth-token"), `{"auth_method":"consumer","token":{"access_token":"fixture-token"}}`)
 	req.Agent = agentAntigravity
-	auth, fail = Load(t.Context(), req)
+	auth, fail = host.load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 	assert.Equal(t, fakeToken, auth.Token())
 	writeFixture(t, filepath.Join(agy, "settings.json"), `{"modelProvider":"gemini"}`)
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Equal(t, StatusNonSubscription, fail.Status)
 
 	req.Agent = agentCodex
 	req.Env = append(req.Env, "CODEX_API_KEY=selected")
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Equal(t, StatusNonSubscription, fail.Status)
 }
 

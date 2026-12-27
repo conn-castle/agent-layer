@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -17,7 +16,7 @@ import (
 
 const claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 
-var claudeManagedSettingsPath = func() string {
+func claudeManagedSettingsPath() string {
 	switch runtime.GOOS {
 	case platformDarwin:
 		return "/Library/Application Support/ClaudeCode/managed-settings.json"
@@ -29,18 +28,10 @@ var claudeManagedSettingsPath = func() string {
 }
 
 func claudeCredential(ctx context.Context, s credentialSource) (Credential, Failure) {
-	return claudeCredentialFrom(ctx, s, claudeKeyringRead())
-}
-
-var claudeKeyringRead = macOSKeyring
-
-// claudeCredentialFrom loads Claude credentials for s. A nil read indicates
-// platform Keychain storage is unavailable (non-Darwin).
-func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringReader) (Credential, Failure) {
 	if s.file != "" {
 		return claudeFileCredential(s.file)
 	}
-	auth, raw, fail := claudeStoredCredential(ctx, s, read)
+	auth, raw, fail := claudeStoredCredential(ctx, s)
 	if fail.Status != "" || auth.token != "" {
 		return auth, fail
 	}
@@ -51,7 +42,7 @@ func claudeCredentialFrom(ctx context.Context, s credentialSource, read keyringR
 
 // claudeStoredCredential returns the selected Claude login record unparsed with
 // its renewal settings, or the token CLAUDE_CODE_OAUTH_TOKEN supplies in its place.
-func claudeStoredCredential(ctx context.Context, s credentialSource, read keyringReader) (Credential, []byte, Failure) {
+func claudeStoredCredential(ctx context.Context, s credentialSource) (Credential, []byte, Failure) {
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
 		return Credential{}, nil, unsupportedAuth(reasonCredentialPath)
@@ -73,7 +64,7 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 	launch.env = env
 	secureDir, override := clients.GetEnv(env, claudeSecureStorageEnv)
 	var keychainFailure Failure
-	if read != nil {
+	if read := s.host.claudeKeyring; read != nil {
 		service := "Claude Code-credentials"
 		selected := secureDir
 		if !override {
@@ -93,7 +84,7 @@ func claudeStoredCredential(ctx context.Context, s credentialSource, read keyrin
 				// Keychain service names hash only four SHA-256 bytes of the raw
 				// selector string, so serialize all macOS Keychain renewals on one
 				// stable per-OS-user lock directory independent of request HOME.
-				auth.native = launch.native(osUserLockDir(), "", "")
+				auth.native = launch.native(s.host.osUserLockDir(), "", "")
 			}
 			return auth, raw, Failure{}
 		}
@@ -211,7 +202,7 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 		}
 		settings = mergeSettings(settings, layer)
 	}
-	if managedPath := claudeManagedSettingsPath(); managedPath != "" {
+	if managedPath := s.host.claudeManagedSettings; managedPath != "" {
 		var managed map[string]any
 		if fail := settingsFile(managedPath, &managed); fail.Status != "" {
 			return nil, nil, fail
@@ -274,17 +265,6 @@ func parseClaudeCredential(raw []byte) (Credential, Failure) {
 		Identity:       localIdentity(agentClaude, ClaudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
 		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
 	}, Failure{}
-}
-
-var osUserHome = func() string {
-	if current, err := user.Current(); err == nil {
-		return current.HomeDir
-	}
-	return ""
-}
-
-func osUserLockDir() string {
-	return existingDirOrFallback(osUserHome(), "")
 }
 
 // ClaudePrincipal identifies the same account in login metadata and provider responses.

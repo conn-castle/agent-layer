@@ -16,18 +16,15 @@ const (
 	MuseBase = "https://api.meta.ai"
 )
 
-var antigravityKeyringRead = readKeyring
-var museKeyringRead = macOSKeyring
-
-func readAntigravityKeyring(ctx context.Context, goos string) ([]byte, Failure) {
+func readAntigravityKeyring(ctx context.Context, goos string, read keyringReader) ([]byte, Failure) {
 	// Antigravity 1.6+ uses the unified macOS Keychain account.
 	if goos == platformDarwin {
-		raw, fail := antigravityKeyringRead(ctx, "gemini", "antigravity-unified")
+		raw, fail := read(ctx, "gemini", "antigravity-unified")
 		if fail.Reason != reasonMissingCredential || ctx.Err() != nil {
 			return raw, fail
 		}
 	}
-	return antigravityKeyringRead(ctx, "gemini", agentAntigravity)
+	return read(ctx, "gemini", agentAntigravity)
 }
 
 // antigravityCredential also returns the selected login record and the name of
@@ -64,12 +61,12 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 	}
 	if s.file == "" && fail.Reason == reasonMissingCredential {
 		name = ""
-		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS)
+		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS, s.host.antigravityKeyring)
 		if ctx.Err() != nil {
 			return Credential{}, nil, "", contextFailure(ctx)
 		}
 		// One keyring login serves every HOME of this user.
-		lockDir = existingDirOrFallback(osUserHome(), s.home("", ""))
+		lockDir = existingDirOrFallback(s.host.osUserHome(), s.home("", ""))
 	}
 	if fail.Status != "" {
 		return Credential{}, nil, "", fail
@@ -138,7 +135,7 @@ func decodeAntigravitySettings(raw map[string]any) (antigravitySettings, Failure
 	}
 }
 
-func museCredentialPath(s credentialSource, keychain bool) (string, bool, Failure) {
+func museCredentialPath(s credentialSource) (string, bool, Failure) {
 	path := s.file
 	allowKeychain := false
 	if path == "" {
@@ -149,6 +146,7 @@ func museCredentialPath(s credentialSource, keychain bool) (string, bool, Failur
 			s.has("META_API_BASE_URL", "MUSE_API_BASE_URL", "TBH_API_BASE_URL") {
 			return "", false, unsupportedAuth(reasonCustomEndpoint)
 		}
+		keychain := s.host.museKeyring != nil
 		switch backend := s.value("TBH_CREDENTIAL_BACKEND"); backend {
 		case "", credentialStoreFile:
 			allowKeychain = keychain && backend == ""
@@ -169,8 +167,8 @@ func museCredentialPath(s credentialSource, keychain bool) (string, bool, Failur
 	return path, allowKeychain, Failure{}
 }
 
-func museCredential(s credentialSource, keychain bool) (Credential, Failure) {
-	path, allowKeychain, fail := museCredentialPath(s, keychain)
+func museCredential(s credentialSource) (Credential, Failure) {
+	path, allowKeychain, fail := museCredentialPath(s)
 	if fail.Status != "" {
 		return Credential{}, fail
 	}
@@ -216,7 +214,7 @@ func museCredential(s credentialSource, keychain bool) (Credential, Failure) {
 	xdg := filepath.Dir(filepath.Dir(path))
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
-		auth.native = s.native(osUserLockDir(), "XDG_CONFIG_HOME", xdg)
+		auth.native = s.native(s.host.osUserLockDir(), "XDG_CONFIG_HOME", xdg)
 		if auth.native == nil {
 			return Credential{}, unsupportedAuth(reasonCredentialPath)
 		}
