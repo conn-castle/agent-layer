@@ -2,6 +2,7 @@ package sync
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -117,15 +118,38 @@ func TestSyncStatuslinePreservesNativeStatusLines(t *testing.T) {
 	}
 }
 
-func TestSyncStatuslineRepairsMovedCheckout(t *testing.T) {
-	h, _ := newStatuslineSyncHarness(t, true)
-	const old = "bash '/old checkout/.agent-layer/claude-statusline.sh'"
-	require.NoError(t, os.WriteFile(h.agyPath, []byte(`{"statusLine":{"type":"command","command":"`+old+`"}}`), 0o600))
-	require.NoError(t, os.WriteFile(h.grokPath, []byte("[ui.status_line]\ntype = \"command\"\ncommand = \""+old+"\"\n"), 0o600))
-	require.NoError(t, h.sync())
-	want := "bash '" + filepath.Join(h.root, ".agent-layer", "claude-statusline.sh") + "'"
-	assert.Equal(t, want, h.agy()["statusLine"].(map[string]any)["command"])
-	assert.Equal(t, want, h.grokUI()["status_line"].(map[string]any)["command"])
+func TestSyncStatuslineCommandOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		managed bool
+	}{
+		{"bash '/my/wrapper' '/repo/.agent-layer/claude-statusline.sh'", false},
+		{"bash '/repo/custom.agent-layer/claude-statusline.sh'", false},
+		{"bash 'relative/.agent-layer/claude-statusline.sh'", false},
+		{"bash '/old checkout/.agent-layer/claude-statusline.sh'", true},
+		{"bash '/Sam'\\''s checkout/.agent-layer/claude-statusline.sh'", true},
+	} {
+		for _, enabled := range []bool{true, false} {
+			h, _ := newStatuslineSyncHarness(t, enabled)
+			agy := fmt.Sprintf(`{"statusLine":{"type":"command","command":%q}}`, tc.command)
+			grok := fmt.Sprintf("[ui.status_line]\ntype = 'command'\ncommand = %q\n", tc.command)
+			require.NoError(t, os.WriteFile(h.agyPath, []byte(agy), 0o600))
+			require.NoError(t, os.WriteFile(h.grokPath, []byte(grok), 0o600))
+			require.NoError(t, h.sync())
+			if tc.managed && !enabled {
+				assert.NotContains(t, h.agy(), "statusLine", tc.command)
+				assert.NotContains(t, h.grokUI(), "status_line", tc.command)
+				continue
+			}
+			command := tc.command
+			if tc.managed {
+				command = "bash '" + filepath.Join(h.root, ".agent-layer", "claude-statusline.sh") + "'"
+			}
+			want := map[string]any{"type": "command", "command": command}
+			assert.Equal(t, want, h.agy()["statusLine"], "%s enabled=%t", tc.command, enabled)
+			assert.Equal(t, want, h.grokUI()["status_line"], "%s enabled=%t", tc.command, enabled)
+		}
+	}
 }
 
 func TestSyncStatuslineMissingSharedScriptFails(t *testing.T) {

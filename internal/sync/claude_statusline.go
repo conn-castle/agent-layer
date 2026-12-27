@@ -123,7 +123,18 @@ func sharedStatusline(sys System, root string) (map[string]any, error) {
 func isSharedStatusline(value any) bool {
 	entry, _ := value.(map[string]any)
 	command, _ := entry[chimeHandlerCommandKey].(string)
-	return len(entry) == 2 && entry[chimeHandlerTypeKey] == chimeHandlerCommandType &&
-		strings.HasPrefix(command, "bash '") &&
-		strings.HasSuffix(command, filepath.Join(".agent-layer", claudeStatuslineSourceName)+"'")
+	if len(entry) != 2 || entry[chimeHandlerTypeKey] != chimeHandlerCommandType {
+		return false
+	}
+
+	// Undo shellSingleQuote's apostrophe escaping, then require the entire
+	// command to round-trip so extra shell words cannot masquerade as a path.
+	quoted, ok := strings.CutPrefix(command, "bash '")
+	if !ok {
+		return false
+	}
+	src := strings.ReplaceAll(strings.TrimSuffix(quoted, "'"), `'\''`, "'")
+	root := filepath.Dir(filepath.Dir(src))
+	return filepath.IsAbs(src) && src == claudeStatuslineSourcePath(root) &&
+		command == "bash "+shellSingleQuote(src)
 }
