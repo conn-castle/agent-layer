@@ -547,7 +547,7 @@ func ensureCanonicalGrokProtectedEntries(canonicalHome string) error {
 // symlinks) and appends canonical hook and policy paths for bwrap RO mounts.
 func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string, managedHome bool) error {
 	var lines []string
-	f, err := openNoFollowRegularFile(filepath.Join(canonicalHome, grokHooksPathsFile))
+	f, err := fsutil.OpenRegularFileNoFollow(filepath.Join(canonicalHome, grokHooksPathsFile))
 	if err != nil {
 		if managedHome || !errors.Is(err, os.ErrNotExist) {
 			return wrapExitError(ExitConfig, "read canonical Grok hooks-paths", err)

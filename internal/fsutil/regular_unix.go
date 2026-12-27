@@ -30,16 +30,28 @@ func ReadRegularFileAt(parent *os.File, name string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-func openRegularFile(path string) (*os.File, error) {
-	var fd int
-	var err error
-	// Unlike os.Open, unix.Open does not retry when a signal interrupts it.
+// OpenRegularFileNoFollow opens path for streaming without waiting on a FIFO.
+// Unlike OpenRegularFile, it refuses a symlink as the final path component.
+func OpenRegularFileNoFollow(path string) (*os.File, error) {
+	fd, err := openRetryingInterrupts(path, regularOpenFlags|unix.O_NOFOLLOW)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return requireOpenRegularFile(os.NewFile(uintptr(fd), path), path)
+}
+
+// openRetryingInterrupts retries interrupted opens as os.Open does; unix.Open does not.
+func openRetryingInterrupts(path string, flags int) (int, error) {
 	for {
-		fd, err = unix.Open(path, regularOpenFlags, 0)
+		fd, err := unix.Open(path, flags, 0)
 		if !errors.Is(err, unix.EINTR) {
-			break
+			return fd, err
 		}
 	}
+}
+
+func openRegularFile(path string) (*os.File, error) {
+	fd, err := openRetryingInterrupts(path, regularOpenFlags)
 	if err != nil {
 		// Some special files (such as sockets) cannot be opened at all.
 		if info, statErr := os.Stat(path); statErr == nil {

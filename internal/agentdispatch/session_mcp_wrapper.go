@@ -131,7 +131,7 @@ func sessionMCPHandshakePath(rtDir string, serverName string) string {
 
 func writeSessionMCPHandshakeStatus(rtDir string, status sessionMCPHandshakeStatus) error {
 	path := sessionMCPHandshakePath(rtDir, status.Server)
-	if err := ensureOwnedPrivateDir(filepath.Dir(path)); err != nil {
+	if err := fsutil.EnsureOwnedPrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	return writeJSONAtomic(path, status)
@@ -139,7 +139,7 @@ func writeSessionMCPHandshakeStatus(rtDir string, status sessionMCPHandshakeStat
 
 func readSessionMCPHandshakeStatus(rtDir string, serverName string) (sessionMCPHandshakeStatus, bool, error) {
 	path := sessionMCPHandshakePath(rtDir, serverName)
-	file, err := openNoFollowRegularFile(path)
+	file, err := fsutil.OpenRegularFileNoFollow(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return sessionMCPHandshakeStatus{}, false, nil

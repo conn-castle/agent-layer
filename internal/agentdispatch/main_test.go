@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 // workerCommand is the hidden `al` subcommand that launchDetachedWorker runs.
@@ -98,7 +99,7 @@ func createIsolatedSessionMCPRuntimeRoot() (string, error) {
 	if resolved, evalErr := filepath.EvalSymlinks(dir); evalErr == nil && resolved != "" {
 		dir = filepath.Clean(resolved)
 	}
-	if err := ensureOwnedPrivateDir(dir); err != nil {
+	if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("verify isolated session MCP runtime root: %w", err)
 	}

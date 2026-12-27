@@ -22,6 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 )
 
@@ -1181,7 +1182,7 @@ func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 		t.Fatalf("expected Antigravity normalized equality rejection for foo_bar vs foo-bar, got %v", err)
 	}
 
-	// 8. Dangling symlink pointing into workspace fails closed in resolvePathThroughExistingAncestors.
+	// 8. Dangling symlink pointing into workspace fails closed in pathWithinDir.
 	danglingLink := filepath.Join(outside, "dangling-into-ws")
 	if err := os.Symlink(filepath.Join(ws, "not-yet-created"), danglingLink); err != nil {
 		t.Fatal(err)
@@ -1377,11 +1378,11 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 
 func sessionMCPTestPathWithinDir(t *testing.T, path, dir string) bool {
 	t.Helper()
-	resolvedPath, err := resolvePathThroughExistingAncestors(path)
+	resolvedPath, err := fsutil.ResolveThroughExistingAncestors(path)
 	if err != nil {
 		t.Fatalf("resolve %q: %v", path, err)
 	}
-	resolvedDir, err := resolvePathThroughExistingAncestors(dir)
+	resolvedDir, err := fsutil.ResolveThroughExistingAncestors(dir)
 	if err != nil {
 		t.Fatalf("resolve %q: %v", dir, err)
 	}

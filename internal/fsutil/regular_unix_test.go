@@ -4,6 +4,7 @@ package fsutil
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -95,4 +96,21 @@ func TestReadRegularFileAtRejectsReplacedMarker(t *testing.T) {
 	require.ErrorIs(t, read(), unix.ELOOP)
 	require.NoError(t, os.Remove(path))
 	require.ErrorIs(t, testutil.BoundedFIFO(t, testutil.MakeFIFO(t, path, false), read), ErrNotRegularFile)
+}
+
+func TestOpenRegularFileNoFollow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "document")
+	require.NoError(t, os.WriteFile(path, []byte("document"), 0o600))
+	file, err := OpenRegularFileNoFollow(path)
+	require.NoError(t, err)
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(file)
+	require.NoError(t, err)
+	require.Equal(t, "document", string(data))
+
+	open := func(path string) error { _, err := OpenRegularFileNoFollow(path); return err }
+	require.NoError(t, os.Symlink(path, path+".link"))
+	require.ErrorIs(t, open(path+".link"), unix.ELOOP)
+	fifo := testutil.MakeFIFO(t, path+".fifo", false)
+	require.ErrorIs(t, testutil.BoundedFIFO(t, fifo, func() error { return open(fifo) }), ErrNotRegularFile)
 }

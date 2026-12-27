@@ -38,3 +38,20 @@ func TestResolvePaddedPathKeepsLiteralOnNonExistenceFailure(t *testing.T) {
 
 	require.Equal(t, literal, ResolvePaddedPath(literal), "an unverifiable literal entry must not select the trimmed sibling")
 }
+
+func TestResolveThroughExistingAncestors(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.Symlink(root, link))
+	resolved, err := ResolveThroughExistingAncestors(filepath.Join(link, "missing", "leaf"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "missing", "leaf"), resolved)
+
+	dangling := filepath.Join(root, "dangling")
+	require.NoError(t, os.Symlink(filepath.Join(root, "absent"), dangling))
+	for _, path := range []string{dangling, filepath.Join(dangling, "missing", "leaf")} {
+		_, err = ResolveThroughExistingAncestors(path)
+		require.ErrorContains(t, err, "dangling symlink")
+	}
+}

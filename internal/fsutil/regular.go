@@ -29,6 +29,11 @@ func OpenRegularFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return requireOpenRegularFile(file, path)
+}
+
+// requireOpenRegularFile checks the opened descriptor and closes it on failure.
+func requireOpenRegularFile(file *os.File, path string) (*os.File, error) {
 	info, err := file.Stat()
 	if err == nil {
 		err = RequireRegularFile(info, path)
