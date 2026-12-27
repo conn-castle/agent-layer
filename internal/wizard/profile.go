@@ -138,30 +138,24 @@ func writeProfileConfig(ctx context.Context, root, configPath, profilePath strin
 		return fmt.Errorf(messages.WizardProfileInvalidFmt, err)
 	}
 	_, err = sync.LoadSourcesLocked(ctx, sync.RealSystem{}, os.DirFS(root), root, proposed)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
 		return fmt.Errorf("wizard profile is inconsistent with project sources; config was not written: %w", err)
 	}
 
 	// An unchanged config keeps its previous recovery backup.
 	if bytes.Equal(currentConfig, profileBytes) {
-		return ctx.Err()
+		return nil
 	}
 	configPerm, err := filePermOr(configPath, 0o644)
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	restoreBackup, err := backupDocument(root, configBackupName, configPath, currentConfig, configPerm)
 	if err != nil {
 		return fmt.Errorf(messages.WizardBackupConfigFailedFmt, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(err, restoreBackup())
 	}
 	if err := writeFileAtomic(configPath, profileBytes, configPerm); err != nil {
 		return errors.Join(fmt.Errorf(messages.WizardWriteConfigFailedFmt, err), restoreBackup())

@@ -79,9 +79,6 @@ func (p Policy) loadSourcesLocked(ctx context.Context, sys System, fsys fs.FS, c
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if err := removeEmptyDeployedSkillDirs(sys, configRoot); err != nil {
 		return nil, err
 	}
