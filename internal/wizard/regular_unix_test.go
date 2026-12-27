@@ -22,7 +22,7 @@ import (
 )
 
 func TestWizardInputReadersRefuseFIFO(t *testing.T) {
-	for _, reader := range []string{"profile", "profile-current-config", "answers", "answers-current-config", "legacy-statusline", "catalog-skill-ownership"} {
+	for _, reader := range []string{"profile", "profile-current-config", "answers", "answers-current-config", "statusline", "legacy-statusline", "catalog-skill-ownership"} {
 		for _, linked := range []bool{false, true} {
 			name := reader + "/direct"
 			if linked {
@@ -52,16 +52,19 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 					read = func() error {
 						return RunWithWriter(context.Background(), root, &ScriptedUI{used: map[string]struct{}{}}, nil, "", io.Discard)
 					}
-				case "legacy-statusline", "catalog-skill-ownership":
+				case "statusline", "legacy-statusline", "catalog-skill-ownership":
 					require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
 					choices := NewChoices()
 					choices.EnabledAgents[AgentClaude] = true
 					choices.EnabledAgentsTouched = true
 					choices.Statusline = true
 					choices.StatuslineTouched = true
-					if reader == "legacy-statusline" {
+					switch reader {
+					case "statusline":
+						path = filepath.Join(root, ".agent-layer", "claude-statusline.sh")
+					case "legacy-statusline":
 						path = filepath.Join(root, ".agent-layer", "statusline.sh")
-					} else {
+					default:
 						skillDir := filepath.Join(root, ".agent-layer", "skills", "skill-sync")
 						require.NoError(t, os.MkdirAll(skillDir, 0o750))
 						path = filepath.Join(skillDir, "SKILL.md")

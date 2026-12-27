@@ -192,3 +192,30 @@ func TestLegacyReadinessIgnoresRedirectedAndSpecialFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestStatuslineSourcesRefuseFIFO(t *testing.T) {
+	for _, name := range []string{"claude-statusline.sh", "codex-statusline.toml", "statusline.sh"} {
+		for _, linked := range []bool{false, true} {
+			root := t.TempDir()
+			writeStatuslineConfigForTest(t, root, true, true)
+			path := filepath.Join(root, ".agent-layer", name)
+			fifo := testutil.MakeFIFO(t, path, linked)
+			inst := installer{root: root, sys: RealSystem{}}
+			planUpgrade := func() error {
+				plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}})
+				if err == nil && name == "statusline.sh" {
+					_, err = BuildUpgradePlanDiffPreviews(root, plan, UpgradePlanDiffPreviewOptions{System: RealSystem{}})
+				}
+				return err
+			}
+			err := testutil.BoundedFIFO(t, fifo, planUpgrade)
+			require.ErrorIs(t, err, fsutil.ErrNotRegularFile)
+			require.ErrorContains(t, err, path)
+			require.ErrorIs(t, testutil.BoundedFIFO(t, fifo, inst.writeStatuslineSources), fsutil.ErrNotRegularFile)
+
+			const disabled = "[agents.codex]\nenabled = false\nstatusline = true\n[agents.claude]\nenabled = false\nstatusline = true\n"
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(disabled), 0o600))
+			require.NoError(t, testutil.BoundedFIFO(t, fifo, planUpgrade))
+		}
+	}
+}

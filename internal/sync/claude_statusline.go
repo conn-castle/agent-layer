@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -74,7 +75,7 @@ func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot str
 // user-owned sources silently.
 func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool) ([]byte, error) {
 	src := claudeStatuslineSourcePath(root)
-	data, err := sys.ReadFile(src)
+	data, err := readRegularFile(sys, src)
 	if err == nil {
 		return data, nil
 	}
@@ -83,7 +84,7 @@ func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool
 	}
 
 	legacySrc := legacyClaudeStatuslineSourcePath(root)
-	legacyData, legacyErr := sys.ReadFile(legacySrc)
+	legacyData, legacyErr := readRegularFile(sys, legacySrc)
 	if legacyErr == nil {
 		if !readOnlyLegacy {
 			if err := sys.MkdirAll(filepath.Dir(src), 0o755); err != nil {
@@ -109,11 +110,15 @@ func sharedStatusline(sys System, root string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf(messages.RootResolvePathFmt, path, err)
 	}
-	if _, err := sys.Stat(src); err != nil {
+	info, err := sys.Stat(src)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf(messages.SyncClaudeStatuslineSourceMissingFmt, src)
 		}
 		return nil, fmt.Errorf(messages.InstallFailedStatFmt, src, err)
+	}
+	if err := fsutil.RequireRegularFile(info, src); err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		chimeHandlerTypeKey:    chimeHandlerCommandType,

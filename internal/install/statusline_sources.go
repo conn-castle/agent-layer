@@ -95,8 +95,8 @@ func (inst *installer) writeStatuslineSource(source StatuslineSourceTemplate) er
 		}
 		return inst.seedMissingStatuslineSource(source, path)
 	}
-	if info.IsDir() {
-		return fmt.Errorf(messages.InstallFailedReadFmt, path, errors.New("is a directory"))
+	if err := fsutil.RequireRegularFile(info, path); err != nil {
+		return err
 	}
 	matches, err := inst.matchTemplate(path, source.TemplatePath, info)
 	if err != nil {
@@ -211,6 +211,9 @@ func (inst *installer) planStatuslineSourceChanges(plan migrationPlan) ([]upgrad
 		if info.IsDir() {
 			continue
 		}
+		if err := fsutil.RequireRegularFile(info, path); err != nil {
+			return nil, nil, err
+		}
 		matches, err := inst.matchTemplate(path, source.TemplatePath, info)
 		if err != nil {
 			return nil, nil, err
@@ -229,8 +232,19 @@ func statuslineSourceUpgradeChange(source StatuslineSourceTemplate) upgradeChang
 	}
 }
 
+func (inst *installer) readStatuslineSource(path string) ([]byte, error) {
+	info, err := inst.sys.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.RequireRegularFile(info, path); err != nil {
+		return nil, err
+	}
+	return inst.sys.ReadFile(path)
+}
+
 func (inst *installer) statuslineSourceSeedBytes(source StatuslineSourceTemplate) ([]byte, string, error) {
-	return statuslineSeedBytes(inst.root, inst.sys.ReadFile, source)
+	return statuslineSeedBytes(inst.root, inst.readStatuslineSource, source)
 }
 
 // StatuslineSourceSeedBytes returns the bytes to seed a missing status line
@@ -274,28 +288,22 @@ func statuslineSourceByRelPath(relPath string) (StatuslineSourceTemplate, bool) 
 }
 
 func statuslineSourceEnabledAfterMigrations(cfg *config.Config, relPath string, plan migrationPlan) bool {
-	if StatuslineSourceEnabled(cfg, relPath) {
-		return true
-	}
-	var key string
-	switch relPath {
-	case claudeStatuslineSourceRelPath:
-		key = "agents.claude.statusline"
-		if cfg.Agents.Claude.Statusline != nil {
-			return *cfg.Agents.Claude.Statusline
-		}
-	case codexStatuslineSourceRelPath:
-		key = codexStatuslineKey
-		if cfg.Agents.Codex.Statusline != nil {
-			return *cfg.Agents.Codex.Statusline
-		}
-	default:
-		return false
-	}
+	planned := *cfg
 	for _, migration := range plan.configMigrations {
-		if migration.Key == key && migration.From == unsetValue {
-			return migration.To == "true"
+		if migration.From != unsetValue {
+			continue
+		}
+		enabled := migration.To == "true"
+		switch migration.Key {
+		case "agents.claude.statusline":
+			if planned.Agents.Claude.Statusline == nil {
+				planned.Agents.Claude.Statusline = &enabled
+			}
+		case codexStatuslineKey:
+			if planned.Agents.Codex.Statusline == nil {
+				planned.Agents.Codex.Statusline = &enabled
+			}
 		}
 	}
-	return false
+	return StatuslineSourceEnabled(&planned, relPath)
 }

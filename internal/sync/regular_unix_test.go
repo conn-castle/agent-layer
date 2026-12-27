@@ -15,7 +15,8 @@ import (
 )
 
 func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
-	for _, relative := range []string{".codex/config.toml", ".grok-config/trusted_folders.toml", ".vscode/settings.json"} {
+	for _, relative := range []string{".codex/config.toml", ".grok-config/trusted_folders.toml", ".vscode/settings.json",
+		".agent-layer/claude-statusline.sh", ".agent-layer/statusline.sh", ".agent-layer/codex-statusline.toml"} {
 		for _, linked := range []bool{false, true} {
 			name := relative + "/direct"
 			if linked {
@@ -30,6 +31,11 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 				fifo := testutil.MakeFIFO(t, path, linked)
 				err := testutil.BoundedFIFO(t, fifo, func() error {
 					switch relative {
+					case ".agent-layer/claude-statusline.sh", ".agent-layer/statusline.sh":
+						return writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject())
+					case ".agent-layer/codex-statusline.toml":
+						_, err := readCodexStatuslineSource(RealSystem{}, root)
+						return err
 					case ".codex/config.toml":
 						return writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{})
 					case ".grok-config/trusted_folders.toml":
@@ -40,6 +46,9 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 				})
 				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
+				}
+				if _, err := sharedStatusline(RealSystem{}, root); relative == ".agent-layer/claude-statusline.sh" && !errors.Is(err, fsutil.ErrNotRegularFile) {
+					t.Fatalf("shared command error = %v", err)
 				}
 				info, err := os.Stat(path)
 				if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
