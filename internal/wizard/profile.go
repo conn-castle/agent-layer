@@ -153,9 +153,15 @@ func writeProfileConfig(ctx context.Context, root, configPath, profilePath strin
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	restoreBackup, err := backupDocument(root, configBackupName, configPath, currentConfig, configPerm)
 	if err != nil {
 		return fmt.Errorf(messages.WizardBackupConfigFailedFmt, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, restoreBackup())
 	}
 	if err := writeFileAtomic(configPath, profileBytes, configPerm); err != nil {
 		return errors.Join(fmt.Errorf(messages.WizardWriteConfigFailedFmt, err), restoreBackup())

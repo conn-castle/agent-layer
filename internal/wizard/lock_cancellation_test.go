@@ -20,7 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func TestRunProfileCancellationStopsLockWait(t *testing.T) {
+func TestRunProfileCancellationStopsLockWaitAndReplacement(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(basicAgentConfig()), 0o600))
@@ -39,10 +39,27 @@ func TestRunProfileCancellationStopsLockWait(t *testing.T) {
 	userDir := filepath.Join(t.TempDir(), "agent-layer")
 	t.Setenv(config.EnvXDGConfigHome, filepath.Dir(userDir))
 	t.Setenv(config.EnvNoUserConfig, "")
+	t.Setenv(config.EnvBenchmarkWorkspace, "")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
 	require.NoError(t, config.InitUserConfig(userDir))
 	_, err := writeBackup(root, configBackupName, []byte("previous"), 0o600)
 	require.NoError(t, err)
 	before := testutil.SnapshotEvidence(t, root)
+	t.Run("cancel during backup", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		write := writeFileAtomic
+		t.Cleanup(func() { writeFileAtomic = write })
+		writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+			if path == backupPath(root, configBackupName) {
+				cancel()
+			}
+			return write(path, data, perm)
+		}
+		require.ErrorIs(t, run(ctx), context.Canceled)
+		require.Equal(t, before, testutil.SnapshotEvidence(t, root))
+	})
+
 	synctest.Test(t, func(t *testing.T) {
 		sys := projectlock.RealSystem{}
 		require.NoError(t, projectlock.WithDirContext(t.Context(), sys, userDir, func() error {
