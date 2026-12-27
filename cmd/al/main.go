@@ -315,17 +315,13 @@ func (s *startupSystem) FindProjectRoots(start string) (root.ProjectRoots, bool,
 	return s.roots, s.found, s.err
 }
 
-func (s *startupSystem) Stderr() io.Writer { return s }
-
-// A cache hit can request a progress writer without printing anything.
-// Read quiet settings only when dispatch actually emits a diagnostic.
-func (s *startupSystem) Write(p []byte) (int, error) {
+func (s *startupSystem) Stderr() io.Writer {
 	s.diagnostics.Do(func() {
 		if hasQuietFlag(s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
 			s.stderr = io.Discard
 		}
 	})
-	return s.stderr.Write(p)
+	return s.stderr
 }
 
 func (s *startupSystem) quietFromConfig() bool {

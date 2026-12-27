@@ -141,7 +141,7 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 	if err != nil {
 		return err
 	}
-	path, err := ensureCachedBinaryWithSystem(ctx, sys, cacheRoot, requested, sys.Stderr())
+	path, err := ensureCachedBinaryWithSystem(ctx, sys, cacheRoot, requested)
 	if err != nil {
 		return err
 	}
