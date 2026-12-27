@@ -29,9 +29,14 @@ func OpenRegularFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return checkRegularFile(file)
+}
+
+// Check the opened descriptor because the directory entry may have changed.
+func checkRegularFile(file *os.File) (*os.File, error) {
 	info, err := file.Stat()
 	if err == nil {
-		err = RequireRegularFile(info, path)
+		err = RequireRegularFile(info, file.Name())
 	}
 	if err != nil {
 		_ = file.Close()

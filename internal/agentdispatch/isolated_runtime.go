@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -16,12 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -42,7 +40,6 @@ const (
 	isolatedCredentialMinRemaining = 2 * time.Minute
 	isolatedCancelPollInterval     = 200 * time.Millisecond
 	isolatedSessionsDir            = "isolated-sessions"
-	isolatedCheckpointDir          = "isolated-checkpoint"
 	isolatedConfigSubdir           = "isolated-config"
 	isolatedClaudeMCPFile          = "claude-mcp.json"
 	isolatedClaudeSettingsFile     = "claude-settings.json"
@@ -360,163 +357,6 @@ func removeIsolatedSessionDir(root, homeID string) error {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return wrapExitError(ExitConfig, "remove expired isolated session directory", err)
-	}
-	return nil
-}
-
-// openRegularNoFollow opens a regular file below dir. O_NOFOLLOW at every
-// component rejects symlinks a container planted in its session mount, and
-// O_NONBLOCK rejects a FIFO without waiting for a writer.
-func openRegularNoFollow(dir string, parts ...string) (*os.File, error) {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0) // #nosec G304 -- dir is a validated Agent Layer directory.
-	for i, part := range parts {
-		if err != nil {
-			return nil, err
-		}
-		kind := unix.O_DIRECTORY
-		if i == len(parts)-1 {
-			kind = unix.O_NONBLOCK
-		}
-		parent := fd
-		fd, err = unix.Openat(parent, part, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|kind, 0)
-		_ = unix.Close(parent)
-	}
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), filepath.Join(parts...)) //nolint:gosec // fd is a descriptor returned by unix.Openat.
-	info, err := file.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%q is not a regular file", file.Name())
-	}
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if c.ctx != nil {
-		if err := c.ctx.Err(); err != nil {
-			return 0, err
-		}
-	}
-	return c.r.Read(p)
-}
-
-// copyIsolatedTree copies the directories and regular files of srcDir into the
-// existing dstDir without leaving either, failing on anything else or context
-// cancellation.
-func copyIsolatedTree(ctx context.Context, srcDir, dstDir string) error {
-	return copyIsolatedSubtree(ctx, srcDir, dstDir)
-}
-
-func copyIsolatedSubtree(ctx context.Context, srcDir, dstDir string, subdirs ...string) error {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	src, err := os.OpenRoot(srcDir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = src.Close() }()
-	for _, part := range subdirs {
-		info, lstatErr := src.Lstat(part)
-		if lstatErr != nil {
-			return lstatErr
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("isolated session contains symlink or special file %q", part)
-		}
-		next, openErr := src.OpenRoot(part)
-		if openErr != nil {
-			return openErr
-		}
-		_ = src.Close()
-		src = next
-	}
-	dst, err := os.OpenRoot(dstDir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dst.Close() }()
-	return fs.WalkDir(src.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || rel == "." {
-			return walkErr
-		}
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		if d.IsDir() {
-			return dst.Mkdir(rel, 0o700)
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("isolated session contains symlink or special file %q", rel)
-		}
-		parts := append(slices.Clone(subdirs), strings.Split(rel, "/")...)
-		in, err := openRegularNoFollow(srcDir, parts...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = in.Close() }()
-		out, err := dst.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(out, ctxReader{ctx: ctx, r: in})
-		return errors.Join(copyErr, out.Close())
-	})
-}
-
-// saveIsolatedCheckpoint snapshots a completed turn's session history beside
-// its invocation, where no container can change it.
-func saveIsolatedCheckpoint(runDir, sessionDir string) error {
-	stage, err := os.MkdirTemp(runDir, ".isolated-checkpoint-*")
-	if err != nil {
-		return err
-	}
-	if err := copyIsolatedTree(context.Background(), sessionDir, stage); err != nil {
-		return errors.Join(err, os.RemoveAll(stage))
-	}
-	if err := os.Rename(stage, filepath.Join(runDir, isolatedCheckpointDir)); err != nil {
-		return errors.Join(err, os.RemoveAll(stage))
-	}
-	return nil
-}
-
-// seedIsolatedSessionDir gives a fork its own copy of the source checkpoint.
-// Retention removes the fork checkpoint file before the rest of an invocation,
-// so a file that outlives the copy proves the copy is complete.
-func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir string) error {
-	if ctx != nil && ctx.Err() != nil {
-		return dispatchRequestEnded(ctx.Err())
-	}
-	target, err := isolatedSessionDirPath(root, homeID)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(target, 0o700); err != nil {
-		return wrapExitError(ExitConfig, "create isolated fork session directory", err)
-	}
-	copyErr := copyIsolatedTree(ctx, filepath.Join(sourceRunDir, isolatedCheckpointDir), target)
-	if ctx != nil && ctx.Err() != nil {
-		return dispatchRequestEnded(ctx.Err())
-	}
-	if _, err := os.Stat(filepath.Join(sourceRunDir, forkCheckpointFile)); err != nil {
-		return exitError(ExitUnavailable, fmt.Sprintf("invocation %s expired during the fork", filepath.Base(sourceRunDir)))
-	}
-	if copyErr != nil {
-		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", copyErr)
 	}
 	return nil
 }
@@ -1042,7 +882,7 @@ func prepareIsolatedMuseForkDataDir(ctx context.Context, runDir, sessionDir stri
 			return "", "", wrapExitError(ExitConfig, "create isolated Muse fork "+sub+" directory", err)
 		}
 	}
-	if err := copyIsolatedTree(ctx, sessionDir, filepath.Join(dir, "sessions")); err != nil {
+	if err := isolatedsession.CopyTree(ctx, sessionDir, filepath.Join(dir, "sessions")); err != nil {
 		return "", "", wrapExitError(ExitConfig, "copy isolated Muse fork sessions", err)
 	}
 	mountDir, err := prepareIsolatedMount(dir, "Muse fork data")
@@ -1063,7 +903,7 @@ func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error 
 		return wrapExitError(ExitConfig, "create isolated Muse session staging directory", err)
 	}
 	defer func() { _ = os.RemoveAll(verified) }()
-	if err := copyIsolatedSubtree(context.Background(), forkDataDir, verified, "sessions"); err != nil {
+	if err := isolatedsession.CopyTree(context.Background(), forkDataDir, verified, "sessions"); err != nil {
 		return wrapExitError(ExitConfig, "copy isolated Muse fork result sessions", err)
 	}
 	entries, err := os.ReadDir(sessionDir)
@@ -1075,7 +915,7 @@ func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error 
 			return wrapExitError(ExitConfig, "clear isolated Muse session directory", err)
 		}
 	}
-	if err := copyIsolatedTree(context.Background(), verified, sessionDir); err != nil {
+	if err := isolatedsession.CopyTree(context.Background(), verified, sessionDir); err != nil {
 		return wrapExitError(ExitConfig, "publish isolated Muse fork sessions", err)
 	}
 	return nil
