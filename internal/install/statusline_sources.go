@@ -288,28 +288,22 @@ func statuslineSourceByRelPath(relPath string) (StatuslineSourceTemplate, bool) 
 }
 
 func statuslineSourceEnabledAfterMigrations(cfg *config.Config, relPath string, plan migrationPlan) bool {
-	if StatuslineSourceEnabled(cfg, relPath) {
-		return true
-	}
-	var key string
-	switch relPath {
-	case claudeStatuslineSourceRelPath:
-		key = "agents.claude.statusline"
-		if cfg.Agents.Claude.Statusline != nil {
-			return *cfg.Agents.Claude.Statusline
-		}
-	case codexStatuslineSourceRelPath:
-		key = codexStatuslineKey
-		if cfg.Agents.Codex.Statusline != nil {
-			return *cfg.Agents.Codex.Statusline
-		}
-	default:
-		return false
-	}
+	planned := *cfg
 	for _, migration := range plan.configMigrations {
-		if migration.Key == key && migration.From == unsetValue {
-			return migration.To == "true"
+		if migration.From != unsetValue {
+			continue
+		}
+		enabled := migration.To == "true"
+		switch migration.Key {
+		case "agents.claude.statusline":
+			if planned.Agents.Claude.Statusline == nil {
+				planned.Agents.Claude.Statusline = &enabled
+			}
+		case codexStatuslineKey:
+			if planned.Agents.Codex.Statusline == nil {
+				planned.Agents.Codex.Statusline = &enabled
+			}
 		}
 	}
-	return false
+	return StatuslineSourceEnabled(&planned, relPath)
 }
