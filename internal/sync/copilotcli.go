@@ -87,12 +87,15 @@ func buildCopilotMCPConfig(project *config.ProjectConfig, options projection.Dis
 // Call this when agents.copilot_cli is disabled so stale config does not persist.
 func cleanCopilotOutputs(sys System, root string) error {
 	mcpConfigPath := filepath.Join(root, projection.CopilotMCPConfigPath)
-	_, exists, err := inspectRealDirectory(sys, filepath.Dir(mcpConfigPath))
+	info, err := sys.Lstat(filepath.Dir(mcpConfigPath))
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("inspect Copilot config directory: %w", err)
 	}
-	if !exists {
-		return nil
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil // A linked directory belongs to the user.
 	}
 	if err := sys.Remove(mcpConfigPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, mcpConfigPath, err)

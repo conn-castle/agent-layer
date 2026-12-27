@@ -204,23 +204,28 @@ func TestWriteCopilotMCPConfigEmptyServersKeepsTopLevelKey(t *testing.T) {
 	}
 }
 
-func TestCopilotMCPRejectsSymlinkedDirectory(t *testing.T) {
+func TestCopilotMCPSymlinkedDirectory(t *testing.T) {
 	t.Parallel()
-	for name, enabled := range map[string]bool{"write": true, "cleanup": false} {
-		t.Run(name, func(t *testing.T) {
-			root, project := loadSyncFixtureProject(t)
-			project.Config.Agents.CopilotCLI.Enabled = &enabled
-			outside := t.TempDir()
-			path := filepath.Join(outside, "mcp-config.json")
-			const original = `{"mcpServers":{"personal":{}}}`
-			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-			require.NoError(t, os.Symlink(outside, filepath.Join(root, ".copilot")))
+	root, project := loadSyncFixtureProject(t)
+	outside := t.TempDir()
+	path := filepath.Join(outside, "mcp-config.json")
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, ".copilot")))
 
-			_, err := RunWithProject(RealSystem{}, root, project)
-			require.Equal(t, original, readTestFile(t, path))
-			require.ErrorContains(t, err, ".copilot")
-		})
-	}
+	project.Config.Agents.CopilotCLI.Enabled = new(false)
+	_, err := RunWithProject(RealSystem{}, root, project)
+	require.NoError(t, err)
+	require.NoFileExists(t, path)
+
+	const original = `{"mcpServers":{"personal":{}}}`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	_, err = RunWithProject(RealSystem{}, root, project)
+	require.NoError(t, err)
+	require.Equal(t, original, readTestFile(t, path))
+
+	project.Config.Agents.CopilotCLI.Enabled = new(true)
+	_, err = RunWithProject(RealSystem{}, root, project)
+	require.ErrorContains(t, err, ".copilot")
+	require.Equal(t, original, readTestFile(t, path))
 }
 
 func TestCleanCopilotOutputs(t *testing.T) {
