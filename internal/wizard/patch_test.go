@@ -794,19 +794,28 @@ id = "item1"
 }
 
 func TestPatchConfig_HeaderWithInlineComment(t *testing.T) {
-	content := `
-[approvals] # this is the approvals section
-mode = "mcp"
-`
 	choices := NewChoices()
-	choices.ApprovalModeTouched = true
-	choices.ApprovalMode = "all"
+	choices.ApprovalModeTouched, choices.ApprovalMode = true, "all"
+	choices.EnabledAgentsTouched, choices.EnabledAgents[AgentCodex] = true, true
+	choices.CodexAppsTouched, choices.CodexApps = true, true
 
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-
-	// Section should be recognized and updated
-	assert.Contains(t, out, `mode = "all"`)
+	for _, tc := range []struct{ header, before, after string }{
+		{`["approvals"]`, `mode = "mcp"`, `mode = "all"`},
+		{`[agents . "codex"]`, "enabled = false", "enabled = true"},
+		{`['agents' . "co\u0064ex".agent_specific.'features']`, "apps = false", "apps = true"},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			header := tc.header + " # original\n# keep\n"
+			const literal = "[\"agents.codex\"]\nenabled = false"
+			out, err := PatchConfig(header+tc.before+"\n"+literal, choices)
+			require.NoError(t, err)
+			assert.Equal(t, 1, strings.Count(out, header+tc.after))
+			assert.Equal(t, 1, strings.Count(out, literal))
+			again, err := PatchConfig(out, choices)
+			require.NoError(t, err)
+			assert.Equal(t, out, again)
+		})
+	}
 }
 
 func TestExtraArrayBlocks(t *testing.T) {

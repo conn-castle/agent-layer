@@ -820,10 +820,10 @@ func TestBlockEditing(t *testing.T) {
 	t.Parallel()
 	const server = "[[mcp.servers]]\nid = \"a\"\n[mcp.servers.env]\nK = \"1\""
 	doc := ParseDocument(server)
-	section := doc.EnsureSection("agents.claude")
+	section := doc.EnsureSection(`agents . "claude"`)
 	require.Same(t, section, doc.EnsureSection("agents.claude"))
 	require.Equal(t, []string{"agents.claude"}, doc.Order)
-	require.Equal(t, "[agents.claude]", section.Lines[0])
+	require.Equal(t, `[agents . "claude"]`, section.Lines[0])
 
 	original := doc.Arrays["mcp.servers"][0]
 	clone := original.Clone()
