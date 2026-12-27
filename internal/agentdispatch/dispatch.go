@@ -372,12 +372,6 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		}
 		return cause
 	}
-	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
-		if _, retained := errors.AsType[retainedSessionMCPError](cause); !retained {
-			cause = nil
-		}
-		return finishDispatchCancellation(request, cause)
-	}
 	now := time.Now().UTC()
 	recovery := recoveryAcceptanceUnknown
 	if request.Run.Record.PromptDelivery == "" && request.Run.Record.beforeLaunch() {
@@ -400,6 +394,13 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		} else {
 			request.Run.Record = updated
 		}
+	} else if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
+		// A cancelled run always rejects the write above, so checking only
+		// afterwards leaves no gap for a cancellation to slip through.
+		if _, retained := errors.AsType[retainedSessionMCPError](cause); !retained {
+			cause = nil
+		}
+		return finishDispatchCancellation(request, cause)
 	}
 	if request.Run.Record.TerminationConfirmed {
 		if rmErr := removeSessionMCPRuntimeDir(request.Run.Dir); rmErr != nil {
