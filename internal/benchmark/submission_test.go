@@ -539,10 +539,11 @@ trial="$DOCKER_CONFIG/../jobs/one"
 mkdir -p "$trial/agent"
 auth=$(cat .codex/auth.json)
 rm .codex/auth.json
-echo AL_TEST_TOKEN=rotated-secret > .agent-layer/.env
+rotated="$AL_TEST_TOKEN-raw-suffix"
+echo "AL_TEST_TOKEN=$rotated" > .agent-layer/.env
 echo "raw-stdout $auth"
 echo "raw-stderr $AL_TEST_TOKEN" >&2
-echo "git failed: $auth $AL_TEST_TOKEN $AL_REMOVED_TOKEN rotated-secret" > "$trial/agent/submission-error.txt"
+echo "git failed: $auth $AL_TEST_TOKEN $AL_REMOVED_TOKEN $rotated" > "$trial/agent/submission-error.txt"
 cat > "$trial/result.json" <<EOF
 {"task_checksum":"checksum","trial_name":"`+testReadinessTask+`__Abc1234",
  "exception_info":{"exception_type":"`+tc.kind+`","auth":$auth,"exception_message":"$AL_TEST_TOKEN `+tc.message+`"}}

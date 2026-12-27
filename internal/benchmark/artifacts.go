@@ -153,6 +153,11 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 	if err != nil {
 		return err
 	}
+	if request.PreflightOnly {
+		// If a rotated credential contains the launch value, replacing the
+		// shorter value first would leave part of the longer one visible.
+		sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	}
 	paths := []string{request.RepoRoot}
 	if home, err := os.UserHomeDir(); err == nil {
 		paths = append(paths, home)
