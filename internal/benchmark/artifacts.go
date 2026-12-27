@@ -135,22 +135,25 @@ func replacePierArtifactDestination(stage, destination string) error {
 	return nil
 }
 
-func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
-	if err := preserveReplayPatch(stage); err != nil {
-		return err
+func appendStagedAntigravitySecrets(secrets [][]byte, path string) ([][]byte, error) {
+	data, err := fsutil.ReadRegularFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return secrets, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
+	}
+	return append(secrets, credentialSecretValues(data)...), nil
+}
+
+func pierArtifactSecrets(request ExecutionRequest, stage string, values map[string]string) ([][]byte, error) {
 	secrets := append([][]byte(nil), request.artifactSecrets...)
-	if values, err := benchmarkCredentialValues(request.RepoRoot, request.Bundle); err != nil {
-		return err
-	} else {
-		for _, value := range values {
-			secrets = append(secrets, []byte(value))
-		}
+	for _, value := range values {
+		secrets = append(secrets, []byte(value))
 	}
-	if data, err := fsutil.ReadRegularFile(filepath.Join(stage, antigravityOAuthStageFile)); err == nil {
-		secrets = append(secrets, credentialSecretValues(data)...)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read staged Antigravity OAuth profile for artifact sanitization: %w", err)
+	secrets, err := appendStagedAntigravitySecrets(secrets, filepath.Join(stage, antigravityOAuthStageFile))
+	if err != nil {
+		return nil, err
 	}
 	for _, path := range []string{
 		filepath.Join(request.RepoRoot, antigravityUnifiedOAuthPath),
@@ -167,11 +170,33 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf("read credential file for artifact sanitization: %w", err)
+			return nil, fmt.Errorf("read credential file for artifact sanitization: %w", err)
 		}
 		if len(data) > 0 {
 			secrets = append(secrets, credentialSecretValues(data)...)
 		}
+	}
+	return secrets, nil
+}
+
+func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
+	if err := preserveReplayPatch(stage); err != nil {
+		return err
+	}
+	// Preflight already captured the launch values. Also redact any
+	// replacements, even if another credential has since disappeared.
+	values, err := readBenchmarkCredentialValues(request.RepoRoot, request.Bundle, !request.PreflightOnly)
+	if err != nil {
+		return err
+	}
+	secrets, err := pierArtifactSecrets(request, stage, values)
+	if err != nil {
+		return err
+	}
+	if request.PreflightOnly {
+		// A changed credential can contain its launch value, and replacing the
+		// shorter one first would leave the rest of the longer one visible.
+		sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	}
 	paths := []string{request.RepoRoot}
 	if home, err := os.UserHomeDir(); err == nil {

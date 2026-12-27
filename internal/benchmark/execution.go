@@ -305,6 +305,11 @@ func replaceEnvValue(env []string, key, value string) []string {
 	return append(replaced, prefix+value)
 }
 
+// pierAgentFailureTypes are the Pier exceptions recorded for agent-phase failures.
+var pierAgentFailureTypes = []string{
+	"AgentSetupTimeoutError", "AgentTimeoutError", "EnvironmentStartTimeoutError", "NonZeroAgentExitCodeError",
+}
+
 // PierExecutor invokes the pinned official Pier adapter once.
 type PierExecutor struct{}
 
@@ -438,6 +443,12 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 	if err != nil {
 		return AttemptResult{}, err
 	}
+	var snapshotErr error
+	if request.PreflightOnly {
+		// The snapshot includes other providers. A read failure prevents us
+		// from showing a submission diagnostic, but need not block the trial.
+		request.artifactSecrets, snapshotErr = pierArtifactSecrets(request, stage, credentialValues)
+	}
 	adapterPath, err := stagePierAgentLayerAdapter(request, stage)
 	if err != nil {
 		return AttemptResult{}, err
@@ -458,8 +469,8 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 		command.Env = append(command.Env, "PYTHONPATH="+strings.Join(pythonPaths, string(os.PathListSeparator)))
 	}
 	var output bytes.Buffer
-	command.Stdout, command.Stderr = &output, &output
 	if !request.PreflightOnly {
+		command.Stdout, command.Stderr = &output, &output
 		request.requireSubmissionDigest = true
 		if err := writePierExecutionCheckpoint(request, stage); err != nil {
 			return AttemptResult{}, err
@@ -497,35 +508,48 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 	}
 	var removeCredentialErr error
 	if request.antigravityCredentialsPath != "" {
+		if request.PreflightOnly && snapshotErr == nil {
+			// The staged profile may have refreshed since launch. Capture it
+			// before removal so the submission diagnostic redacts both versions.
+			request.artifactSecrets, snapshotErr = appendStagedAntigravitySecrets(request.artifactSecrets, request.antigravityCredentialsPath)
+		}
 		if err := os.Remove(request.antigravityCredentialsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			removeCredentialErr = fmt.Errorf("remove staged Antigravity OAuth profile: %w", err)
 		}
 	}
 	cleanupErr := cleanupPierDockerResources(stage, request)
-	if err := errors.Join(durableProviderErr, removeCredentialErr); err != nil {
+	if err := errors.Join(durableProviderErr, removeCredentialErr); err != nil && !request.PreflightOnly {
 		return AttemptResult{}, fmt.Errorf("finalize persisted provider output: %w; cleanup: %v", err, cleanupErr)
 	}
 	if err := os.RemoveAll(dockerConfig); err != nil {
-		return AttemptResult{}, fmt.Errorf("remove transient benchmark Docker configuration: %w", err)
+		const operation = "remove transient benchmark Docker configuration"
+		if !request.PreflightOnly {
+			return AttemptResult{}, fmt.Errorf("%s: %w", operation, err)
+		}
+		cleanupErr = errors.Join(cleanupErr, preflightTrialError(operation, err))
+	}
+	if request.PreflightOnly {
+		if err := errors.Join(cleanupErr, removeCredentialErr); err != nil {
+			cleanupErr = fmt.Errorf("clean Pier treatment runtime preflight: %w", err)
+		}
+		if commandErr != nil {
+			commandErr = fmt.Errorf("pier treatment runtime preflight failed: %w", commandErr)
+		}
+		runErr := errors.Join(commandErr, cleanupErr)
+		submissionErr := preflightTrialError("validate benchmark submission", validatePierSubmission(stage))
+		if err := preflightPierSubmissionError(request, stage, submissionErr, runErr, snapshotErr); err != nil {
+			return AttemptResult{}, err
+		}
+		if runErr != nil {
+			return AttemptResult{}, runErr
+		}
+		if err := validatePierTreatmentPreflight(stage, request); err != nil {
+			return AttemptResult{}, preflightTrialError("inspect runtime preflight evidence", err)
+		}
+		return AttemptResult{}, submissionErr
 	}
 	if err := os.WriteFile(filepath.Join(stage, "pier-command.log"), output.Bytes(), 0o600); err != nil {
 		return AttemptResult{}, err
-	}
-	if request.PreflightOnly {
-		submissionErr := validatePierSubmission(stage)
-		if err := preflightPierSubmissionError(request, stage, submissionErr, commandErr, cleanupErr); err != nil {
-			return AttemptResult{}, err
-		}
-		if commandErr != nil {
-			return AttemptResult{}, fmt.Errorf("pier treatment runtime preflight failed: %w: %s", errors.Join(commandErr, cleanupErr), strings.TrimSpace(output.String()))
-		}
-		if cleanupErr != nil {
-			return AttemptResult{}, fmt.Errorf("clean Pier treatment runtime preflight: %w", cleanupErr)
-		}
-		if err := validatePierTreatmentPreflight(stage, request); err != nil {
-			return AttemptResult{}, err
-		}
-		return AttemptResult{}, submissionErr
 	}
 	result, durableExecution, returnErr = finalizePierExecution(request, stage, commandErr, cleanupErr, validatePierSubmission(stage))
 	return result, returnErr
@@ -611,9 +635,7 @@ func finalizePierExecution(request ExecutionRequest, stage string, commandErr, c
 			return AttemptResult{}, false, errors.Join(submissionErr, cleanupErr, err)
 		}
 		exception := pierExceptionType(raw)
-		agentFailure := slices.Contains([]string{
-			"AgentSetupTimeoutError", "AgentTimeoutError", "EnvironmentStartTimeoutError", "NonZeroAgentExitCodeError",
-		}, exception)
+		agentFailure := slices.Contains(pierAgentFailureTypes, exception)
 		if exception == "" || verifierFailureType(exception) || (verifierStarted(raw) && !agentFailure) {
 			return AttemptResult{}, false, errors.Join(submissionErr, cleanupErr)
 		}
@@ -734,7 +756,21 @@ func retainPersistedProviderFailure(request ExecutionRequest, failure, cleanupEr
 	)
 }
 
-func preflightPierSubmissionError(request ExecutionRequest, stage string, submissionErr, commandErr, cleanupErr error) error {
+// Names inside the staging directory are untrusted. Keep the filesystem cause without
+// returning the path, even through an unwrapped or joined error.
+func preflightTrialError(operation string, err error) error {
+	pathErr, ok := errors.AsType[*os.PathError](err)
+	if !ok {
+		return err
+	}
+	// A missing digest is the only incomplete submission with a path error.
+	if errors.Is(err, errIncompletePierSubmissionEvidence) {
+		return fmt.Errorf("%w: read benchmark submission digest (%s): %w", errIncompletePierSubmissionEvidence, submissionDigestFile, pathErr.Err)
+	}
+	return fmt.Errorf("%s: %w", operation, pathErr.Err)
+}
+
+func preflightPierSubmissionError(request ExecutionRequest, stage string, submissionErr, runErr, snapshotErr error) error {
 	if !errors.Is(submissionErr, errIncompletePierSubmissionEvidence) {
 		return nil
 	}
@@ -742,9 +778,13 @@ func preflightPierSubmissionError(request ExecutionRequest, stage string, submis
 	if path == "" {
 		return nil
 	}
-	cause := errors.Join(commandErr, cleanupErr, submissionErr)
+	cause := errors.Join(runErr, submissionErr)
+	if snapshotErr != nil {
+		return errors.Join(cause, fmt.Errorf("capture credentials for Pier preflight diagnostic: %w", snapshotErr))
+	}
 	if err := sanitizePierArtifacts(request, stage); err != nil {
-		return errors.Join(cause, fmt.Errorf("sanitize Pier preflight diagnostic: %w", err))
+		// Sanitization failures can also include a trial path in plain text.
+		return errors.Join(cause, errors.New("could not sanitize Pier preflight diagnostic"))
 	}
 	return addPierSubmissionFailure(cause, path)
 }
@@ -792,6 +832,10 @@ func benchmarkProcessEnvironment(credentials map[string]string) []string {
 }
 
 func benchmarkCredentialValues(repoRoot string, bundle *TreatmentBundle) (map[string]string, error) {
+	return readBenchmarkCredentialValues(repoRoot, bundle, true)
+}
+
+func readBenchmarkCredentialValues(repoRoot string, bundle *TreatmentBundle, requireAll bool) (map[string]string, error) {
 	values := map[string]string{}
 	if bundle == nil || len(bundle.CredentialNames) == 0 {
 		return values, nil
@@ -808,7 +852,7 @@ func benchmarkCredentialValues(repoRoot string, bundle *TreatmentBundle) (map[st
 		if value == "" {
 			value = os.Getenv(name)
 		}
-		if value == "" {
+		if value == "" && requireAll {
 			return nil, fmt.Errorf("configured MCP credential %s is unavailable; set it in .agent-layer/.env or the process environment", name)
 		}
 		values[name] = value
@@ -827,7 +871,25 @@ func runDockerCommand(ctx context.Context, arguments ...string) ([]byte, error) 
 func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 	project, err := identifyPierComposeProject(stage, request)
 	if err != nil {
+		if request.PreflightOnly {
+			// Identification errors can quote trial names and result fields.
+			return errors.New("could not identify the Pier Compose project from the trial result or directories")
+		}
 		return err
+	}
+	// Preflight errors reach the caller directly. Keep the operation and
+	// command cause, but omit names, IDs and output supplied by the trial or Docker.
+	commandFailure := func(operation, detail string, cause error, output []byte) error {
+		if request.PreflightOnly {
+			return fmt.Errorf("%s: %w", operation, cause)
+		}
+		return fmt.Errorf("%s %s: %w: %s", operation, detail, cause, strings.TrimSpace(string(output)))
+	}
+	invalidOutput := func(problem string, detail error) error {
+		if request.PreflightOnly {
+			return errors.New(problem)
+		}
+		return detail
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), benchmarkDockerCleanupTimeout)
 	defer cancel()
@@ -843,7 +905,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 	} {
 		output, listErr := runBenchmarkDockerCommand(ctx, resource.list...)
 		if listErr != nil {
-			return fmt.Errorf("list Pier %ss for project %s: %w: %s", resource.name, project, listErr, strings.TrimSpace(string(output)))
+			return commandFailure("list Pier "+resource.name+"s", "for project "+project, listErr, output)
 		}
 		var ids []string
 		for _, line := range strings.Split(string(output), "\n") {
@@ -853,14 +915,16 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			}
 			fields := strings.SplitN(line, "\t", 2)
 			if len(fields) != 2 {
-				return fmt.Errorf("inspect Pier %s ownership: Docker returned malformed record %q", resource.name, line)
+				return invalidOutput("Docker returned a malformed Pier "+resource.name+" ownership record",
+					fmt.Errorf("inspect Pier %s ownership: Docker returned malformed record %q", resource.name, line))
 			}
 			owner := strings.ToLower(fields[1])
 			if owner != project && !strings.HasPrefix(owner, project+"__verifier__") {
 				continue
 			}
 			if !resource.validName.MatchString(fields[0]) {
-				return fmt.Errorf("inspect Pier %s ownership: Docker returned invalid ID %q for project %s", resource.name, fields[0], owner)
+				return invalidOutput("Docker returned an invalid Pier "+resource.name+" ID",
+					fmt.Errorf("inspect Pier %s ownership: Docker returned invalid ID %q for project %s", resource.name, fields[0], owner))
 			}
 			ids = append(ids, fields[0])
 		}
@@ -869,11 +933,12 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			for _, id := range ids {
 				inspectOutput, inspectErr := runBenchmarkDockerCommand(ctx, "inspect", dockerFormatFlag, `{{.State.Running}}{{"\t"}}{{.Image}}`, id)
 				if inspectErr != nil {
-					return fmt.Errorf("inspect Pier container %s before ownership repair: %w: %s", id, inspectErr, strings.TrimSpace(string(inspectOutput)))
+					return commandFailure("inspect Pier container", id+" before ownership repair", inspectErr, inspectOutput)
 				}
 				fields := strings.Split(strings.TrimSpace(string(inspectOutput)), "\t")
 				if len(fields) != 2 || (fields[0] != booleanTrue && fields[0] != "false") || !dockerImageIDPattern.MatchString(fields[1]) {
-					return fmt.Errorf("inspect Pier container %s before ownership repair: Docker returned malformed state %q", id, strings.TrimSpace(string(inspectOutput)))
+					return invalidOutput("Docker returned malformed Pier container state before ownership repair",
+						fmt.Errorf("inspect Pier container %s before ownership repair: Docker returned malformed state %q", id, strings.TrimSpace(string(inspectOutput))))
 				}
 				var repairOutput []byte
 				var repairErr error
@@ -886,10 +951,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 					)
 				}
 				if repairErr != nil {
-					return fmt.Errorf(
-						"repair Pier log ownership in container %s for project %s before removal: %w: %s",
-						id, project, repairErr, strings.TrimSpace(string(repairOutput)),
-					)
+					return commandFailure("repair Pier log ownership", fmt.Sprintf("in container %s for project %s before removal", id, project), repairErr, repairOutput)
 				}
 			}
 		}
@@ -899,7 +961,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 		arguments := append(append([]string{}, resource.removeBase...), ids...)
 		removeOutput, removeErr := runBenchmarkDockerCommand(ctx, arguments...)
 		if removeErr != nil {
-			return fmt.Errorf("remove Pier %ss for project %s: %w: %s", resource.name, project, removeErr, strings.TrimSpace(string(removeOutput)))
+			return commandFailure("remove Pier "+resource.name+"s", "for project "+project, removeErr, removeOutput)
 		}
 	}
 	// CertifiedDockerEnvironment tags reusable builds under al-benchmark-*
@@ -920,7 +982,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 			dockerFormatFlag, "{{.Repository}}:{{.Tag}}",
 		)
 		if listErr != nil {
-			return fmt.Errorf("list Pier images for project %s: %w: %s", project, listErr, strings.TrimSpace(string(output)))
+			return commandFailure("list Pier images", "for project "+project, listErr, output)
 		}
 		for _, line := range strings.Split(string(output), "\n") {
 			ref := strings.TrimSpace(line)
@@ -928,7 +990,8 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 				continue
 			}
 			if !validPierImageReference(ref, project) {
-				return fmt.Errorf("inspect Pier image ownership: Docker returned invalid image reference %q for project %s", ref, project)
+				return invalidOutput("Docker returned an invalid Pier image reference",
+					fmt.Errorf("inspect Pier image ownership: Docker returned invalid image reference %q for project %s", ref, project))
 			}
 			if !slices.Contains(imageRefs, ref) {
 				imageRefs = append(imageRefs, ref)
@@ -939,7 +1002,7 @@ func cleanupPierDockerResources(stage string, request ExecutionRequest) error {
 		arguments := append([]string{dockerImageResource, "rm"}, imageRefs...)
 		removeOutput, removeErr := runBenchmarkDockerCommand(ctx, arguments...)
 		if removeErr != nil {
-			return fmt.Errorf("remove Pier images for project %s: %w: %s", project, removeErr, strings.TrimSpace(string(removeOutput)))
+			return commandFailure("remove Pier images", "for project "+project, removeErr, removeOutput)
 		}
 	}
 	return nil
