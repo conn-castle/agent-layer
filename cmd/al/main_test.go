@@ -40,7 +40,7 @@ func TestMainVersion(t *testing.T) {
 func TestRunMainSuccess(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return nil
 	}
 
@@ -57,7 +57,7 @@ func TestRunMainSuccess(t *testing.T) {
 func TestRunMainError(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return nil
 	}
 
@@ -76,7 +76,7 @@ func TestRunMainError(t *testing.T) {
 
 func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
 	originalMaybeExec := maybeExecFunc
-	maybeExecFunc = func(context.Context, []string, string, string, io.Writer) error { return nil }
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
 	t.Cleanup(func() { maybeExecFunc = originalMaybeExec })
 
 	tests := []struct {
@@ -145,7 +145,7 @@ func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
 func TestRunWithSignalContextCancelsVersionDispatch(t *testing.T) {
 	originalMaybeExec := maybeExecFunc
 	started := make(chan struct{})
-	maybeExecFunc = func(ctx context.Context, _ []string, _ string, _ string, _ io.Writer) error {
+	maybeExecFunc = func(ctx context.Context, _ versiondispatch.System, _ []string, _ string, _ string) error {
 		close(started)
 		<-ctx.Done()
 		return ctx.Err()
@@ -193,7 +193,7 @@ func TestRunWithSignalContextCancelsVersionDispatch(t *testing.T) {
 func TestRunMain_DispatchError(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return errors.New("dispatch failed")
 	}
 
@@ -212,7 +212,7 @@ func TestRunMain_DispatchError(t *testing.T) {
 func TestRunMain_Dispatched(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return versiondispatch.ErrDispatched
 	}
 
@@ -235,7 +235,7 @@ func TestRunMain_CommandsBypassDispatch(t *testing.T) {
 			orig := maybeExecFunc
 			defer func() { maybeExecFunc = orig }()
 			dispatchCalled := false
-			maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+			maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 				dispatchCalled = true
 				return errors.New("dispatch should be bypassed for " + cmd)
 			}
@@ -312,7 +312,7 @@ func TestHasQuietFlag(t *testing.T) {
 	}
 }
 
-func TestIsQuiet(t *testing.T) {
+func TestRunMainStartupDiscovery(t *testing.T) {
 	rootDir := t.TempDir()
 	agentLayerDir := filepath.Join(rootDir, ".agent-layer")
 	if err := os.MkdirAll(agentLayerDir, 0o700); err != nil {
@@ -323,33 +323,42 @@ func TestIsQuiet(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	origFind := findProjectRoots
-	findProjectRoots = func(string) (root.ProjectRoots, bool, error) {
-		return root.ProjectRoots{ConfigRoot: rootDir, WorkspaceRoot: rootDir}, true, nil
-	}
-	t.Cleanup(func() { findProjectRoots = origFind })
+	outside := t.TempDir()
+	origFind, origVersion, origExecute := findProjectRoots, Version, executeFunc
+	t.Cleanup(func() { findProjectRoots, Version, executeFunc = origFind, origVersion, origExecute })
+	Version = "1.9.0"
+	t.Setenv(versiondispatch.EnvVersionOverride, Version)
+	t.Setenv(versiondispatch.EnvDevelopmentExecutable, "")
+	executeFunc = func(context.Context, []string, io.Writer, io.Writer) error { return nil }
 
-	if got := isQuiet([]string{"al"}, rootDir); !got {
-		t.Fatalf("expected quiet from config")
-	}
-	if got := isQuiet([]string{"al", "--quiet"}, rootDir); !got {
-		t.Fatalf("expected quiet from flag")
-	}
-}
-
-func TestRunMain_QuietDispatchUsesDiscard(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	var gotDiscard bool
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
-		gotDiscard = stderr == io.Discard
-		return nil
-	}
-
-	var out bytes.Buffer
-	runMain(context.Background(), []string{"al", "--quiet", "--version"}, &out, &out, func(int) {})
-	if !gotDiscard {
-		t.Fatalf("expected dispatch stderr to be io.Discard")
+	for _, tc := range []struct {
+		cwd, command, bypass, source string
+		calls                        int
+		wantOutput                   bool
+	}{
+		{rootDir, "doctor", "", "", 1, false},
+		{outside, "--version", "", "", 1, true},
+		{outside, "--quiet --version", "", "", 1, false},
+		{rootDir, "inspect", "", "", 0, false},
+		{rootDir, "skills --user-config", "", "", 0, false},
+		{rootDir, "doctor", "1", "", 0, false},
+		{rootDir, "doctor", "1", rootDir, 1, false},
+		{rootDir, "doctor", "1", outside, 1, false},
+		{rootDir, "inspect", "1", rootDir, 1, false},
+	} {
+		t.Chdir(tc.cwd)
+		t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, tc.bypass)
+		t.Setenv(versiondispatch.EnvDevelopmentSourceRoot, tc.source)
+		calls := 0
+		findProjectRoots = func(start string) (root.ProjectRoots, bool, error) {
+			calls++
+			return origFind(start)
+		}
+		var stderr bytes.Buffer
+		runMain(t.Context(), strings.Fields("al "+tc.command), io.Discard, &stderr, func(code int) { t.Fatalf("%+v: exit %d: %s", tc, code, stderr.String()) })
+		if calls != tc.calls || (stderr.Len() > 0) != tc.wantOutput {
+			t.Errorf("%+v: got %d lookups, stderr %q", tc, calls, stderr.String())
+		}
 	}
 }
 
@@ -357,7 +366,7 @@ func TestRunMain_SilentExitError(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
 	for _, err := range []error{&SilentExitError{Code: 3}, &clients.ExitCodeError{Code: 3, Err: errors.New("exit status 3")}} {
-		maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+		maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 			return err
 		}
 
@@ -376,7 +385,7 @@ func TestRunMain_SilentExitError(t *testing.T) {
 func TestRunMain_DispatchWrappedExitErrorPropagatesCode(t *testing.T) {
 	orig := maybeExecFunc
 	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return fmt.Errorf("dispatch failed: %w", wrappedExitError(t, 42))
 	}
 
@@ -393,7 +402,7 @@ func TestRunMain_DispatchWrappedExitErrorPropagatesCode(t *testing.T) {
 
 func TestRunMain_ExecuteWrappedExitErrorPropagatesCode(t *testing.T) {
 	origMaybeExec := maybeExecFunc
-	maybeExecFunc = func(_ context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return nil
 	}
 	t.Cleanup(func() { maybeExecFunc = origMaybeExec })
@@ -425,7 +434,7 @@ func TestRunMainCancellationReachesContextAwareCommand(t *testing.T) {
 	t.Cleanup(func() { getwd = originalGetwd })
 
 	originalMaybeExec := maybeExecFunc
-	maybeExecFunc = func(context.Context, []string, string, string, io.Writer) error { return nil }
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
 	t.Cleanup(func() { maybeExecFunc = originalMaybeExec })
 
 	started := make(chan struct{})
@@ -566,7 +575,7 @@ func TestRunMainRefreshBypassesDispatchAndProjectCommands(t *testing.T) {
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
 	origMaybeExec, origExecute := maybeExecFunc, executeFunc
 	t.Cleanup(func() { maybeExecFunc, executeFunc = origMaybeExec, origExecute })
-	maybeExecFunc = func(context.Context, []string, string, string, io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		t.Fatal("refresh attempted version dispatch")
 		return nil
 	}
@@ -597,11 +606,11 @@ func TestRunMainRoutesOnlyMCPServerToImageDispatch(t *testing.T) {
 	origPlain, origMCP := maybeExecFunc, maybeExecMCPServerFunc
 	t.Cleanup(func() { maybeExecFunc, maybeExecMCPServerFunc = origPlain, origMCP })
 	var routed []string
-	maybeExecFunc = func(context.Context, []string, string, string, io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		routed = append(routed, "plain")
 		return versiondispatch.ErrDispatched
 	}
-	maybeExecMCPServerFunc = func(context.Context, []string, string, string, io.Writer) error {
+	maybeExecMCPServerFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		routed = append(routed, "mcp-server")
 		return versiondispatch.ErrDispatched
 	}
@@ -632,7 +641,7 @@ func TestRunMainRoutesOnlyMCPServerToImageDispatch(t *testing.T) {
 func TestRunMainIsolatedBridgeBypassesDispatchAndRefusesNonContainerPath(t *testing.T) {
 	orig := maybeExecFunc
 	t.Cleanup(func() { maybeExecFunc = orig })
-	maybeExecFunc = func(context.Context, []string, string, string, io.Writer) error {
+	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
 		t.Fatal("isolated bridge must bypass version dispatch")
 		return nil
 	}

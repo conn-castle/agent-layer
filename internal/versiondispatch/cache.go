@@ -48,18 +48,18 @@ func EnsureCachedBinaryForPlatform(ctx context.Context, versionInput, osName, ar
 	if err != nil {
 		return "", err
 	}
-	return ensureCachedPlatformBinary(ctx, RealSystem{}, cacheRoot, normalized, osName, arch, progressOut)
+	return ensureCachedPlatformBinary(ctx, RealSystem{StderrWriter: progressOut}, cacheRoot, normalized, osName, arch)
 }
 
-func ensureCachedBinaryWithSystem(ctx context.Context, sys System, cacheRoot string, version string, progressOut io.Writer) (string, error) {
+func ensureCachedBinaryWithSystem(ctx context.Context, sys System, cacheRoot string, version string) (string, error) {
 	osName, arch, err := sys.PlatformStrings()
 	if err != nil {
 		return "", err
 	}
-	return ensureCachedPlatformBinary(ctx, sys, cacheRoot, version, osName, arch, progressOut)
+	return ensureCachedPlatformBinary(ctx, sys, cacheRoot, version, osName, arch)
 }
 
-func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, version, osName, arch string, progressOut io.Writer) (string, error) {
+func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, version, osName, arch string) (string, error) {
 	asset := assetName(osName, arch)
 	binPath := filepath.Join(cacheRoot, "versions", version, osName+"-"+arch, asset)
 	if info, err := sys.Stat(binPath); err == nil {
@@ -80,6 +80,9 @@ func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, vers
 		return "", fmt.Errorf(messages.DispatchCreateCacheDirFmt, err)
 	}
 
+	// Resolving quiet settings can read project files. Keep that work off
+	// the cache-hit path and outside the shared version lock.
+	progressOut := sys.Stderr()
 	limits := downloadLimitsWithSystem(sys)
 	if err := withFileLock(ctx, sys, lockPath, cacheLockWaitTimeoutWithSystem(sys), func() error {
 		if info, err := sys.Stat(binPath); err == nil {

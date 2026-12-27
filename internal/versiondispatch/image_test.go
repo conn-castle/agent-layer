@@ -174,7 +174,7 @@ func TestImageHandoffSkipped(t *testing.T) {
 			}
 			var err error
 			if tc.plain {
-				err = maybeExec(context.Background(), f.system(), []string{"/install/bin/al", "dispatch", "start"}, tc.current, f.root)
+				err = MaybeExec(context.Background(), f.system(), []string{"/install/bin/al", "dispatch", "start"}, tc.current, f.root)
 			} else {
 				err = f.run(t, tc.current)
 			}

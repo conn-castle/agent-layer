@@ -12,7 +12,7 @@ import (
 // ConfigureDevelopmentEnvironment preserves explicit source provenance and
 // makes nested al invocations select the same source path. Bypass alone never
 // creates provenance from os.Executable (in particular, from go run).
-func ConfigureDevelopmentEnvironment() error {
+func ConfigureDevelopmentEnvironment(sys System) error {
 	if os.Getenv(EnvDevelopmentBypassVersionDispatch) == "" || os.Getenv(EnvDevelopmentSourceRoot) == "" {
 		return nil
 	}
@@ -20,7 +20,7 @@ func ConfigureDevelopmentEnvironment() error {
 	if err != nil {
 		return err
 	}
-	roots, _, err := (RealSystem{}).FindProjectRoots(cwd)
+	roots, _, err := sys.FindProjectRoots(cwd)
 	if err != nil {
 		return err
 	}

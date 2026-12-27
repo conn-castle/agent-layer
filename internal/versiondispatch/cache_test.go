@@ -222,7 +222,7 @@ func TestEnsureCachedBinary_RaceCondition(t *testing.T) {
 				}
 				return os.Stat(name) // #nosec G703 -- this test hook receives only release-cache paths under t.TempDir.
 			}}
-			path, err := ensureCachedBinaryWithSystem(context.Background(), sys, cacheRoot, "1.0.0", io.Discard)
+			path, err := ensureCachedBinaryWithSystem(context.Background(), sys, cacheRoot, "1.0.0")
 			if (err != nil) != (mode != 0o755) || (err == nil && path != fixture) || (err != nil && path != "") || calls != 2 {
 				t.Fatalf("path=%q err=%v stat calls=%d", path, err, calls)
 			}
@@ -433,9 +433,22 @@ func TestEnsureCachedBinaryWithSystem_ChecksumUsesProvidedSystemTimeout(t *testi
 		},
 	}
 
+	progressLookups := 0
+	sys.StderrFunc = func() io.Writer { progressLookups++; return io.Discard }
+	sys.FlockFunc = func(fd, how int) error {
+		if progressLookups != 1 {
+			t.Fatalf("expected progress writer before locking, got %d lookups", progressLookups)
+		}
+		return sys.RealSystem.Flock(fd, how)
+	}
 	cacheRoot := t.TempDir()
-	if _, err := ensureCachedBinaryWithSystem(context.Background(), sys, cacheRoot, version, io.Discard); err != nil {
-		t.Fatalf("ensureCachedBinaryWithSystem failed: %v", err)
+	for range 2 { // Download, then reuse the cached binary.
+		if _, err := ensureCachedBinaryWithSystem(t.Context(), sys, cacheRoot, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if progressLookups != 1 {
+		t.Fatalf("cache hit requested progress writer: %d lookups", progressLookups)
 	}
 }
 
@@ -576,7 +589,7 @@ func TestEnsureCachedBinary_DownloadError(t *testing.T) {
 	releaseBaseURL = server.URL
 	defer func() { releaseBaseURL = oldURL }()
 
-	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), "1.0.0", io.Discard)
+	_, err := ensureCachedBinaryWithSystem(context.Background(), sys, t.TempDir(), "1.0.0")
 	if err == nil {
 		t.Fatal("expected error from download")
 	}
@@ -992,7 +1005,7 @@ func TestEnsureCachedBinary_CanceledDownloadIsNotRetried(t *testing.T) {
 	sys := cancelingTestSystem(t, cancel, &requests)
 
 	cacheDir := t.TempDir()
-	path, err := ensureCachedBinaryWithSystem(ctx, sys, cacheDir, "1.0.0", io.Discard)
+	path, err := ensureCachedBinaryWithSystem(ctx, sys, cacheDir, "1.0.0")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got path %q, err %v", path, err)
 	}

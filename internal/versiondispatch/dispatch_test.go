@@ -285,28 +285,28 @@ func TestCacheRootDir(t *testing.T) {
 
 func TestMaybeExec_NoDispatchNeeded(t *testing.T) {
 	cwd := t.TempDir()
-	err := MaybeExec(context.Background(), []string{"cmd"}, "1.0.0", cwd, io.Discard)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "1.0.0", cwd)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
 }
 
 func TestMaybeExec_MissingArgs(t *testing.T) {
-	err := MaybeExec(context.Background(), []string{}, "1.0.0", ".", io.Discard)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{}, "1.0.0", ".")
 	if err == nil || err.Error() != "missing argv[0]" {
 		t.Fatalf("expected missing argv[0], got %v", err)
 	}
 }
 
 func TestMaybeExec_MissingCwd(t *testing.T) {
-	err := MaybeExec(context.Background(), []string{"cmd"}, "1.0.0", "", io.Discard)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "1.0.0", "")
 	if err == nil || err.Error() != "working directory is required" {
 		t.Fatalf("expected working directory required, got %v", err)
 	}
 }
 
 func TestMaybeExec_InvalidCurrentVersion(t *testing.T) {
-	err := MaybeExec(context.Background(), []string{"cmd"}, "invalid-version", ".", io.Discard)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "invalid-version", ".")
 	if err == nil {
 		t.Fatal("expected error for invalid current version")
 	}
@@ -316,7 +316,7 @@ func TestMaybeExec_DispatchAlreadyActive(t *testing.T) {
 	t.Setenv(EnvShimActive, "1")
 	t.Setenv(EnvVersionOverride, "1.1.0") // Different from current
 
-	err := MaybeExec(context.Background(), []string{"cmd"}, "1.0.0", t.TempDir(), io.Discard)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err == nil {
 		t.Fatal("expected error when dispatch active")
 	}
@@ -370,7 +370,7 @@ func TestMaybeExec_DispatchSuccess(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(stage, skilljournal.FileName), []byte("{\"version\":3}"), 0o600))
 	before := testutil.SnapshotEvidence(t, stage)
 	// Call MaybeExec
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
 	if err != ErrDispatched {
 		t.Fatalf("expected ErrDispatched, got %v", err)
 	}
@@ -406,7 +406,7 @@ func TestMaybeExec_CanceledWhileWaitingForCacheLockDoesNotExec(t *testing.T) {
 	t.Setenv(EnvCacheDir, t.TempDir())
 	t.Setenv("AL_DOWNLOAD_TIMEOUT", "1ms")
 
-	err := maybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
+	err := MaybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -437,7 +437,7 @@ func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := maybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
+	err := MaybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -446,7 +446,7 @@ func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 func TestMaybeExec_OverrideSameAsCurrent(t *testing.T) {
 	t.Setenv(EnvVersionOverride, "1.0.0")
 	// If requested == current, it returns nil (no dispatch)
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
+	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -473,7 +473,7 @@ func TestMaybeExec_OverrideWarnsWhenPinExists(t *testing.T) {
 		},
 	}
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -511,7 +511,7 @@ func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
 		},
 	}
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -525,7 +525,7 @@ func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
 
 func TestMaybeExec_InvalidOverride(t *testing.T) {
 	t.Setenv(EnvVersionOverride, "invalid-version")
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
+	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err == nil {
 		t.Fatal("expected error for invalid override")
 	}
@@ -549,7 +549,7 @@ func TestMaybeExec_ReadPinnedVersionError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "0.9.0", root)
+	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "0.9.0", root)
 	if err == nil {
 		t.Fatal("expected error reading pinned version")
 	}
@@ -557,7 +557,7 @@ func TestMaybeExec_ReadPinnedVersionError(t *testing.T) {
 
 func TestMaybeExec_DevTarget(t *testing.T) {
 	t.Setenv(EnvVersionOverride, "dev")
-	err := maybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
+	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
 	if err == nil {
 		t.Fatal("expected error when dispatching to dev")
 	}
@@ -566,7 +566,7 @@ func TestMaybeExec_DevTarget(t *testing.T) {
 func TestMaybeExec_CurrentIsDev(t *testing.T) {
 	// Use an isolated cwd so repository pin files do not influence this test.
 	cwd := t.TempDir()
-	err := MaybeExec(context.Background(), []string{"cmd"}, "dev", cwd, io.Discard)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "dev", cwd)
 	if err != nil {
 		t.Fatalf("expected nil error for dev current version, got %v", err)
 	}
@@ -586,7 +586,7 @@ func TestMaybeExec_DevelopmentBypassSkipsVersionResolution(t *testing.T) {
 		},
 	}
 
-	err := maybeExec(context.Background(), sys, []string{"al", "dispatch"}, "dev", t.TempDir())
+	err := MaybeExec(context.Background(), sys, []string{"al", "dispatch"}, "dev", t.TempDir())
 	if err != nil {
 		t.Fatalf("expected development bypass to keep the source binary, got %v", err)
 	}
@@ -613,7 +613,7 @@ func TestMaybeExec_CorruptPinFallsThroughToCurrentVersion(t *testing.T) {
 	}
 
 	// Current version is 1.0.0, corrupt pin falls through → requested == current → no dispatch
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -662,7 +662,7 @@ func TestMaybeExec_DispatchSuppressesVersionSource(t *testing.T) {
 	t.Setenv(EnvVersionOverride, version)
 	t.Setenv(EnvCacheDir, t.TempDir())
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", t.TempDir())
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", t.TempDir())
 	if err != ErrDispatched {
 		t.Fatalf("expected ErrDispatched, got %v", err)
 	}
@@ -691,7 +691,7 @@ func TestMaybeExec_PinMatchPrintsVersionSourceOnce(t *testing.T) {
 		StderrFunc: func() io.Writer { return &stderr },
 	}
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
 	if err != nil {
 		t.Fatalf("expected nil, got %v", err)
 	}
@@ -760,7 +760,7 @@ func TestMaybeExec_DispatchRoundTrip_PrintsVersionSourceOnce(t *testing.T) {
 					return ""
 				},
 			}
-			err := maybeExec(context.Background(), childSys, args, "1.0.0", root)
+			err := MaybeExec(context.Background(), childSys, args, "1.0.0", root)
 			if err != nil {
 				t.Errorf("dispatched binary MaybeExec failed: %v", err)
 			}
@@ -770,7 +770,7 @@ func TestMaybeExec_DispatchRoundTrip_PrintsVersionSourceOnce(t *testing.T) {
 
 	t.Setenv(EnvCacheDir, t.TempDir())
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
 	if err != ErrDispatched {
 		t.Fatalf("expected ErrDispatched, got %v", err)
 	}
@@ -851,7 +851,7 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 					}
 				},
 			}
-			err := maybeExec(context.Background(), childSys, args, "1.0.0", root)
+			err := MaybeExec(context.Background(), childSys, args, "1.0.0", root)
 			if err != nil {
 				t.Errorf("dispatched binary MaybeExec failed: %v", err)
 			}
@@ -859,7 +859,7 @@ func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
 		},
 	}
 
-	err := maybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
+	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
 	if err != ErrDispatched {
 		t.Fatalf("expected ErrDispatched, got %v", err)
 	}
@@ -948,7 +948,7 @@ func TestMaybeExec_UsesProvidedStderr(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	err := MaybeExec(context.Background(), []string{"al"}, "1.0.0", root, &stderr)
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: &stderr}, []string{"al"}, "1.0.0", root)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -978,11 +978,10 @@ func TestMaybeExec_UsesPinFromRealRootOfSymlinkedDescendant(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	err := MaybeExec(context.Background(),
+	err := MaybeExec(context.Background(), RealSystem{StderrWriter: &stderr},
 		[]string{"al"},
 		"1.0.0",
 		filepath.Join(linkedRepo, "packages", "service"),
-		&stderr,
 	)
 	if err != nil {
 		t.Fatalf("MaybeExec error: %v", err)
@@ -1048,7 +1047,7 @@ func TestMaybeExec_PassesInvokingEntryToCachedBinary(t *testing.T) {
 			if current == "" {
 				current = "0.9.0"
 			}
-			err := maybeExec(context.Background(), sys, []string{tc.argv0, "sync"}, current, t.TempDir())
+			err := MaybeExec(context.Background(), sys, []string{tc.argv0, "sync"}, current, t.TempDir())
 			require.ErrorIs(t, err, ErrDispatched)
 			require.Equal(t, []string{cached, "sync"}, execArgs)
 			var entries []string

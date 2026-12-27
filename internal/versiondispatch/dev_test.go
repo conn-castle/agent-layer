@@ -20,7 +20,7 @@ func TestExplicitDevelopmentEnvironmentPreservesProvenance(t *testing.T) {
 	t.Setenv(EnvDevelopmentExecutable, "")
 	original := os.Getenv("PATH")
 	t.Setenv("PATH", original)
-	if err := ConfigureDevelopmentEnvironment(); err != nil {
+	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv(EnvDevelopmentExecutable) != "" || os.Getenv("PATH") != original {
@@ -28,18 +28,18 @@ func TestExplicitDevelopmentEnvironmentPreservesProvenance(t *testing.T) {
 	}
 	source := filepath.Join(t.TempDir(), "source with spaces", "al")
 	t.Setenv(EnvDevelopmentExecutable, source)
-	if err := ConfigureDevelopmentEnvironment(); err != nil {
+	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv(EnvDevelopmentExecutable) != source || !strings.HasPrefix(os.Getenv("PATH"), filepath.Dir(source)+string(os.PathListSeparator)) {
 		t.Fatal("explicit selection did not reach descendants")
 	}
 	once := os.Getenv("PATH")
-	if err := ConfigureDevelopmentEnvironment(); err != nil || os.Getenv("PATH") != once {
+	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil || os.Getenv("PATH") != once {
 		t.Fatal("development PATH prepending is not idempotent")
 	}
 	t.Setenv(EnvDevelopmentExecutable, "relative/al")
-	if err := ConfigureDevelopmentEnvironment(); err == nil {
+	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err == nil {
 		t.Fatal("relative executable must not be projected")
 	}
 }
@@ -85,7 +85,7 @@ func TestForeignDevelopmentEnvironmentDoesNotChangePath(t *testing.T) {
 	t.Setenv(EnvDevelopmentSourceRoot, t.TempDir())
 	t.Setenv(EnvDevelopmentExecutable, filepath.Join(t.TempDir(), "al"))
 	before := os.Getenv("PATH")
-	if err := ConfigureDevelopmentEnvironment(); err != nil {
+	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv("PATH") != before {

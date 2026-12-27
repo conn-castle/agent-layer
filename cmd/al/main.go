@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
@@ -18,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/quietflag"
+	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -108,21 +110,17 @@ func runMain(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 		exit(1)
 		return
 	}
-	quiet := isQuiet(args, cwd)
-	dispatchStderr := stderr
-	if quiet {
-		dispatchStderr = io.Discard
-	}
+	sys := &startupSystem{cwd: cwd, args: args, stderr: stderr}
 	if !shouldBypassDispatch(args) {
 		dispatch := maybeExecFunc
 		if isDispatchMCPServer(args) {
 			dispatch = maybeExecMCPServerFunc
 		}
-		if handleRunError(dispatch(ctx, args, Version, cwd, dispatchStderr), stderr, exit, true) {
+		if handleRunError(dispatch(ctx, sys, args, Version, cwd), stderr, exit, true) {
 			return
 		}
 	}
-	if handleRunError(versiondispatch.ConfigureDevelopmentEnvironment(), stderr, exit, false) {
+	if handleRunError(versiondispatch.ConfigureDevelopmentEnvironment(sys), stderr, exit, false) {
 		return
 	}
 	if handleRunError(executeFunc(ctx, args, stdout, stderr), stderr, exit, false) {
@@ -292,8 +290,42 @@ func hasQuietFlag(args []string) bool {
 	return false
 }
 
-func quietFromConfig(cwd string) bool {
-	roots, found, err := findProjectRoots(cwd)
+// startupSystem shares discovery only for the invocation's working directory.
+// Keep misses and errors too, so best-effort diagnostics cannot mask a required lookup failure.
+type startupSystem struct {
+	versiondispatch.RealSystem
+	cwd      string
+	discover sync.Once
+	roots    root.ProjectRoots
+	found    bool
+	err      error
+
+	args        []string
+	stderr      io.Writer
+	diagnostics sync.Once
+}
+
+func (s *startupSystem) FindProjectRoots(start string) (root.ProjectRoots, bool, error) {
+	if start != s.cwd {
+		return findProjectRoots(start)
+	}
+	s.discover.Do(func() {
+		s.roots, s.found, s.err = findProjectRoots(start)
+	})
+	return s.roots, s.found, s.err
+}
+
+func (s *startupSystem) Stderr() io.Writer {
+	s.diagnostics.Do(func() {
+		if hasQuietFlag(s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
+			s.stderr = io.Discard
+		}
+	})
+	return s.stderr
+}
+
+func (s *startupSystem) quietFromConfig() bool {
+	roots, found, err := s.FindProjectRoots(s.cwd)
 	if err != nil || !found {
 		return false
 	}
@@ -308,13 +340,6 @@ func quietFromConfigRoot(configRoot string) bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(cfg.Warnings.NoiseMode), "quiet")
-}
-
-func isQuiet(args []string, cwd string) bool {
-	if hasUserConfigFlag(args) {
-		return hasQuietFlag(args)
-	}
-	return hasQuietFlag(args) || quietFromConfig(cwd)
 }
 
 // versionString formats Version with optional commit and build date metadata.

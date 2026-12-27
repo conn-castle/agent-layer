@@ -39,9 +39,9 @@ type execOptions struct {
 // MaybeExecMCPServer is MaybeExec for `al dispatch mcp-server`. A selected
 // development executable or pinned release first re-executes from an immutable
 // copy of this image. Any failure keeps running in place.
-func MaybeExecMCPServer(ctx context.Context, args []string, currentVersion string, cwd string, stderr io.Writer) error {
+func MaybeExecMCPServer(ctx context.Context, sys System, args []string, currentVersion string, cwd string) error {
 	LeaseRunningImage()
-	return maybeExecWithOptions(ctx, RealSystem{StderrWriter: stderr}, args, currentVersion, cwd, execOptions{runningImage: runningImage, sameAs: executableimage.SameAs})
+	return maybeExecWithOptions(ctx, sys, args, currentVersion, cwd, execOptions{runningImage: runningImage, sameAs: executableimage.SameAs})
 }
 
 // runningImage returns a readable reference to this process's image (procfs
