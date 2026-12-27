@@ -95,8 +95,11 @@ type Choices struct {
 	CustomMCPServersEnabled map[string]bool
 	CustomMCPServersTouched bool
 
-	// Secrets (Env vars)
-	Secrets map[string]string
+	// Secrets holds the .env values to write. KeptSecrets records the keys whose
+	// existing .env value the user declined to overwrite; they are answered but
+	// never written.
+	Secrets     map[string]string
+	KeptSecrets map[string]bool
 
 	// Warnings
 	WarningsEnabled                bool
@@ -119,6 +122,7 @@ func NewChoices() *Choices {
 		DisabledMCPServers:      make(map[string]bool),
 		CustomMCPServersEnabled: make(map[string]bool),
 		Secrets:                 make(map[string]string),
+		KeptSecrets:             make(map[string]bool),
 	}
 }
 
@@ -134,11 +138,17 @@ func (c *Choices) Clone() *Choices {
 	clone.EnabledMCPServers = cloneMap(c.EnabledMCPServers)
 	clone.DisabledMCPServers = cloneMap(c.DisabledMCPServers)
 	clone.Secrets = cloneMap(c.Secrets)
+	clone.KeptSecrets = cloneMap(c.KeptSecrets)
 	clone.DefaultMCPServers = cloneDefaultMCPServers(c.DefaultMCPServers)
 	clone.CustomMCPServers = cloneStringSlice(c.CustomMCPServers)
 	clone.CustomMCPServersEnabled = cloneMap(c.CustomMCPServersEnabled)
 	clone.CLISkillsCatalog = slices.Clone(c.CLISkillsCatalog)
 	return &clone
+}
+
+// secretAnswered reports whether the user already supplied or kept key's value.
+func (c *Choices) secretAnswered(key string) bool {
+	return c.Secrets[key] != "" || c.KeptSecrets[key]
 }
 
 func cloneMap[K comparable, V any](in map[K]V) map[K]V {

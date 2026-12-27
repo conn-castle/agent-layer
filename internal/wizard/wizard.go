@@ -508,7 +508,7 @@ func promptWizardFlow(root string, ui UI, choices *Choices) error {
 
 // secretsStepHasPrompts reports whether promptSecrets would render at least one
 // prompt for the current choices. The secrets step is a no-op when no enabled
-// default MCP server has a required-env key still missing from choices.Secrets;
+// default MCP server has a required-env key the user has not answered yet;
 // in that case it must be skipped in both directions so it does not trap back
 // navigation (the same reason wizardFlowStepCustomMCP is skipped). This must
 // stay in sync with the gating
@@ -522,7 +522,7 @@ func secretsStepHasPrompts(choices *Choices) bool {
 			if key == "" {
 				continue
 			}
-			if existing, ok := choices.Secrets[key]; ok && existing != "" {
+			if choices.secretAnswered(key) {
 				continue
 			}
 			return true
@@ -949,7 +949,7 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 			if key == "" {
 				continue
 			}
-			if existing, ok := choices.Secrets[key]; ok && existing != "" {
+			if choices.secretAnswered(key) {
 				continue
 			}
 			if value, ok := envValues[key]; ok && value != "" {
@@ -958,7 +958,7 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 					return err
 				}
 				if !override {
-					choices.Secrets[key] = value
+					choices.KeptSecrets[key] = true
 					continue
 				}
 			} else if value := os.Getenv(key); value != "" {
