@@ -413,15 +413,9 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 	}
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"control\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"control-instructions\"\n[[experiments]]\nname = \"treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"treatment-instructions\"\n")
 	checks, _ := stubStudyInfrastructure(t, root)
-	originalBundles := stageBenchmarkExperimentBundles
-	t.Cleanup(func() {
-		stageBenchmarkExperimentBundles = originalBundles
-	})
 	controlBundle, treatmentBundle := fakeStudyTreatmentBundle(), fakeStudyTreatmentBundle()
 	controlBundle.ManifestHash, treatmentBundle.ManifestHash = "control", "treatment"
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		return []*TreatmentBundle{controlBundle, treatmentBundle}, nil
-	}
+	checks.stageBundles = stageTestBundles(controlBundle, treatmentBundle)
 	checks.datasets.preparedDeepSWE = "checkout"
 	var preflights, reclaimed []string
 	checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {

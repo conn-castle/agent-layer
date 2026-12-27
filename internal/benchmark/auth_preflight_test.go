@@ -546,9 +546,7 @@ func TestRunStudyAuthenticatesBeforeTreatmentBundleStagingWhenNoCachedCandidate(
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	checks.validateAuthentication = validateAuthentication
-	originalStage := stageBenchmarkExperimentBundles
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return nil, fmt.Errorf("bundle staging reached before authentication")
 	}
 	_, err := runTestStudy(t, checks, root)
@@ -569,15 +567,13 @@ func TestRunStudyStagesTreatmentBundlesAfterAuthenticationForMissingWork(t *test
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	order := []string{}
-	originalStage := stageBenchmarkExperimentBundles
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		order = append(order, "auth")
 		return map[string]AuthenticationPreflight{
 			adapterCodex: {Provider: adapterCodex, Check: codexLoginStatusCheck, AuthenticationMethod: codexAuthMethodChatGPT, VerifiedAt: time.Now().UTC()},
 		}, nil
 	}
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		order = append(order, "stage")
 		return nil, fmt.Errorf("stop after staging observation")
 	}
@@ -590,45 +586,6 @@ func TestRunStudyStagesTreatmentBundlesAfterAuthenticationForMissingWork(t *test
 	}
 	if *preparedCalls != 0 {
 		t.Fatalf("task preparation ran %d times", *preparedCalls)
-	}
-}
-
-func TestRunStudyRegeneratesCompleteTreatmentStudyWithoutAuthentication(t *testing.T) {
-	root := t.TempDir()
-	writeParsedTreatmentStudy(t, root, "luna:low")
-	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	stubFakeStudyTreatmentBundles(t)
-	first, err := runTestStudy(t, checks, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Completed != 2 || first.Missing != 0 {
-		t.Fatalf("seeded study=%#v", first)
-	}
-	if *preparedCalls != 1 {
-		t.Fatalf("seeded task preparation calls=%d", *preparedCalls)
-	}
-
-	stageCalls := 0
-	originalStage := stageBenchmarkExperimentBundles
-	bundle := fakeStudyTreatmentBundle()
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		stageCalls++
-		return []*TreatmentBundle{bundle}, nil
-	}
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	second, err := runTestStudy(t, blockStudyPreparation(t), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stageCalls != 1 {
-		t.Fatalf("treatment cache verification staged %d times", stageCalls)
-	}
-	if *preparedCalls != 1 {
-		t.Fatalf("cached regeneration prepared tasks %d times", *preparedCalls)
-	}
-	if second.StudyID != first.StudyID || second.Completed != 2 || second.JSONPath == "" {
-		t.Fatalf("cached regeneration=%#v", second)
 	}
 }
 
@@ -824,41 +781,62 @@ func TestRunStudyRejectsAuthenticationProvenanceFromUnrelatedPriorReport(t *test
 	}
 }
 
-func TestRunStudyRegeneratesCompletedTreatmentStudyWithoutReport(t *testing.T) {
+func TestConcurrentTreatmentStudiesStageAndReuseOnlyTheirOwnBundles(t *testing.T) {
+	t.Run("with-report", func(t *testing.T) { testTreatmentStudyCache(t, "first-bundle", false) })
+	t.Run("without-report", func(t *testing.T) { testTreatmentStudyCache(t, "second-bundle", true) })
+}
+
+func testTreatmentStudyCache(t *testing.T, hash string, withoutReport bool) {
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	bundle := fakeStudyTreatmentBundle()
+	bundle.ManifestHash = hash
 	bundle.TemplatesCommit = "current-templates"
-	originalStage := stageBenchmarkExperimentBundles
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.preflight = func([]parsedSelection) error {
+		t.Parallel() // Both studies enter preparation before either stages bundles.
+		return nil
+	}
+	stageCalls := 0
+	checks.stageBundles = func(gotRoot string, _ *preparedStudy) ([]*TreatmentBundle, error) {
+		stageCalls++
+		if gotRoot != root {
+			return nil, fmt.Errorf("unexpected staging root %q", gotRoot)
+		}
 		return []*TreatmentBundle{bundle}, nil
 	}
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	first, err := runTestStudy(t, checks, root)
+	options := StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}
+	fresh := &studyWorkflowExecutor{}
+	first, err := checks.runStudy(t.Context(), options, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Completed != 2 || first.Missing != 0 {
 		t.Fatalf("seeded study=%#v", first)
 	}
-	removeStudyReport(t, root, first.StudyID)
-
-	stageCalls := 0
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		stageCalls++
-		return []*TreatmentBundle{bundle}, nil
+	calls := fresh.requests()
+	if stageCalls != 1 || *preparedCalls != 1 || len(calls) != 2 {
+		t.Fatalf("fresh study staged=%d prepared=%d provider calls=%d", stageCalls, *preparedCalls, len(calls))
 	}
+	for _, call := range calls {
+		if got := bundleManifestHash(call.Bundle); got != hash {
+			t.Fatalf("executed bundle %q, want %q", got, hash)
+		}
+	}
+	if withoutReport {
+		removeStudyReport(t, root, first.StudyID)
+	}
+
+	stageCalls = 0
+	cached := blockStudyPreparation(t)
+	cached.stageBundles = checks.stageBundles
 	executor := &studyWorkflowExecutor{}
-	second, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	second, err := cached.runStudy(t.Context(), options, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stageCalls != 1 {
 		t.Fatalf("treatment cache verification staged %d times", stageCalls)
-	}
-	if *preparedCalls != 1 {
-		t.Fatalf("cached regeneration prepared tasks %d times", *preparedCalls)
 	}
 	if calls := executor.requests(); len(calls) != 0 {
 		t.Fatalf("cached regeneration reached provider execution: %#v", calls)
@@ -884,7 +862,7 @@ func TestRunStudySkipsDeclarationCompatibleSiblingWithDifferentIdentity(t *testi
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	stubFakeStudyTreatmentBundles(t)
+	checks.stageBundles = stageTestBundles(fakeStudyTreatmentBundle())
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -897,7 +875,7 @@ func TestRunStudySkipsDeclarationCompatibleSiblingWithDifferentIdentity(t *testi
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("declaration-compatible sibling reached authentication")
 	}
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return nil, fmt.Errorf("declaration-compatible sibling reached bundle staging")
 	}
 	_, err = runTestStudy(t, checks, root)
@@ -917,11 +895,7 @@ func TestRunStudyFallsThroughWhenCurrentTreatmentPinsDoNotMatch(t *testing.T) {
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	bundle := fakeStudyTreatmentBundle()
-	originalStage := stageBenchmarkExperimentBundles
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		return []*TreatmentBundle{bundle}, nil
-	}
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
+	checks.stageBundles = stageTestBundles(bundle)
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -930,9 +904,7 @@ func TestRunStudyFallsThroughWhenCurrentTreatmentPinsDoNotMatch(t *testing.T) {
 
 	mismatched := *bundle
 	mismatched.ManifestHash = "other-manifest-hash"
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		return []*TreatmentBundle{&mismatched}, nil
-	}
+	checks.stageBundles = stageTestBundles(&mismatched)
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("current pin mismatch reached authentication")
 	}
@@ -952,7 +924,7 @@ func TestRunStudyAuthenticatesBeforeStagingIncompleteTreatmentWithoutReport(t *t
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	stubFakeStudyTreatmentBundles(t)
+	checks.stageBundles = stageTestBundles(fakeStudyTreatmentBundle())
 	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, &studyWorkflowExecutor{}); err != nil {
 		t.Fatal(err)
 	}
@@ -964,7 +936,7 @@ func TestRunStudyAuthenticatesBeforeStagingIncompleteTreatmentWithoutReport(t *t
 			adapterCodex: {Provider: adapterCodex, Check: codexLoginStatusCheck, AuthenticationMethod: codexAuthMethodChatGPT, VerifiedAt: time.Now().UTC()},
 		}, nil
 	}
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		order = append(order, "stage")
 		return nil, fmt.Errorf("stop after staging observation")
 	}
@@ -1027,9 +999,7 @@ func TestRunStudyAuthenticatesWhenManifestOnlyCellsAreMissing(t *testing.T) {
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, fmt.Errorf("missing-cell run reached authentication")
 	}
-	originalStage := stageBenchmarkExperimentBundles
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return nil, fmt.Errorf("missing-cell run reached bundle staging")
 	}
 	_, err = runTestStudy(t, checks, root)
@@ -1084,7 +1054,6 @@ func TestManifestOnlyCachedStudyCompleteDoesNotMutateCallerStudyID(t *testing.T)
 func TestRecoveryOnlyRegeneratesCompletedHistoricalTreatmentReportWithoutRestagingCurrentInputs(t *testing.T) {
 	fixture := setupCompletedHistoricalTreatmentStudyForRecovery(t)
 	removeStudyReport(t, fixture.root, fixture.first.StudyID)
-	blockHistoricalTreatmentRestaging(t)
 
 	recovered, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
@@ -1126,7 +1095,6 @@ func TestRecoveryOnlyRejectsPinTemplateProvenanceThatConflictsWithStudyContract(
 		t.Fatal(err)
 	}
 	removeStudyReport(t, fixture.root, fixture.first.StudyID)
-	blockHistoricalTreatmentRestaging(t)
 
 	_, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
@@ -1161,7 +1129,6 @@ func TestRecoveryOnlyOmitsUnauthenticatedLegacyTemplateProvenance(t *testing.T) 
 		t.Fatal(err)
 	}
 	removeStudyReport(t, fixture.root, fixture.first.StudyID)
-	blockHistoricalTreatmentRestaging(t)
 
 	recovered, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
@@ -1402,14 +1369,8 @@ func writeParsedTreatmentStudy(t *testing.T, root, selection string) {
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"Treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\n")
 }
 
-func stubFakeStudyTreatmentBundles(t *testing.T) {
-	t.Helper()
-	original := stageBenchmarkExperimentBundles
-	bundle := fakeStudyTreatmentBundle()
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		return []*TreatmentBundle{bundle}, nil
-	}
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = original })
+func stageTestBundles(bundles ...*TreatmentBundle) func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	return func(string, *preparedStudy) ([]*TreatmentBundle, error) { return bundles, nil }
 }
 
 func fakeStudyTreatmentBundle() *TreatmentBundle {
@@ -1451,7 +1412,6 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 	}
 
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	originalBundles := stageBenchmarkExperimentBundles
 	stageCalls := 0
 	manifest := TreatmentManifest{
 		SchemaVersion: TreatmentSchemaVersion,
@@ -1467,11 +1427,10 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 		AdapterSHA256: "adapter-hash", LinuxBinarySHA256: "runtime-hash", TemplatesCommit: strings.Repeat("c", 40),
 		RuntimeSourceKind: treatmentRuntimeSourceRelease, RuntimeVersion: "test",
 	}
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+	checks.stageBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		stageCalls++
 		return []*TreatmentBundle{bundle}, nil
 	}
-	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalBundles })
 
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
@@ -1497,14 +1456,6 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 	}
 }
 
-func blockHistoricalTreatmentRestaging(t *testing.T) {
-	t.Helper()
-	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		t.Fatal("recovery-only restaged mutable treatment inputs")
-		return nil, nil
-	}
-}
-
 func removeStudyReport(t *testing.T, root, studyID string) {
 	t.Helper()
 	path := filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "studies", studyID, "report", "report.json")
@@ -1523,6 +1474,9 @@ func blockStudyPreparation(t *testing.T) studyChecks {
 		verifyPier:       func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
 		validateAuthentication: func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 			return nil, fmt.Errorf("unexpected authentication")
+		},
+		stageBundles: func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+			return nil, fmt.Errorf("unexpected treatment staging")
 		},
 		prepareTasks: func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 			return nil, nil, fmt.Errorf("unexpected task preparation")
@@ -1640,7 +1594,7 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 	t.Helper()
 	preparedCalls := 0
-	checks := studyChecks{datasets: defaultPinnedDatasets()}
+	checks := studyChecks{datasets: defaultPinnedDatasets(), stageBundles: stageStudyExperimentBundles}
 	checks.diskCapacity = unexpectedDiskCapacity
 	checks.hostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	checks.preflight = func([]parsedSelection) error { return nil }
