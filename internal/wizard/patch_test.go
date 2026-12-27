@@ -793,20 +793,46 @@ id = "item1"
 	assert.Equal(t, 2, count, "both custom.items blocks should be preserved")
 }
 
-func TestPatchConfig_HeaderWithInlineComment(t *testing.T) {
-	content := `
-[approvals] # this is the approvals section
-mode = "mcp"
-`
+func TestPatchConfig_NestedArrayIsNotATable(t *testing.T) {
+	const array = `["agents".claude.agent_specific]
+example = [ # ]
+  ["user_config"]
+]`
+	const settings = `[user_config]
+exclude_instructions = ["local.md"]`
 	choices := NewChoices()
-	choices.ApprovalModeTouched = true
-	choices.ApprovalMode = "all"
-
-	out, err := PatchConfig(content, choices)
+	first, err := PatchConfig(array+"\n\n"+settings, choices)
 	require.NoError(t, err)
+	assert.Contains(t, first, array)
+	assert.Contains(t, first, settings)
+	second, err := PatchConfig(first, choices)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+}
 
-	// Section should be recognized and updated
-	assert.Contains(t, out, `mode = "all"`)
+func TestPatchConfig_HeaderWithInlineComment(t *testing.T) {
+	choices := NewChoices()
+	choices.ApprovalModeTouched, choices.ApprovalMode = true, "all"
+	choices.EnabledAgentsTouched, choices.EnabledAgents[AgentCodex] = true, true
+	choices.CodexAppsTouched, choices.CodexApps = true, true
+
+	for _, tc := range []struct{ header, before, after string }{
+		{`["approvals"]`, `mode = "mcp"`, `mode = "all"`},
+		{`[agents . "codex"]`, "enabled = false", "enabled = true"},
+		{`['agents' . "co\u0064ex".agent_specific.'features']`, "apps = false", "apps = true"},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			header := tc.header + " # original\n# keep\n"
+			const literal = "[\"agents.codex\"]\nenabled = false"
+			out, err := PatchConfig(header+tc.before+"\n"+literal, choices)
+			require.NoError(t, err)
+			assert.Equal(t, 1, strings.Count(out, header+tc.after))
+			assert.Equal(t, 1, strings.Count(out, literal))
+			again, err := PatchConfig(out, choices)
+			require.NoError(t, err)
+			assert.Equal(t, out, again)
+		})
+	}
 }
 
 func TestExtraArrayBlocks(t *testing.T) {

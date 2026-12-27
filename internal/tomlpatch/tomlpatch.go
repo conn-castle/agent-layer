@@ -50,8 +50,8 @@ type Block struct {
 // Document is a lightweight line-based TOML split into preamble, table blocks,
 // and array-of-table blocks. Sections, Arrays, and Order exclude headers nested
 // under an array-of-tables element; those appear only in the owning element's
-// SubTables. Arrays uses canonical dotted paths so equivalent headers share
-// one ordered list while each block retains its source spelling.
+// SubTables. All three use canonical dotted paths, while each block retains
+// its source spelling.
 type Document struct {
 	Preamble []string
 	Sections map[string]*Block
@@ -619,69 +619,37 @@ func ParseDocument(content string) Document {
 	var order []string
 	var preamble []string
 	var current *Block
-	var arrayKey string
-	var currentParent *Block
-
-	flush := func() {
-		if current == nil {
-			return
-		}
-		switch {
-		case currentParent != nil:
-			currentParent.SubTables = append(currentParent.SubTables, current)
-		case arrayKey != "":
-			arrays[arrayKey] = append(arrays[arrayKey], current)
-		default:
-			if _, exists := sections[current.Name]; !exists {
-				sections[current.Name] = current
-				order = append(order, current.Name)
-			}
-		}
-		current = nil
-		arrayKey = ""
-		currentParent = nil
-	}
 
 	state := StateNone
+	arrayDepth := 0
 	for _, line := range lines {
-		// A header-looking line inside a multiline string body (e.g. a
-		// "[mcp_servers.x]" line embedded in a triple-quoted value) must be treated
-		// as string content, not a real table header, so it stays in its block.
-		if StateInMultiline(state) {
-			if current == nil {
-				preamble = append(preamble, line)
-			} else {
-				current.Lines = append(current.Lines, line)
-			}
-			_, state = ScanLineForComment(line, state)
-			continue
-		}
-		name, isArray, ok := ParseHeader(line)
-		if ok {
-			flush()
+		// A nested array such as ["user_config"] can look like a header.
+		// Check the context at the start of the line, before counting brackets.
+		inValue := StateInMultiline(state) || arrayDepth > 0
+		_, delta, next := scanLine(line, state, '#', '[', ']')
+		arrayDepth += delta
+		state = next
+
+		if name, isArray, ok := ParseHeader(line); !inValue && ok {
 			current = &Block{Name: name, Lines: []string{line}}
-			if isArray {
-				arrayKey = name
+			key, path := documentKey(name)
+			if parent := owningArrayElement(latestArrayElements, path); parent != nil {
+				parent.SubTables = append(parent.SubTables, current)
+			} else if isArray {
+				arrays[key] = append(arrays[key], current)
+				if path != nil {
+					latestArrayElements[keyPathID(path)] = current
+				}
+			} else if _, exists := sections[key]; !exists {
+				sections[key] = current
+				order = append(order, key)
 			}
-			path, pathOK := ParseKeyPath(name)
-			if pathOK {
-				currentParent = owningArrayElement(latestArrayElements, path)
-			}
-			if isArray && currentParent == nil && pathOK {
-				arrayKey = FormatDottedKeyPath(path)
-				latestArrayElements[keyPathID(path)] = current
-			}
-			_, state = ScanLineForComment(line, state)
-			continue
-		}
-		if current == nil {
+		} else if current == nil {
 			preamble = append(preamble, line)
 		} else {
 			current.Lines = append(current.Lines, line)
 		}
-		_, state = ScanLineForComment(line, state)
 	}
-	flush()
 
 	return Document{
 		Preamble: preamble,
@@ -689,6 +657,16 @@ func ParseDocument(content string) Document {
 		Arrays:   arrays,
 		Order:    order,
 	}
+}
+
+// documentKey normalizes equivalent headers without merging literal dots
+// with path separators. Keep unparsed headers under their original spelling.
+func documentKey(name string) (string, []string) {
+	path, ok := ParseKeyPath(name)
+	if !ok {
+		return name, nil
+	}
+	return FormatDottedKeyPath(path), path
 }
 
 // owningArrayElement returns the latest top-level array element whose path is
@@ -936,12 +914,13 @@ func (d *Document) EnsureSection(name string) *Block {
 	if d.Sections == nil {
 		d.Sections = make(map[string]*Block)
 	}
-	if block, exists := d.Sections[name]; exists {
+	key, _ := documentKey(name)
+	if block, exists := d.Sections[key]; exists {
 		return block
 	}
 	block := &Block{Name: name, Lines: []string{"[" + name + "]"}}
-	d.Sections[name] = block
-	d.Order = append(d.Order, name)
+	d.Sections[key] = block
+	d.Order = append(d.Order, key)
 	return block
 }
 

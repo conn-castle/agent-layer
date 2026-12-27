@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -794,18 +793,15 @@ func isCodexAgentSpecificSection(name string) bool {
 // codexAgentSpecific selects whether to return only Codex agent_specific sections or the other extras.
 func extraSectionBlocks(sections map[string]*tomlpatch.Block, templateSections map[string]*tomlpatch.Block, codexAgentSpecific bool) []*tomlpatch.Block {
 	extra := make([]*tomlpatch.Block, 0)
-	for name, block := range sections {
+	for _, name := range slices.Sorted(maps.Keys(sections)) {
 		if _, exists := templateSections[name]; exists {
 			continue
 		}
 		if isCodexAgentSpecificSection(name) != codexAgentSpecific {
 			continue
 		}
-		extra = append(extra, block.Clone())
+		extra = append(extra, sections[name].Clone())
 	}
-	sort.Slice(extra, func(i, j int) bool {
-		return extra[i].Name < extra[j].Name
-	})
 	return extra
 }
 
