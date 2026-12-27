@@ -28,7 +28,7 @@ func TestEnsureEnabled(t *testing.T) {
 }
 
 func TestRunMissingConfig(t *testing.T) {
-	_, err := Run(t.TempDir())
+	_, err := RunContext(t.Context(), t.TempDir())
 	if err == nil {
 		t.Fatalf("expected error")
 	}

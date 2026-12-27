@@ -137,7 +137,7 @@ func writeProfileConfig(ctx context.Context, root, configPath, profilePath strin
 	if err != nil {
 		return fmt.Errorf(messages.WizardProfileInvalidFmt, err)
 	}
-	_, err = sync.LoadSourcesLocked(ctx, sync.RealSystem{}, os.DirFS(root), root, proposed)
+	err = sync.ValidateConfigLocked(ctx, root, proposed)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}

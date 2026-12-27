@@ -350,10 +350,10 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 						t.Run(mode.name, func(t *testing.T) {
 							var err error
 							if mode.policy == nil {
-								_, err = RunWithSystemFS(mode.sys, os.DirFS(root), root)
+								_, err = RunContext(t.Context(), root)
 							} else {
 								err = mode.policy.WithLockedProjectForWorkspace(t.Context(), mode.sys, root, root, func(project *config.ProjectConfig) error {
-									_, err := mode.policy.RunLockedProjectForWorkspace(mode.sys, root, root, project)
+									_, err := mode.policy.RunLockedProjectForWorkspace(t.Context(), mode.sys, root, root, project)
 									return err
 								})
 							}

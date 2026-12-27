@@ -14,35 +14,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
-// LoadSources reads the one combined skill-source snapshot every projection is
-// built from: configuration, environment, instructions, the user-managed skill
-// tier, and the imported skill tier.
-//
-// It enforces the ownership invariants that only apply once both tiers exist:
-// an imported directory with no lock entry is an actionable error, and one
-// normalized skill name may not exist in both tiers.
-//
-// Locked production loaders prune empty immediate children of
-// `.agent-layer/skills/` before calling LoadSources so sync, launch, dispatch,
-// and skill-import share that cleanup. Direct LoadSources callers still reject
-// empty skill directories.
-//
-// Callers must already hold the project lock; use WithLockedProject unless the
-// lock is held for a larger operation.
-func LoadSources(fsys fs.FS, root string) (*config.ProjectConfig, error) {
-	return LoadSourcesForWorkspace(fsys, root, root)
-}
-
-// LoadSourcesForWorkspace loads project sources from configRoot (via fsys)
-// while anchoring WorkspaceRoot and AL_REPO_ROOT to workspaceRoot.
-func LoadSourcesForWorkspace(fsys fs.FS, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
-	return loadSourcesForWorkspace(fsys, configRoot, workspaceRoot, nil)
-}
-
+// loadSourcesForWorkspace combines local and imported project skills, validating
+// ownership across both tiers. The caller protects the read and handles empty
+// skill directories according to whether the operation can modify sources.
 func loadSourcesForWorkspace(fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
 	var project *config.ProjectConfig
 	var err error
 	if proposed == nil {
@@ -61,28 +36,24 @@ func loadSourcesForWorkspace(fsys fs.FS, configRoot, workspaceRoot string, propo
 	return project, nil
 }
 
-// LoadSourcesLocked prunes empty user-managed skill directories, loads the
-// combined project source snapshot, and composes machine-level User Config
-// under the user-scope lock (preserving ProjectLock -> UserLock ordering).
-// Callers must already hold the project lock and recover interrupted imports.
-func LoadSourcesLocked(ctx context.Context, sys System, fsys fs.FS, root string, proposed *config.Config) (*config.ProjectConfig, error) {
-	return LoadSourcesLockedForWorkspace(ctx, sys, fsys, root, root, proposed)
+// ValidateConfigLocked checks a proposed configuration against project sources
+// and User Config before writing it. The caller must hold the project lock and
+// have recovered interrupted imports. Like sync, it prunes empty skill directories.
+func ValidateConfigLocked(ctx context.Context, root string, proposed *config.Config) error {
+	_, err := PolicyForEnv(nil).loadSourcesLocked(ctx, RealSystem{}, root, root, proposed)
+	return err
 }
 
-// LoadSourcesLockedForWorkspace is LoadSourcesLocked with explicit configRoot
-// (main checkout) and workspaceRoot (active worktree).
-func LoadSourcesLockedForWorkspace(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
-	return PolicyForEnv(nil).loadSourcesLocked(ctx, sys, fsys, configRoot, workspaceRoot, proposed)
-}
-
-func (p Policy) loadSourcesLocked(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
+// loadSourcesLocked requires a recovered project under its exclusive lock.
+// Acquire the User Config lock only after the project lock.
+func (p Policy) loadSourcesLocked(ctx context.Context, sys System, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
 	}
 	if err := removeEmptyDeployedSkillDirs(sys, configRoot); err != nil {
 		return nil, err
 	}
-	project, err := loadSourcesForWorkspace(fsys, configRoot, workspaceRoot, proposed)
+	project, err := loadSourcesForWorkspace(os.DirFS(configRoot), configRoot, workspaceRoot, proposed)
 	if err != nil {
 		return nil, err
 	}
@@ -90,13 +61,6 @@ func (p Policy) loadSourcesLocked(ctx context.Context, sys System, fsys fs.FS, c
 		return nil, err
 	}
 	return project, nil
-}
-
-// ComposeUserConfig composes machine-level User Config into project under the
-// user-scope lock, resolving User Config settings from env when non-nil.
-// Callers holding the project lock keep the ProjectLock -> UserLock ordering.
-func ComposeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, env []string) error {
-	return PolicyForEnv(env).composeUserConfig(ctx, sys, project, false)
 }
 
 func (p Policy) composeUserConfig(ctx context.Context, sys System, project *config.ProjectConfig, readOnly bool) error {
@@ -152,7 +116,8 @@ func filterEmptySkills(entries []fs.DirEntry, root string, readDir func(string) 
 	return kept, nil
 }
 
-// LoadSourcesForInspect reads both scopes without creating either lock file.
+// LoadSourcesForInspect takes read-only locks in project then User Config order
+// when the lock files exist. It neither recovers imports nor changes sources.
 func LoadSourcesForInspect(ctx context.Context, sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
 	if sys == nil {
 		return nil, fmt.Errorf(messages.SyncSystemRequired)
@@ -163,7 +128,7 @@ func LoadSourcesForInspect(ctx context.Context, sys System, configRoot, workspac
 	var project *config.ProjectConfig
 	err := projectlock.WithReadOnlyDir(ctx, sys, config.DefaultPaths(configRoot).BaseDir, func() error {
 		var loadErr error
-		project, loadErr = loadSourcesReadOnlyForWorkspace(ctx, sys, &previewFS{FS: os.DirFS(configRoot)}, configRoot, workspaceRoot)
+		project, loadErr = loadSourcesReadOnlyForWorkspace(ctx, sys, configRoot, workspaceRoot)
 		return loadErr
 	})
 	if err != nil {
@@ -197,16 +162,7 @@ func (p *previewFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	return p.skills, err
 }
 
-func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
-	if sys == nil {
-		return nil, fmt.Errorf(messages.SyncSystemRequired)
-	}
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
 	pending, err := skilljournal.HasPendingStagingInDir(config.DefaultPaths(configRoot).BaseDir)
 	if err != nil {
 		return nil, err
@@ -214,7 +170,7 @@ func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS
 	if pending != "" {
 		return nil, fmt.Errorf("unfinished project import transaction at %s; run 'al sync' or an 'al skills'/'al instructions' command to recover", pending)
 	}
-	project, err := LoadSourcesForWorkspace(fsys, configRoot, workspaceRoot)
+	project, err := loadSourcesForWorkspace(&previewFS{FS: os.DirFS(configRoot)}, configRoot, workspaceRoot, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -224,19 +180,12 @@ func loadSourcesReadOnlyForWorkspace(ctx context.Context, sys System, fsys fs.FS
 	return project, nil
 }
 
-// LoadLockedSources acquires the project lock and returns the combined source
-// snapshot. It is the entry point for callers that need the validated snapshot
-// but do not perform their own writes under the lock.
-func LoadLockedSources(sys System, root string) (*config.ProjectConfig, error) {
-	return LoadLockedSourcesForWorkspace(context.Background(), sys, root, root, nil)
-}
-
-// LoadLockedSourcesForWorkspace acquires configRoot's project lock and returns
-// the combined source snapshot anchored to workspaceRoot, resolving User
-// Config settings from env when non-nil.
-func LoadLockedSourcesForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+// LoadProjectForWorkspace acquires configRoot's project lock, recovers imports,
+// prunes empty skill directories and releases the lock before returning the
+// snapshot. Use LoadSourcesForInspect for read-only inspection.
+func (p Policy) LoadProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
 	var project *config.ProjectConfig
-	err := WithLockedProjectForWorkspaceWithEnv(ctx, sys, configRoot, workspaceRoot, env, func(loaded *config.ProjectConfig) error {
+	err := p.WithLockedProjectForWorkspace(ctx, RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		return nil
 	})
@@ -246,57 +195,28 @@ func LoadLockedSourcesForWorkspace(ctx context.Context, sys System, configRoot, 
 	return project, nil
 }
 
-// WithLockedProject acquires the project lock, loads the combined source
-// snapshot inside the critical section, and runs fn with it.
-func WithLockedProject(sys System, root string, fn func(*config.ProjectConfig) error) error {
-	return WithLockedProjectForWorkspace(sys, root, root, fn)
-}
-
-// WithLockedProjectForWorkspace acquires configRoot's project lock, loads the
-// combined source snapshot anchored to workspaceRoot inside the critical
-// section, and runs fn with it.
-func WithLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, fn func(*config.ProjectConfig) error) error {
-	return WithLockedProjectForWorkspaceWithEnv(context.Background(), sys, configRoot, workspaceRoot, nil, fn)
-}
-
-// WithLockedProjectForWorkspaceWithEnv acquires configRoot's project lock,
-// loads the combined source snapshot (resolving User Config from env when
-// non-nil), and runs fn with it.
-func WithLockedProjectForWorkspaceWithEnv(ctx context.Context, sys System, configRoot, workspaceRoot string, env []string, fn func(*config.ProjectConfig) error) error {
-	return PolicyForEnv(env).WithLockedProjectForWorkspace(ctx, sys, configRoot, workspaceRoot, fn)
-}
-
-// WithLockedProjectForWorkspace loads sources under the project lock using p.
+// WithLockedProjectForWorkspace acquires configRoot's project lock, recovers
+// interrupted imports, and loads the snapshot anchored to workspaceRoot.
+// It holds the project lock through fn. The callback must not reacquire it.
 func (p Policy) WithLockedProjectForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, fn func(*config.ProjectConfig) error) error {
-	if sys == nil {
-		return fmt.Errorf(messages.SyncSystemRequired)
-	}
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	_, err := withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, loadErr := p.loadSourcesLocked(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
-		if loadErr != nil {
-			return nil, loadErr
+	return withProjectSyncLock(ctx, sys, configRoot, func() error {
+		project, err := p.loadSourcesLocked(ctx, sys, configRoot, workspaceRoot, nil)
+		if err != nil {
+			return err
 		}
-		return &Result{}, fn(project)
+		return fn(project)
 	})
-	return err
 }
 
-// ProjectLocked regenerates every output from the combined source snapshot.
-//
-// Callers must already hold the project lock; skill import operations use it to
-// project committed source state without releasing and reacquiring the lock,
-// which would let another writer interleave.
+// ProjectLocked reloads committed sources and regenerates all outputs after an
+// import. The caller must hold the project lock and have recovered interrupted
+// imports. Reacquiring the lock would let another writer interleave.
 func ProjectLocked(sys System, root string) (*Result, error) {
-	if sys == nil {
-		return nil, fmt.Errorf(messages.SyncSystemRequired)
-	}
+	ctx := context.Background()
 	policy := PolicyForEnv(nil)
-	project, err := policy.loadSourcesLocked(context.Background(), sys, os.DirFS(root), root, root, nil)
+	project, err := policy.loadSourcesLocked(ctx, sys, root, root, nil)
 	if err != nil {
 		return nil, err
 	}
-	return policy.RunLockedProjectForWorkspace(sys, root, root, project)
+	return policy.RunLockedProjectForWorkspace(ctx, sys, root, root, project)
 }

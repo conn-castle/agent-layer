@@ -31,7 +31,7 @@ func Reserve(opts ReserveOptions) error {
 	if opts.ContinueHandle != nil {
 		return reserveContinuation(opts, depthState)
 	}
-	project, err := sync.LoadLockedSourcesForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, opts.Root, opts.Env)
+	project, err := sync.PolicyForEnv(opts.Env).LoadProjectForWorkspace(context.Background(), opts.Root, opts.Root)
 	if err != nil {
 		return wrapExitError(ExitConfig, err.Error(), err)
 	}
@@ -71,7 +71,7 @@ func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) err
 	if err := checkDispatchStateAllowed(opts.Root, depthState, initialSession.MaxDepth); err != nil {
 		return err
 	}
-	project, err := sync.LoadLockedSourcesForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, opts.Root, opts.Env)
+	project, err := sync.PolicyForEnv(opts.Env).LoadProjectForWorkspace(context.Background(), opts.Root, opts.Root)
 	if err != nil {
 		return wrapExitError(ExitConfig, err.Error(), err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,119 +26,54 @@ type Result struct {
 	AllWarnings []warnings.Warning
 }
 
-// Run regenerates all configured outputs for the repo.
-//
-// The combined skill-source snapshot is loaded inside the project lock so an
-// `al skills` mutation running concurrently can never be observed half-applied.
-// Returns any sync-time warnings and an error if sync failed.
-func Run(root string) (*Result, error) {
-	return RunContext(context.Background(), root)
-}
-
-// RunContext regenerates configured outputs unless ctx is canceled.
+// RunContext acquires the project lock and regenerates the main checkout.
 func RunContext(ctx context.Context, root string) (*Result, error) {
 	return RunForWorkspaceContext(ctx, root, root)
 }
 
-// RunForWorkspaceContext regenerates configured outputs for workspaceRoot using
-// configuration, secrets, and locks from configRoot unless ctx is canceled.
+// RunForWorkspaceContext acquires configRoot's project lock and unconditionally
+// regenerates workspaceRoot from the recovered source snapshot.
 func RunForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot string) (*Result, error) {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	return RunWithSystemFSForWorkspaceContext(ctx, RealSystem{}, os.DirFS(configRoot), configRoot, workspaceRoot)
+	return runForWorkspace(ctx, RealSystem{}, configRoot, workspaceRoot, false)
 }
 
-// EnsureForWorkspaceContext loads sources under configRoot's project lock and
-// syncs workspaceRoot on first use in a linked worktree, or on every call in
-// the main checkout.
+// EnsureForWorkspaceContext acquires configRoot's project lock and syncs on
+// first use in a linked worktree, or on every call in the main checkout.
 func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot string) (*Result, error) {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	sys := RealSystem{}
+	return runForWorkspace(ctx, RealSystem{}, configRoot, workspaceRoot, true)
+}
+
+func runForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, ifUnsynced bool) (*Result, error) {
 	policy := PolicyForEnv(nil)
-	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := policy.loadSourcesLocked(ctx, sys, os.DirFS(configRoot), configRoot, workspaceRoot, nil)
-		if err != nil {
-			return nil, err
-		}
-		return policy.EnsureLockedProjectForWorkspace(ctx, sys, configRoot, workspaceRoot, project)
+	run := policy.RunLockedProjectForWorkspace
+	if ifUnsynced {
+		run = policy.EnsureLockedProjectForWorkspace
+	}
+	var result *Result
+	err := policy.WithLockedProjectForWorkspace(ctx, sys, configRoot, workspaceRoot, func(project *config.ProjectConfig) error {
+		var runErr error
+		result, runErr = run(ctx, sys, configRoot, workspaceRoot, project)
+		return runErr
 	})
+	// Preserve completed output and warnings even if releasing the lock fails.
+	return result, err
 }
 
-// RunWithSystemFS loads the combined source snapshot from fsys inside the
-// project lock and runs sync with the provided System.
-// sys provides OS operations for sync writers; fsys must be rooted at repo root.
-func RunWithSystemFS(sys System, fsys fs.FS, root string) (*Result, error) {
-	return RunWithSystemFSForWorkspaceContext(context.Background(), sys, fsys, root, root)
-}
-
-// RunWithSystemFSForWorkspaceContext acquires configRoot's project lock, loads
-// sources from fsys (rooted at configRoot), and projects outputs for
-// workspaceRoot.
-func RunWithSystemFSForWorkspaceContext(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string) (*Result, error) {
-	if sys == nil {
-		return nil, fmt.Errorf(messages.SyncSystemRequired)
-	}
-	if fsys == nil {
-		return nil, fmt.Errorf(messages.SyncConfigFSRequired)
-	}
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	policy := PolicyForEnv(nil)
-	return withProjectSyncLockContext(ctx, sys, configRoot, func() (*Result, error) {
-		project, err := policy.loadSourcesLocked(ctx, sys, fsys, configRoot, workspaceRoot, nil)
-		if err != nil {
-			return nil, err
-		}
-		return policy.runLocked(ctx, sys, configRoot, workspaceRoot, project, false)
-	})
-}
-
-// RunLockedProject regenerates outputs from an already loaded project while
-// the caller holds the project lock. It lets launch and dispatch pipelines use
-// one canonical source snapshot for validation and every derived projection.
-func RunLockedProject(sys System, root string, project *config.ProjectConfig) (*Result, error) {
-	if project == nil {
-		return nil, fmt.Errorf(messages.SyncProjectRequired)
-	}
-	return RunLockedProjectForWorkspace(sys, root, project.EffectiveWorkspaceRoot(), project)
-}
-
-// RunLockedProjectForWorkspace regenerates outputs for workspaceRoot using
-// configRoot's already-loaded project while the caller holds configRoot's
-// project lock.
-func RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return PolicyForEnv(nil).RunLockedProjectForWorkspace(sys, configRoot, workspaceRoot, project)
-}
-
-// RunLockedProjectForWorkspace projects the locked snapshot using p.
-func (p Policy) RunLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
+// RunLockedProjectForWorkspace unconditionally projects the loaded snapshot.
+// The caller must hold configRoot's project lock from loading through projection.
+func (p Policy) RunLockedProjectForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
 	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
 	if err != nil {
 		return nil, err
 	}
-	return p.runLocked(context.Background(), sys, configRoot, ws, project, false)
+	return p.runLocked(ctx, sys, configRoot, ws, project, false)
 }
 
-// EnsureLockedProjectForWorkspace ensures generated outputs exist for
-// workspaceRoot while the caller holds configRoot's project lock.
-//
-// In the main checkout (configRoot == workspaceRoot), this always runs full
-// workspace sync. In a linked Git worktree (configRoot != workspaceRoot), full
-// sync runs automatically only when the worktree has not yet completed an
-// initial sync, preserving .gitignore when Git already ignores its outputs.
-// Once synced, subsequent launches and dispatches run read-only
-// preflights and warning collection without rewriting tracked .gitignore or
-// workspace-root projections. Explicit `al sync` uses RunForWorkspaceContext
-// to refresh a linked worktree on demand.
-func EnsureLockedProjectForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return PolicyForEnv(nil).EnsureLockedProjectForWorkspace(context.Background(), sys, configRoot, workspaceRoot, project)
-}
-
-// EnsureLockedProjectForWorkspace applies the same initial-only sync rules using p.
+// EnsureLockedProjectForWorkspace requires the caller to hold configRoot's
+// project lock from loading through projection. It runs full sync on every
+// main checkout launch and only on first use in a linked worktree. Later
+// launches still check preflights, refresh changed User Config and report
+// warnings. Explicit sync uses RunForWorkspaceContext to refresh all outputs.
 func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
 	ws, err := normalizeLockedProjectInputs(sys, configRoot, workspaceRoot, project)
 	if err != nil {

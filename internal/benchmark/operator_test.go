@@ -911,7 +911,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "instructions", "personal-rule.md"), []byte("PERSONAL_RULE\n"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(userDir, "skills", "personal-skill"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(userDir, "skills", "personal-skill", "SKILL.md"), []byte("---\nname: personal-skill\ndescription: Personal user skill.\n---\npersonal\n"), 0o600))
-	_, err = alsync.Run(repo)
+	_, err = alsync.RunContext(t.Context(), repo)
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "empty-wip"), 0o700))

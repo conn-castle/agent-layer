@@ -67,11 +67,8 @@ func InitStudy(options InitStudyOptions) (string, error) {
 		return "", err
 	}
 	// Load both project tiers under one lock, even if a prior sync projected personal files.
-	var project *config.ProjectConfig
-	err = alsync.WithLockedProjectForWorkspaceWithEnv(context.Background(), alsync.RealSystem{}, options.RepoRoot, options.RepoRoot, []string{config.EnvNoUserConfig + "=1"}, func(cfg *config.ProjectConfig) error {
-		project = cfg
-		return nil
-	})
+	policy := alsync.Policy{DisableUserConfig: true}
+	project, err := policy.LoadProjectForWorkspace(context.Background(), options.RepoRoot, options.RepoRoot)
 	if err != nil {
 		return "", err
 	}

@@ -254,7 +254,7 @@ func TestRunHerdRCleanupPreservesExistingProviderSymlinkPolicy(t *testing.T) {
 			}
 			// Chime cleanup skips a linked provider directory that holds no
 			// managed hook; recovery cleanup must not introduce a failure.
-			if _, err := Run(root); err != nil {
+			if _, err := RunContext(t.Context(), root); err != nil {
 				t.Fatalf("recovery cleanup changed the existing symlink policy: %v", err)
 			}
 			got, err := os.ReadFile(sentinel) // #nosec G304 -- fixed sentinel inside the test-owned fixture.

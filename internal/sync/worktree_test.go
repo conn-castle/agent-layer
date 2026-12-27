@@ -1066,10 +1066,7 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 		}
 		return err
 	}}
-	err := WithLockedProjectForWorkspace(sys, mainDir, wt, func(project *config.ProjectConfig) error {
-		_, err := PolicyForEnv(nil).EnsureLockedProjectForWorkspace(ctx, sys, mainDir, wt, project)
-		return err
-	})
+	_, err := runForWorkspace(ctx, sys, mainDir, wt, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.FileExists(t, instructions)
 	_, err = os.Lstat(filepath.Join(wt, ".agent-layer", "cache"))
@@ -1079,12 +1076,7 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
 	ensure := func(sys System, ws string) (*Result, error) {
-		var res *Result
-		return res, WithLockedProjectForWorkspace(sys, mainDir, ws, func(p *config.ProjectConfig) error {
-			var err error
-			res, err = EnsureLockedProjectForWorkspace(sys, mainDir, ws, p)
-			return err
-		})
+		return runForWorkspace(t.Context(), sys, mainDir, ws, true)
 	}
 	synced := func() bool {
 		ok, err := isLinkedWorktreeSynced(RealSystem{}, mainDir, extWT)
@@ -1146,7 +1138,7 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	res, err = ensure(RealSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
-	res, err = RunWithSystemFSForWorkspaceContext(context.Background(), failWriteSystem{suffix: ".sha256"}, os.DirFS(mainDir), mainDir, extWT)
+	res, err = runForWorkspace(t.Context(), failWriteSystem{suffix: ".sha256"}, mainDir, extWT, false)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	require.NoError(t, os.WriteFile(blockPath, []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600))
@@ -1243,7 +1235,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 	// refresh or full sync must invalidate the prior no-User-Config stamp so a later
 	// AL_NO_USER_CONFIG=1 launch cleans up the personal instructions.
 	agentsPath := filepath.Join(extWT, "AGENTS.md")
-	for _, fullSync := range []bool{false, true} {
+	for _, ifUnsynced := range []bool{true, false} {
 		t.Setenv(config.EnvNoUserConfig, "1")
 		_, err = RunForWorkspaceContext(t.Context(), mainDir, extWT)
 		require.NoError(t, err)
@@ -1259,14 +1251,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 			}
 			return writeErr
 		}}
-		if fullSync {
-			_, err = RunWithSystemFSForWorkspaceContext(ctx, failAfterAgents, os.DirFS(mainDir), mainDir, extWT)
-		} else {
-			err = WithLockedProjectForWorkspace(failAfterAgents, mainDir, extWT, func(project *config.ProjectConfig) error {
-				_, ensureErr := PolicyForEnv(nil).EnsureLockedProjectForWorkspace(ctx, failAfterAgents, mainDir, extWT, project)
-				return ensureErr
-			})
-		}
+		_, err = runForWorkspace(ctx, failAfterAgents, mainDir, extWT, ifUnsynced)
 		cancel()
 		require.ErrorIs(t, err, context.Canceled)
 		require.Contains(t, readTestFile(t, agentsPath), "USER_WT_V2")

@@ -62,7 +62,7 @@ func TestRunGolden(t *testing.T) {
 	if err := os.WriteFile(staleClaudeInstructions, []byte(instructionHeader+"stale\n"), 0o600); err != nil {
 		t.Fatalf("write stale claude instructions: %v", err)
 	}
-	result, err := Run(root)
+	result, err := RunContext(t.Context(), root)
 	if err != nil {
 		t.Fatalf("sync run: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 					// An initialized worktree with no stamp refreshes User Config. Full
 					// sync then removes stale shared skills with every client disabled.
 					require.NoError(t, syncLinkedWorktreeSharedStorage(RealSystem{}, main, workspace))
-					_, err = EnsureLockedProjectForWorkspace(RealSystem{}, main, workspace, project)
+					_, err = EnsureForWorkspaceContext(t.Context(), main, workspace)
 					require.ErrorContains(t, err, dir)
 					project.Config.Agents = agentsForSkillsTest()
 					for _, write := range []func(System, string, []config.Skill) error{WriteAgentSkills, writeLinkedSkillRoots} {
@@ -189,7 +189,8 @@ func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 					}
 					require.ErrorContains(t, cleanSharedAgentSkills(RealSystem{}, workspace), dir)
 				}
-				_, err = RunLockedProjectForWorkspace(RealSystem{}, main, workspace, project)
+				project.WorkspaceRoot = workspace
+				_, err = RunWithProject(RealSystem{}, main, project)
 				for _, output := range outputs {
 					require.Equal(t, previous, readTestFile(t, filepath.Join(workspace, output)), output)
 				}
@@ -216,7 +217,7 @@ func TestRunAppliesMCPServerOSFilter(t *testing.T) {
 	filesNamingServer := func(osLine string) []string {
 		t.Helper()
 		require.NoError(t, os.WriteFile(configPath, []byte(server+osLine), 0o600)) // #nosec G703 -- test-owned path.
-		_, err := Run(root)
+		_, err := RunContext(t.Context(), root)
 		require.NoError(t, err)
 		var files []string
 		generated := os.DirFS(root)
@@ -256,7 +257,7 @@ func TestRunPreservesUnchangedClientConfigurationFiles(t *testing.T) {
 	writeTemplateToFixtureSource(t, root, "claude-statusline.sh", filepath.Join(".agent-layer", "claude-statusline.sh"), 0o755)
 	writeTemplateToFixtureSource(t, root, "codex-statusline.toml", filepath.Join(".agent-layer", "codex-statusline.toml"), 0o644)
 
-	if _, err := Run(root); err != nil {
+	if _, err := RunContext(t.Context(), root); err != nil {
 		t.Fatalf("first sync: %v", err)
 	}
 	paths := []string{
@@ -279,7 +280,7 @@ func TestRunPreservesUnchangedClientConfigurationFiles(t *testing.T) {
 		}
 	}
 
-	if _, err := Run(root); err != nil {
+	if _, err := RunContext(t.Context(), root); err != nil {
 		t.Fatalf("second sync: %v", err)
 	}
 	for i, path := range paths {
@@ -314,7 +315,7 @@ func TestRunWithAntigravityDisabledPreservesMalformedSettingsAndCleansMCP(t *tes
 	if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Run(root); err != nil {
+	if _, err := RunContext(t.Context(), root); err != nil {
 		t.Fatalf("disabled sync parsed retained settings: %v", err)
 	}
 	after, err := os.ReadFile(settingsPath) // #nosec G304 -- test-owned path.
@@ -337,7 +338,7 @@ func TestRunWithoutCommandsAllowInYOLOMode(t *testing.T) {
 	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte(configText), 0o600))
 	require.NoError(t, os.Remove(paths.CommandsAllow))
 
-	_, err := Run(root)
+	_, err := RunContext(t.Context(), root)
 	require.NoError(t, err)
 	_, err = os.Lstat(paths.CommandsAllow)
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -348,7 +349,7 @@ func TestRunCodexFromCurrentDirectory(t *testing.T) {
 	t.Chdir(root)
 	require.NoError(t, os.Mkdir(".codex", 0o700))
 	require.NoError(t, os.WriteFile(".codex/AGENTS.md", []byte(instructionHeader+"obsolete"), 0o600))
-	_, err := Run(".")
+	_, err := RunContext(t.Context(), ".")
 	require.NoError(t, err)
 	require.FileExists(t, ".codex/config.toml")
 	require.FileExists(t, ".codex/rules/default.rules")
@@ -389,7 +390,7 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 		require.NoError(t, os.WriteFile(filepath.Join(root, parent, "skills", "keep"), []byte("manual"), 0o600))
 	}
 
-	result, err := Run(root)
+	result, err := RunContext(t.Context(), root)
 	require.NoError(t, err)
 	require.Equal(t, instructionHeader+"keep", readFileForTest(t, legacy))
 	for _, parent := range []string{".codex", ".gemini"} {
@@ -515,7 +516,7 @@ func TestRunCleansLegacySkillOutputs(t *testing.T) {
 		}
 	}
 
-	if _, err := Run(root); err != nil {
+	if _, err := RunContext(t.Context(), root); err != nil {
 		t.Fatalf("sync run: %v", err)
 	}
 
@@ -649,7 +650,7 @@ func TestSyncComposesUserConfigAndRespectsPrecedenceAndOptOut(t *testing.T) {
 
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
-	res, err := Run(root)
+	res, err := RunContext(t.Context(), root)
 	require.NoError(t, err)
 	require.Empty(t, res.AllWarnings, "al sync must stay quiet on shadowed/excluded items")
 
@@ -677,7 +678,7 @@ func TestSyncComposesUserConfigAndRespectsPrecedenceAndOptOut(t *testing.T) {
 			t.Setenv(config.EnvNoUserConfig, tc.noUser)
 			t.Setenv("HOME", tc.home)
 			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
-			_, err := Run(root)
+			_, err := RunContext(t.Context(), root)
 			require.NoError(t, err)
 			out, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test temp file.
 			require.NoError(t, err)

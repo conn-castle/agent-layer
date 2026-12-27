@@ -1,28 +1,21 @@
 package sync
 
 import (
-	"fmt"
+	"context"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-// RunWithProject regenerates outputs using an already loaded project config.
-//
-// Most production entry points use Run or RunWithSystemFS so source loading
-// happens inside the lock. Callers that already hold the lock use
-// RunLockedProject; this variant exists for focused projection tests.
-// Returns any sync-time warnings and an error if sync failed.
+// RunWithProject locks the project for tests with a prebuilt snapshot.
 func RunWithProject(sys System, root string, project *config.ProjectConfig) (*Result, error) {
-	if sys == nil {
-		return nil, fmt.Errorf(messages.SyncSystemRequired)
-	}
-	if project == nil {
-		return nil, fmt.Errorf(messages.SyncProjectRequired)
-	}
-	return withProjectSyncLock(sys, root, func() (*Result, error) {
-		return RunLockedProject(sys, root, project)
+	ctx := context.Background()
+	var result *Result
+	err := withProjectSyncLock(ctx, sys, root, func() error {
+		var runErr error
+		result, runErr = PolicyForEnv(nil).RunLockedProjectForWorkspace(ctx, sys, root, "", project)
+		return runErr
 	})
+	return result, err
 }
 
 // Focused writer tests use ordinary launchers without any policy overrides.
