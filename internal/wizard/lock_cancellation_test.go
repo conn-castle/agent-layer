@@ -124,7 +124,7 @@ func TestApplyChangesCancellationStopsProjectLockWait(t *testing.T) {
 	choices.Secrets["AL_EXAMPLE"] = "after"
 	var syncCalled atomic.Bool
 	testutil.AssertCanceledLockWaitPreservesProject(t, root, func(ctx context.Context) error {
-		return applyChanges(ctx, root, configPath, envPath, choices, func(context.Context, string) (*alsync.Result, error) {
+		return applyChanges(ctx, root, configPath, envPath, nil, choices, func(context.Context, string) (*alsync.Result, error) {
 			syncCalled.Store(true)
 			return &alsync.Result{}, nil
 		}, io.Discard)

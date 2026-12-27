@@ -158,10 +158,10 @@ func TestBuildSummary(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "all"
 		c.EnabledAgents["antigravity"] = true
-		c.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}, {ID: "tavily"}}
+		inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}, {ID: "tavily"}}}
 		c.EnabledMCPServers["github"] = true
 
-		summary := buildSummary(c)
+		summary := buildSummary(inputs, c)
 		assert.Contains(t, summary, "Approval mode: all")
 		assert.Contains(t, summary, "Enabled Agents:")
 		assert.Contains(t, summary, "Enabled MCP Servers:")
@@ -171,30 +171,30 @@ func TestBuildSummary(t *testing.T) {
 	t.Run("no MCP servers loaded", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "none"
-		c.DefaultMCPServers = nil
+		inputs := wizardInputs{}
 
-		summary := buildSummary(c)
+		summary := buildSummary(inputs, c)
 		assert.Contains(t, summary, "(none loaded)")
 	})
 
 	t.Run("no MCP servers enabled", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "mcp"
-		c.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}}
+		inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}}}
 		c.EnabledMCPServers["github"] = false
 
-		summary := buildSummary(c)
+		summary := buildSummary(inputs, c)
 		assert.Contains(t, summary, "(none)")
 	})
 
 	t.Run("with secrets to update", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "all"
-		c.DefaultMCPServers = []DefaultMCPServer{{ID: "github"}}
+		inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "github"}}}
 		c.Secrets["GITHUB_TOKEN"] = "secret"
 		c.Secrets["OTHER_TOKEN"] = "other"
 
-		summary := buildSummary(c)
+		summary := buildSummary(inputs, c)
 		assert.Contains(t, summary, "Secrets to Update:")
 		assert.Contains(t, summary, "- GITHUB_TOKEN")
 		assert.Contains(t, summary, "- OTHER_TOKEN")
@@ -225,7 +225,7 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 		*value = true
 	}
 
-	summary := buildSummary(disabled)
+	summary := buildSummary(wizardInputs{}, disabled)
 	for _, line := range []string{
 		messages.WizardSummaryClaudeIDEReadingDisabled,
 		messages.WizardSummaryClaudeMemoryDisabled,
@@ -243,7 +243,7 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 	kept.EnabledAgents[AgentClaude] = true
 	kept.ClaudeDisableIDEReadingTouched = true
 	kept.ClaudeDisableMemoryTouched = true
-	keptSummary := buildSummary(kept)
+	keptSummary := buildSummary(wizardInputs{}, kept)
 	assert.NotContains(t, keptSummary, strings.TrimSpace(messages.WizardSummaryClaudeIDEReadingDisabled))
 	assert.NotContains(t, keptSummary, strings.TrimSpace(messages.WizardSummaryClaudeMemoryDisabled))
 
@@ -252,5 +252,5 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 	reasoningOnly.ApprovalMode = "none"
 	reasoningOnly.EnabledAgents[AgentClaude] = true
 	reasoningOnly.AgentModels[AgentClaude] = AgentModelChoice{Reasoning: "high"}
-	assert.Contains(t, buildSummary(reasoningOnly), "reasoning: high")
+	assert.Contains(t, buildSummary(wizardInputs{}, reasoningOnly), "reasoning: high")
 }

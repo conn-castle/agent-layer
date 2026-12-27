@@ -1,10 +1,16 @@
 package wizard
 
-import (
-	"slices"
+import "github.com/conn-castle/agent-layer/internal/templates"
 
-	"github.com/conn-castle/agent-layer/internal/templates"
-)
+// wizardInputs holds what the wizard loads before prompting: the shipped
+// catalogs and the custom servers found in config.toml. Prompts read it but
+// never change it, so step rollback does not cover it.
+type wizardInputs struct {
+	CLISkillsCatalog  []templates.CLISkillCatalogEntry
+	CLISkillStatus    string // notes on skills already provided by User Config
+	DefaultMCPServers []DefaultMCPServer
+	CustomMCPServers  []string // non-catalog server ids, in config order
+}
 
 // AgentModelChoice is the wizard's model and reasoning-effort selection for one agent.
 // Touched records that the user answered the matching prompt.
@@ -15,7 +21,7 @@ type AgentModelChoice struct {
 	ReasoningTouched bool
 }
 
-// Choices tracks user selections in the wizard.
+// Choices tracks user selections in the wizard. Step rollback snapshots all of it.
 type Choices struct {
 	// Approvals
 	ApprovalMode        string
@@ -76,22 +82,18 @@ type Choices struct {
 	GrokDisableMemoryTouched bool
 
 	EnabledCLISkills map[string]bool
-	CLISkillsCatalog []templates.CLISkillCatalogEntry
-	CLISkillStatus   string
+
 	// MCP
 	EnabledMCPServers        map[string]bool
 	EnabledMCPServersTouched bool
 	DisabledMCPServers       map[string]bool
-	DefaultMCPServers        []DefaultMCPServer
 
-	// Custom (non-catalog) MCP servers found in config.toml.
-	// CustomMCPServers holds their ids in config order; the wizard surfaces them
-	// for keep/disable separately from catalog defaults. CustomMCPServersEnabled
+	// Custom (non-catalog) MCP servers found in config.toml, surfaced for
+	// keep/disable separately from catalog defaults. CustomMCPServersEnabled
 	// records the per-id decision: true keeps the server enabled, false sets
 	// enabled = false while preserving the entry (a custom server has no catalog
 	// template to restore from, so it is never deleted). CustomMCPServersTouched
 	// is true once the user has answered the custom-server step.
-	CustomMCPServers        []string
 	CustomMCPServersEnabled map[string]bool
 	CustomMCPServersTouched bool
 
@@ -136,10 +138,7 @@ func (c *Choices) Clone() *Choices {
 	clone.DisabledMCPServers = cloneMap(c.DisabledMCPServers)
 	clone.Secrets = cloneMap(c.Secrets)
 	clone.keptSecrets = cloneMap(c.keptSecrets)
-	clone.DefaultMCPServers = cloneDefaultMCPServers(c.DefaultMCPServers)
-	clone.CustomMCPServers = cloneStringSlice(c.CustomMCPServers)
 	clone.CustomMCPServersEnabled = cloneMap(c.CustomMCPServersEnabled)
-	clone.CLISkillsCatalog = slices.Clone(c.CLISkillsCatalog)
 	return &clone
 }
 
@@ -151,29 +150,6 @@ func cloneMap[K comparable, V any](in map[K]V) map[K]V {
 	out := make(map[K]V, len(in))
 	for key, value := range in {
 		out[key] = value
-	}
-	return out
-}
-
-func cloneStringSlice(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
-
-func cloneDefaultMCPServers(in []DefaultMCPServer) []DefaultMCPServer {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]DefaultMCPServer, len(in))
-	for i := range in {
-		out[i] = DefaultMCPServer{
-			ID:          in[i].ID,
-			RequiredEnv: cloneStringSlice(in[i].RequiredEnv),
-		}
 	}
 	return out
 }

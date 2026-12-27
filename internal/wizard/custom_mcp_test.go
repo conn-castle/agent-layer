@@ -53,7 +53,7 @@ func mcpServerEnabled(t *testing.T, content string, id string) bool {
 // secrets)" sections of the review summary.
 func TestPromptDefaultMCPServers_ReEnableClearsDisabledFlag(t *testing.T) {
 	choices := NewChoices()
-	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "tavily", RequiredEnv: []string{"AL_TAVILY_API_KEY"}}}
+	inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "tavily", RequiredEnv: []string{"AL_TAVILY_API_KEY"}}}}
 	// Simulate the secrets step having disabled the server for a blank secret.
 	choices.EnabledMCPServers["tavily"] = false
 	choices.DisabledMCPServers["tavily"] = true
@@ -64,13 +64,13 @@ func TestPromptDefaultMCPServers_ReEnableClearsDisabledFlag(t *testing.T) {
 			return nil
 		},
 	}
-	require.NoError(t, promptDefaultMCPServers(ui, choices))
+	require.NoError(t, promptDefaultMCPServers(ui, inputs.DefaultMCPServers, choices))
 
 	assert.True(t, choices.EnabledMCPServers["tavily"], "re-selected server must be enabled")
 	assert.False(t, choices.DisabledMCPServers["tavily"], "stale disabled flag must be cleared on re-enable")
 
 	// The review summary must list the server only under Enabled, never under both.
-	summary := buildSummary(choices)
+	summary := buildSummary(inputs, choices)
 	enabledIdx := strings.Index(summary, messages.WizardSummaryEnabledMCPServersHeader)
 	disabledIdx := strings.Index(summary, messages.WizardSummaryDisabledMCPServersHeader)
 	require.GreaterOrEqual(t, enabledIdx, 0)
@@ -149,8 +149,6 @@ args = ["--something"]
 // entry (there is no catalog template to restore it from).
 func TestPatchConfig_CustomMCP_DisableSetsEnabledFalseKeepsBlock(t *testing.T) {
 	choices := NewChoices()
-	choices.DefaultMCPServers = catalogTestDefaults(t)
-	choices.CustomMCPServers = []string{"my-custom-server"}
 	choices.CustomMCPServersTouched = true
 	choices.CustomMCPServersEnabled = map[string]bool{"my-custom-server": false}
 
@@ -167,8 +165,6 @@ func TestPatchConfig_CustomMCP_DisableSetsEnabledFalseKeepsBlock(t *testing.T) {
 // server leaves it enabled.
 func TestPatchConfig_CustomMCP_KeepLeavesEnabled(t *testing.T) {
 	choices := NewChoices()
-	choices.DefaultMCPServers = catalogTestDefaults(t)
-	choices.CustomMCPServers = []string{"my-custom-server"}
 	choices.CustomMCPServersTouched = true
 	choices.CustomMCPServersEnabled = map[string]bool{"my-custom-server": true}
 
@@ -183,8 +179,6 @@ func TestPatchConfig_CustomMCP_KeepLeavesEnabled(t *testing.T) {
 // re-enable a custom server that was disabled in config.toml.
 func TestPatchConfig_CustomMCP_ReEnablePreviouslyDisabled(t *testing.T) {
 	choices := NewChoices()
-	choices.DefaultMCPServers = catalogTestDefaults(t)
-	choices.CustomMCPServers = []string{"my-custom-server"}
 	choices.CustomMCPServersTouched = true
 	choices.CustomMCPServersEnabled = map[string]bool{"my-custom-server": true}
 
@@ -200,9 +194,7 @@ func TestPatchConfig_CustomMCP_ReEnablePreviouslyDisabled(t *testing.T) {
 // the original enabled state passes through unchanged.
 func TestPatchConfig_CustomMCP_TouchedFalsePreservesEnabledState(t *testing.T) {
 	choices := NewChoices()
-	choices.DefaultMCPServers = catalogTestDefaults(t)
 	// Populate the maps as initializeChoices would, but leave Touched false.
-	choices.CustomMCPServers = []string{"my-custom-server"}
 	choices.CustomMCPServersEnabled = map[string]bool{"my-custom-server": false}
 
 	out, err := PatchConfig(customServerConfig(true), choices)
@@ -217,11 +209,11 @@ func TestBuildSummary_DisabledCustomMCPServers(t *testing.T) {
 	t.Run("lists disabled custom servers when touched", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "all"
-		c.CustomMCPServers = []string{"keep-me", "drop-me"}
+		inputs := wizardInputs{CustomMCPServers: []string{"keep-me", "drop-me"}}
 		c.CustomMCPServersTouched = true
 		c.CustomMCPServersEnabled = map[string]bool{"keep-me": true, "drop-me": false}
 
-		summary := buildSummary(c)
+		summary := buildSummary(inputs, c)
 		assert.Contains(t, summary, "Disabled Custom MCP Servers")
 		assert.Contains(t, summary, "- drop-me")
 		assert.NotContains(t, summary, "- keep-me", "kept custom servers are not listed as disabled")
@@ -230,10 +222,10 @@ func TestBuildSummary_DisabledCustomMCPServers(t *testing.T) {
 	t.Run("omits section when custom step untouched", func(t *testing.T) {
 		c := NewChoices()
 		c.ApprovalMode = "all"
-		c.CustomMCPServers = []string{"drop-me"}
+		inputs := wizardInputs{CustomMCPServers: []string{"drop-me"}}
 		c.CustomMCPServersEnabled = map[string]bool{"drop-me": false}
 
-		summary := buildSummary(c)
+		summary := buildSummary(inputs, c)
 		assert.NotContains(t, summary, "Disabled Custom MCP Servers")
 	})
 }
@@ -244,7 +236,7 @@ func TestBuildSummary_DisabledCustomMCPServers(t *testing.T) {
 // disabled in config and disabling one that was enabled).
 func TestPromptCustomMCPServers_PreselectsEnabledAndAppliesSelection(t *testing.T) {
 	choices := NewChoices()
-	choices.CustomMCPServers = []string{"enabled-one", "disabled-one"}
+	customServers := []string{"enabled-one", "disabled-one"}
 	choices.CustomMCPServersEnabled = map[string]bool{"enabled-one": true, "disabled-one": false}
 
 	var gotOptions, gotPreselected []string
@@ -257,7 +249,7 @@ func TestPromptCustomMCPServers_PreselectsEnabledAndAppliesSelection(t *testing.
 		},
 	}
 
-	require.NoError(t, promptCustomMCPServers(ui, choices))
+	require.NoError(t, promptCustomMCPServers(ui, customServers, choices))
 	assert.Equal(t, []string{"enabled-one", "disabled-one"}, gotOptions)
 	assert.Equal(t, []string{"enabled-one"}, gotPreselected, "only enabled custom servers are pre-selected")
 	assert.True(t, choices.CustomMCPServersTouched)
@@ -269,7 +261,7 @@ func TestPromptCustomMCPServers_PreselectsEnabledAndAppliesSelection(t *testing.
 // propagated and the step is not marked touched when it fails before completing.
 func TestPromptCustomMCPServers_MultiSelectError(t *testing.T) {
 	choices := NewChoices()
-	choices.CustomMCPServers = []string{"my-custom-server"}
+	customServers := []string{"my-custom-server"}
 	choices.CustomMCPServersEnabled = map[string]bool{"my-custom-server": true}
 
 	wantErr := errors.New("multiselect boom")
@@ -277,7 +269,7 @@ func TestPromptCustomMCPServers_MultiSelectError(t *testing.T) {
 		MultiSelectFunc: func(string, []string, *[]string) error { return wantErr },
 	}
 
-	err := promptCustomMCPServers(ui, choices)
+	err := promptCustomMCPServers(ui, customServers, choices)
 	require.ErrorIs(t, err, wantErr)
 	require.False(t, choices.CustomMCPServersTouched, "an aborted custom step must not be marked touched")
 }
@@ -290,7 +282,7 @@ func TestPromptWizardFlow_BackFromSecretsSkipsEmptyCustomStep(t *testing.T) {
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
 	// A default server with a required secret so the secrets step prompts.
-	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "context7", RequiredEnv: []string{"AL_CONTEXT7_API_KEY"}}}
+	inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "context7", RequiredEnv: []string{"AL_CONTEXT7_API_KEY"}}}}
 	// Force the manual-entry path: an inherited value would let promptSecrets
 	// resolve the secret from the environment and never prompt (so no back).
 	t.Setenv("AL_CONTEXT7_API_KEY", "")
@@ -324,7 +316,7 @@ func TestPromptWizardFlow_BackFromSecretsSkipsEmptyCustomStep(t *testing.T) {
 		NoteFunc: func(title, body string) error { return nil },
 	}
 
-	require.NoError(t, promptWizardFlow(t.TempDir(), ui, choices))
+	require.NoError(t, promptWizardFlow(t.TempDir(), ui, inputs, choices))
 	require.Equal(t, 2, mcpDefaultsCalls, "back from secrets should return to the MCP defaults step")
 	require.Equal(t, 2, secretInputCalls)
 	require.Equal(t, "secret-value", choices.Secrets["AL_CONTEXT7_API_KEY"])

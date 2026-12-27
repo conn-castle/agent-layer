@@ -12,9 +12,8 @@ import (
 )
 
 // buildSummary returns a formatted summary of wizard choices.
-// c is the current choices; returns the summary text.
-// Assumes c.DefaultMCPServers has been populated (see RunWithWriter).
-func buildSummary(c *Choices) string {
+// inputs supplies the available servers; c is the current choices; returns the summary text.
+func buildSummary(inputs wizardInputs, c *Choices) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, messages.WizardSummaryApprovalsFmt, c.ApprovalMode)
 
@@ -72,14 +71,14 @@ func buildSummary(c *Choices) string {
 	}
 
 	var mcp []string
-	for _, s := range c.DefaultMCPServers {
+	for _, s := range inputs.DefaultMCPServers {
 		if c.EnabledMCPServers[s.ID] {
 			mcp = append(mcp, s.ID)
 		}
 	}
 	sb.WriteString(messages.WizardSummaryEnabledMCPServersHeader)
 	switch {
-	case len(c.DefaultMCPServers) == 0:
+	case len(inputs.DefaultMCPServers) == 0:
 		sb.WriteString(messages.WizardSummaryNoneLoaded)
 	case len(mcp) > 0:
 		for _, m := range mcp {
@@ -89,10 +88,10 @@ func buildSummary(c *Choices) string {
 		sb.WriteString(messages.WizardSummaryNone)
 	}
 
-	disabledMCP := disabledMCPServers(c)
+	disabledMCP := disabledMCPServers(inputs.DefaultMCPServers, c)
 	sb.WriteString(messages.WizardSummaryDisabledMCPServersHeader)
 	switch {
-	case len(c.DefaultMCPServers) == 0:
+	case len(inputs.DefaultMCPServers) == 0:
 		sb.WriteString(messages.WizardSummaryNoneLoaded)
 	case len(disabledMCP) > 0:
 		for _, m := range disabledMCP {
@@ -102,7 +101,7 @@ func buildSummary(c *Choices) string {
 		sb.WriteString(messages.WizardSummaryNone)
 	}
 
-	disabledCustomMCP := disabledCustomMCPServers(c)
+	disabledCustomMCP := disabledCustomMCPServers(inputs.CustomMCPServers, c)
 	if len(disabledCustomMCP) > 0 {
 		sb.WriteString(messages.WizardSummaryDisabledCustomMCPServersHeader)
 		for _, m := range disabledCustomMCP {
@@ -337,13 +336,13 @@ func agentModelSummary(choice AgentModelChoice) string {
 }
 
 // disabledMCPServers returns sorted IDs of servers disabled due to missing secrets.
-// c is the current wizard choices; returns nil when none are disabled.
-func disabledMCPServers(c *Choices) []string {
+// defaults lists the catalog servers; c is the current wizard choices; returns nil when none are disabled.
+func disabledMCPServers(defaults []DefaultMCPServer, c *Choices) []string {
 	if len(c.DisabledMCPServers) == 0 {
 		return nil
 	}
 	ids := make([]string, 0, len(c.DisabledMCPServers))
-	for _, srv := range c.DefaultMCPServers {
+	for _, srv := range defaults {
 		if c.DisabledMCPServers[srv.ID] {
 			ids = append(ids, srv.ID)
 		}
@@ -356,12 +355,12 @@ func disabledMCPServers(c *Choices) []string {
 // chose to disable in the wizard, in config order. Disabling sets enabled = false
 // and preserves the entry. Returns nil when the custom-server step was untouched
 // or no custom servers were disabled.
-func disabledCustomMCPServers(c *Choices) []string {
+func disabledCustomMCPServers(customServers []string, c *Choices) []string {
 	if !c.CustomMCPServersTouched {
 		return nil
 	}
 	var ids []string
-	for _, id := range c.CustomMCPServers {
+	for _, id := range customServers {
 		if !c.CustomMCPServersEnabled[id] {
 			ids = append(ids, id)
 		}

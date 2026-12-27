@@ -15,14 +15,14 @@ func TestComputeSkillsChangeSet_CatalogAddAndRemove(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills", "dispatch-agent"), 0o750))
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{
+	catalog := []templates.CLISkillCatalogEntry{
 		{ID: "dispatch-agent", Name: "Dispatch"},
 		{ID: "skill-sync", Name: "Skill sync"},
 	}
 	choices.EnabledCLISkills["dispatch-agent"] = false // existing → remove
 	choices.EnabledCLISkills["skill-sync"] = true      // missing → add
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := computeSkillsChangeSet(root, catalog, choices)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"skill-sync"}, cs.catalogSkillsToAdd)
 	assert.Equal(t, []string{"dispatch-agent"}, cs.catalogSkillsToRemove)
@@ -36,10 +36,10 @@ func TestComputeSkillsChangeSet_CatalogRepairMissingFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("custom skill text"), 0o600))
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Playwright"}}
+	catalog := []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Playwright"}}
 	choices.EnabledCLISkills["benchmark"] = true
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := computeSkillsChangeSet(root, catalog, choices)
 	require.NoError(t, err)
 	assert.Empty(t, cs.catalogSkillsToAdd)
 	assert.Equal(t, []string{"benchmark"}, cs.catalogSkillsToRepair)
@@ -53,9 +53,9 @@ func TestComputeSkillsChangeSet_CatalogRemoveIgnoresMalformedMissingFiles(t *tes
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "references"), []byte("file blocks embedded reference dir"), 0o600))
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Playwright"}}
+	catalog := []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Playwright"}}
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := computeSkillsChangeSet(root, catalog, choices)
 	require.NoError(t, err)
 	assert.Empty(t, cs.catalogSkillsToAdd)
 	assert.Empty(t, cs.catalogSkillsToRepair)
@@ -74,13 +74,13 @@ func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
 	}
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{entry}
-	changes, err := computeSkillsChangeSet(root, choices)
+	catalog := []templates.CLISkillCatalogEntry{entry}
+	changes, err := computeSkillsChangeSet(root, catalog, choices)
 	require.NoError(t, err)
 	assert.Empty(t, changes.catalogSkillsToRemove)
 
 	choices.EnabledCLISkills[entry.ID] = true
-	_, err = computeSkillsChangeSet(root, choices)
+	_, err = computeSkillsChangeSet(root, catalog, choices)
 	require.ErrorContains(t, err, "already exists and is not catalog-managed")
 	assert.FileExists(t, filepath.Join(skillDir, "SKILL.md"))
 
@@ -88,7 +88,7 @@ func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), template, 0o600))
 	choices.EnabledCLISkills[entry.ID] = false
-	changes, err = computeSkillsChangeSet(root, choices)
+	changes, err = computeSkillsChangeSet(root, catalog, choices)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"skill-sync"}, changes.catalogSkillsToRemove)
 }
@@ -97,10 +97,10 @@ func TestComputeSkillsChangeSet_NoChanges(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills"), 0o750))
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "dispatch-agent", Name: "Dispatch"}}
+	catalog := []templates.CLISkillCatalogEntry{{ID: "dispatch-agent", Name: "Dispatch"}}
 	choices.EnabledCLISkills["dispatch-agent"] = false
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := computeSkillsChangeSet(root, catalog, choices)
 	require.NoError(t, err)
 	assert.Empty(t, buildSkillsPreview(cs))
 }

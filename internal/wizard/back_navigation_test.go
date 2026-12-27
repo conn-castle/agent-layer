@@ -58,7 +58,7 @@ func TestPromptWizardFlow_BackFromAgentsReturnsToApprovalStep(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.NoError(t, err)
 	require.Equal(t, 2, approvalCalls, "expected to revisit approval step after back from agents")
 	require.Equal(t, 2, agentCalls)
@@ -89,7 +89,7 @@ func TestPromptWizardFlow_FirstStepEscapeCancelsWhenConfirmed(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.ErrorIs(t, err, errWizardCancelled)
 	require.Equal(t, 1, exitConfirmCalls)
 }
@@ -132,7 +132,7 @@ func TestPromptWizardFlow_FirstStepEscapeContinuesWhenDeclined(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.NoError(t, err)
 	require.Equal(t, 2, approvalCalls)
 	require.Equal(t, 1, exitConfirmCalls)
@@ -178,7 +178,7 @@ func TestPromptWizardFlow_ClaudeReasoningPromptedForNonOpusModel(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.NoError(t, err)
 	require.Equal(t, 1, claudeReasoningCalls, "reasoning effort prompt should be shown regardless of model")
 }
@@ -223,7 +223,7 @@ func TestPromptWizardFlow_ClaudeReasoningPreservedWhenSwitchingToNonOpusModel(t 
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.NoError(t, err)
 	require.Equal(t, "high", choices.AgentModels[AgentClaude].Reasoning, "reasoning should be preserved when switching to a non-opus model")
 	require.True(t, choices.AgentModels[AgentClaude].ReasoningTouched, "reasoning touched flag should be set after the prompt")
@@ -270,7 +270,7 @@ func TestPromptWizardFlow_ClaudeReasoningPromptedForOpusModel(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.NoError(t, err)
 	require.Equal(t, 1, claudeReasoningCalls, "reasoning effort prompt should be shown for opus model")
 }
@@ -320,7 +320,7 @@ func TestPromptWizardFlow_BackFromModelsRollsBackPartialModelState(t *testing.T)
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.NoError(t, err)
 	require.Equal(t, 2, agentCalls, "expected back from models to revisit agent selection")
 	require.Equal(t, "", choices.AgentModels[AgentCodex].Model)
@@ -332,7 +332,7 @@ func TestPromptWizardFlow_BackFromModelsRollsBackPartialModelState(t *testing.T)
 func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *testing.T) {
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Agent Layer benchmark"}}
+	inputs := wizardInputs{CLISkillsCatalog: []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Agent Layer benchmark"}}}
 
 	allLabel, ok := approvalModeLabelForValue(config.ApprovalModeAll)
 	require.True(t, ok)
@@ -392,7 +392,7 @@ func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *t
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, inputs, choices)
 	require.NoError(t, err)
 	require.Equal(t, 2, agentCalls, "expected back navigation to revisit agent selection")
 	require.Equal(t, 1, secondModelCalls, "expected second model step to go back to agent selection")
@@ -415,7 +415,7 @@ func TestPromptWizardFlow_BackFromWarningsSkipsNoOpSecretsStep(t *testing.T) {
 	choices := NewChoices()
 	choices.ApprovalMode = config.ApprovalModeAll
 	keys := []string{"KEEP", "CHANGE"}
-	choices.DefaultMCPServers = []DefaultMCPServer{{ID: "a", RequiredEnv: keys}, {ID: "b", RequiredEnv: keys}}
+	inputs := wizardInputs{DefaultMCPServers: []DefaultMCPServer{{ID: "a", RequiredEnv: keys}, {ID: "b", RequiredEnv: keys}}}
 
 	var mcpDefaultsCalls, warningsCalls int
 	var prompts []string
@@ -446,7 +446,7 @@ func TestPromptWizardFlow_BackFromWarningsSkipsNoOpSecretsStep(t *testing.T) {
 		},
 	}
 
-	err := promptWizardFlow(root, ui, choices)
+	err := promptWizardFlow(root, ui, inputs, choices)
 	require.NoError(t, err)
 	require.Equal(t, []string{keep, change}, prompts)
 	require.Equal(t, 2, warningsCalls, "expected warnings to be revisited after going forward from the previous step")
@@ -474,7 +474,7 @@ func TestPromptWizardFlow_CtrlCExitsImmediatelyWithoutConfirmation(t *testing.T)
 		},
 	}
 
-	err := promptWizardFlow(t.TempDir(), ui, choices)
+	err := promptWizardFlow(t.TempDir(), ui, wizardInputs{}, choices)
 	require.ErrorIs(t, err, errWizardCancelled)
 	require.Equal(t, 0, exitConfirmCalls, "Ctrl+C should exit immediately without asking for confirmation")
 }

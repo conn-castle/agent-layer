@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 // SyncFunc synchronizes the project after wizard or profile changes.
@@ -27,8 +28,8 @@ var writeFileAtomic = fsutil.WriteFileAtomic
 
 // applyChanges writes config/env, catalog skill, and statusline source updates
 // under one recovered project lock, then releases the lock before running sync.
-// root/configPath/envPath identify files; c holds wizard selections; runSync is the sync function to call; returns an error on failure.
-func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync SyncFunc, out io.Writer) error {
+// root/configPath/envPath identify files; skillsCatalog lists the skills c selects from; c holds wizard selections; runSync is the sync function to call; returns an error on failure.
+func applyChanges(ctx context.Context, root, configPath, envPath string, skillsCatalog []templates.CLISkillCatalogEntry, c *Choices, runSync SyncFunc, out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
 	}
@@ -40,7 +41,7 @@ func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choi
 
 		// Embedded skills.
 		// Run before sync so sync sees the final on-disk layout.
-		skillsChangeSet, err := computeSkillsChangeSet(root, c)
+		skillsChangeSet, err := computeSkillsChangeSet(root, skillsCatalog, c)
 		if err != nil {
 			return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
 		}
