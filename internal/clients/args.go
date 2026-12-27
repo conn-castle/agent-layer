@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -15,9 +14,9 @@ import (
 // MergeJSONSettingsArg overlays required settings on the last --settings
 // object or file. When the caller passed a file path, the merged object is
 // written to a private temporary file strictly outside excludeRoots so file
-// contents stay out of argv and out of the repository; cleanup removes it and
-// is non-nil only when a temporary file was created. Leave arguments after the
-// option terminator untouched.
+// contents stay out of argv and out of the repository; cleanup is non-nil only
+// when a temporary file was created. Leave arguments after the option
+// terminator untouched.
 func MergeJSONSettingsArg(args []string, overrides map[string]any, excludeRoots ...string) ([]string, func(), error) {
 	out := make([]string, 2, len(args)+2)
 	var raw string
@@ -57,10 +56,12 @@ func MergeJSONSettingsArg(args []string, overrides map[string]any, excludeRoots 
 	value := string(encoded)
 	var cleanup func()
 	if fileBacked {
-		value, cleanup, err = writeTempSettingsFile(encoded, excludeRoots)
+		path, err := writeTempSettingsFile(encoded, excludeRoots)
 		if err != nil {
 			return nil, nil, err
 		}
+		value = path
+		cleanup = func() { _ = os.Remove(path) }
 	}
 	out[0], out[1] = "--settings", value
 	return append(out, args...), cleanup, nil
@@ -84,7 +85,7 @@ func decodeSettingsObject(raw string) (map[string]any, bool, error) {
 	return obj, fileBacked, nil
 }
 
-func writeTempSettingsFile(data []byte, excludeRoots []string) (string, func(), error) {
+func writeTempSettingsFile(data []byte, excludeRoots []string) (string, error) {
 	excluded := make([]string, 0, len(excludeRoots))
 	for _, root := range excludeRoots {
 		if root == "" {
@@ -94,17 +95,21 @@ func writeTempSettingsFile(data []byte, excludeRoots []string) (string, func(), 
 		workspace, _ := projectroot.ContainingWorkspace(root)
 		excluded = append(excluded, workspace)
 	}
-	dir, err := projectroot.MkdirTempOutside("al-settings-", excluded...)
+	file, err := projectroot.CreateTempOutside("al-settings-*.json", excluded...)
 	if err != nil {
-		return "", nil, fmt.Errorf("create merged --settings file: %w", err)
+		return "", fmt.Errorf("create merged --settings file: %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
-	path := filepath.Join(dir, "settings.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("write merged --settings file: %w", err)
+	path := file.Name()
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write merged --settings file: %w", err)
 	}
-	return path, cleanup, nil
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close merged --settings file: %w", err)
+	}
+	return path, nil
 }
 
 // MergeArgs removes generated options explicitly supplied by the caller before

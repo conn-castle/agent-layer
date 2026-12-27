@@ -123,8 +123,8 @@ func TestMergeJSONSettingsArgKeepsFilesOutOfArgv(t *testing.T) {
 			t.Fatalf("merged settings data=%q err=%v", data, err)
 		}
 		cleanup()
-		if _, err := os.Stat(filepath.Dir(args[1])); !os.IsNotExist(err) {
-			t.Fatalf("cleanup did not remove the directory of %s: %v", args[1], err)
+		if _, err := os.Stat(args[1]); !os.IsNotExist(err) {
+			t.Fatalf("cleanup did not remove %s: %v", args[1], err)
 		}
 	}
 }

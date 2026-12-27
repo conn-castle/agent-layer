@@ -1,6 +1,7 @@
 package root
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -359,6 +360,31 @@ func TestFindRepoRootGitSpecialFileErrors(t *testing.T) {
 
 	if _, err := FindRepoRoot(root); err == nil {
 		t.Fatal("expected error when .git is neither directory nor regular file")
+	}
+}
+
+func TestCreateOutsideDiscardsPathCreatedInWorkspace(t *testing.T) {
+	workspace := t.TempDir()
+	tmp := resolvedTestPath(t, t.TempDir())
+	t.Setenv("TMPDIR", tmp)
+	var path string
+	err := createOutside([]string{resolvedTestPath(t, workspace)}, func(parent string) (string, func(), error) {
+		if parent == tmp {
+			// Redirect the parent into the workspace after it was checked.
+			if err := errors.Join(os.Remove(tmp), os.Symlink(workspace, tmp)); err != nil {
+				return "", nil, err
+			}
+		}
+		var err error
+		path, err = os.MkdirTemp(parent, "swap-")
+		return path, func() { _ = os.Remove(path) }, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if entries, err := os.ReadDir(workspace); err != nil || len(entries) != 0 || filepath.Dir(path) == tmp {
+		t.Fatalf("accepted %s; workspace entries = %v, err = %v", path, entries, err)
 	}
 }
 
