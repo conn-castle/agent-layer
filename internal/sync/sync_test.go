@@ -121,6 +121,30 @@ func TestRunGolden(t *testing.T) {
 	}
 }
 
+func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
+	for _, rel := range []string{".vscode/settings.json", ".vscode/mcp.json", ".github/copilot-instructions.md"} {
+		t.Run(rel, func(t *testing.T) {
+			main, project := loadSyncFixtureProject(t)
+			workspace, outside := t.TempDir(), t.TempDir()
+			dir := filepath.Join(workspace, filepath.Dir(rel))
+			path := filepath.Join(outside, filepath.Base(rel))
+			const original = `{"editor.tabSize": 2}`
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			require.NoError(t, os.Symlink(outside, dir))
+
+			var err error
+			if rel == ".vscode/mcp.json" {
+				// Full sync stops at settings before reaching the MCP writer.
+				err = writeVSCodeMCPConfig(RealSystem{}, workspace, project)
+			} else {
+				_, err = RunLockedProjectForWorkspace(RealSystem{}, main, workspace, project)
+			}
+			require.ErrorContains(t, err, dir)
+			require.Equal(t, original, readTestFile(t, path))
+		})
+	}
+}
+
 // TestRunAppliesMCPServerOSFilter syncs one server unfiltered, limited to this
 // host's OS, then limited to the other OS, and tracks every file naming it.
 func TestRunAppliesMCPServerOSFilter(t *testing.T) {
