@@ -540,10 +540,11 @@ func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 		}
 		writeVerifierStageFile(t, root, ".codex/auth.json", `{"token":"provider-secret"}`)
 		writeVerifierStageFile(t, root, ".agent-layer/.env", "AL_TEST_TOKEN=launch-secret\nAL_REMOVED_TOKEN=removed-secret")
-		// The fake Pier removes two credentials and rotates another after launch.
+		// Pier exports a patch without its digest in a credential-bearing trial path.
 		writeExecutable(t, filepath.Join(root, commandUVX), `#!/bin/sh
-trial="$DOCKER_CONFIG/../jobs/one"
-mkdir -p "$trial/agent"
+trial="$DOCKER_CONFIG/../jobs/raw-trial-$AL_REMOVED_TOKEN"
+mkdir -p "$trial/agent" "$trial/artifacts"
+touch "$trial/artifacts/model.patch"
 auth=$(cat .codex/auth.json)
 rm .codex/auth.json
 echo "AL_TEST_TOKEN=$AL_TEST_TOKEN-raw-suffix" > .agent-layer/.env
@@ -556,6 +557,12 @@ EOF
 exit `+tc.exit)
 		err := (PierExecutor{}).Preflight(t.Context(), request)
 		require.ErrorContains(t, err, tc.want)
+		if tc.message == submissionFailurePublished {
+			require.ErrorIs(t, err, errIncompletePierSubmissionEvidence)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.ErrorContains(t, err, "submission digest")
+			require.NotErrorAs(t, err, new(*os.PathError))
+		}
 		if cleanupErr != nil {
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)

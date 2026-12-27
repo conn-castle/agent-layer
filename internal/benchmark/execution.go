@@ -531,7 +531,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			commandErr = fmt.Errorf("pier treatment runtime preflight failed: %w", commandErr)
 		}
 		runErr := errors.Join(commandErr, cleanupErr)
-		submissionErr := validatePierSubmission(stage)
+		submissionErr := preflightTrialError("validate benchmark submission", validatePierSubmission(stage))
 		if err := preflightPierSubmissionError(request, stage, submissionErr, runErr, snapshotErr); err != nil {
 			return AttemptResult{}, err
 		}
@@ -539,7 +539,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, runErr
 		}
 		if err := validatePierTreatmentPreflight(stage, request); err != nil {
-			return AttemptResult{}, err
+			return AttemptResult{}, preflightTrialError("inspect runtime preflight evidence", err)
 		}
 		return AttemptResult{}, submissionErr
 	}
@@ -751,6 +751,20 @@ func retainPersistedProviderFailure(request ExecutionRequest, failure, cleanupEr
 	)
 }
 
+// Trial directory names are untrusted. Keep the filesystem cause without
+// returning the path, even through an unwrapped or joined error.
+func preflightTrialError(operation string, err error) error {
+	pathErr, ok := errors.AsType[*os.PathError](err)
+	if !ok {
+		return err
+	}
+	// A missing digest is the only incomplete submission with a path error.
+	if errors.Is(err, errIncompletePierSubmissionEvidence) {
+		return fmt.Errorf("%w: read benchmark submission digest (%s): %w", errIncompletePierSubmissionEvidence, submissionDigestFile, pathErr.Err)
+	}
+	return fmt.Errorf("%s: %w", operation, pathErr.Err)
+}
+
 func preflightPierSubmissionError(request ExecutionRequest, stage string, submissionErr, runErr, snapshotErr error) error {
 	if !errors.Is(submissionErr, errIncompletePierSubmissionEvidence) {
 		return nil
@@ -764,7 +778,8 @@ func preflightPierSubmissionError(request ExecutionRequest, stage string, submis
 		return errors.Join(cause, fmt.Errorf("capture credentials for Pier preflight diagnostic: %w", snapshotErr))
 	}
 	if err := sanitizePierArtifacts(request, stage); err != nil {
-		return errors.Join(cause, fmt.Errorf("sanitize Pier preflight diagnostic: %w", err))
+		// Sanitization failures can also include a trial path in plain text.
+		return errors.Join(cause, errors.New("could not sanitize Pier preflight diagnostic"))
 	}
 	return addPierSubmissionFailure(cause, path)
 }
