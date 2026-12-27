@@ -698,12 +698,13 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 	write := writePrivateSessionSpec
 	t.Cleanup(func() { writePrivateSessionSpec = write })
 	for name, tc := range map[string]struct {
-		reserved, reusedID, failMapping, failRollback bool
-		wantCode, wantFiles                           int
+		reserved, reusedID, failMapping, failRollback, cancel bool
+		wantCode, wantFiles                                   int
 	}{
 		"start mapping":                 {failMapping: true, wantCode: 1},
 		"start post-rename":             {wantCode: ExitConfig},
 		"start mapping rollback":        {failMapping: true, failRollback: true, wantCode: 1, wantFiles: 1},
+		"cancelled start rollback":      {cancel: true, failMapping: true, failRollback: true, wantCode: ExitTargetFailure, wantFiles: 1},
 		"reserved mapping":              {reserved: true, failMapping: true, wantCode: ExitConfig},
 		"reserved post-rename":          {reserved: true, wantCode: ExitConfig},
 		"reserved post-rename rollback": {reserved: true, failRollback: true, wantCode: ExitConfig, wantFiles: 1},
@@ -736,6 +737,10 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 				before, err = listSessions(root)
 				require.NoError(t, err)
 				privateDir = filepath.Dir(path)
+				if tc.cancel {
+					_, _, _, err = beginCancellation(root, before[0].RunID, nil)
+					require.NoError(t, err)
+				}
 				require.NoError(t, write(path, data, perm))
 				if tc.failRollback { // A non-empty directory cannot be unlinked.
 					require.NoError(t, os.Remove(path))
@@ -766,6 +771,8 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 			require.NoError(t, hydrateSessionMCPServers(root, &after[0]))
 			record, err := loadRunRecord(root, after[0].RunID)
 			require.NoError(t, err)
+			require.Equal(t, tc.cancel, record.State == dispatchStateCancelled)
+			require.True(t, record.LaunchFenced)
 			require.Equal(t, tc.wantCode, record.TerminalExitCode)
 			require.Equal(t, tc.failRollback, strings.Contains(record.TerminalReason, "definition was not removed"), record.TerminalReason)
 			require.NotContains(t, record.TerminalReason, "server-secret")
@@ -774,7 +781,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 				startErr = exit // The CLI prints only this error.
 			}
 			require.Equal(t, tc.wantCode, terminalExitCode(startErr))
-			require.Contains(t, startErr.Error(), record.TerminalReason)
+			require.Contains(t, startErr.Error(), strings.TrimPrefix(record.TerminalReason, terminalReasonCancelledByCaller+"\n"))
 			require.Equal(t, tc.failMapping, strings.Contains(startErr.Error(), "release dispatch conversation"), startErr.Error())
 		})
 	}

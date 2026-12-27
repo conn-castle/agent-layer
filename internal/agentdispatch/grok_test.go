@@ -298,7 +298,7 @@ func TestCancelledDispatchPreservesCleanupErrorWhenEvidenceFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(run.Dir, dispatchRunFile), []byte("invalid JSON"), 0o600); err != nil { // #nosec G703 -- test-owned run path.
 		t.Fatal(err)
 	}
-	err = finishDispatchCancellation(dispatchExecution{Root: root, Target: target, Run: run})
+	err = finishDispatchCancellation(dispatchExecution{Root: root, Target: target, Run: run}, nil)
 	if err == nil || !strings.Contains(err.Error(), "private prompt may remain") || !strings.Contains(err.Error(), "read dispatch run record before evidence update") {
 		t.Fatalf("expected both prompt cleanup and evidence failures, got %v", err)
 	}

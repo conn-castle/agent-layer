@@ -220,6 +220,13 @@ func readPrivateVerifiedJSON(path string, expectedDigest string, dst any) error 
 	return nil
 }
 
+// retainedSessionMCPError marks a failed publication whose private definition is
+// still on disk, so a concurrent cancellation reports it instead of dropping it.
+type retainedSessionMCPError struct{ err error }
+
+func (e *retainedSessionMCPError) Error() string { return e.err.Error() }
+func (e *retainedSessionMCPError) Unwrap() error { return e.err }
+
 // publishSessionMCPServers writes the session's private server definition, then
 // calls publishMapping to write the mapping that references it. The caller holds
 // the session lock. Only the mapping makes a newly allocated definition
@@ -248,7 +255,7 @@ func publishSessionMCPServers(root string, session *Session, publishMapping func
 	}
 	if err != nil && allocated {
 		if removeErr := removePrivateSessionMCPServers(root, session.SessionMCPID); removeErr != nil {
-			return withSecondaryFailure(err, "unpublished session MCP definition was not removed", removeErr)
+			return &retainedSessionMCPError{err: withSecondaryFailure(err, "unpublished session MCP definition was not removed", removeErr)}
 		}
 	}
 	return err
