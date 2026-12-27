@@ -215,7 +215,7 @@ func TestUpgradeCmd_NonInteractiveApplyWithoutYesErrors(t *testing.T) {
 	})
 }
 
-func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithPrompter(t *testing.T) {
+func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithoutPrompter(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
 		t.Fatalf("mkdir .agent-layer: %v", err)
@@ -265,23 +265,12 @@ func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithPrompter(t *test
 	if !captured.Overwrite {
 		t.Fatalf("captured opts.Overwrite = false, want true")
 	}
-	if captured.Prompter == nil {
-		t.Fatal("captured opts.Prompter = nil, want non-nil")
+	wantPolicy := install.ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}
+	if captured.ApplyPolicy != wantPolicy {
+		t.Fatalf("captured opts.ApplyPolicy = %+v, want %+v", captured.ApplyPolicy, wantPolicy)
 	}
-	promptFuncs := captured.Prompter
-	if promptFuncs.OverwriteAllUnifiedPreviewFunc == nil ||
-		promptFuncs.OverwritePreviewFunc == nil ||
-		promptFuncs.DeleteUnknownAllFunc == nil ||
-		promptFuncs.DeleteUnknownFunc == nil ||
-		promptFuncs.DeleteUnknownTmpAllFunc == nil {
-		t.Fatalf("expected all prompt callbacks to be wired: %+v", promptFuncs)
-	}
-
-	if managed, memory, err := promptFuncs.OverwriteAllUnifiedPreviewFunc(nil, nil); err != nil || !managed || memory {
-		t.Fatalf("unified overwrite = (%v, %v, %v), want (true, false, nil)", managed, memory, err)
-	}
-	if deleteAll, err := promptFuncs.DeleteUnknownAllFunc(nil); err != nil || deleteAll {
-		t.Fatalf("DeleteUnknownAll = (%v, %v), want (false, nil)", deleteAll, err)
+	if captured.Prompter != nil {
+		t.Fatalf("captured opts.Prompter = %+v, want nil in non-interactive mode", captured.Prompter)
 	}
 }
 
@@ -798,12 +787,12 @@ func TestUpgradeCmd_InteractiveApplyManagedAutoApprovesOnlyManaged(t *testing.T)
 		}
 	})
 
-	promptFuncs := captured.Prompter
-	if managed, memory, err := promptFuncs.OverwriteAllUnifiedPreviewFunc(nil, nil); err != nil || !managed || memory {
-		t.Fatalf("unified overwrite = (%v, %v, %v), want (true, false, nil)", managed, memory, err)
+	wantPolicy := install.ApplyPolicy{ApplyManagedUpdates: true}
+	if captured.ApplyPolicy != wantPolicy {
+		t.Fatalf("captured opts.ApplyPolicy = %+v, want %+v", captured.ApplyPolicy, wantPolicy)
 	}
-	if deleteAll, err := promptFuncs.DeleteUnknownAllFunc(nil); err != nil || deleteAll {
-		t.Fatalf("DeleteUnknownAll = (%v, %v), want (false, nil)", deleteAll, err)
+	if captured.Prompter == nil {
+		t.Fatal("captured opts.Prompter = nil, want interactive prompter")
 	}
 }
 

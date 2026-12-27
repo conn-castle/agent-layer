@@ -108,7 +108,7 @@ func TestPlanUpgradeMigrationsRecoversSourceVersionWithoutPin(t *testing.T) {
 				now := time.Now().UTC().Format(time.RFC3339)
 				state := managedBaselineState{
 					SchemaVersion: baselineStateSchemaVersion, BaselineVersion: "0.6.0",
-					Source: BaselineStateSourceWrittenByUpgrade, CreatedAt: now, UpdatedAt: now,
+					Source: baselineStateSourceWrittenByUpgrade, CreatedAt: now, UpdatedAt: now,
 					Files: []manifestFileEntry{{Path: filepath.ToSlash(filepath.Join("docs", "agent-layer", "CONTEXT.md")), FullHashNormalized: "hash"}},
 				}
 				if err := writeManagedBaselineState(root, RealSystem{}, state); err != nil {

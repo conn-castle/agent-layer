@@ -415,7 +415,7 @@ for fresh and supported layouts. Sync never assigns orders or fetches content.
 ### Upgrade and migration internals
 
 v1.2.0 retires pre-1.0 migration execution and optional adoption (#428). The
-read-only install gate (`CheckTransitionState`) blocks only needs-upgrade config
+read-only install gate (`checkTransitionState`) blocks only needs-upgrade config
 and adoption-v2 evidence. `PlanPristineConversions` lists unmodified shipped
 copies: a moved skill directory whose entire tree equals one manifest version,
 or a standard instruction with a published hash and its own local block.

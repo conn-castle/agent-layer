@@ -18,9 +18,6 @@ import (
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
-const projectMCPPath = ".mcp.json"
-
-const mcpGeneratedBy = "agent-layer"
 const ghConfigDirEnv = "GH_CONFIG_DIR"
 const xdgConfigHomeEnv = "XDG_CONFIG_HOME"
 const xdgDataHomeEnv = "XDG_DATA_HOME"
@@ -54,7 +51,7 @@ func writeMCPConfig(sys System, root string, project *config.ProjectConfig) erro
 	}
 	data = append(data, '\n')
 
-	path := filepath.Join(root, projectMCPPath)
+	path := filepath.Join(root, projection.ProjectMCPPath)
 	mode := os.FileMode(0o644)
 	if config.IsAgentEnabled(project.Config.Agents.Muse.Enabled) {
 		// Muse does not expand HTTP header placeholders. Its entries contain
@@ -73,7 +70,7 @@ func writeMCPConfig(sys System, root string, project *config.ProjectConfig) erro
 
 func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLauncherOptions) (*mcpConfig, error) {
 	cfg := &mcpConfig{
-		GeneratedBy: mcpGeneratedBy,
+		GeneratedBy: projection.ProjectMCPGeneratedBy,
 		Servers:     make(map[string]mcpServer),
 	}
 
@@ -172,7 +169,7 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 
 // cleanMCPConfig removes only Agent Layer's generated file once no client uses it.
 func cleanMCPConfig(sys System, root string) error {
-	path := filepath.Join(root, projectMCPPath)
+	path := filepath.Join(root, projection.ProjectMCPPath)
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil
@@ -193,7 +190,7 @@ func cleanMCPConfig(sys System, root string) error {
 	if err := json.Unmarshal(data, &document); err != nil {
 		return nil //nolint:nilerr // Unparseable content is not ownership proof; preserve user data.
 	}
-	if document.GeneratedBy != mcpGeneratedBy {
+	if document.GeneratedBy != projection.ProjectMCPGeneratedBy {
 		return nil
 	}
 	if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -222,12 +219,12 @@ func protectMuseMCPOutput(root string, env map[string]string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ignored, err := runner.IgnoredWorktreePath(ctx, root, projectMCPPath)
+	ignored, err := runner.IgnoredWorktreePath(ctx, root, projection.ProjectMCPPath)
 	if err != nil {
 		return fmt.Errorf("verify private Muse MCP output: %w", err)
 	}
 	if !ignored {
-		return fmt.Errorf("refusing to write resolved Muse credentials to %s: the file must be untracked and gitignored in a valid worktree; remove it from Git tracking and add /.mcp.json to the project's ignore rules before syncing", filepath.Join(root, projectMCPPath))
+		return fmt.Errorf("refusing to write resolved Muse credentials to %s: the file must be untracked and gitignored in a valid worktree; remove it from Git tracking and add /.mcp.json to the project's ignore rules before syncing", filepath.Join(root, projection.ProjectMCPPath))
 	}
 	return nil
 }

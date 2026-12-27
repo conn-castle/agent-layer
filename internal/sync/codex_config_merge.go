@@ -16,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
@@ -318,7 +319,7 @@ func setManagedCodexPath(editor *tomlpatch.Editor, existing map[string]any, path
 // it holds the hook, which fails instead of rewriting a file outside the
 // repository.
 func cleanCodexChimeHook(sys System, root string) error {
-	target, exists, err := existingChimeCleanupTarget(sys, root, ".codex", "config.toml")
+	target, exists, err := existingChimeCleanupTarget(sys, root, projection.CodexConfigPath)
 	if err != nil {
 		return err
 	}

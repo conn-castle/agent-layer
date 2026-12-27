@@ -13,6 +13,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 func TestMuseApprovalsSyncPreservesUserHooksAndRevokesOwnedRules(t *testing.T) {
@@ -102,7 +103,7 @@ func TestMuseApprovalHookRegistrationIsStableAcrossModeAndClientChanges(t *testi
 	}
 	canonical, err := filepath.EvalSymlinks(root)
 	require.NoError(t, err)
-	expectedCommand := "al hook muse-mcp " + shellSingleQuote(canonical) + museApprovalHookMarker
+	expectedCommand := projection.MuseApprovalHookCommandPrefix + shellSingleQuote(canonical) + projection.MuseApprovalHookMarker
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			project.Config.Approvals.Mode = test.mode

@@ -14,7 +14,6 @@ import (
 
 	"github.com/fatih/color"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/wizard"
@@ -37,79 +36,6 @@ func (ui *stubUpgradeKeepListUI) MultiSelect(title string, options []string, sel
 	return nil
 }
 
-func TestIsMemoryPreviewPath(t *testing.T) {
-	tests := []struct {
-		path string
-		want bool
-	}{
-		{"docs/agent-layer", true},
-		{"docs/agent-layer/ROADMAP.md", true},
-		{"docs/agent-layer/ISSUES.md", true},
-		{".agent-layer/gitignore.block", false},
-		{"", false},
-		{"docs/other/file.md", false},
-	}
-	for _, tt := range tests {
-		if got := isMemoryPreviewPath(tt.path); got != tt.want {
-			t.Errorf("isMemoryPreviewPath(%q) = %v, want %v", tt.path, got, tt.want)
-		}
-	}
-}
-
-func TestBuildUpgradePrompter_DeletionPolicyPaths(t *testing.T) {
-	// --apply-deletions --yes: auto-approve non-tmp deletions.
-	cmd := newUpgradeCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString(""))
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{
-		explicitCategory: true,
-		applyDeletions:   true,
-		yes:              true,
-	})
-	if deleteAll, err := p.DeleteUnknownAllFunc([]string{"/tmp/a"}); err != nil || !deleteAll {
-		t.Fatalf("DeleteUnknownAll(yes+applyDeletions) = (%v, %v), want (true, nil)", deleteAll, err)
-	}
-	if deleteSingle, err := p.DeleteUnknownFunc("/tmp/a"); err != nil || !deleteSingle {
-		t.Fatalf("DeleteUnknown(yes+applyDeletions) = (%v, %v), want (true, nil)", deleteSingle, err)
-	}
-
-	// --apply-deletions alone (no --apply-tmp-deletions) must NOT delete tmp,
-	// because tmp deletion is destructive and explicitly gated behind its own
-	// flag. This is the headline guarantee callers rely on.
-	if deleteTmp, err := p.DeleteUnknownTmpAllFunc([]string{"/tmp/x"}); err != nil || deleteTmp {
-		t.Fatalf("DeleteUnknownTmpAll(yes+applyDeletions, no tmp flag) = (%v, %v), want (false, nil)", deleteTmp, err)
-	}
-
-	// !applyDeletions (still explicit because another category flag is set):
-	// skip non-tmp deletions.
-	p2 := buildUpgradePrompter(cmd, upgradeApplyPolicy{
-		explicitCategory: true,
-		applyDeletions:   false,
-		yes:              true,
-	})
-	if deleteAll, err := p2.DeleteUnknownAllFunc([]string{"/tmp/a"}); err != nil || deleteAll {
-		t.Fatalf("DeleteUnknownAll(!applyDeletions) = (%v, %v), want (false, nil)", deleteAll, err)
-	}
-	if deleteSingle, err := p2.DeleteUnknownFunc("/tmp/a"); err != nil || deleteSingle {
-		t.Fatalf("DeleteUnknown(!applyDeletions) = (%v, %v), want (false, nil)", deleteSingle, err)
-	}
-	if deleteTmp, err := p2.DeleteUnknownTmpAllFunc([]string{"/tmp/x"}); err != nil || deleteTmp {
-		t.Fatalf("DeleteUnknownTmpAll(!applyTmpDeletions) = (%v, %v), want (false, nil)", deleteTmp, err)
-	}
-
-	// Both flags + --yes: auto-approve tmp deletion non-interactively.
-	p3 := buildUpgradePrompter(cmd, upgradeApplyPolicy{
-		explicitCategory:  true,
-		applyDeletions:    true,
-		applyTmpDeletions: true,
-		yes:               true,
-	})
-	if deleteTmp, err := p3.DeleteUnknownTmpAllFunc([]string{"/tmp/x"}); err != nil || !deleteTmp {
-		t.Fatalf("DeleteUnknownTmpAll(yes+applyTmpDeletions) = (%v, %v), want (true, nil)", deleteTmp, err)
-	}
-}
-
 func TestBuildUpgradePrompter_SelectUnknownsToKeepInteractive(t *testing.T) {
 	ui := &stubUpgradeKeepListUI{selected: []string{"docs/agent-layer/NOTES.md"}}
 	original := newUpgradeKeepListUI
@@ -121,7 +47,7 @@ func TestBuildUpgradePrompter_SelectUnknownsToKeepInteractive(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("\n"))
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
+	p := buildUpgradePrompter(cmd)
 	paths := []string{".agent-layer/local", "docs/agent-layer/NOTES.md"}
 	selected, err := p.SelectUnknownsToKeepFunc(paths)
 	if err != nil {
@@ -161,48 +87,10 @@ func TestBuildUpgradePrompter_SelectUnknownsToKeepBackContinues(t *testing.T) {
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("\n"))
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
+	p := buildUpgradePrompter(cmd)
 	selected, err := p.SelectUnknownsToKeepFunc([]string{".agent-layer/local"})
 	if err != nil || len(selected) != 0 {
 		t.Fatalf("back selection = %v, err = %v; want no selection and no error", selected, err)
-	}
-}
-
-func TestBuildUpgradePrompter_SelectUnknownsToKeepSkippedNonInteractive(t *testing.T) {
-	called := false
-	original := newUpgradeKeepListUI
-	newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI {
-		called = true
-		return &stubUpgradeKeepListUI{}
-	}
-	t.Cleanup(func() { newUpgradeKeepListUI = original })
-
-	cmd := newUpgradeCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{yes: true, applyDeletions: true})
-	selected, err := p.SelectUnknownsToKeepFunc([]string{".agent-layer/local"})
-	if err != nil || len(selected) != 0 || called {
-		t.Fatalf("non-interactive selection = %v, err = %v, UI called = %v", selected, err, called)
-	}
-}
-
-func TestBuildUpgradePrompter_SelectUnknownsToKeepSkippedWhenDeletionsExcluded(t *testing.T) {
-	called := false
-	original := newUpgradeKeepListUI
-	newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI {
-		called = true
-		return &stubUpgradeKeepListUI{}
-	}
-	t.Cleanup(func() { newUpgradeKeepListUI = original })
-
-	cmd := newUpgradeCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true, explicitCategory: true, applyManaged: true})
-	selected, err := p.SelectUnknownsToKeepFunc([]string{".agent-layer/local"})
-	if err != nil || len(selected) != 0 || called {
-		t.Fatalf("managed-only selection = %v, err = %v, UI called = %v", selected, err, called)
 	}
 }
 
@@ -218,7 +106,7 @@ func TestBuildUpgradePrompter_DeleteUnknownTmpAllInteractive(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("y\ny\nn\ny\nn\n"))
 
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{})
+	p := buildUpgradePrompter(cmd)
 	yes, err := p.DeleteUnknownTmpAllFunc([]string{".agent-layer/tmp/a", ".agent-layer/tmp/b"})
 	if err != nil {
 		t.Fatalf("DeleteUnknownTmpAll(yes): %v", err)
@@ -242,35 +130,6 @@ func TestBuildUpgradePrompter_DeleteUnknownTmpAllInteractive(t *testing.T) {
 	}
 }
 
-func TestBuildUpgradePrompter_OverwritePreviewMemoryPath(t *testing.T) {
-	cmd := newUpgradeCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString(""))
-
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{
-		explicitCategory: true,
-		applyManaged:     true,
-		applyMemory:      false,
-	})
-	// Memory path should use applyMemory (false).
-	memResult, err := p.OverwritePreviewFunc(install.DiffPreview{Path: "docs/agent-layer/ROADMAP.md"})
-	if err != nil {
-		t.Fatalf("Overwrite memory path: %v", err)
-	}
-	if memResult {
-		t.Fatal("expected Overwrite for memory path to return false when applyMemory=false")
-	}
-	// Managed path should use applyManaged (true).
-	managedResult, err := p.OverwritePreviewFunc(install.DiffPreview{Path: ".agent-layer/gitignore.block"})
-	if err != nil {
-		t.Fatalf("Overwrite managed path: %v", err)
-	}
-	if !managedResult {
-		t.Fatal("expected Overwrite for managed path to return true when applyManaged=true")
-	}
-}
-
 func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
 	cmd := newUpgradeCmd()
 	var out bytes.Buffer
@@ -278,9 +137,10 @@ func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("y\n"))
 
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
+	p := buildUpgradePrompter(cmd)
 	apply, err := p.StatuslineSourcePreviewFunc(install.DiffPreview{
 		Path:         ".agent-layer/claude-statusline.sh",
+		Category:     install.DiffPreviewCategoryStatusline,
 		UnifiedDiff:  "--- current\n+++ template\n-old\n+new\n",
 		LinesAdded:   1,
 		LinesRemoved: 1,
@@ -297,28 +157,6 @@ func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
 	}
 	if !strings.Contains(output, ".agent-layer/claude-statusline.sh") {
 		t.Fatalf("expected reviewed path in output, got %q", output)
-	}
-}
-
-func TestBuildUpgradePrompter_StatuslineSourceNonInteractiveSkipsOnce(t *testing.T) {
-	cmd := newUpgradeCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	var stderr bytes.Buffer
-	cmd.SetErr(&stderr)
-	cmd.SetIn(bytes.NewBufferString(""))
-
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{yes: true})
-	for i := 0; i < 2; i++ {
-		apply, err := p.StatuslineSourcePreviewFunc(install.DiffPreview{Path: ".agent-layer/claude-statusline.sh"})
-		if err != nil {
-			t.Fatalf("StatuslineSource(%d): %v", i, err)
-		}
-		if apply {
-			t.Fatalf("StatuslineSource(%d) applied in noninteractive mode", i)
-		}
-	}
-	if got := strings.Count(stderr.String(), messages.UpgradeSkipStatuslineSourceUpdatesInfo); got != 1 {
-		t.Fatalf("expected one skip note, got %d in %q", got, stderr.String())
 	}
 }
 
@@ -531,11 +369,8 @@ func TestWriteMigrationReportSection_WithEntries(t *testing.T) {
 
 func TestWriteUpgradeSkippedCategoryNotes_AllSkipped(t *testing.T) {
 	var buf bytes.Buffer
-	policy := upgradeApplyPolicy{
-		explicitCategory: true,
-		applyManaged:     false,
-		applyMemory:      false,
-		applyDeletions:   false,
+	policy := install.ApplyPolicy{
+		ApplyTmpDeletions: true,
 	}
 	if err := writeUpgradeSkippedCategoryNotes(&buf, policy); err != nil {
 		t.Fatalf("writeUpgradeSkippedCategoryNotes: %v", err)
@@ -554,12 +389,11 @@ func TestWriteUpgradeSkippedCategoryNotes_AllSkipped(t *testing.T) {
 
 func TestWriteUpgradeSkippedCategoryNotes_NoneSkipped(t *testing.T) {
 	var buf bytes.Buffer
-	policy := upgradeApplyPolicy{
-		explicitCategory:  true,
-		applyManaged:      true,
-		applyMemory:       true,
-		applyDeletions:    true,
-		applyTmpDeletions: true,
+	policy := install.ApplyPolicy{
+		ApplyManagedUpdates: true,
+		ApplyMemoryUpdates:  true,
+		ApplyDeletions:      true,
+		ApplyTmpDeletions:   true,
 	}
 	if err := writeUpgradeSkippedCategoryNotes(&buf, policy); err != nil {
 		t.Fatalf("writeUpgradeSkippedCategoryNotes: %v", err)
@@ -571,7 +405,7 @@ func TestWriteUpgradeSkippedCategoryNotes_NoneSkipped(t *testing.T) {
 
 func TestWriteUpgradeSkippedCategoryNotes_NotExplicit(t *testing.T) {
 	var buf bytes.Buffer
-	if err := writeUpgradeSkippedCategoryNotes(&buf, upgradeApplyPolicy{}); err != nil {
+	if err := writeUpgradeSkippedCategoryNotes(&buf, install.ApplyPolicy{}); err != nil {
 		t.Fatalf("writeUpgradeSkippedCategoryNotes: %v", err)
 	}
 	if buf.Len() != 0 {
@@ -585,7 +419,7 @@ func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("y\nn\n"))
 
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{})
+	p := buildUpgradePrompter(cmd)
 
 	accepted, err := p.ConfigSetDefaultFunc("new.required", "alpha", "needed for test", nil)
 	if err != nil {
@@ -598,25 +432,6 @@ func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T
 	_, err = p.ConfigSetDefaultFunc("new.required", "beta", "needed for test", nil)
 	if err == nil || !strings.Contains(err.Error(), "user declined default value") {
 		t.Fatalf("expected decline error, got %v", err)
-	}
-}
-
-func TestBuildUpgradePrompter_ConfigSetDefaultBypassesPromptWhenYes(t *testing.T) {
-	cmd := newUpgradeCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString(""))
-
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{yes: true})
-	value, err := p.ConfigSetDefaultFunc("new.required", true, "needed for test", &config.FieldDef{
-		Key:  "new.required",
-		Type: config.FieldBool,
-	})
-	if err != nil {
-		t.Fatalf("ConfigSetDefault yes-mode: %v", err)
-	}
-	if value != true {
-		t.Fatalf("value = %v, want true", value)
 	}
 }
 
@@ -831,7 +646,7 @@ func TestBuildUpgradePrompter_UnifiedCallbackInteractive(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(strings.NewReader("n\nn\ny\n"))
-	p := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
+	p := buildUpgradePrompter(cmd)
 	managed, memory, err := p.OverwriteAllUnifiedPreviewFunc(
 		[]install.DiffPreview{{Path: ".agent-layer/gitignore.block", UnifiedDiff: "-old\n+new\n"}},
 		[]install.DiffPreview{{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: "-old\n+new\n"}},
@@ -846,28 +661,6 @@ func TestBuildUpgradePrompter_UnifiedCallbackInteractive(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), messages.UpgradeOverwriteManagedHeader) || !strings.Contains(out.String(), messages.UpgradeOverwriteMemoryHeader) {
 		t.Fatalf("expected unified summaries, got %q", out.String())
-	}
-}
-
-func TestBuildUpgradePrompter_UnifiedCallbackExplicitCategory(t *testing.T) {
-	for _, managed := range []bool{false, true} {
-		for _, memory := range []bool{false, true} {
-			cmd := newUpgradeCmd()
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			input := strings.NewReader("unused\n")
-			cmd.SetIn(input)
-			p := buildUpgradePrompter(cmd, upgradeApplyPolicy{explicitCategory: true, applyManaged: managed, applyMemory: memory})
-			gotManaged, gotMemory, err := p.OverwriteAllUnifiedPreviewFunc(
-				[]install.DiffPreview{{Path: "managed"}}, []install.DiffPreview{{Path: "memory"}},
-			)
-			if err != nil || gotManaged != managed || gotMemory != memory {
-				t.Fatalf("unified flags = (%v, %v, %v), want (%v, %v, nil)", gotManaged, gotMemory, err, managed, memory)
-			}
-			if input.Len() != len("unused\n") || out.Len() != 0 {
-				t.Fatal("explicit category callback must return flags without prompting or reading stdin")
-			}
-		}
 	}
 }
 
@@ -901,7 +694,7 @@ func TestUpgradePromptCancellationRollsBackWithoutInput(t *testing.T) {
 	cmd.SetIn(input)
 	prompted := make(chan struct{}, 1)
 	cmd.SetOut(promptCancelWriter{prompted: prompted})
-	prompter := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
+	prompter := buildUpgradePrompter(cmd)
 	done := make(chan error, 1)
 	go func() {
 		done <- install.Run(root, install.Options{Context: ctx, System: install.RealSystem{}, Overwrite: true, PinVersion: "1.0.0", Prompter: prompter, WarnWriter: io.Discard})
@@ -958,7 +751,7 @@ func TestUpgradePromptCancellationRejectsBufferedApproval(t *testing.T) {
 	cmd.SetContext(ctx)
 	cmd.SetIn(strings.NewReader("n\ny\n"))
 	cmd.SetOut(promptCancelWriter{prompt: messages.UpgradeOverwriteAllPrompt, cancel: cancel})
-	prompter := buildUpgradePrompter(cmd, upgradeApplyPolicy{interactive: true})
+	prompter := buildUpgradePrompter(cmd)
 	previews := []install.DiffPreview{{Path: ".agent-layer/gitignore.block", UnifiedDiff: "custom diff"}}
 	managed, memory, err := prompter.OverwriteAllUnifiedPreviewFunc(previews, nil)
 	if !errors.Is(err, context.Canceled) || managed || memory {

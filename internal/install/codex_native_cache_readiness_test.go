@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 func TestDisabledArtifactsExcludeNativeCodexCache(t *testing.T) {
@@ -15,7 +16,7 @@ func TestDisabledArtifactsExcludeNativeCodexCache(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(generatedFileMarker), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(projection.GeneratedFileMarker), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

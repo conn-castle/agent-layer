@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
@@ -220,7 +223,7 @@ func TestLookupDiffPreview_NotExistFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookupDiffPreview: %v", err)
 	}
-	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block"}) {
+	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block", Category: DiffPreviewCategoryManaged}) {
 		t.Fatalf("expected bare preview, got %#v", preview)
 	}
 }
@@ -239,7 +242,7 @@ func TestListMemoryDiffs_Success(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	diffs, err := inst.templates().listMemoryDiffs()
+	diffs, err := inst.listMemoryDiffs()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -285,8 +288,11 @@ func TestShouldOverwrite_UnifiedDecisionCachedAcrossManagedAndMemory(t *testing.
 			wantPath := paths[perFileCalls]
 			perFileCalls++
 			cache := inst.managedDiffPreviews
-			if inst.isMemoryPath(filepath.Join(root, filepath.FromSlash(wantPath))) {
+			if strings.HasPrefix(wantPath, "docs/") {
+				require.Equal(t, DiffPreviewCategoryMemory, preview.Category)
 				cache = inst.memoryDiffPreviews
+			} else {
+				require.Equal(t, DiffPreviewCategoryManaged, preview.Category)
 			}
 			cached, ok := cache[wantPath]
 			if !ok || preview != cached || preview.Path != wantPath || preview.UnifiedDiff == "" {
@@ -336,4 +342,90 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiffPreviewCategoryForPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want DiffPreviewCategory
+	}{
+		{"docs/agent-layer", DiffPreviewCategoryMemory},
+		{"docs/agent-layer/ROADMAP.md", DiffPreviewCategoryMemory},
+		{".agent-layer/claude-statusline.sh", DiffPreviewCategoryStatusline},
+		{".agent-layer/codex-statusline.toml", DiffPreviewCategoryStatusline},
+		{".agent-layer/gitignore.block", DiffPreviewCategoryManaged},
+		{"docs/other/file.md", DiffPreviewCategoryManaged},
+	}
+	for _, tc := range cases {
+		if got := diffPreviewCategoryForPath(tc.path); got != tc.want {
+			t.Errorf("diffPreviewCategoryForPath(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestRun_ApplyPolicyMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		policy                                ApplyPolicy
+		managed, memory, other, tmp, prompted bool
+	}{
+		{name: "managed", policy: ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}, managed: true},
+		{name: "memory", policy: ApplyPolicy{NonInteractive: true, ApplyMemoryUpdates: true}, memory: true},
+		{name: "deletions", policy: ApplyPolicy{NonInteractive: true, ApplyDeletions: true}, other: true},
+		{name: "tmp", policy: ApplyPolicy{NonInteractive: true, ApplyTmpDeletions: true}, tmp: true},
+		{
+			name:    "all",
+			policy:  ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true, ApplyMemoryUpdates: true, ApplyDeletions: true, ApplyTmpDeletions: true},
+			managed: true, memory: true, other: true, tmp: true,
+		},
+		{name: "interactive managed", policy: ApplyPolicy{ApplyManagedUpdates: true}, managed: true},
+		{name: "interactive deletions", policy: ApplyPolicy{ApplyDeletions: true}, other: true, prompted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, tmp, other := setupTmpAndOtherUnknowns(t)
+			const managed = ".agent-layer/gitignore.block"
+			writeTransitionFile(t, inst.root, managed, []byte("# custom block\n"))
+			writeTransitionFile(t, inst.root, issuesPath, []byte("# custom header\n<!-- ENTRIES START -->\n- keep\n"))
+			opts := Options{System: RealSystem{}, Overwrite: true, ApplyPolicy: tc.policy}
+			prompted := false
+			if !tc.policy.NonInteractive {
+				opts.Prompter = &PromptFuncs{
+					DeleteUnknownAllFunc: func([]string) (bool, error) {
+						prompted = true
+						return true, nil
+					},
+					DeleteUnknownFunc:       func(string) (bool, error) { return false, errors.New("unexpected individual prompt") },
+					DeleteUnknownTmpAllFunc: func([]string) (bool, error) { return false, errors.New("unexpected tmp prompt") },
+				}
+			}
+			require.NoError(t, Run(inst.root, opts))
+			require.Equal(t, tc.prompted, prompted)
+			block, err := inst.sys.ReadFile(filepath.Join(inst.root, managed))
+			require.NoError(t, err)
+			require.Equal(t, tc.managed, string(block) != "# custom block\n")
+			memory, err := inst.sys.ReadFile(filepath.Join(inst.root, issuesPath))
+			require.NoError(t, err)
+			require.Equal(t, tc.memory, !strings.HasPrefix(string(memory), "# custom header"))
+			require.Contains(t, string(memory), "- keep")
+			for path, deleted := range map[string]bool{tmp: tc.tmp, other: tc.other} {
+				if deleted {
+					require.NoFileExists(t, path)
+				} else {
+					require.FileExists(t, path)
+				}
+			}
+		})
+	}
+}
+
+func TestWriteStatuslineSources_NonInteractiveSkipsAndWarnsOnce(t *testing.T) {
+	root := t.TempDir()
+	writeStatuslineConfigForTest(t, root, true, true)
+	for _, rel := range []string{claudeStatuslineSourceRelPath, codexStatuslineSourceRelPath} {
+		writeTransitionFile(t, root, rel, []byte("# custom\n"))
+	}
+	var warnings strings.Builder
+	inst := &installer{root: root, sys: RealSystem{}, policy: ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}, warnWriter: &warnings}
+	require.NoError(t, inst.writeStatuslineSources())
+	require.Equal(t, 1, strings.Count(warnings.String(), messages.UpgradeSkipStatuslineSourceUpdatesInfo))
 }

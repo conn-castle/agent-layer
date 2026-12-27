@@ -53,7 +53,7 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 		if err != nil {
 			return nil, err
 		}
-		ungatedTemplatePaths, err = inst.templates().ungatedTemplatePathByRel()
+		ungatedTemplatePaths, err = inst.ungatedTemplatePathByRel()
 		if err != nil {
 			return nil, err
 		}
@@ -134,13 +134,13 @@ func (inst *installer) buildPlanChangeDiffPreview(change UpgradeChange, mode pla
 		// no file content to preview.
 		info, err := inst.sys.Lstat(localPath)
 		if errors.Is(err, os.ErrNotExist) {
-			return DiffPreview{Path: change.Path}, nil
+			return DiffPreview{Path: change.Path, Category: diffPreviewCategoryForPath(change.Path)}, nil
 		}
 		if err != nil {
 			return DiffPreview{}, err
 		}
 		if !info.Mode().IsRegular() {
-			return DiffPreview{Path: change.Path}, nil
+			return DiffPreview{Path: change.Path, Category: diffPreviewCategoryForPath(change.Path)}, nil
 		}
 		localBytes, err := inst.sys.ReadFile(localPath)
 		if err != nil {
@@ -178,11 +178,11 @@ func (inst *installer) additionPreviewBytes(relPath string, templatePathByRel ma
 }
 
 func (inst *installer) allTemplatePathByRel() (map[string]string, error) {
-	managed, err := inst.templates().managedTemplatePathByRel()
+	managed, err := inst.managedTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
-	memory, err := inst.templates().memoryTemplatePathByRel()
+	memory, err := inst.memoryTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}

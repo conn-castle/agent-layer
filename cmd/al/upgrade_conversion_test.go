@@ -68,27 +68,24 @@ func TestBuildUpgradePrompter_ConvertPristineCopies(t *testing.T) {
 		{Kind: install.PristineConversionInstruction, Path: ".agent-layer/instructions/00_rules.md", Name: "rules.md", Selector: "instructions/rules.md", LocalName: "00_rules.md", DeleteOnly: true},
 	}
 	for _, tc := range []struct {
-		name   string
-		policy upgradeApplyPolicy
-		input  string
-		want   bool
-		prompt bool
+		name  string
+		input string
+		want  bool
 	}{
-		{"interactive default yes", upgradeApplyPolicy{interactive: true}, "\n", true, true},
-		{"interactive decline", upgradeApplyPolicy{interactive: true}, "n\n", false, true},
-		{"yes with apply flags", upgradeApplyPolicy{yes: true, explicitCategory: true, applyManaged: true}, "", true, false},
+		{"interactive default yes", "\n", true},
+		{"interactive decline", "n\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := newUpgradeCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetIn(bytes.NewBufferString(tc.input))
-			got, err := buildUpgradePrompter(cmd, tc.policy).ConvertPristineCopiesFunc(items)
+			got, err := buildUpgradePrompter(cmd).ConvertPristineCopiesFunc(items)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 			require.Contains(t, out.String(), ".agent-layer/skills/implement -> skills/development/implement")
 			require.Contains(t, out.String(), ".agent-layer/instructions/00_rules.md (already imported from instructions/rules.md")
-			require.Equal(t, tc.prompt, strings.Contains(out.String(), "Convert 2 unmodified shipped copies to Git imports?"))
+			require.Contains(t, out.String(), "Convert 2 unmodified shipped copies to Git imports?")
 		})
 	}
 }

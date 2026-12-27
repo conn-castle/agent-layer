@@ -75,7 +75,7 @@ func TestGrokChimeHookRejectsUnsafePathsAndCleanupConflicts(t *testing.T) {
 	t.Run("cleanup refuses to remove chime through symlinked hooks directory", func(t *testing.T) {
 		root := t.TempDir()
 		outside := t.TempDir()
-		outsideHook := filepath.Join(outside, grokChimeHookFileName)
+		outsideHook := filepath.Join(outside, filepath.Base(grokChimeHookPath(root)))
 		if err := os.WriteFile(outsideHook, chime.GrokHookDocument(), 0o600); err != nil {
 			t.Fatal(err)
 		}

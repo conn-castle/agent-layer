@@ -14,8 +14,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
-const vscodeSettingsPath = ".vscode/settings.json"
-
 // writeVSCodeSettings generates .vscode/settings.json.
 func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig) error {
 	settings := buildVSCodeSettings(project)
@@ -25,7 +23,7 @@ func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig)
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, vscodeDir, err)
 	}
 
-	path := filepath.Join(root, vscodeSettingsPath)
+	path := filepath.Join(root, projection.VSCodeSettingsPath)
 	existing, err := readRegularFile(sys, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
@@ -81,12 +79,12 @@ func buildVSCodeSettings(project *config.ProjectConfig) vscodesettings.Settings 
 
 func buildVSCodeAgentSkillsLocations() map[string]bool {
 	return map[string]bool{
-		".agents/skills":    true,
-		githubSkillsDir:     false,
-		".claude/skills":    false,
-		"~/.copilot/skills": true,
-		"~/.claude/skills":  true,
-		"~/.agents/skills":  true,
+		projection.SharedSkillsDir: true,
+		githubSkillsDir:            false,
+		projection.ClaudeSkillsDir: false,
+		"~/.copilot/skills":        true,
+		"~/.claude/skills":         true,
+		"~/.agents/skills":         true,
 	}
 }
 

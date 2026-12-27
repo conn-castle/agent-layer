@@ -40,12 +40,8 @@ func (inst *installer) scanUnknowns() error {
 // early scanUnknowns call captures unknowns for snapshot/rollback safety but
 // may include paths that migrations have since moved or deleted).
 //
-// Tmp paths under `.agent-layer/tmp/` are routed exclusively through
-// handleTmpUnknowns — they are never deleted via the bulk "delete all" path,
-// nor via the per-file DeleteUnknown loop, so the destructive-action
-// confirmation cannot be bypassed regardless of which top-level option the
-// user picks. Listing `.agent-layer/tmp` in the upgrade keep list omits those
-// paths from this flow entirely, including the grouped tmp prompt.
+// Tmp paths are never part of a bulk or per-file deletion. They require
+// their own apply flag or grouped confirmation and respect the keep list.
 func (inst *installer) handleUnknowns() error {
 	if !inst.overwrite {
 		return nil
@@ -57,12 +53,21 @@ func (inst *installer) handleUnknowns() error {
 	if len(unknowns) == 0 {
 		return nil
 	}
-	if inst.prompter == nil {
-		return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
-	}
 	tmpUnknowns, otherUnknowns := inst.partitionTmpUnknowns(unknowns)
-	if err := inst.offerUnknownsToKeep(otherUnknowns); err != nil {
-		return err
+	policy := inst.policy
+	all := !policy.NonInteractive && !policy.ExplicitCategories()
+	deleteOther := all || policy.ApplyDeletions
+	deleteTmp := all || policy.ApplyTmpDeletions
+	if !deleteOther && !deleteTmp {
+		return nil
+	}
+	if !policy.NonInteractive && deleteOther {
+		if inst.prompter == nil {
+			return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
+		}
+		if err := inst.offerUnknownsToKeep(otherUnknowns); err != nil {
+			return err
+		}
 	}
 	kept, err := inst.loadUpgradeKeepList()
 	if err != nil {
@@ -70,13 +75,24 @@ func (inst *installer) handleUnknowns() error {
 	}
 	otherUnknowns = inst.filterKeptAbsolutePaths(otherUnknowns, kept)
 	tmpUnknowns = inst.filterKeptAbsolutePaths(tmpUnknowns, kept)
-	if err := inst.handleNonTmpUnknowns(tmpUnknowns, otherUnknowns); err != nil {
-		return err
+	if policy.NonInteractive {
+		if deleteOther {
+			if err := inst.deleteUnknowns(otherUnknowns); err != nil {
+				return err
+			}
+		}
+		if deleteTmp {
+			return inst.deleteUnknowns(tmpUnknowns)
+		}
+		return nil
 	}
-	if len(tmpUnknowns) > 0 {
-		if err := inst.handleTmpUnknowns(tmpUnknowns); err != nil {
+	if deleteOther {
+		if err := inst.handleNonTmpUnknowns(tmpUnknowns, otherUnknowns); err != nil {
 			return err
 		}
+	}
+	if deleteTmp {
+		return inst.handleTmpUnknowns(tmpUnknowns)
 	}
 	return nil
 }
@@ -325,9 +341,6 @@ func (inst *installer) relativePathList(paths []string) []string {
 	return rel
 }
 
-// SyncLockFileName aliases the shared project lock filename so it remains known.
-const SyncLockFileName = projectlock.FileName
-
 func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	known := make(map[string]struct{})
 	add := func(path string) {
@@ -353,16 +366,16 @@ func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	add(filepath.Join(root, ".agent-layer", ".env.bak"))
 
 	// Root-level managed files.
-	for _, file := range inst.templates().knownTemplateFiles() {
+	for _, file := range inst.knownTemplateFiles() {
 		add(file.path)
 	}
 	add(filepath.Join(root, ".agent-layer", "al.version"))
-	add(filepath.Join(root, ".agent-layer", UpgradeKeepListFileName))
+	add(filepath.Join(root, ".agent-layer", upgradeKeepListFileName))
 	// Per-project sync lock created under .agent-layer/ by internal/sync. Known so
 	// `al upgrade` never flags it as an unknown file (deleting it while a sync holds
 	// the lock would let a concurrent sync acquire a fresh flock and defeat
 	// serialization).
-	add(filepath.Join(root, ".agent-layer", SyncLockFileName))
+	add(filepath.Join(root, ".agent-layer", projectlock.FileName))
 	// Machine-managed skill import state. The lockfile and the entire imported
 	// tree are Agent Layer-owned, but their contents are not upgrade templates:
 	// they are registered as known so `al upgrade` never offers to delete a

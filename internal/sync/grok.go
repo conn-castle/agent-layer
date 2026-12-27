@@ -14,12 +14,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-const grokConfigPath = ".grok/config.toml"
-
 const (
 	grokMCPServersKey       = "mcp_servers"
-	grokGeneratedMarker     = "# GENERATED FILE\n"
-	grokLegacyGeneratedLine = "# GENERATED FILE — MAY CONTAIN SECRETS\n"
+	grokGeneratedMarker     = "# " + projection.GeneratedFileMarker + "\n"
+	grokLegacyGeneratedLine = "# " + projection.GeneratedFileMarker + " — MAY CONTAIN SECRETS\n"
 	grokHeader              = grokGeneratedMarker + `# MAY CONTAIN SECRETS. This file is gitignored; do not commit or share it.
 # Source: .agent-layer/config.toml
 # Regenerate: al sync
@@ -35,14 +33,14 @@ func writeGrokConfig(sys System, root string, project *config.ProjectConfig) err
 	}
 
 	grokDir := filepath.Join(root, ".grok")
-	if err := ensureGrokConfigTarget(sys, grokDir, filepath.Join(root, grokConfigPath)); err != nil {
+	if err := ensureGrokConfigTarget(sys, grokDir, filepath.Join(root, projection.GrokConfigPath)); err != nil {
 		return err
 	}
 	if err := sys.MkdirAll(grokDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, grokDir, err)
 	}
 
-	path := filepath.Join(root, grokConfigPath)
+	path := filepath.Join(root, projection.GrokConfigPath)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -237,7 +235,7 @@ func cleanGrokOutputs(sys System, root string) error {
 		return cleanGrokChimeHook(sys, root)
 	}
 
-	path := filepath.Join(root, grokConfigPath)
+	path := filepath.Join(root, projection.GrokConfigPath)
 	exists, err = validateGrokConfigFile(sys, path)
 	if err != nil {
 		return err

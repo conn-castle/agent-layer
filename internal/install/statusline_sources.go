@@ -97,11 +97,20 @@ func (inst *installer) writeStatuslineSource(source StatuslineSourceTemplate) er
 	if info.IsDir() {
 		return fmt.Errorf(messages.InstallFailedReadFmt, path, errors.New("is a directory"))
 	}
-	matches, err := inst.templates().matchTemplate(path, source.TemplatePath, info)
+	matches, err := inst.matchTemplate(path, source.TemplatePath, info)
 	if err != nil {
 		return err
 	}
 	if matches {
+		return nil
+	}
+	if inst.policy.NonInteractive {
+		if !inst.statuslineSkipAnnounced {
+			if _, err := fmt.Fprintln(inst.warnOutput(), messages.UpgradeSkipStatuslineSourceUpdatesInfo); err != nil {
+				return err
+			}
+			inst.statuslineSkipAnnounced = true
+		}
 		return nil
 	}
 	overwrite := false
@@ -201,7 +210,7 @@ func (inst *installer) planStatuslineSourceChanges(plan migrationPlan) ([]upgrad
 		if info.IsDir() {
 			continue
 		}
-		matches, err := inst.templates().matchTemplate(path, source.TemplatePath, info)
+		matches, err := inst.matchTemplate(path, source.TemplatePath, info)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -17,7 +17,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-const antigravityClientID = "antigravity"
 const antigravityStatuslineKey = "statusLine"
 
 type antigravityMCPConfig struct {
@@ -37,7 +36,7 @@ type antigravityMCPServer struct {
 // native .agy/antigravity-cli/settings.json, preserving native state and the
 // file's existing permissions.
 func writeAntigravitySettings(sys System, root string, project *config.ProjectConfig) error {
-	path := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
+	path := filepath.Join(root, projection.AntigravitySettingsPath)
 	if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
 		return err
 	}
@@ -267,8 +266,8 @@ func ensureAntigravityHome(root string) error {
 }
 
 func antigravityMCPConfigWritePath(sys System, root string) (string, error) {
-	legacyPath := filepath.Join(root, ".agy", "antigravity-cli", "mcp_config.json")
-	migratedPath := filepath.Join(root, ".agy", "config", "mcp_config.json")
+	legacyPath := filepath.Join(root, projection.AntigravityMCPConfigPath)
+	migratedPath := filepath.Join(root, projection.AntigravityMigratedMCPConfigPath)
 
 	info, err := sys.Lstat(legacyPath)
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -360,7 +359,7 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config,
 		configEnv,
-		antigravityClientID,
+		projection.ClientAntigravity,
 		project.Root,
 		projection.ClientPlaceholderResolver("${%s}"),
 		options,
@@ -372,7 +371,7 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	if wrapRepoRootStdio {
 		for _, server := range project.Config.MCP.Servers {
 			if config.IsAgentEnabled(server.Enabled) &&
-				server.AppliesToClient(antigravityClientID) &&
+				server.AppliesToClient(projection.ClientAntigravity) &&
 				server.Transport == config.TransportStdio &&
 				projection.ServerReferencesRepoRoot(server) {
 				repoRootStdio[server.ID] = true
@@ -382,7 +381,7 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 	for _, server := range resolved {
 		if repoRootStdio[server.ID] {
 			wrapped, wrapErr := projection.RootedMCPExecServer(
-				antigravityClientID,
+				projection.ClientAntigravity,
 				server.ID,
 				project.Root,
 				project.Root,
@@ -416,7 +415,7 @@ func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warning
 	}
 	var out []warnings.Warning
 	for _, server := range project.Config.MCP.Servers {
-		if !server.EnabledOnHost() || !server.AppliesToClient(antigravityClientID) {
+		if !server.EnabledOnHost() || !server.AppliesToClient(projection.ClientAntigravity) {
 			continue
 		}
 		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
@@ -437,8 +436,8 @@ func AntigravityHTTPMCPWorktreeWarnings(project *config.ProjectConfig) []warning
 // cleanAntigravityOutputs removes Agent Layer-managed Antigravity files.
 func cleanAntigravityOutputs(sys System, root string) error {
 	for _, rel := range []string{
-		filepath.Join(".agy", "antigravity-cli", "mcp_config.json"),
-		filepath.Join(".agy", "config", "mcp_config.json"),
+		filepath.FromSlash(projection.AntigravityMCPConfigPath),
+		filepath.FromSlash(projection.AntigravityMigratedMCPConfigPath),
 	} {
 		path := filepath.Join(root, rel)
 		if _, statErr := os.Lstat(path); statErr == nil {

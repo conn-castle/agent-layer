@@ -29,13 +29,12 @@ func TestLoadTemplateManifestByVersion_BackfillTags(t *testing.T) {
 		if len(manifest.Files) == 0 {
 			t.Fatalf("manifest %s has no files", ver)
 		}
-		entries := manifestFileMap(manifest.Files)
 		for _, excluded := range excludedPaths {
-			if _, ok := entries[excluded]; ok {
+			if _, ok := findManifestFileEntry(manifest.Files, excluded); ok {
 				t.Fatalf("manifest %s unexpectedly includes excluded path %s", ver, excluded)
 			}
 		}
-		allowEntry, ok := entries[commandsAllowRelPath]
+		allowEntry, ok := findManifestFileEntry(manifest.Files, commandsAllowRelPath)
 		if !ok {
 			t.Fatalf("manifest %s missing commands.allow entry", ver)
 		}
@@ -88,7 +87,7 @@ func TestWriteReadManagedBaselineState_RoundTrip(t *testing.T) {
 	state := managedBaselineState{
 		SchemaVersion:   baselineStateSchemaVersion,
 		BaselineVersion: "0.7.0",
-		Source:          BaselineStateSourceWrittenByInit,
+		Source:          baselineStateSourceWrittenByInit,
 		CreatedAt:       "2026-02-09T00:00:00Z",
 		UpdatedAt:       "2026-02-09T00:00:00Z",
 		Files: []manifestFileEntry{
@@ -130,8 +129,8 @@ func TestRun_WritesManagedBaselineState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read baseline state: %v", err)
 	}
-	if state.Source != BaselineStateSourceWrittenByInit {
-		t.Fatalf("baseline source = %q, want %q", state.Source, BaselineStateSourceWrittenByInit)
+	if state.Source != baselineStateSourceWrittenByInit {
+		t.Fatalf("baseline source = %q, want %q", state.Source, baselineStateSourceWrittenByInit)
 	}
 	if len(state.Files) == 0 {
 		t.Fatal("expected baseline files")
@@ -243,7 +242,7 @@ func TestValidateManagedBaselineState_ErrorPaths(t *testing.T) {
 	base := managedBaselineState{
 		SchemaVersion:   baselineStateSchemaVersion,
 		BaselineVersion: "0.7.0",
-		Source:          BaselineStateSourceWrittenByInit,
+		Source:          baselineStateSourceWrittenByInit,
 		CreatedAt:       "2026-02-09T00:00:00Z",
 		UpdatedAt:       "2026-02-09T00:00:00Z",
 		Files: []manifestFileEntry{{
@@ -293,7 +292,7 @@ func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 	sys := RealSystem{}
 	manifest, err := loadTemplateManifestByVersion("1.9.0")
 	require.NoError(t, err)
-	legacyEntry, ok := manifestFileMap(manifest.Files)[commandsAllowRelPath]
+	legacyEntry, ok := findManifestFileEntry(manifest.Files, commandsAllowRelPath)
 	require.True(t, ok, "historical manifest must contain the legacy allowlist policy")
 
 	for _, tc := range []struct {
@@ -308,7 +307,8 @@ func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 			require.NoError(t, Run(root, Options{System: sys, PinVersion: "1.9.0"}))
 			state, err := readManagedBaselineState(root, sys)
 			require.NoError(t, err)
-			require.NotContains(t, manifestFileMap(state.Files), commandsAllowRelPath)
+			_, found := findManifestFileEntry(state.Files, commandsAllowRelPath)
+			require.False(t, found)
 			state.Files = append(state.Files, legacyEntry)
 			require.NoError(t, writeManagedBaselineState(root, sys, state))
 
@@ -332,9 +332,10 @@ func TestUpgradePreservesUserOwnedCommandsAllow(t *testing.T) {
 
 			state, err = readManagedBaselineState(root, sys)
 			require.NoError(t, err)
-			require.Equal(t, BaselineStateSourceWrittenByUpgrade, state.Source)
+			require.Equal(t, baselineStateSourceWrittenByUpgrade, state.Source)
 			require.Equal(t, "1.9.1", state.BaselineVersion)
-			require.NotContains(t, manifestFileMap(state.Files), commandsAllowRelPath)
+			_, found = findManifestFileEntry(state.Files, commandsAllowRelPath)
+			require.False(t, found)
 		})
 	}
 }
@@ -366,7 +367,7 @@ func TestValidateManagedBaselineState_MoreErrorPaths(t *testing.T) {
 	base := managedBaselineState{
 		SchemaVersion:   baselineStateSchemaVersion,
 		BaselineVersion: "0.7.0",
-		Source:          BaselineStateSourceWrittenByInit,
+		Source:          baselineStateSourceWrittenByInit,
 		CreatedAt:       "2026-02-09T00:00:00Z",
 		UpdatedAt:       "2026-02-09T00:00:00Z",
 		Files: []manifestFileEntry{{
@@ -512,12 +513,12 @@ func TestReadCurrentPinVersion_IgnoresCommentsAndBlankLines(t *testing.T) {
 
 func TestWriteManagedBaselineIfConsistent_EarlyReturnAndBaselineReadError(t *testing.T) {
 	var nilInst *installer
-	if err := nilInst.writeManagedBaselineIfConsistent(BaselineStateSourceWrittenByInit); err != nil {
+	if err := nilInst.writeManagedBaselineIfConsistent(baselineStateSourceWrittenByInit); err != nil {
 		t.Fatalf("nil installer should return nil, got %v", err)
 	}
 
 	instNoSystem := &installer{root: t.TempDir()}
-	if err := instNoSystem.writeManagedBaselineIfConsistent(BaselineStateSourceWrittenByInit); err != nil {
+	if err := instNoSystem.writeManagedBaselineIfConsistent(baselineStateSourceWrittenByInit); err != nil {
 		t.Fatalf("installer with nil system should return nil, got %v", err)
 	}
 
@@ -530,7 +531,7 @@ func TestWriteManagedBaselineIfConsistent_EarlyReturnAndBaselineReadError(t *tes
 		t.Fatalf("corrupt baseline: %v", err)
 	}
 	inst := &installer{root: root, sys: RealSystem{}}
-	if err := inst.writeManagedBaselineIfConsistent(BaselineStateSourceWrittenByInit); err == nil {
+	if err := inst.writeManagedBaselineIfConsistent(baselineStateSourceWrittenByInit); err == nil {
 		t.Fatal("expected baseline decode error")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -151,7 +152,7 @@ func removeManagedHandlers(value any) ([]any, error) {
 }
 
 func cleanClaudeHerdRHook(sys System, root string) error {
-	target, exists, err := existingChimeCleanupTarget(sys, root, ".claude", "settings.json")
+	target, exists, err := existingChimeCleanupTarget(sys, root, projection.ClaudeSettingsPath)
 	if err != nil || !exists {
 		return err
 	}

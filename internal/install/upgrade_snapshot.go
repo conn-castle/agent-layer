@@ -367,7 +367,7 @@ func (inst *installer) rollbackUpgradeSnapshot(snapshot *upgradeSnapshot, target
 }
 
 func (inst *installer) captureUpgradeSnapshotEntries() ([]upgradeSnapshotEntry, error) {
-	catalogDirs, err := inst.templates().installedCatalogSkillTemplateDirs()
+	catalogDirs, err := inst.installedCatalogSkillTemplateDirs()
 	if err != nil {
 		return nil, err
 	}
@@ -521,28 +521,28 @@ func (inst *installer) writeVersionFileTargetPaths() []string {
 }
 
 func (inst *installer) writeTemplateFilesTargetPaths() []string {
-	paths := make([]string, 0, len(inst.templates().managedTemplateFiles())+len(inst.templates().agentOnlyFiles())+1)
+	paths := make([]string, 0, len(inst.managedTemplateFiles())+len(inst.agentOnlyFiles())+1)
 	allowPath := filepath.Join(inst.root, filepath.FromSlash(commandsAllowRelPath))
 	// Roll back a newly seeded allowlist. The writer skips existing files and
 	// returns any inspection error before trying to seed the path.
-	if missing, err := inst.templates().seedFileMissing(allowPath); err == nil && missing {
+	if missing, err := inst.seedFileMissing(allowPath); err == nil && missing {
 		paths = append(paths, allowPath)
 	}
-	for _, file := range inst.templates().managedTemplateFiles() {
+	for _, file := range inst.managedTemplateFiles() {
 		paths = append(paths, file.path)
 	}
-	for _, file := range inst.templates().agentOnlyFiles() {
+	for _, file := range inst.agentOnlyFiles() {
 		paths = append(paths, file.path)
 	}
 	return uniqueNormalizedPaths(paths)
 }
 
 func (inst *installer) writeTemplateDirsTargetPaths(catalogDirs []templateDir) []string {
-	paths := make([]string, 0, len(inst.templates().managedTemplateDirs())+len(inst.templates().memoryTemplateDirs()))
-	for _, dir := range inst.templates().managedTemplateDirs() {
+	paths := make([]string, 0, len(inst.managedTemplateDirs())+len(inst.memoryTemplateDirs()))
+	for _, dir := range inst.managedTemplateDirs() {
 		paths = append(paths, dir.destRoot)
 	}
-	for _, dir := range inst.templates().memoryTemplateDirs() {
+	for _, dir := range inst.memoryTemplateDirs() {
 		paths = append(paths, dir.destRoot)
 	}
 	for _, dir := range catalogDirs {
@@ -598,7 +598,7 @@ func (inst *installer) upgradeSnapshotTargetPaths(catalogDirs []templateDir) []s
 	// Every managed step rollback target must be snapshotted. Otherwise an
 	// automatic rollback would RemoveAll a pre-existing path with no snapshot
 	// entry to restore it.
-	for _, step := range inst.upgrades().upgradeTransactionSteps(catalogDirs) {
+	for _, step := range inst.upgradeTransactionSteps(catalogDirs) {
 		for _, path := range step.rollbackTargets() {
 			if !inst.isSnapshotExcluded(path) {
 				paths = append(paths, path)

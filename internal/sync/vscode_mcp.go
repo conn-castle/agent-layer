@@ -9,8 +9,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-const vscodeMCPPath = ".vscode/mcp.json"
-
 type vscodeMCPConfig struct {
 	Servers map[string]vscodeMCPServer `json:"servers"`
 }
@@ -42,7 +40,7 @@ func writeVSCodeMCPConfig(sys System, root string, project *config.ProjectConfig
 	}
 	data = append(data, '\n')
 
-	path := filepath.Join(root, vscodeMCPPath)
+	path := filepath.Join(root, projection.VSCodeMCPConfigPath)
 	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}

@@ -26,8 +26,8 @@ type PromptStatuslineSourcePreviewFunc func(preview DiffPreview) (bool, error)
 type PromptConfigSetDefaultFunc func(key string, manifestValue any, rationale string, field *config.FieldDef) (any, error)
 
 // PromptFuncs holds install prompt callbacks. A nil *PromptFuncs means headless.
-// Overwrite mode requires unified and per-file overwrite callbacks and both
-// delete-unknown callbacks. Optional nil callbacks keep statusline files, leave
+// Interactive upgrades require overwrite and delete callbacks only for
+// decisions left to the user. Optional nil callbacks keep statusline files, leave
 // tmp untouched, select no keep-list paths, use manifest config defaults, and
 // convert unmodified shipped copies.
 type PromptFuncs struct {
@@ -111,12 +111,23 @@ func (p *PromptFuncs) hasStatuslineSource() bool {
 	return p != nil && p.StatuslineSourcePreviewFunc != nil
 }
 
-// validate checks the required callbacks before overwrite work begins.
-func (p *PromptFuncs) validate() error {
-	if p == nil || p.OverwriteAllUnifiedPreviewFunc == nil || p.OverwritePreviewFunc == nil {
+// validatePrompter checks policy invariants and the callbacks needed for interactive review.
+func (opts Options) validatePrompter() error {
+	if !opts.Overwrite {
+		return nil
+	}
+	if opts.ApplyPolicy.NonInteractive {
+		if !opts.ApplyPolicy.ExplicitCategories() {
+			return fmt.Errorf(messages.UpgradeYesRequiresApply)
+		}
+		return nil
+	}
+	p := opts.Prompter
+	all := !opts.ApplyPolicy.ExplicitCategories()
+	if all && (p == nil || p.OverwriteAllUnifiedPreviewFunc == nil || p.OverwritePreviewFunc == nil) {
 		return fmt.Errorf(messages.InstallOverwritePromptRequired)
 	}
-	if p.DeleteUnknownAllFunc == nil || p.DeleteUnknownFunc == nil {
+	if (all || opts.ApplyPolicy.ApplyDeletions) && (p == nil || p.DeleteUnknownAllFunc == nil || p.DeleteUnknownFunc == nil) {
 		return fmt.Errorf(messages.InstallDeleteUnknownPromptRequired)
 	}
 	return nil

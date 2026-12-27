@@ -278,8 +278,7 @@ func clientAgentEnabled(cfg config.Config, client string) bool {
 	case ClientCodex:
 		return config.IsAgentEnabled(cfg.Agents.Codex.Enabled)
 	case ClientClaude:
-		return config.IsAgentEnabled(cfg.Agents.Claude.Enabled) ||
-			config.IsAgentEnabled(cfg.Agents.ClaudeVSCode.Enabled)
+		return ClaudeEnabled(cfg.Agents)
 	case ClientAntigravity:
 		return config.IsAgentEnabled(cfg.Agents.Antigravity.Enabled)
 	case ClientCopilot:

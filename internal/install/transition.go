@@ -27,35 +27,35 @@ var ErrUnsupportedSource = errors.New("unsupported installed-project source")
 // ErrUnfinishedTransition identifies positively recognized unfinished transition state.
 var ErrUnfinishedTransition = errors.New("unfinished v1.0.0 transition")
 
-// TransitionFinding reports one preserved path and how to finish its transition.
-type TransitionFinding struct{ Path, Remediation string }
+// transitionFinding reports one preserved path and how to finish its transition.
+type transitionFinding struct{ Path, Remediation string }
 
-// TransitionFindings reports all recognized unfinished state in a project.
-type TransitionFindings []TransitionFinding
+// transitionFindings reports all recognized unfinished state in a project.
+type transitionFindings []transitionFinding
 
-func (f TransitionFindings) Error() string {
+func (f transitionFindings) Error() string {
 	lines := make([]string, 0, len(f))
 	for _, finding := range f {
 		lines = append(lines, finding.Path+": "+finding.Remediation)
 	}
 	return ErrUnfinishedTransition.Error() + ":\n" + strings.Join(lines, "\n")
 }
-func (f TransitionFindings) Unwrap() error { return ErrUnfinishedTransition }
+func (f transitionFindings) Unwrap() error { return ErrUnfinishedTransition }
 
-// CheckTransitionState is read-only and reports only blocking transition state:
+// checkTransitionState is read-only and reports only blocking transition state:
 // configuration and adoption evidence this release can no longer convert.
 // Unmodified shipped local copies are not blocking; PlanPristineConversions
 // lists them so al upgrade can convert them. Sync and skills commands
 // deliberately do not use this gate.
-func CheckTransitionState(root string, sys System) error {
-	var findings TransitionFindings
+func checkTransitionState(root string, sys System) error {
+	var findings transitionFindings
 	raw, err := transitionReadFile(root, upgradeMigrationConfigPath, sys)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err == nil {
 		if _, err := config.ParseConfig(raw, upgradeMigrationConfigPath); errors.Is(err, config.ErrConfigNeedsUpgrade) {
-			findings = append(findings, TransitionFinding{upgradeMigrationConfigPath, err.Error()})
+			findings = append(findings, transitionFinding{upgradeMigrationConfigPath, err.Error()})
 		}
 	}
 	for _, tier := range []string{"skills", instructionsDirName} {
@@ -64,7 +64,7 @@ func CheckTransitionState(root string, sys System) error {
 			if !errors.Is(err, skilljournal.ErrAdoptionJournal) {
 				return err
 			}
-			findings = append(findings, TransitionFinding{staging, err.Error()})
+			findings = append(findings, transitionFinding{staging, err.Error()})
 		}
 	}
 	if len(findings) > 0 {
@@ -475,7 +475,7 @@ func CheckWizardSource(root string, sys System) error {
 }
 
 // checkSupportedSource refuses sources below the floor and blocking transition
-// state. Known pre-1.0 pins are classified here, never in CheckTransitionState,
+// state. Known pre-1.0 pins are classified here, never in checkTransitionState,
 // so the wizard and upgrade cannot diverge.
 func checkSupportedSource(root string, sys System) error {
 	info, err := sys.Lstat(filepath.Join(root, ".agent-layer"))
@@ -507,7 +507,7 @@ func checkSupportedSource(root string, sys System) error {
 			return fmt.Errorf("%w: "+messages.TransitionUnsupportedSourceFmt, ErrUnsupportedSource, resolution.version, resolution.origin)
 		}
 	}
-	return CheckTransitionState(root, sys)
+	return checkTransitionState(root, sys)
 }
 
 // CheckUpgradeSource checks an installed project's boundary and its local

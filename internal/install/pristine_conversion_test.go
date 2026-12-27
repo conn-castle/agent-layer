@@ -57,7 +57,7 @@ func TestPlanPristineConversionsClassifiesCompleteShippedCopies(t *testing.T) {
 		{Kind: PristineConversionInstruction, Path: ".agent-layer/instructions/01_memory.md", Name: "memory.md", Selector: "instructions/memory.md", LocalName: "01_memory.md"},
 	}, items)
 	// Convertible copies never block upgrade; only the wizard asks for al upgrade first.
-	require.NoError(t, CheckTransitionState(root, RealSystem{}))
+	require.NoError(t, checkTransitionState(root, RealSystem{}))
 	require.NoError(t, CheckUpgradeSource(root, RealSystem{}))
 	err = CheckWizardSource(root, RealSystem{})
 	require.ErrorIs(t, err, ErrUnfinishedTransition)

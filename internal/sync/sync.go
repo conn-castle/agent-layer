@@ -338,23 +338,22 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	)
 
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
-	claudeEnabled := config.IsAgentEnabled(agents.Claude.Enabled)
-	claudeVSCodeEnabled := config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
+	claudeEnabled := projection.ClaudeEnabled(agents)
 	var skillFiles []string
-	if automaticLinkedSync && (sharedSkills || claudeEnabled || claudeVSCodeEnabled) {
+	if automaticLinkedSync && (sharedSkills || claudeEnabled) {
 		skills, err := validateProjectionSkills(project.Skills)
 		if err != nil {
 			return nil, err
 		}
 		if sharedSkills {
-			skillFiles = skillProjectionPaths(agentSkillsPath, skills, false)
+			skillFiles = skillProjectionPaths(projection.SharedSkillsDir, skills, false)
 		}
-		if claudeEnabled || claudeVSCodeEnabled {
-			skillFiles = append(skillFiles, skillProjectionPaths(claudeSkillsPath, skills, sharedSkills)...)
+		if claudeEnabled {
+			skillFiles = append(skillFiles, skillProjectionPaths(projection.ClaudeSkillsDir, skills, sharedSkills)...)
 		}
 		outputs = append(outputs, skillFiles...)
 	}
-	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeEnabled || claudeVSCodeEnabled)
+	steps = appendSkillRootSteps(steps, sys, workspaceRoot, project.Skills, sharedSkills, claudeEnabled)
 	if len(skillFiles) > 0 {
 		// Recheck skill coverage before the client writers run. Publishing a
 		// skill tree can replace the .gitignore files inside that tree.
@@ -367,18 +366,18 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	// (desktop launchers are skipped in linked worktrees).
 	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
 
-	if vscodeEnabled || claudeVSCodeEnabled {
-		projectFiles(func() error { return writeVSCodeSettings(sys, workspaceRoot, project) }, vscodeSettingsPath)
+	if projection.VSCodeSettingsEnabled(agents) {
+		projectFiles(func() error { return writeVSCodeSettings(sys, workspaceRoot, project) }, projection.VSCodeSettingsPath)
 	}
 	if vscodeEnabled {
-		projectFiles(func() error { return writeVSCodeMCPConfig(sys, workspaceRoot, project) }, vscodeMCPPath)
+		projectFiles(func() error { return writeVSCodeMCPConfig(sys, workspaceRoot, project) }, projection.VSCodeMCPConfigPath)
 		if !linked {
 			steps = append(steps, func() error { return launchers.WriteVSCodeLaunchers(sys, configRoot) })
 		}
 	}
 
 	if config.IsAgentEnabled(agents.CopilotCLI.Enabled) {
-		projectFiles(func() error { return writeCopilotMCPConfig(sys, workspaceRoot, project) }, copilotMCPPath)
+		projectFiles(func() error { return writeCopilotMCPConfig(sys, workspaceRoot, project) }, projection.CopilotMCPConfigPath)
 	} else {
 		steps = append(steps, func() error { return cleanCopilotOutputs(sys, workspaceRoot) })
 	}
@@ -407,7 +406,7 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 
 	if config.IsAgentEnabled(agents.Grok.Enabled) {
-		outputs = append(outputs, grokConfigPath, providerHerdRHookPath("", "grok"))
+		outputs = append(outputs, projection.GrokConfigPath, providerHerdRHookPath("", "grok"))
 		if config.NotificationsChimeEnabled(project.Config) {
 			outputs = append(outputs, grokChimeHookPath(""))
 		}
@@ -439,8 +438,8 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	}
 
 	// Claude settings fire when claude OR claude_vscode is enabled.
-	if claudeEnabled || claudeVSCodeEnabled {
-		outputs = append(outputs, claudeSettingsPath)
+	if claudeEnabled {
+		outputs = append(outputs, projection.ClaudeSettingsPath)
 		if project.Config.StatuslineEnabled(agents.Claude.Statusline) {
 			outputs = append(outputs, claudeStatuslinePath(""))
 		}
@@ -458,14 +457,14 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 	// The native project MCP file is shared by Claude and Muse. Remove only
 	// tracked entries from the historical Muse settings, retaining user state.
 	museEnabled := config.IsAgentEnabled(agents.Muse.Enabled)
-	if claudeEnabled || claudeVSCodeEnabled || museEnabled {
-		projectFiles(func() error { return writeMCPConfig(sys, workspaceRoot, project) }, projectMCPPath)
+	if projection.ProjectMCPEnabled(agents) {
+		projectFiles(func() error { return writeMCPConfig(sys, workspaceRoot, project) }, projection.ProjectMCPPath)
 	} else {
 		steps = append(steps, func() error { return cleanMCPConfig(sys, workspaceRoot) })
 	}
 	if museEnabled {
 		// The atomic writer puts Muse's resolved credentials in a temporary sibling.
-		outputs = append(outputs, museHooksPath, musePolicyReceiptPath, projectMCPPath+".tmp-1234567890")
+		outputs = append(outputs, projection.MuseHooksPath, projection.MusePolicyReceiptPath, projection.ProjectMCPPath+".tmp-1234567890")
 	}
 	steps = append(steps,
 		func() error { return cleanMuseSettings(sys, workspaceRoot) },
@@ -483,10 +482,10 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 				extraWarnings = append(extraWarnings, *warning)
 			}
 			return nil
-		}, codexConfigPath)
+		}, projection.CodexConfigPath)
 	}
 	if codexEnabled {
-		projectFiles(func() error { return writeCodexRules(sys, workspaceRoot, project) }, codexRulesPath)
+		projectFiles(func() error { return writeCodexRules(sys, workspaceRoot, project) }, projection.CodexRulesPath)
 	} else {
 		steps = append(steps, func() error { return cleanCodexRules(sys, workspaceRoot) })
 		if linked {

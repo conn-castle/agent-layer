@@ -70,7 +70,7 @@ func TestPromptFuncs_Validate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := tc.modify(autoApprovePrompter())
-			err := p.validate()
+			err := (Options{Overwrite: true, Prompter: p}).validatePrompter()
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("validate: %v", err)
@@ -78,9 +78,15 @@ func TestPromptFuncs_Validate(t *testing.T) {
 			} else if err == nil || err.Error() != tc.want {
 				t.Fatalf("validate = %v, want %q", err, tc.want)
 			}
-			if err := validatePrompter(p, false); err != nil {
+			if err := (Options{Prompter: p}).validatePrompter(); err != nil {
 				t.Fatalf("non-overwrite validation: %v", err)
 			}
 		})
+	}
+	if err := (Options{Overwrite: true, ApplyPolicy: ApplyPolicy{NonInteractive: true}}).validatePrompter(); err == nil || err.Error() != messages.UpgradeYesRequiresApply {
+		t.Fatalf("non-interactive without categories = %v, want %q", err, messages.UpgradeYesRequiresApply)
+	}
+	if err := (Options{Overwrite: true, ApplyPolicy: ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}}).validatePrompter(); err != nil {
+		t.Fatalf("non-interactive with category: %v", err)
 	}
 }

@@ -29,16 +29,14 @@ const (
 	baselineVersionUnknown = "unknown"
 )
 
-// BaselineStateSource identifies where baseline ownership evidence came from.
-type BaselineStateSource string
+// baselineStateSource identifies where baseline ownership evidence came from.
+type baselineStateSource string
 
 const (
-	// BaselineStateSourceWrittenByInit indicates baseline was captured by a successful init write flow.
-	BaselineStateSourceWrittenByInit BaselineStateSource = "written_by_init"
-	// BaselineStateSourceWrittenByUpgrade indicates baseline was captured by an upgrade write flow.
-	BaselineStateSourceWrittenByUpgrade BaselineStateSource = "written_by_overwrite"
-	// BaselineStateSourceWrittenByOverwrite is a legacy name for BaselineStateSourceWrittenByUpgrade.
-	BaselineStateSourceWrittenByOverwrite BaselineStateSource = BaselineStateSourceWrittenByUpgrade
+	// baselineStateSourceWrittenByInit indicates baseline was captured by a successful init write flow.
+	baselineStateSourceWrittenByInit baselineStateSource = "written_by_init"
+	// baselineStateSourceWrittenByUpgrade indicates baseline was captured by an upgrade write flow.
+	baselineStateSourceWrittenByUpgrade baselineStateSource = "written_by_overwrite"
 )
 
 type manifestFileEntry struct {
@@ -59,7 +57,7 @@ type templateManifest struct {
 type managedBaselineState struct {
 	SchemaVersion   int                 `json:"schema_version"`
 	BaselineVersion string              `json:"baseline_version"`
-	Source          BaselineStateSource `json:"source"`
+	Source          baselineStateSource `json:"source"`
 	CreatedAt       string              `json:"created_at_utc"`
 	UpdatedAt       string              `json:"updated_at_utc"`
 	Files           []manifestFileEntry `json:"files"`
@@ -212,14 +210,6 @@ func validateManifestFileEntry(file manifestFileEntry) error {
 	return nil
 }
 
-func manifestFileMap(entries []manifestFileEntry) map[string]manifestFileEntry {
-	out := make(map[string]manifestFileEntry, len(entries))
-	for _, entry := range entries {
-		out[entry.Path] = entry
-	}
-	return out
-}
-
 func readManagedBaselineState(root string, sys System) (managedBaselineState, error) {
 	if sys == nil {
 		return managedBaselineState{}, fmt.Errorf(messages.InstallSystemRequired)
@@ -304,7 +294,7 @@ func buildCurrentTemplateManifest(inst *installer, generatedAt time.Time) (templ
 	if err != nil {
 		return templateManifest{}, err
 	}
-	entries, err := inst.templates().currentTemplateEntries()
+	entries, err := inst.currentTemplateEntries()
 	if err != nil {
 		return templateManifest{}, err
 	}
@@ -421,7 +411,7 @@ func baselineFileEntriesFromManifest(manifest templateManifest) []manifestFileEn
 
 func makeManagedBaselineState(
 	manifest templateManifest,
-	source BaselineStateSource,
+	source baselineStateSource,
 	now time.Time,
 	existing *managedBaselineState,
 ) managedBaselineState {
@@ -471,15 +461,15 @@ func (e invalidPinError) Error() string {
 
 func (e invalidPinError) Unwrap() error { return e.err }
 
-func (inst *installer) writeManagedBaselineIfConsistent(source BaselineStateSource) error {
+func (inst *installer) writeManagedBaselineIfConsistent(source baselineStateSource) error {
 	if inst == nil || inst.sys == nil {
 		return nil
 	}
-	managedDiffs, err := inst.templates().listManagedDiffs()
+	managedDiffs, err := inst.listManagedDiffs()
 	if err != nil {
 		return err
 	}
-	memoryDiffs, err := inst.templates().listMemoryDiffs()
+	memoryDiffs, err := inst.listMemoryDiffs()
 	if err != nil {
 		return err
 	}

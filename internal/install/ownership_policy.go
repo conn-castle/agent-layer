@@ -38,7 +38,6 @@ var catalogSkillRelPathPrefixes = []string{
 const (
 	ownershipReasonSectionMarkerMissing   = "section_marker_missing"
 	ownershipReasonSectionMarkerAmbiguous = "section_marker_ambiguous"
-	ownershipReasonPolicyPayloadInvalid   = "policy_payload_invalid"
 )
 
 var memoryEntriesPaths = map[string]struct{}{
@@ -105,25 +104,25 @@ func ownershipComparableForPolicy(policyID string, content []byte) (ownershipCom
 		FullHash: hashOwnershipString(normalizedContent),
 	}
 
+	if marker, ok := memorySectionMarker(policyID); ok {
+		section, reasonCode, err := managedMarkerSection(string(content), marker)
+		if err != nil {
+			return ownershipComparable{}, ownershipComparableError{reasonCode: reasonCode, err: err}
+		}
+		out.ManagedHash = hashOwnershipString(section)
+	}
+	return out, nil
+}
+
+func memorySectionMarker(policyID string) (string, bool) {
 	switch policyID {
 	case ownershipPolicyMemoryEntries:
-		hash, reasonCode, err := hashManagedMarkerSection(string(content), ownershipMarkerEntriesStart)
-		if err != nil {
-			return ownershipComparable{}, ownershipComparableError{reasonCode: reasonCode, err: err}
-		}
-		out.ManagedHash = hash
+		return ownershipMarkerEntriesStart, true
 	case ownershipPolicyMemoryRoadmap:
-		hash, reasonCode, err := hashManagedMarkerSection(string(content), ownershipMarkerPhasesStart)
-		if err != nil {
-			return ownershipComparable{}, ownershipComparableError{reasonCode: reasonCode, err: err}
-		}
-		out.ManagedHash = hash
-	case ownershipPolicyCatalogSkills:
-		// Catalog skills are wizard-managed and have no merge payload; the
-		// full-content hash already populated in `out` is sufficient.
+		return ownershipMarkerPhasesStart, true
+	default:
+		return "", false
 	}
-
-	return out, nil
 }
 
 func ownershipPolicyPayload(comp ownershipComparable) (json.RawMessage, error) {
@@ -225,7 +224,7 @@ func parseMemoryPolicyPayload(policyID string, payload json.RawMessage) (memoryP
 	return parsed, nil
 }
 
-func hashManagedMarkerSection(content string, marker string) (string, string, error) {
+func managedMarkerSection(content string, marker string) (string, string, error) {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	lines := strings.Split(normalized, "\n")
@@ -242,13 +241,7 @@ func hashManagedMarkerSection(content string, marker string) (string, string, er
 	if markerLineIndex < 0 {
 		return "", ownershipReasonSectionMarkerMissing, fmt.Errorf("ownership marker %q missing", marker)
 	}
-	builder := strings.Builder{}
-	for idx := 0; idx <= markerLineIndex; idx++ {
-		builder.WriteString(lines[idx])
-		builder.WriteString("\n")
-	}
-	managed := normalizeTemplateContent(builder.String())
-	return hashOwnershipString(managed), "", nil
+	return normalizeTemplateContent(strings.Join(lines[:markerLineIndex+1], "\n")), "", nil
 }
 
 func hashOwnershipString(content string) string {

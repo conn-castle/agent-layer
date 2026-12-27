@@ -21,7 +21,7 @@ func TestWriteTemplateFile_NoPromptPreservesExisting(t *testing.T) {
 		t.Fatalf("write file: %v", err)
 	}
 
-	if err := inst.templates().writeTemplateFile(path, "config.toml", 0o644, nil, nil); err != nil {
+	if err := inst.writeTemplateFile(path, "config.toml", 0o644, nil, nil); err != nil {
 		t.Fatalf("writeTemplateFile error: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -41,7 +41,7 @@ func TestWriteSectionAwareTemplateFile_CreatesMissingFile(t *testing.T) {
 	}
 	relPath := filepath.ToSlash(filepath.Join("docs", "agent-layer", "ISSUES.md"))
 	destPath := filepath.Join(root, filepath.FromSlash(relPath))
-	if err := inst.templates().writeSectionAwareTemplateFile(destPath, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart); err != nil {
+	if err := inst.writeSectionAwareTemplateFile(destPath, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart); err != nil {
 		t.Fatalf("writeSectionAwareTemplateFile: %v", err)
 	}
 
@@ -65,7 +65,7 @@ func TestAppendTemplateFileDiffs_NormalizesRelativePath(t *testing.T) {
 	}
 	inst := &installer{root: root, sys: RealSystem{}}
 	diffs := make(map[string]struct{})
-	if err := inst.templates().appendTemplateFileDiffs(diffs, []templateFile{{path: path, template: "commands.allow"}}); err != nil {
+	if err := inst.appendTemplateFileDiffs(diffs, []templateFile{{path: path, template: "commands.allow"}}); err != nil {
 		t.Fatal(err)
 	}
 	paths := slices.Sorted(maps.Keys(diffs))
@@ -83,7 +83,7 @@ func TestWriteTemplateFile_ParentIsFileStatError(t *testing.T) {
 	}
 
 	path := filepath.Join(file, "config.toml")
-	if err := inst.templates().writeTemplateFile(path, "config.toml", 0o644, nil, nil); err == nil {
+	if err := inst.writeTemplateFile(path, "config.toml", 0o644, nil, nil); err == nil {
 		t.Fatalf("expected error for stat failure")
 	}
 }
@@ -104,7 +104,7 @@ func TestWriteTemplateFile_UsesCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat config.toml: %v", err)
 	}
-	if _, err := inst.templates().matchTemplate(path, "config.toml", info); err != nil {
+	if _, err := inst.matchTemplate(path, "config.toml", info); err != nil {
 		t.Fatalf("prime cache: %v", err)
 	}
 
@@ -114,7 +114,7 @@ func TestWriteTemplateFile_UsesCache(t *testing.T) {
 	}
 	t.Cleanup(func() { templates.ReadFunc = original })
 
-	if err := inst.templates().writeTemplateFile(path, "config.toml", 0o644, nil, nil); err != nil {
+	if err := inst.writeTemplateFile(path, "config.toml", 0o644, nil, nil); err != nil {
 		t.Fatalf("expected cached match to skip template read: %v", err)
 	}
 }
@@ -143,7 +143,7 @@ func TestWriteTemplateFile_OverwriteWithSameMetadataWritesBaseline(t *testing.T)
 			}
 			inst := &installer{root: root, sys: RealSystem{}}
 			approve := func(string) (bool, error) { return true, nil }
-			if err := inst.templates().writeTemplateFile(path, templatePath, 0o644, approve, nil); err != nil {
+			if err := inst.writeTemplateFile(path, templatePath, 0o644, approve, nil); err != nil {
 				t.Fatalf("overwrite: %v", err)
 			}
 			// Simulate replacement on a filesystem whose timestamp did not advance.
@@ -157,15 +157,15 @@ func TestWriteTemplateFile_OverwriteWithSameMetadataWritesBaseline(t *testing.T)
 			if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
 				t.Fatal("replacement must retain size and timestamp to exercise the cached mismatch")
 			}
-			if err := inst.writeManagedBaselineIfConsistent(BaselineStateSourceWrittenByUpgrade); err != nil {
+			if err := inst.writeManagedBaselineIfConsistent(baselineStateSourceWrittenByUpgrade); err != nil {
 				t.Fatalf("write baseline: %v", err)
 			}
 			state, err := readManagedBaselineState(root, inst.sys)
 			if err != nil {
 				t.Fatalf("baseline must be written after overwrite: %v", err)
 			}
-			if state.Source != BaselineStateSourceWrittenByUpgrade {
-				t.Fatalf("baseline source = %q, want %q", state.Source, BaselineStateSourceWrittenByUpgrade)
+			if state.Source != baselineStateSourceWrittenByUpgrade {
+				t.Fatalf("baseline source = %q, want %q", state.Source, baselineStateSourceWrittenByUpgrade)
 			}
 		})
 	}
@@ -182,7 +182,7 @@ func TestWriteTemplateFile_OverwritePromptError(t *testing.T) {
 	prompt := func(path string) (bool, error) {
 		return false, errors.New("prompt error")
 	}
-	err := inst.templates().writeTemplateFile(path, "config.toml", 0o644, prompt, nil)
+	err := inst.writeTemplateFile(path, "config.toml", 0o644, prompt, nil)
 	if err == nil || !strings.Contains(err.Error(), "prompt error") {
 		t.Fatalf("expected prompt error, got %v", err)
 	}
@@ -192,7 +192,7 @@ func TestWriteTemplateFile_ReadTemplateError(t *testing.T) {
 	root := t.TempDir()
 	inst := &installer{sys: RealSystem{}}
 	path := filepath.Join(root, "file.toml")
-	err := inst.templates().writeTemplateFile(path, "nonexistent-template", 0o644, nil, nil)
+	err := inst.writeTemplateFile(path, "nonexistent-template", 0o644, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed to read template") {
 		t.Fatalf("expected template read error, got %v", err)
 	}
@@ -218,7 +218,7 @@ func TestWriteTemplateFile_ExactMatch(t *testing.T) {
 		overwriteCalled = true
 		return false, nil
 	}
-	err = inst.templates().writeTemplateFile(path, "config.toml", 0o644, prompt, nil)
+	err = inst.writeTemplateFile(path, "config.toml", 0o644, prompt, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestWriteTemplateDirCached_Success(t *testing.T) {
 		destRoot:     instrDir,
 	}
 
-	err := inst.templates().writeTemplateDirCached(dir)
+	err := inst.writeTemplateDirCached(dir)
 	if err != nil {
 		t.Fatalf("writeTemplateDirCached error: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestTemplateFileMatches_GitignoreBlockMatchesTemplate(t *testing.T) {
 
 	info, _ := os.Stat(blockPath)
 	inst := &installer{root: root, sys: RealSystem{}}
-	matches, err := inst.templates().matchTemplate(blockPath, "gitignore.block", info)
+	matches, err := inst.matchTemplate(blockPath, "gitignore.block", info)
 	if err != nil {
 		t.Fatalf("matchTemplate error: %v", err)
 	}
@@ -322,7 +322,7 @@ func TestTemplateFileMatches_GitignoreBlockMatchesMergedTrackingSettings(t *test
 
 	info, _ := os.Stat(blockPath)
 	inst := &installer{root: root, sys: RealSystem{}}
-	matches, err := inst.templates().matchTemplate(blockPath, "gitignore.block", info)
+	matches, err := inst.matchTemplate(blockPath, "gitignore.block", info)
 	if err != nil {
 		t.Fatalf("matchTemplate error: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestTemplateFileMatches_GitignoreBlockNoMatch(t *testing.T) {
 
 	info, _ := os.Stat(blockPath)
 	inst := &installer{root: root, sys: RealSystem{}}
-	matches, err := inst.templates().matchTemplate(blockPath, "gitignore.block", info)
+	matches, err := inst.matchTemplate(blockPath, "gitignore.block", info)
 	if err != nil {
 		t.Fatalf("matchTemplate error: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestAppendTemplateDirDiffs_SectionAwareErrorsAndDiffs(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	err := inst.templates().appendTemplateDirDiffs(map[string]struct{}{}, templateDir{
+	err := inst.appendTemplateDirDiffs(map[string]struct{}{}, templateDir{
 		templateRoot: "docs/agent-layer",
 		destRoot:     memoryDir,
 	})
@@ -389,7 +389,7 @@ func TestAppendTemplateDirDiffs_AddsNonSectionAwareMismatch(t *testing.T) {
 
 	inst := &installer{root: root, sys: RealSystem{}}
 	diffs := map[string]struct{}{}
-	if err := inst.templates().appendTemplateDirDiffs(diffs, templateDir{
+	if err := inst.appendTemplateDirDiffs(diffs, templateDir{
 		templateRoot: "docs/agent-layer",
 		destRoot:     instructionsDir,
 	}); err != nil {
@@ -412,7 +412,7 @@ func TestWriteTemplateDirCached_SectionAwareError(t *testing.T) {
 	}
 
 	inst := &installer{root: root, sys: RealSystem{}}
-	err := inst.templates().writeTemplateDirCached(templateDir{
+	err := inst.writeTemplateDirCached(templateDir{
 		templateRoot: "docs/agent-layer",
 		destRoot:     memoryDir,
 	})
@@ -443,7 +443,7 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 				OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return false, false, errors.New("prompt boom") },
 			},
 		}
-		err := inst.templates().writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
+		err := inst.writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
 		if err == nil || !strings.Contains(err.Error(), "prompt boom") {
 			t.Fatalf("expected overwrite prompt error, got %v", err)
 		}
@@ -459,7 +459,7 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 				OverwritePreviewFunc:           func(DiffPreview) (bool, error) { return false, nil },
 			},
 		}
-		err := inst.templates().writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
+		err := inst.writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
 		if err != nil {
 			t.Fatalf("writeSectionAwareTemplateFile: %v", err)
 		}
@@ -480,7 +480,7 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 				OverwritePreviewFunc:           func(DiffPreview) (bool, error) { return true, nil },
 			},
 		}
-		err := inst.templates().writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
+		err := inst.writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
 		if err == nil || !strings.Contains(err.Error(), "failed to write") {
 			t.Fatalf("expected write error, got %v", err)
 		}
@@ -490,7 +490,7 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 		sys := newFaultSystem(RealSystem{})
 		sys.statErrs[normalizePath(path)] = errors.New("stat boom")
 		inst := &installer{root: root, sys: sys}
-		err := inst.templates().writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
+		err := inst.writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
 		if err == nil || !strings.Contains(err.Error(), "failed to stat") {
 			t.Fatalf("expected stat error, got %v", err)
 		}
@@ -507,7 +507,7 @@ func TestWriteTemplateFile_OverwriteReadOrder(t *testing.T) {
 			sys := &promptReadErrorSystem{System: RealSystem{}, path: path, failAt: 2, err: errors.New("second read failed")}
 			inst := &installer{sys: sys}
 			approve := func(string) (bool, error) { return true, nil }
-			err := inst.templates().writeTemplateFile(path, templatePath, 0o644, approve, nil)
+			err := inst.writeTemplateFile(path, templatePath, 0o644, approve, nil)
 			if templatePath == "gitignore.block" {
 				if err == nil || !strings.Contains(err.Error(), "failed to read "+path+": second read failed") {
 					t.Fatalf("expected overwrite read error, got %v", err)
@@ -544,7 +544,7 @@ func TestWriteTemplateFile_MissingWritesRawTemplate(t *testing.T) {
 				t.Fatal("missing file should not prompt")
 				return false, nil
 			}
-			if err := inst.templates().writeTemplateFile(path, tc.template, tc.perm, unexpected, func(string) { t.Fatal("missing file should not record a diff") }); err != nil {
+			if err := inst.writeTemplateFile(path, tc.template, tc.perm, unexpected, func(string) { t.Fatal("missing file should not record a diff") }); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			got, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -574,8 +574,7 @@ func TestWriteTemplateFiles_OverwritePolicyPerFileClass(t *testing.T) {
 		t.Run(map[bool]string{false: "keep", true: "overwrite"}[overwrite], func(t *testing.T) {
 			root := t.TempDir()
 			inst := &installer{root: root, sys: RealSystem{}, overwrite: overwrite, overwriteAll: true, overwriteAllDecided: true}
-			tm := inst.templates()
-			seed, agentOnly, managed := tm.userOwnedSeedFiles(), tm.agentOnlyFiles(), tm.managedTemplateFiles()
+			seed, agentOnly, managed := inst.userOwnedSeedFiles(), inst.agentOnlyFiles(), inst.managedTemplateFiles()
 			for _, files := range [][]templateFile{seed, agentOnly, managed} {
 				for _, file := range files {
 					if err := os.MkdirAll(filepath.Dir(file.path), 0o700); err != nil {
@@ -587,7 +586,7 @@ func TestWriteTemplateFiles_OverwritePolicyPerFileClass(t *testing.T) {
 				}
 			}
 
-			if err := tm.writeTemplateFiles(); err != nil {
+			if err := inst.writeTemplateFiles(); err != nil {
 				t.Fatalf("writeTemplateFiles: %v", err)
 			}
 
@@ -639,7 +638,7 @@ func TestCheckDiffEvidence_UsesSlashNormalizedTemplateMapping(t *testing.T) {
 		root: root,
 		sys:  RealSystem{},
 	}
-	err := inst.templates().checkDiffEvidence(
+	err := inst.checkDiffEvidence(
 		[]string{".agent-layer\\commands.allow"},
 		map[string]string{
 			".agent-layer/commands.allow": "missing-template",

@@ -9,6 +9,7 @@ import (
 	"github.com/aymanbagabas/go-udiff"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -19,12 +20,36 @@ const (
 	diffLineCapFlagName = "--diff-lines"
 )
 
+// DiffPreviewCategory classifies the ownership category of a diff preview.
+type DiffPreviewCategory string
+
+const (
+	// DiffPreviewCategoryManaged identifies a managed template file under .agent-layer/.
+	DiffPreviewCategoryManaged DiffPreviewCategory = "managed"
+	// DiffPreviewCategoryMemory identifies a memory document under docs/agent-layer/.
+	DiffPreviewCategoryMemory DiffPreviewCategory = "memory"
+	// DiffPreviewCategoryStatusline identifies an editable user-owned statusline source.
+	DiffPreviewCategoryStatusline DiffPreviewCategory = "statusline"
+)
+
 // DiffPreview is a user-facing, per-file diff preview used by upgrade prompts and plans.
 type DiffPreview struct {
 	Path         string
+	Category     DiffPreviewCategory
 	UnifiedDiff  string
 	LinesAdded   int
 	LinesRemoved int
+}
+
+func diffPreviewCategoryForPath(relPath string) DiffPreviewCategory {
+	normalized := normalizeRelPath(strings.TrimSpace(relPath))
+	if _, ok := statuslineSourceByRelPath(normalized); ok {
+		return DiffPreviewCategoryStatusline
+	}
+	if projectpaths.Contains(docsAgentLayerDir, normalized) {
+		return DiffPreviewCategoryMemory
+	}
+	return DiffPreviewCategoryManaged
 }
 
 func normalizeDiffMaxLines(value int) int {
@@ -35,7 +60,7 @@ func normalizeDiffMaxLines(value int) int {
 }
 
 func (inst *installer) buildManagedDiffPreviews(entries []string) ([]DiffPreview, map[string]DiffPreview, error) {
-	templatePathByRel, err := inst.templates().managedTemplatePathByRel()
+	templatePathByRel, err := inst.managedTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,7 +90,7 @@ func (inst *installer) filterMigrationCoveredDiffs(entries []string) []string {
 }
 
 func (inst *installer) buildMemoryDiffPreviews(entries []string) ([]DiffPreview, map[string]DiffPreview, error) {
-	templatePathByRel, err := inst.templates().memoryTemplatePathByRel()
+	templatePathByRel, err := inst.memoryTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -193,6 +218,7 @@ func (inst *installer) renderDiffPreview(path string, fromName string, toName st
 	rendered, added, removed := renderTruncatedUnifiedDiff(fromName, toName, fromContent, toContent, inst.diffMaxLines)
 	return DiffPreview{
 		Path:         path,
+		Category:     diffPreviewCategoryForPath(path),
 		UnifiedDiff:  rendered,
 		LinesAdded:   added,
 		LinesRemoved: removed,
@@ -409,14 +435,7 @@ func hasUnifiedDiffChangeLine(lines []string) bool {
 }
 
 func sectionAwareMarkerForPath(relPath string) (string, bool) {
-	switch ownershipPolicyForPath(relPath) {
-	case ownershipPolicyMemoryEntries:
-		return ownershipMarkerEntriesStart, true
-	case ownershipPolicyMemoryRoadmap:
-		return ownershipMarkerPhasesStart, true
-	default:
-		return "", false
-	}
+	return memorySectionMarker(ownershipPolicyForPath(relPath))
 }
 
 func splitSectionAwareContent(relPath string, marker string, content []byte) (managed string, user string, err error) {

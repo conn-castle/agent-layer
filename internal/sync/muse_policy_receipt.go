@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 // This local receipt authorizes bounded cleanup without probing native user
@@ -66,7 +67,7 @@ func musePolicyRetirementDirectory(receipt *musePolicyReceipt, root string) (str
 }
 
 func writeMusePolicyReceipt(sys System, path, directory, root string) error {
-	data, err := sys.MarshalIndent(musePolicyReceipt{GeneratedBy: mcpGeneratedBy, Directory: directory, Root: root}, "", "  ")
+	data, err := sys.MarshalIndent(musePolicyReceipt{GeneratedBy: projection.ProjectMCPGeneratedBy, Directory: directory, Root: root}, "", "  ")
 	if err != nil {
 		return err
 	}

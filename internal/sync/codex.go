@@ -20,11 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-const codexConfigPath = ".codex/config.toml"
-
-const codexRulesPath = ".codex/rules/default.rules"
-
-const codexHeader = `# GENERATED FILE — MAY CONTAIN SECRETS
+const codexHeader = `# ` + projection.GeneratedFileMarker + ` — MAY CONTAIN SECRETS
 # This file is gitignored. Do not commit or share it.
 # Source: .agent-layer/config.toml
 # Regenerate: al sync
@@ -117,7 +113,7 @@ func writeCodexConfigAtTarget(
 		return nil, fmt.Errorf(messages.SyncCreateDirFailedFmt, codexDir, err)
 	}
 
-	path := filepath.Join(targetRoot, codexConfigPath)
+	path := filepath.Join(targetRoot, projection.CodexConfigPath)
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -137,7 +133,7 @@ func writeCodexConfigAtTarget(
 // so both an explicit Agent Layer opt-out and a native Codex opt-out use the
 // same warning pipeline and launch rendering. It never reads CODEX_HOME.
 func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning, error) {
-	path := filepath.Join(root, codexConfigPath)
+	path := filepath.Join(root, projection.CodexConfigPath)
 	content, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -159,7 +155,7 @@ func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning,
 	}, nil
 }
 
-const codexRulesGeneratedPrefix = "# GENERATED FILE\n# Source: .agent-layer/commands.allow\n"
+const codexRulesGeneratedPrefix = "# " + projection.GeneratedFileMarker + "\n# Source: .agent-layer/commands.allow\n"
 
 // writeCodexRules generates .codex/rules/default.rules.
 func writeCodexRules(sys System, root string, project *config.ProjectConfig) error {
@@ -172,7 +168,7 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 	if err := sys.MkdirAll(rulesDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, rulesDir, err)
 	}
-	path := filepath.Join(root, codexRulesPath)
+	path := filepath.Join(root, projection.CodexRulesPath)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -208,7 +204,7 @@ func cleanCodexRules(sys System, root string) error {
 			return nil
 		}
 	}
-	path := filepath.Join(root, codexRulesPath)
+	path := filepath.Join(root, projection.CodexRulesPath)
 	info, err := sys.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -259,9 +259,9 @@ func (t chimeCleanupTarget) checkWritable() error {
 // user-managed symlinks so cleanup can inspect content it must not rewrite.
 // Missing paths and dangling symlinks are reported as not existing so cleanup
 // remains idempotent for disabled providers.
-func existingChimeCleanupTarget(sys System, root string, dirName string, fileName string) (chimeCleanupTarget, bool, error) {
-	dir := filepath.Join(root, dirName)
-	target := chimeCleanupTarget{path: filepath.Join(dir, fileName)}
+func existingChimeCleanupTarget(sys System, root string, relPath string) (chimeCleanupTarget, bool, error) {
+	target := chimeCleanupTarget{path: filepath.Join(root, relPath)}
+	dir := filepath.Dir(target.path)
 	dirInfo, dirLinked, err := statChimeCleanupEntry(sys, dir)
 	if err != nil || dirInfo == nil {
 		return target, false, err

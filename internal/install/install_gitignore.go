@@ -66,11 +66,11 @@ func EnsureGitignore(sys GitignoreSystem, path string, block string) error {
 // settings from an existing gitignore.block applied. Match, preview, and
 // overwrite all compare or write this merged target.
 func mergeGitignoreBlockTemplate(existing []byte, templateData []byte) ([]byte, error) {
-	settings, err := ParseGitignoreTrackingSettings(string(existing))
+	settings, err := parseGitignoreTrackingSettings(string(existing))
 	if err != nil {
 		return nil, err
 	}
-	merged, err := ApplyGitignoreTrackingSettings(string(templateData), settings)
+	merged, err := applyGitignoreTrackingSettings(string(templateData), settings)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func RepairGitignoreBlock(root string, opts RepairGitignoreBlockOptions) error {
 // mangled block never un-ignores .agent-layer/ without evidence.
 func keepGitignoreTrackingChoices(templateData []byte, existing []byte) ([]byte, error) {
 	block := string(templateData)
-	for _, pattern := range []string{AgentLayerGitignorePattern, DocsAgentLayerGitignorePattern} {
+	for _, pattern := range []string{agentLayerGitignorePattern, docsAgentLayerGitignorePattern} {
 		tracked, present, err := gitignorePatternIsTracked(string(existing), pattern)
 		if err != nil || !present {
 			continue

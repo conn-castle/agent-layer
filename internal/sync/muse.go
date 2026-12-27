@@ -8,11 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 const museDirectoryName = "muse"
-
-const agentLayerManagedMcpKey = "agentLayerManagedMcpServers"
 
 // trackedMuseMCPNames returns the mcpServers names a previous sync recorded
 // as Agent Layer-owned. A missing or malformed record means no names are
@@ -20,7 +20,7 @@ const agentLayerManagedMcpKey = "agentLayerManagedMcpServers"
 // record is not proof that an entry is unmanaged.
 func trackedMuseMCPNames(settings map[string]any) map[string]bool {
 	tracked := make(map[string]bool)
-	raw, ok := settings[agentLayerManagedMcpKey].([]any)
+	raw, ok := settings[projection.MuseManagedMCPKey].([]any)
 	if !ok {
 		return tracked
 	}
@@ -81,7 +81,7 @@ func cleanMuseSettings(sys System, root string) error {
 		}
 	}
 	path := museSettingsPath(root)
-	owned, err := museLocalOwnershipEvidence(sys, path, `"`+agentLayerManagedMcpKey+`"`)
+	owned, err := museLocalOwnershipEvidence(sys, path, `"`+projection.MuseManagedMCPKey+`"`)
 	if err != nil || !owned {
 		return err
 	}
@@ -89,7 +89,7 @@ func cleanMuseSettings(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	if _, tracked := settings[agentLayerManagedMcpKey]; !tracked {
+	if _, tracked := settings[projection.MuseManagedMCPKey]; !tracked {
 		return nil
 	}
 	changed := false
@@ -104,7 +104,7 @@ func cleanMuseSettings(sys System, root string) error {
 			delete(settings, "mcpServers")
 		}
 	}
-	delete(settings, agentLayerManagedMcpKey)
+	delete(settings, projection.MuseManagedMCPKey)
 	if len(settings) == 0 || (len(settings) == 1 && settings["schema_version"] != nil) {
 		if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
@@ -119,7 +119,7 @@ func cleanMuseSettings(sys System, root string) error {
 }
 
 func museSettingsPath(root string) string {
-	return filepath.Join(root, ".muse-config", museDirectoryName, "settings.json")
+	return filepath.Join(root, projection.MuseSettingsPath)
 }
 
 // museLocalOwnershipEvidence inspects only an ordinary local file. Evidence is

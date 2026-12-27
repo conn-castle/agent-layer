@@ -126,7 +126,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 		return UpgradePlan{}, err
 	}
 
-	templateEntries, err := inst.templates().currentTemplateEntries()
+	templateEntries, err := inst.currentTemplateEntries()
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -155,7 +155,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 		}
 	}
 
-	orphans, err := inst.templates().templateOrphans(templateEntries)
+	orphans, err := inst.templateOrphans(templateEntries)
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -194,7 +194,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 		return UpgradePlan{}, err
 	}
 
-	pinDiff, err := inst.templates().pinVersionDiff()
+	pinDiff, err := inst.pinVersionDiff()
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -210,7 +210,7 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 	}
 
 	templateAdditions := toUpgradeChanges(additions)
-	seedAllowlist, err := inst.templates().seedFileMissing(filepath.Join(root, filepath.FromSlash(commandsAllowRelPath)))
+	seedAllowlist, err := inst.seedFileMissing(filepath.Join(root, filepath.FromSlash(commandsAllowRelPath)))
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -239,25 +239,17 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 // templateUpdate reports whether the file at absPath differs from relPath's
 // template, comparing only the managed section for section-aware files.
 func (inst *installer) templateUpdate(relPath, absPath, templatePath string, info fs.FileInfo) (upgradeChangeWithTemplate, bool, error) {
-	matches, err := inst.templates().matchTemplate(absPath, templatePath, info)
+	matches, err := inst.matchTemplate(absPath, templatePath, info)
 	if err != nil || matches {
 		return upgradeChangeWithTemplate{}, false, err
 	}
 	// For section-aware files, only the managed section (above the marker)
 	// determines upgrade eligibility. User entries below the marker are
 	// expected to differ and do not require an upgrade action.
-	if sectionMatch, sErr := inst.templates().sectionAwareTemplateMatch(relPath, absPath, templatePath); sErr == nil && sectionMatch {
+	if sectionMatch, sErr := inst.sectionAwareTemplateMatch(relPath, absPath, templatePath); sErr == nil && sectionMatch {
 		return upgradeChangeWithTemplate{}, false, nil
 	}
-	localBytes, err := inst.sys.ReadFile(absPath)
-	if err != nil {
-		return upgradeChangeWithTemplate{}, false, err
-	}
-	templateBytes, err := templates.Read(templatePath)
-	if err != nil {
-		return upgradeChangeWithTemplate{}, false, err
-	}
-	if err := inst.checkOwnershipEvidence(relPath, localBytes, templateBytes, false); err != nil {
+	if err := inst.checkTemplateDiffEvidenceAtPath(relPath, absPath, templatePath); err != nil {
 		return upgradeChangeWithTemplate{}, false, err
 	}
 	return upgradeChangeWithTemplate{path: relPath, templatePath: templatePath}, true, nil
@@ -268,7 +260,7 @@ func (inst *installer) movedFileUpdates(plan migrationPlan, effects migrationPat
 	if !hasRenameMigration(plan.executable) {
 		return additions, updates, nil
 	}
-	templatePaths, err := inst.templates().ungatedTemplatePathByRel()
+	templatePaths, err := inst.ungatedTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -598,7 +590,7 @@ func toUpgradeChanges(changes []upgradeChangeWithTemplate) []UpgradeChange {
 	return out
 }
 
-func (inst templateManager) currentTemplateEntries() ([]templatedPath, error) {
+func (inst *installer) currentTemplateEntries() ([]templatedPath, error) {
 	files := inst.managedTemplateFiles()
 	entries := make([]templatedPath, 0, len(files))
 	for _, file := range files {
@@ -631,7 +623,7 @@ func (inst templateManager) currentTemplateEntries() ([]templatedPath, error) {
 	return entries, nil
 }
 
-func (inst templateManager) templateOrphans(templateEntries []templatedPath) ([]upgradeChangeWithTemplate, error) {
+func (inst *installer) templateOrphans(templateEntries []templatedPath) ([]upgradeChangeWithTemplate, error) {
 	templatePaths := make(map[string]struct{}, len(templateEntries))
 	for _, entry := range templateEntries {
 		templatePaths[entry.relPath] = struct{}{}
@@ -665,7 +657,7 @@ func (inst templateManager) templateOrphans(templateEntries []templatedPath) ([]
 	return orphans, nil
 }
 
-func (inst templateManager) walkTemplateOrphans(root string, templatePaths map[string]struct{}, orphanSet map[string]struct{}) error {
+func (inst *installer) walkTemplateOrphans(root string, templatePaths map[string]struct{}, orphanSet map[string]struct{}) error {
 	if _, err := inst.sys.Stat(root); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -788,7 +780,7 @@ func detectUpgradeRenames(
 // below the marker are expected to differ and are not considered for matching.
 // Returns (false, nil) for non-section-aware files so the caller falls through
 // to the standard full-content comparison path.
-func (inst templateManager) sectionAwareTemplateMatch(relPath string, absPath string, templatePath string) (bool, error) {
+func (inst *installer) sectionAwareTemplateMatch(relPath string, absPath string, templatePath string) (bool, error) {
 	policy := ownershipPolicyForPath(relPath)
 	if policy != ownershipPolicyMemoryEntries && policy != ownershipPolicyMemoryRoadmap {
 		return false, nil
@@ -836,7 +828,7 @@ func upgradeChangeAt(changes []upgradeChangeWithTemplate, idx int) (upgradeChang
 	return changes[idx], true
 }
 
-func (inst templateManager) pinVersionDiff() (UpgradePinVersionDiff, error) {
+func (inst *installer) pinVersionDiff() (UpgradePinVersionDiff, error) {
 	path := filepath.Join(inst.root, ".agent-layer", "al.version")
 	data, err := inst.sys.ReadFile(path)
 	current := ""

@@ -4,17 +4,17 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-const grokChimeHookFileName = "agent-layer-chime.json"
-
 func grokChimeHookPath(root string) string {
-	return filepath.Join(root, ".grok", "hooks", grokChimeHookFileName)
+	return filepath.Join(root, projection.GrokChimeHookPath)
 }
 
 func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) error {
@@ -70,7 +70,7 @@ func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) 
 }
 
 func cleanGrokChimeHook(sys System, root string) error {
-	target, exists, err := existingChimeCleanupTarget(sys, root, filepath.Join(".grok", "hooks"), grokChimeHookFileName)
+	target, exists, err := existingChimeCleanupTarget(sys, root, projection.GrokChimeHookPath)
 	if err != nil {
 		return err
 	}
@@ -109,6 +109,7 @@ func cleanGrokChimeHook(sys System, root string) error {
 }
 
 func ensureGrokChimePathContained(sys System, root string, target string) error {
-	return ensureChimePathContained(sys, root, target, ".grok", "hooks",
-		"grok chime hook path points outside .grok/hooks: %s", messages.SyncGrokChimeHookConflictFmt)
+	relDir := path.Dir(projection.GrokChimeHookPath)
+	return ensureChimePathContained(sys, root, target, path.Dir(relDir), path.Base(relDir),
+		"grok chime hook path points outside "+relDir+": %s", messages.SyncGrokChimeHookConflictFmt)
 }
