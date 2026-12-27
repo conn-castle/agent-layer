@@ -394,7 +394,13 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 		checksums:    map[string]string{request.Task: request.TaskChecksum},
 		environments: map[string]string{request.Task: request.EnvironmentIdentity},
 	}
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil, defaultPinnedDatasets())
+	datasets := defaultPinnedDatasets()
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Rename(datasets.cachedTaskRootPath(request.RepoRoot, BenchmarkSourceDeepSWE, ""), checkout); err != nil {
+		t.Fatal(err)
+	}
+	datasets.preparedDeepSWE = checkout
+	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil, datasets)
 	if err != nil || recovered != 1 {
 		t.Fatalf("recovery-only result = %d, %v", recovered, err)
 	}

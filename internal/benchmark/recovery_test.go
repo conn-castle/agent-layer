@@ -426,7 +426,7 @@ func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProvid
 	// replay and never start a new paid Pier run.
 	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
 	retry := request
-	retry.datasets = &pinnedDatasets{checkout: func(context.Context, string) (string, error) { return t.TempDir(), nil }}
+	retry.datasets = &pinnedDatasets{preparedDeepSWE: t.TempDir()}
 	retry.EventID = "would-have-called-provider"
 	retry.ResumeFailedInfrastructure = true
 	retry.executionCheckpointed = false

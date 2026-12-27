@@ -109,7 +109,7 @@ func readinessForCheckout(checkout string, contracts fs.FS, run func(context.Con
 		contracts:    contracts,
 		diskCapacity: unexpectedDiskCapacity,
 		runDocker:    run,
-		datasets:     pinnedDatasets{checkout: func(context.Context, string) (string, error) { return checkout, nil }},
+		datasets:     pinnedDatasets{preparedDeepSWE: checkout},
 	}
 }
 

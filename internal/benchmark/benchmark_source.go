@@ -83,14 +83,13 @@ type harborReleaseSpec struct {
 // pinnedDatasets keeps acquisition and cache validation on the same release
 // for the lifetime of a study or readiness audit.
 type pinnedDatasets struct {
-	checkout func(context.Context, string) (string, error)
-	download func(context.Context, string, string) ([]byte, error)
-	release  harborReleaseSpec
+	preparedDeepSWE string // An already prepared checkout needs no Git acquisition.
+	download        func(context.Context, string, string) ([]byte, error)
+	release         harborReleaseSpec
 }
 
 func defaultPinnedDatasets() pinnedDatasets {
 	return pinnedDatasets{
-		checkout: ensurePinnedCheckout,
 		download: runHarborDownloadCommand,
 		release: harborReleaseSpec{
 			taskCount:     SWERebenchV2TaskCount,
@@ -193,7 +192,10 @@ func (d pinnedDatasets) cachedTaskRootPath(repoRoot, source, dataset string) str
 		}
 		return d.release.cacheDir(repoRoot, dataset)
 	}
-	return filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit)
+	if d.preparedDeepSWE != "" {
+		return d.preparedDeepSWE
+	}
+	return filepath.Join(benchmarkStateRoot(repoRoot, BenchmarkSourceDeepSWE), "checkouts", DeepSWECommit)
 }
 
 func (d pinnedDatasets) ensurePinnedTaskRoot(ctx context.Context, repoRoot, source, dataset string) (string, error) {
@@ -203,7 +205,11 @@ func (d pinnedDatasets) ensurePinnedTaskRoot(ctx context.Context, repoRoot, sour
 		}
 		return d.ensurePinnedHarborDataset(ctx, repoRoot, dataset)
 	}
-	return d.checkout(ctx, repoRoot)
+	checkout := d.cachedTaskRootPath(repoRoot, source, dataset)
+	if d.preparedDeepSWE != "" {
+		return checkout, nil
+	}
+	return ensurePinnedCheckout(ctx, checkout)
 }
 
 func (d pinnedDatasets) ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (string, error) {

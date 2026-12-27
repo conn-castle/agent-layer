@@ -219,7 +219,7 @@ func TestConcurrentStudiesPreflightAndReclaimOnlyTheirOwnImages(t *testing.T) {
 		writeBareStudy(t, root, "luna", "low")
 		checks, _ := stubStudyInfrastructure(t, root)
 		t.Run(study.name, func(t *testing.T) {
-			checks.datasets.checkout = func(context.Context, string) (string, error) { return root, nil }
+			checks.datasets.preparedDeepSWE = root
 			checks.preflight = func([]parsedSelection) error {
 				t.Parallel() // All studies enter preparation before runtime checks begin.
 				return nil

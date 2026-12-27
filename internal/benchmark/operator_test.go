@@ -422,7 +422,7 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return []*TreatmentBundle{controlBundle, treatmentBundle}, nil
 	}
-	checks.datasets.checkout = func(context.Context, string) (string, error) { return "checkout", nil }
+	checks.datasets.preparedDeepSWE = "checkout"
 	var preflights, reclaimed []string
 	checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {
 		preflights = append(preflights, request.Bundle.ManifestHash+":"+request.Task)
