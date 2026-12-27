@@ -325,6 +325,57 @@ exit 7
 	}
 }
 
+// heldReader delays reads that start after hold is set until release closes.
+type heldReader struct {
+	io.ReadCloser
+	hold    atomic.Bool
+	release chan struct{}
+}
+
+func (r *heldReader) Read(p []byte) (int, error) {
+	if r.hold.Load() {
+		<-r.release
+	}
+	return r.ReadCloser.Read(p)
+}
+
+// A provider can exit before a busy host sends its input or reads its output.
+// The failed input write must not discard that output.
+func TestIsolatedMuxKeepsOutputWhenInputWriteFails(t *testing.T) {
+	pipe := func() (*os.File, *os.File) {
+		r, w, err := os.Pipe()
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+		return r, w
+	}
+	bridgeIn, hostOut := pipe()
+	hostIn, bridgeOut := pipe()
+	input, inputWrite := pipe()
+	stdout, stdoutWrite := pipe()
+	held := &heldReader{ReadCloser: hostIn, release: make(chan struct{})}
+	cfg := isolatedbridge.Config{HomeDir: t.TempDir(), ProxyListenAddr: "127.0.0.1:0"}
+	exited := make(chan int, 1)
+	go func() {
+		exited <- isolatedbridge.Serve(t.Context(), cfg, &isolatedbridge.Stdio{ReadCloser: bridgeIn, WriteCloser: bridgeOut}, nil)
+	}()
+	// Larger than one buffered read, but small enough for the pipe to hold.
+	launch := &isolatedProviderLaunch{Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "sleep 0.1; printf %08192d 1"}}}
+	failures := make(chan error, 2)
+	host, err := startIsolatedMuxHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: held, WriteCloser: hostOut}, launch, nil, stdoutWrite, input, func(err error) { failures <- err })
+	mustNoErr(t, err)
+	held.hold.Store(true)
+	require.Zero(t, <-exited)
+	_, err = io.WriteString(inputWrite, "late")
+	mustNoErr(t, err)
+	time.AfterFunc(50*time.Millisecond, func() { close(held.release) }) // The write fails first.
+	out, err := io.ReadAll(stdout)
+	mustNoErr(t, err)
+	require.Len(t, out, 8192)
+	require.ErrorContains(t, <-failures, "isolated provider input")
+	require.True(t, host.finish(), "drain confirmation was lost")
+	host.wg.Wait()
+}
+
 func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	skills := filepath.Join(root, ".agent-layer", "skills")

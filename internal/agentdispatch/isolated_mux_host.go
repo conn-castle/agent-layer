@@ -60,6 +60,41 @@ func readMuxHeaderLine(r io.Reader, maxBytes int) ([]byte, error) {
 	return nil, errors.New("mux stream header exceeded limit")
 }
 
+// isolatedMuxTransport holds a failed write until reads end. Yamux closes both
+// directions on a write error, so input sent after the bridge exits would
+// otherwise discard provider output still waiting in the pipe.
+type isolatedMuxTransport struct {
+	io.ReadWriteCloser
+	readsEnded chan struct{}
+	endReads   func()
+}
+
+func newIsolatedMuxTransport(transport io.ReadWriteCloser) *isolatedMuxTransport {
+	ended := make(chan struct{})
+	return &isolatedMuxTransport{transport, ended, sync.OnceFunc(func() { close(ended) })}
+}
+
+func (t *isolatedMuxTransport) Read(p []byte) (int, error) {
+	n, err := t.ReadWriteCloser.Read(p)
+	if err != nil {
+		t.endReads()
+	}
+	return n, err
+}
+
+func (t *isolatedMuxTransport) Write(p []byte) (int, error) {
+	n, err := t.ReadWriteCloser.Write(p)
+	if err != nil {
+		<-t.readsEnded
+	}
+	return n, err
+}
+
+func (t *isolatedMuxTransport) Close() error {
+	defer t.endReads()
+	return t.ReadWriteCloser.Close()
+}
+
 // isolatedMuxHost owns the host-side yamux client session connected to one
 // isolated container's stdio, multiplexing the provider stream, CONNECT proxy
 // tunnels, and host-side session MCP servers.
@@ -83,7 +118,7 @@ func startIsolatedMuxHost(
 	onMuxErr func(error),
 ) (*isolatedMuxHost, error) {
 	muxCtx, cancel := context.WithCancel(ctx)
-	session, err := yamux.Client(transport, isolatedbridge.NewMuxConfig())
+	session, err := yamux.Client(newIsolatedMuxTransport(transport), isolatedbridge.NewMuxConfig())
 	if err != nil {
 		cancel()
 		_ = transport.Close()
