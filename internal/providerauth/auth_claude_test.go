@@ -161,7 +161,7 @@ func TestQuotaClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
 
 func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
 	host := testCredentialHost(t, nil)
-	host.homeDir = func() (string, error) { return "", os.ErrNotExist }
+	t.Setenv("HOME", "")
 	dir := t.TempDir()
 	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_SECURESTORAGE_CONFIG_DIR="}
 	assert.False(t, host.loginFileMissing(agentClaude, nil, dir, env),

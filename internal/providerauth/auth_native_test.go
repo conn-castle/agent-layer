@@ -495,14 +495,13 @@ func missingKeyring(context.Context, string, string) ([]byte, Failure) {
 	return nil, missingCredentials()
 }
 
-// testCredentialHost never consults host settings, home directories or keyrings.
+// testCredentialHost never consults host settings, the OS account home or keyrings.
 func testCredentialHost(t *testing.T, read keyringReader) credentialHost {
 	t.Helper()
 	dir := t.TempDir()
 	h := credentialHost{
 		codexSystemConfig:     filepath.Join(dir, nativeConfig),
 		claudeManagedSettings: filepath.Join(dir, "managed-settings.json"),
-		homeDir:               func() (string, error) { return dir, nil },
 		osUserHome:            func() string { return dir },
 		claudeKeyring:         read,
 		museKeyring:           read,

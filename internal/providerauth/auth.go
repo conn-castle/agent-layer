@@ -14,7 +14,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -244,7 +243,6 @@ func contextFailure(ctx context.Context) Failure {
 type credentialHost struct {
 	codexSystemConfig     string
 	claudeManagedSettings string
-	homeDir               func() (string, error)
 	osUserHome            func() string
 	codexKeyring          keyringReader
 	claudeKeyring         keyringReader
@@ -257,7 +255,6 @@ func systemCredentialHost() credentialHost {
 	return credentialHost{
 		codexSystemConfig:     "/etc/codex/config.toml",
 		claudeManagedSettings: claudeManagedSettingsPath(),
-		homeDir:               os.UserHomeDir,
 		osUserHome:            osUserHome,
 		codexKeyring:          readCodexKeyring,
 		claudeKeyring:         macOSKeyring(),
@@ -265,18 +262,6 @@ func systemCredentialHost() credentialHost {
 		museKeyring:           macOSKeyring(),
 		renewalMaxBudget:      nativeRenewalMaxBudget,
 	}
-}
-
-// The OS account home is stable across requests with different HOME values.
-func osUserHome() string {
-	if current, err := user.Current(); err == nil {
-		return current.HomeDir
-	}
-	return ""
-}
-
-func (h credentialHost) osUserLockDir() string {
-	return existingDirOrFallback(h.osUserHome(), "")
 }
 
 type credentialSource struct {
@@ -386,7 +371,7 @@ func (s credentialSource) home(override, defaultDirectory string) string {
 	if value := s.value("HOME"); value != "" {
 		return filepath.Join(s.absolute(value), defaultDirectory)
 	}
-	home, err := s.host.homeDir()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}

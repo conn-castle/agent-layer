@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -265,6 +266,17 @@ func parseClaudeCredential(raw []byte) (Credential, Failure) {
 		Identity:       localIdentity(agentClaude, ClaudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
 		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
 	}, Failure{}
+}
+
+func osUserHome() string {
+	if current, err := user.Current(); err == nil {
+		return current.HomeDir
+	}
+	return ""
+}
+
+func (h credentialHost) osUserLockDir() string {
+	return existingDirOrFallback(h.osUserHome(), "")
 }
 
 // ClaudePrincipal identifies the same account in login metadata and provider responses.
