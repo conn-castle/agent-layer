@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,31 +64,21 @@ func TestConnectProxy(t *testing.T) {
 func TestTunnelLimitAndCancellation(t *testing.T) {
 	proxy := connectproxy.New("api.example.com")
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	const limit = 64
-	done := make(chan struct{}, limit)
-	for range limit {
+	var pending sync.WaitGroup
+	for range 64 {
 		client, server := net.Pipe()
-		defer func() { _ = client.Close() }()
+		t.Cleanup(func() { _ = client.Close() })
 		require.NoError(t, client.SetDeadline(time.Now().Add(3*time.Second)))
-		go func() {
-			proxy.ServeConn(ctx, server)
-			done <- struct{}{}
-		}()
+		pending.Go(func() { proxy.ServeConn(ctx, server) })
 		// A synchronous pipe write proves the handler has started reading headers.
 		_, err := io.WriteString(client, "CONNECT ")
 		require.NoError(t, err)
 	}
 	checkProxyDenial(t, proxy, "", "503")
 	cancel()
-	deadline := time.After(3 * time.Second)
-	for range limit {
-		select {
-		case <-done:
-		case <-deadline:
-			t.Fatal("cancellation did not stop pending tunnels")
-		}
-	}
+	canceled := time.Now()
+	pending.Wait()
+	require.Less(t, time.Since(canceled), 3*time.Second, "cancellation did not stop pending tunnels")
 	checkProxyDenial(t, proxy, "CONNECT other.example:443 HTTP/1.1\r\n\r\n", "403")
 }
 

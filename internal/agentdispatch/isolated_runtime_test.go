@@ -1647,6 +1647,8 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
+	testProxy := proxytest.Echo(t, "api.anthropic.com")
+
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeTestFile(t, filepath.Join(root, "HOST_SECRET_FILE.txt"), "do-not-expose", 0o600)
 	project, err := config.LoadProjectConfig(root)
@@ -1683,7 +1685,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		cmd, cerr := buildIsolatedProviderCommand(claudeTarget, project, root, os.Environ(), os.Environ(), []byte(prompt), "", "", false, mode, sid, sessionOverrides{MCP: []SessionMCPServer{mcpServer}}, run, img, cred)
 		mustNoErr(t, cerr)
 		cmd.Isolated.Handshake.CredentialBytes = rawCred
-		cmd.Isolated.Proxy = proxytest.Echo(t, cmd.Isolated.Proxy.AllowedHost())
+		cmd.Isolated.Proxy = testProxy
 		res, eerr := executeProvider(cmd, []byte(prompt), run, root, nil, func(string) error { return nil })
 		mustNoErr(t, eerr)
 		recordCheckpoint(cmd, run)

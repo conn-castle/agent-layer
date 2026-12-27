@@ -14,19 +14,19 @@ import (
 )
 
 const (
-	httpsPort            = "443"
-	maxTunnels           = 64
-	maxHeaderBytes       = 16 * 1024
-	setupTimeout         = 15 * time.Second
-	dialTimeout          = 15 * time.Second
-	idleTimeout          = 10 * time.Minute
-	httpStatusBadRequest = "400 Bad Request"
-	httpStatusForbidden  = "403 Forbidden"
+	isolatedProxyPort           = "443"
+	isolatedProxyMaxTunnels     = 64
+	isolatedProxyMaxHeaderBytes = 16 * 1024
+	isolatedProxySetupTimeout   = 15 * time.Second
+	isolatedProxyDialTimeout    = 15 * time.Second
+	isolatedProxyIdleTimeout    = 10 * time.Minute
+	httpStatusBadRequest        = "400 Bad Request"
+	httpStatusForbidden         = "403 Forbidden"
 )
 
-// isPublicIP rejects any non-public address using Go's netip.Addr
+// isIsolatedPublicIP rejects any non-public address using Go's netip.Addr
 // classification without hand-rolled prefix tables.
-func isPublicIP(ip netip.Addr) bool {
+func isIsolatedPublicIP(ip netip.Addr) bool {
 	// Global unicast excludes invalid, unspecified, loopback, multicast and
 	// link-local addresses, but includes private networks.
 	return ip.Zone() == "" && ip.IsGlobalUnicast() && !ip.IsPrivate()
@@ -42,7 +42,7 @@ type Proxy struct {
 
 // New creates a proxy for one run, restricted to allowedHost on port 443.
 func New(allowedHost string) *Proxy {
-	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{Timeout: isolatedProxyDialTimeout, KeepAlive: 30 * time.Second}
 	return NewWithNetwork(allowedHost, net.DefaultResolver.LookupNetIP, dialer.DialContext)
 }
 
@@ -57,7 +57,7 @@ func NewWithNetwork(
 		allowedHost: allowedHost,
 		lookupNetIP: lookup,
 		dialContext: dial,
-		sem:         make(chan struct{}, maxTunnels),
+		sem:         make(chan struct{}, isolatedProxyMaxTunnels),
 	}
 }
 
@@ -82,10 +82,10 @@ func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {
 	})
 	defer stopClient()
 
-	_ = client.SetDeadline(time.Now().Add(setupTimeout))
+	_ = client.SetDeadline(time.Now().Add(isolatedProxySetupTimeout))
 	// Bound the entire request, including read-ahead on an unterminated
 	// line. Any buffered tunnel payload is forwarded before direct relay.
-	br := bufio.NewReaderSize(io.LimitReader(client, maxHeaderBytes+1), maxHeaderBytes)
+	br := bufio.NewReaderSize(io.LimitReader(client, isolatedProxyMaxHeaderBytes+1), isolatedProxyMaxHeaderBytes)
 	if status := p.validateConnect(br); status != "" {
 		writeConnectResponse(client, status)
 		return
@@ -112,11 +112,11 @@ func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {
 			return
 		}
 	}
-	Relay(client, upstream, idleTimeout)
+	Relay(client, upstream, isolatedProxyIdleTimeout)
 }
 
 func (p *Proxy) validateConnect(br *bufio.Reader) string {
-	remaining := maxHeaderBytes
+	remaining := isolatedProxyMaxHeaderBytes
 	readLine := func() (string, string) {
 		line, err := br.ReadSlice('\n')
 		remaining -= len(line)
@@ -166,9 +166,9 @@ func (p *Proxy) validateConnect(br *bufio.Reader) string {
 		}
 	}
 
-	authority := net.JoinHostPort(p.allowedHost, httpsPort)
+	authority := net.JoinHostPort(p.allowedHost, isolatedProxyPort)
 	host, port, err := net.SplitHostPort(parts[1])
-	if err != nil || port != httpsPort || !strings.EqualFold(host, p.allowedHost) {
+	if err != nil || port != isolatedProxyPort || !strings.EqualFold(host, p.allowedHost) {
 		return httpStatusForbidden
 	}
 	if hostHeader != "" && !strings.EqualFold(hostHeader, p.allowedHost) && !strings.EqualFold(hostHeader, authority) {
@@ -178,7 +178,7 @@ func (p *Proxy) validateConnect(br *bufio.Reader) string {
 }
 
 func (p *Proxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
-	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	dialCtx, cancel := context.WithTimeout(ctx, isolatedProxyDialTimeout)
 	defer cancel()
 
 	// Resolve with a trailing dot so host search domains cannot redirect DNS.
@@ -188,7 +188,7 @@ func (p *Proxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
 	}
 	// Reject the entire answer before dialing any address.
 	for _, addr := range addrs {
-		if !isPublicIP(addr) {
+		if !isIsolatedPublicIP(addr) {
 			return nil, httpStatusForbidden
 		}
 	}
@@ -196,7 +196,7 @@ func (p *Proxy) dialAllowedHost(ctx context.Context) (net.Conn, string) {
 		if dialCtx.Err() != nil {
 			break
 		}
-		conn, dialErr := p.dialContext(dialCtx, "tcp", net.JoinHostPort(ip.Unmap().String(), httpsPort))
+		conn, dialErr := p.dialContext(dialCtx, "tcp", net.JoinHostPort(ip.Unmap().String(), isolatedProxyPort))
 		if dialErr == nil {
 			return conn, ""
 		}
