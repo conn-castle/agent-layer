@@ -75,7 +75,7 @@ func TestTerminationWaitsForProviderOutsideOriginalGroup(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}

@@ -84,7 +84,7 @@ func TestExactInvocationSelectorDoesNotFollowContinuation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: first.Record.ID, Stdout: &byOldID}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(byOldID.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestInspectOmitsErrorForCancelledInvocation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestInspectReportsErrorForFailedInvocation(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestInspectReturnsOnlyPublicInvocationState(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result InspectResult
+	var result inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestOutputReturnsPartialEventsOnFailedRun(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestOutputReadsLegacyEventsWithoutLaunchIntent(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestOutputBoundsTextWithoutPagination(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func TestOutputPreservesUTF8Text(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestOutputResolvesRelativeArtifactPathInsideRun(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result OutputResult
+	var result outputResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +839,7 @@ func TestLaunchCrashWindowWithLiveProcessDoesNotConfirm(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +988,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(inspectJSON, &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -1006,7 +1006,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var output OutputResult
+	var output outputResult
 	if err := json.Unmarshal(outputJSON, &output); err != nil {
 		t.Fatal(err)
 	}
@@ -1025,7 +1025,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var page OutputResult
+		var page outputResult
 		if err := json.Unmarshal(data, &page); err != nil {
 			t.Fatal(err)
 		}
@@ -1071,13 +1071,13 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := newMCPTestSession(t, newMCPTestTools(root))
-			read := func(input outputInput) OutputResult {
+			read := func(input outputInput) outputResult {
 				t.Helper()
 				result := callMCPTool(t, session, ToolOutput, input)
 				if result.IsError {
 					t.Fatal(toolResultText(result))
 				}
-				var page OutputResult
+				var page outputResult
 				if err := json.Unmarshal([]byte(toolResultText(result)), &page); err != nil {
 					t.Fatal(err)
 				}

@@ -170,7 +170,7 @@ func TestContinuationReservationNoDisturbanceAndExclusivity(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, Handle: session.Name, Stdout: &inspectBuf}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(inspectBuf.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestContinuationReservationNoDisturbanceAndExclusivity(t *testing.T) {
 	if err := Output(OutputRequest{Root: root, Handle: session.Name, Artifact: artifactFinalAnswer, Stdout: &outBuf}); err != nil {
 		t.Fatal(err)
 	}
-	var out OutputResult
+	var out outputResult
 	if err := json.Unmarshal(outBuf.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestContinuationReservationNoDisturbanceAndExclusivity(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: reserved.InvocationID, Stdout: &resInspectBuf}); err != nil {
 		t.Fatal(err)
 	}
-	var resInspected InspectResult
+	var resInspected inspectResult
 	if err := json.Unmarshal(resInspectBuf.Bytes(), &resInspected); err != nil {
 		t.Fatal(err)
 	}

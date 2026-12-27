@@ -871,7 +871,7 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &inspectOut}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected InspectResult
+	var inspected inspectResult
 	if err := json.Unmarshal(inspectOut.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}

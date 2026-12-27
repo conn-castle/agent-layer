@@ -934,7 +934,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 
 			out.Reset()
 			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: first.InvocationID, Stdout: &out}))
-			var got InspectResult
+			var got inspectResult
 			mustNoErr(t, json.Unmarshal(out.Bytes(), &got))
 			require.Equal(t, dispatchStateFailed, got.State)
 			require.True(t, got.TerminationConfirmed)
@@ -993,7 +993,7 @@ func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
 
 	out.Reset()
 	mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: second.InvocationID, Stdout: &out}))
-	var failed InspectResult
+	var failed inspectResult
 	mustNoErr(t, json.Unmarshal(out.Bytes(), &failed))
 	require.Equal(t, dispatchStateFailed, failed.State)
 	require.Equal(t, FailureKindAuthRequired, failed.FailureKind)

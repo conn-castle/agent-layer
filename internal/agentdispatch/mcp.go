@@ -442,7 +442,7 @@ func (s *dispatchToolServer) handleCancel(_ context.Context, _ *mcp.CallToolRequ
 	return nil, result, nil
 }
 
-func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *InspectResult, error) {
+func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *inspectResult, error) {
 	result, err := inspectInvocation(InspectRequest{
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID),
@@ -453,7 +453,7 @@ func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolReq
 	return nil, result, nil
 }
 
-func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input outputInput) (*mcp.CallToolResult, *OutputResult, error) {
+func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input outputInput) (*mcp.CallToolResult, *outputResult, error) {
 	result, err := outputInvocation(OutputRequest{
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID), Artifact: strings.TrimSpace(input.Artifact),
