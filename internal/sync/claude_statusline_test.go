@@ -241,6 +241,7 @@ func TestWriteClaudeStatusline_DisabledRemoveErrorSurfaces(t *testing.T) {
 func TestWriteClaudeStatusline_SourceReadErrorSurfaces(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	writeSourceStatusline(t, root, "# custom")
 	boom := errors.New("read boom")
 	sys := &MockSystem{
 		Fallback: RealSystem{},

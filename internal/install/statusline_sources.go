@@ -95,8 +95,8 @@ func (inst *installer) writeStatuslineSource(source StatuslineSourceTemplate) er
 		}
 		return inst.seedMissingStatuslineSource(source, path)
 	}
-	if info.IsDir() {
-		return fmt.Errorf(messages.InstallFailedReadFmt, path, errors.New("is a directory"))
+	if err := fsutil.RequireRegularFile(info, path); err != nil {
+		return err
 	}
 	matches, err := inst.matchTemplate(path, source.TemplatePath, info)
 	if err != nil {
@@ -159,7 +159,7 @@ func (inst *installer) writeStatuslineSourceBytes(path string, data []byte, perm
 
 func (inst *installer) buildStatuslineSourceDiffPreview(source StatuslineSourceTemplate) (DiffPreview, error) {
 	path := filepath.Join(inst.root, filepath.FromSlash(source.RelPath))
-	localBytes, err := inst.sys.ReadFile(path)
+	localBytes, err := inst.readStatuslineSource(path)
 	if err != nil {
 		return DiffPreview{}, fmt.Errorf(messages.InstallFailedReadFmt, path, err)
 	}
@@ -211,6 +211,9 @@ func (inst *installer) planStatuslineSourceChanges(plan migrationPlan) ([]upgrad
 		if info.IsDir() {
 			continue
 		}
+		if err := fsutil.RequireRegularFile(info, path); err != nil {
+			return nil, nil, err
+		}
 		matches, err := inst.matchTemplate(path, source.TemplatePath, info)
 		if err != nil {
 			return nil, nil, err
@@ -229,8 +232,19 @@ func statuslineSourceUpgradeChange(source StatuslineSourceTemplate) upgradeChang
 	}
 }
 
+func (inst *installer) readStatuslineSource(path string) ([]byte, error) {
+	info, err := inst.sys.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.RequireRegularFile(info, path); err != nil {
+		return nil, err
+	}
+	return inst.sys.ReadFile(path)
+}
+
 func (inst *installer) statuslineSourceSeedBytes(source StatuslineSourceTemplate) ([]byte, string, error) {
-	return statuslineSeedBytes(inst.root, inst.sys.ReadFile, source)
+	return statuslineSeedBytes(inst.root, inst.readStatuslineSource, source)
 }
 
 // StatuslineSourceSeedBytes returns the bytes to seed a missing status line

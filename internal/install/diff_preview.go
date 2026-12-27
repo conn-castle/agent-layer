@@ -135,7 +135,11 @@ func (inst *installer) buildSingleDiffPreview(relPath string, templatePathByRel 
 		return DiffPreview{}, fmt.Errorf(messages.InstallMissingTemplatePathMappingFmt, relPath)
 	}
 	localPath := filepath.Join(inst.root, filepath.FromSlash(relPath))
-	localBytes, err := inst.sys.ReadFile(localPath)
+	readFile := inst.sys.ReadFile
+	if _, ok := statuslineSourceByRelPath(relPath); ok {
+		readFile = inst.readStatuslineSource
+	}
+	localBytes, err := readFile(localPath)
 	if err != nil {
 		return DiffPreview{}, err
 	}

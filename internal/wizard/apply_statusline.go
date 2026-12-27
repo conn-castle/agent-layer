@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 )
 
@@ -25,6 +26,9 @@ func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statusli
 		if err == nil {
 			if info.IsDir() {
 				return statuslineSourceChangeSet{}, fmt.Errorf("%s is a directory", file.RelPath)
+			}
+			if err := fsutil.RequireRegularFile(info, path); err != nil {
+				return statuslineSourceChangeSet{}, err
 			}
 			continue
 		}

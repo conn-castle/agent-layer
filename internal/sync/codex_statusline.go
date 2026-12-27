@@ -81,7 +81,7 @@ func injectCodexStatusLine(agentSpecific map[string]any, statusLine []string) er
 
 func readCodexStatuslineSource(sys System, root string) ([]string, error) {
 	src := filepath.Join(root, ".agent-layer", codexStatuslineSourceName)
-	data, err := sys.ReadFile(src)
+	data, err := readRegularFile(sys, src)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf(messages.SyncReadFailedFmt, src, err)
