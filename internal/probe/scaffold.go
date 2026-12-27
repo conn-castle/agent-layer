@@ -64,7 +64,10 @@ func CreateStagingDir(provider string, tmpRoot string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stage, err := projectroot.MkdirTempOutside("al-probe-"+provider+"-", workspace)
+	stage, err := projectroot.CreateTempOutside([]string{workspace}, func(parent string) (string, func(), error) {
+		dir, err := os.MkdirTemp(parent, "al-probe-"+provider+"-")
+		return dir, func() { _ = os.RemoveAll(dir) }, err
+	})
 	if err != nil {
 		return "", fmt.Errorf("create %s probe staging directory: %w", provider, err)
 	}

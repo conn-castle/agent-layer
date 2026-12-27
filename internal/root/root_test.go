@@ -1,7 +1,6 @@
 package root
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -363,29 +364,25 @@ func TestFindRepoRootGitSpecialFileErrors(t *testing.T) {
 	}
 }
 
-func TestCreateOutsideDiscardsPathCreatedInWorkspace(t *testing.T) {
-	workspace := t.TempDir()
+func TestCreateTempOutsideRechecksParent(t *testing.T) {
+	workspace := resolvedTestPath(t, t.TempDir())
 	tmp := resolvedTestPath(t, t.TempDir())
 	t.Setenv("TMPDIR", tmp)
-	var path string
-	err := createOutside([]string{resolvedTestPath(t, workspace)}, func(parent string) (string, func(), error) {
+	path, err := CreateTempOutside([]string{workspace}, func(parent string) (string, func(), error) {
 		if parent == tmp {
-			// Redirect the parent into the workspace after it was checked.
-			if err := errors.Join(os.Remove(tmp), os.Symlink(workspace, tmp)); err != nil {
-				return "", nil, err
-			}
+			require.NoError(t, os.Remove(tmp))
+			require.NoError(t, os.Symlink(workspace, tmp))
 		}
-		var err error
-		path, err = os.MkdirTemp(parent, "swap-")
-		return path, func() { _ = os.Remove(path) }, err
+		dir, err := os.MkdirTemp(parent, "swap-")
+		return dir, func() { _ = os.Remove(dir) }, err
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.Remove(path) })
-	if entries, err := os.ReadDir(workspace); err != nil || len(entries) != 0 || filepath.Dir(path) == tmp {
-		t.Fatalf("accepted %s; workspace entries = %v, err = %v", path, entries, err)
-	}
+	require.Equal(t, workspace, resolvedTestPath(t, tmp))
+	require.NotEqual(t, tmp, filepath.Dir(path))
+	entries, err := os.ReadDir(workspace)
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }
 
 func resolvedTestPath(t *testing.T, path string) string {

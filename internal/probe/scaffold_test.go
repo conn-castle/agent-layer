@@ -70,7 +70,8 @@ func TestExitCode(t *testing.T) {
 
 func TestCreateStagingDirEscapesRepoTMPDIR(t *testing.T) {
 	repo := t.TempDir()
-	working := filepath.Join(repo, ".agent-layer", "working")
+	nested := filepath.Join(repo, projectpaths.Worktrees, "task")
+	working := filepath.Join(nested, projectpaths.Working)
 	if err := os.MkdirAll(working, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -78,24 +79,19 @@ func TestCreateStagingDirEscapesRepoTMPDIR(t *testing.T) {
 	if err := os.Symlink(working, alias); err != nil {
 		t.Fatal(err)
 	}
-	nested := filepath.Join(repo, ".agent-layer", "worktrees", "task")
-	require.NoError(t, os.MkdirAll(nested, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
-	for _, tmpRoot := range []string{working, nested} {
-		for _, tmp := range []string{working, repo, alias} {
-			t.Setenv("TMPDIR", tmp)
-			stageDir, err := CreateStagingDir("grok", tmpRoot)
-			if err != nil {
-				t.Fatalf("CreateStagingDir(%q) with TMPDIR=%q: %v", tmpRoot, tmp, err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(stageDir) })
-			if projectpaths.Contains(providerhome.ResolvePath(repo), providerhome.ResolvePath(stageDir)) {
-				t.Fatalf("stageDir %q stayed inside repo %q when TMPDIR=%q", stageDir, repo, tmp)
-			}
+	for _, tmp := range []string{working, nested, repo, alias} {
+		t.Setenv("TMPDIR", tmp)
+		stageDir, err := CreateStagingDir("grok", working)
+		if err != nil {
+			t.Fatalf("CreateStagingDir(TMPDIR=%q): %v", tmp, err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(stageDir) })
+		if projectpaths.Contains(providerhome.ResolvePath(repo), providerhome.ResolvePath(stageDir)) {
+			t.Fatalf("stageDir %q stayed inside repo %q when TMPDIR=%q", stageDir, repo, tmp)
 		}
 	}
-
-	require.NoError(t, os.Symlink("missing", filepath.Join(repo, ".git")))
+	require.NoError(t, os.Symlink("missing", filepath.Join(working, ".git")))
 	_, err := CreateStagingDir("grok", working)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }

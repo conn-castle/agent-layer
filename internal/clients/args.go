@@ -91,18 +91,29 @@ func writeTempSettingsFile(data []byte, excludeRoots []string) (string, error) {
 		if root == "" {
 			continue
 		}
-		// A failed Git lookup must not block launch; the root stays excluded.
+		// Keep excluding the workspace even if Git discovery fails.
 		workspace, _ := projectroot.ContainingWorkspace(root)
 		excluded = append(excluded, workspace)
 	}
-	file, err := projectroot.CreateTempOutside("al-settings-*.json", excluded...)
+
+	var file *os.File
+	discard := func() {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}
+	path, err := projectroot.CreateTempOutside(excluded, func(parent string) (string, func(), error) {
+		f, err := os.CreateTemp(parent, "al-settings-*.json")
+		if err != nil {
+			return "", nil, err
+		}
+		file = f
+		return file.Name(), discard, nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("create merged --settings file: %w", err)
 	}
-	path := file.Name()
 	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		_ = os.Remove(path)
+		discard()
 		return "", fmt.Errorf("write merged --settings file: %w", err)
 	}
 	if err := file.Close(); err != nil {
