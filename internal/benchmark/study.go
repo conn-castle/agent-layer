@@ -275,6 +275,7 @@ type studyChecks struct {
 	preflight              func([]parsedSelection) error
 	verifyPier             func(context.Context) error
 	validateAuthentication func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error)
+	stageBundles           func(string, *preparedStudy) ([]*TreatmentBundle, error)
 	prepareTasks           func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error)
 	preflightRuntime       func(context.Context, ExecutionRequest) error
 	loadTaskReadiness      func(source, checkout, task string) (loadedTaskReadiness, error)
@@ -293,6 +294,7 @@ func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
 		preflight:              preflight,
 		verifyPier:             verifyPinnedPier,
 		validateAuthentication: validateAuthentication,
+		stageBundles:           stageStudyExperimentBundles,
 		prepareTasks:           readiness.prepareBenchmarkTasks,
 		preflightRuntime:       executor.Preflight,
 		loadTaskReadiness:      readiness.load,
@@ -547,8 +549,6 @@ func emitStudyProgress(options StudyOptions, progress StudyProgress) {
 	}
 }
 
-var stageBenchmarkExperimentBundles = stageStudyExperimentBundles
-
 const (
 	runtimePreflightProgressPhase   = "runtime-preflight"
 	runtimePreflightProgressMessage = "Preflighting benchmark runtime"
@@ -690,7 +690,7 @@ func (checks studyChecks) prepareStudyExecution(ctx context.Context, options Stu
 		}
 		return matrixPreparation{}, fmt.Errorf("recovery-only mode found no retained terminal verifier timeout or complete study to recover")
 	}
-	cached, bundles, found, err := loadCompleteCachedStudy(options.RepoRoot, prepared, candidates, tasks, options.TaskConcurrency)
+	cached, bundles, found, err := checks.loadCompleteCachedStudy(options.RepoRoot, prepared, candidates, tasks, options.TaskConcurrency)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
@@ -711,7 +711,7 @@ func (checks studyChecks) prepareStudyExecution(ctx context.Context, options Stu
 		return matrixPreparation{}, err
 	}
 	if bundles == nil {
-		bundles, err = stageStudyBundlesIfNeeded(options.RepoRoot, prepared)
+		bundles, err = checks.stageStudyBundlesIfNeeded(options.RepoRoot, prepared)
 		if err != nil {
 			return matrixPreparation{}, err
 		}
@@ -1469,11 +1469,11 @@ func studyDeclaresTreatment(prepared *preparedStudy) bool {
 	return false
 }
 
-func stageStudyBundlesIfNeeded(repoRoot string, prepared *preparedStudy) ([]*TreatmentBundle, error) {
+func (checks studyChecks) stageStudyBundlesIfNeeded(repoRoot string, prepared *preparedStudy) ([]*TreatmentBundle, error) {
 	if !studyDeclaresTreatment(prepared) {
 		return make([]*TreatmentBundle, len(prepared.experiments)), nil
 	}
-	return stageBenchmarkExperimentBundles(repoRoot, prepared)
+	return checks.stageBundles(repoRoot, prepared)
 }
 
 const (
@@ -1577,7 +1577,7 @@ func cachedStudyReportMatchesIdentity(report cachedStudyReportDeclaration, prepa
 	return true
 }
 
-func loadCompleteCachedStudy(repoRoot string, prepared *preparedStudy, candidates []cachedStudyCandidate, tasks []benchmarkPlanTask, concurrency int) (matrixPreparation, []*TreatmentBundle, bool, error) {
+func (checks studyChecks) loadCompleteCachedStudy(repoRoot string, prepared *preparedStudy, candidates []cachedStudyCandidate, tasks []benchmarkPlanTask, concurrency int) (matrixPreparation, []*TreatmentBundle, bool, error) {
 	var reportClaimed, manifestOnly []cachedStudyCandidate
 	for _, candidate := range candidates {
 		if candidate.reportClaimedComplete {
@@ -1590,7 +1590,7 @@ func loadCompleteCachedStudy(repoRoot string, prepared *preparedStudy, candidate
 	var matches []matrixPreparation
 	if len(reportClaimed) > 0 {
 		var err error
-		bundles, err = stageStudyBundlesIfNeeded(repoRoot, prepared)
+		bundles, err = checks.stageStudyBundlesIfNeeded(repoRoot, prepared)
 		if err != nil {
 			return matrixPreparation{}, nil, false, err
 		}
@@ -1618,7 +1618,7 @@ func loadCompleteCachedStudy(repoRoot string, prepared *preparedStudy, candidate
 	if len(completeManifestOnly) > 0 {
 		if bundles == nil {
 			var err error
-			bundles, err = stageStudyBundlesIfNeeded(repoRoot, prepared)
+			bundles, err = checks.stageStudyBundlesIfNeeded(repoRoot, prepared)
 			if err != nil {
 				return matrixPreparation{}, nil, false, err
 			}
