@@ -1,7 +1,6 @@
 package antigravity
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,8 +38,16 @@ func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
 // Raw provider execution happens inside a private temporary staging directory
 // outside tmpRoot, and only redacted outputs are published into tmpRoot.
 func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Result, error) {
+	return probeWithOutputLimit(ctx, tmpRoot, probe.MaxOutputBytes, auth)
+}
+
+func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, auth probe.Auth) (*Result, error) {
 	if tmpRoot == "" {
 		return nil, errors.New("antigravity probe requires a temporary root")
+	}
+	output, err := probe.NewOutput("Antigravity", outputLimit)
+	if err != nil {
+		return nil, err
 	}
 	agyPath, err := exec.LookPath("agy")
 	if err != nil {
@@ -73,12 +81,10 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 	}
 
 	env, secrets := auth.Environment(clientantigravity.EnvAPIKey)
-	version := config.RedactSecrets(detectAgyVersion(ctx, agyPath), secrets...)
+	version := probe.DetectVersion(ctx, agyPath, secrets)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
 	// Probe-only: headless agy cannot prompt for the command permission the
 	// fixed prompt needs. Pair auto-approval with --sandbox so the bypass
 	// stays inside this disposable workspace. Do not copy these flags into
@@ -110,8 +116,8 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 	}
 	env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
 	cmd.Env = env
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout = &output.Stdout
+	cmd.Stderr = &output.Stderr
 
 	start := time.Now()
 	runErr := ownedprocess.Run(runCtx, cmd)
@@ -119,15 +125,15 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 	exitCode := probe.ExitCode(runErr)
 	mcpInvoked := probe.FixtureInvoked(fixture.MarkerPath)
 
-	redactedStdout := config.RedactSecrets(stdout.String(), secrets...)
-	redactedStderr := config.RedactSecrets(stderr.String(), secrets...)
+	stdoutBytes, stderrBytes := output.Redacted(secrets)
+	redactedStdout := string(stdoutBytes)
 	stageLogPath, rawLogText, logErr := latestLogText(stageLogDir)
 	logText := config.RedactSecrets(rawLogText, secrets...)
 
 	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
 		return nil, fmt.Errorf("publish sanitized antigravity probe outputs: %w", err)
 	}
-	if err := probe.WriteOutputs(probeDir, "antigravity", []byte(redactedStdout), []byte(redactedStderr)); err != nil {
+	if err := probe.WriteOutputs(probeDir, "antigravity", stdoutBytes, stderrBytes); err != nil {
 		return nil, err
 	}
 	published = true
@@ -166,9 +172,17 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 	}
 
 	result.Capabilities, result.Evidence = ParseCapabilities(logText, redactedStdout)
+	if output.Stdout.Truncated() && result.Capabilities.SharedSkillDedupObserved {
+		// Uniqueness cannot be proven when a second occurrence may lie past the stdout cutoff.
+		result.Capabilities.SharedSkillDedupObserved = false
+		result.Evidence = slices.DeleteFunc(result.Evidence, func(item string) bool {
+			return item == sharedSkillDedupEvidence
+		})
+	}
 	for i := range result.Evidence {
 		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], secrets...)
 	}
+	output.ReportOverflow(&result.Error, &result.Evidence)
 	if mcpInvoked {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
@@ -322,23 +336,6 @@ func fixtureMCPConfig(serverID string, fixture probeMCPFixture) string {
 		panic(err)
 	}
 	return string(data) + "\n"
-}
-
-func detectAgyVersion(ctx context.Context, agyPath string) string {
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var output bytes.Buffer
-	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.
-	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
-	cmd := exec.Command(agyPath, "--version")
-	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := ownedprocess.Run(runCtx, cmd)
-	if err != nil {
-		return ""
-	}
-	return string(bytes.TrimSpace(output.Bytes()))
 }
 
 func latestLogText(logDir string) (string, string, error) {

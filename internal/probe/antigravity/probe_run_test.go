@@ -302,3 +302,23 @@ printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 	require.Error(t, err)
 	require.NoFileExists(t, argsFile)
 }
+
+func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
+	testutil.CheckProbeOutput(t, "agy", "Antigravity", func(t *testing.T, ctx context.Context, exit int) (string, string, []string) {
+		result, err := probeWithOutputLimit(ctx, t.TempDir(), 256, probe.Auth{})
+		require.NoError(t, err)
+		require.Empty(t, result.AgyVersion)
+		require.Equal(t, exit, result.ExitCode)
+		require.Equal(t, exit == 124, result.TimedOut)
+		return result.ProbeDir, result.Error, result.Evidence
+	})
+
+	t.Run("truncated stdout suppresses shared skill dedup", func(t *testing.T) {
+		installFakeAgy(t, "printf 'shared-tier-dup %300s shared-tier-dup\\n' x\n")
+		result, err := probeWithOutputLimit(t.Context(), t.TempDir(), 256, probe.Auth{})
+		require.NoError(t, err)
+		require.True(t, result.Capabilities.SkillNamesVisible)
+		require.False(t, result.Capabilities.SharedSkillDedupObserved)
+		require.NotContains(t, result.Evidence, sharedSkillDedupEvidence)
+	})
+}

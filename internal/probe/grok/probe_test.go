@@ -294,41 +294,32 @@ func TestProbeReportsProviderExitWithValidStream(t *testing.T) {
 }
 
 func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
-	for _, stream := range []string{"stdout", "stderr"} {
-		t.Run(stream, func(t *testing.T) {
-			binDir := t.TempDir()
-			stub := filepath.Join(binDir, "grok")
-			redirect := ""
-			if stream == "stderr" {
-				redirect = " >&2"
-			}
-			script := "#!/bin/sh\n" +
-				"if [ \"$1\" = \"--version\" ]; then echo 'grok 1.0.5'; exit 0; fi\n" +
-				"echo '{\"type\":\"text\",\"data\":\"partial\"}'\n" +
-				"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n" +
-				"i=0; while [ \"$i\" -lt 20 ]; do printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'" + redirect + "; i=$((i + 1)); done\n"
-			if err := os.WriteFile(stub, []byte(script), 0o700); err != nil { // #nosec G306 -- test stub.
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", binDir)
+	testutil.CheckProbeOutput(t, "grok", "Grok", func(t *testing.T, ctx context.Context, exit int) (string, string, []string) {
+		home := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"token":"test-only"}`), 0o600))
+		result, err := probeWithOutputLimit(ctx, t.TempDir(), home, 256, probe.Auth{})
+		require.NoError(t, err)
+		require.NoFileExists(t, filepath.Join(result.GrokHomeDir, "auth.json"))
+		require.Equal(t, exit == 5, result.Capabilities.StreamingJSONUsed)
+		require.Empty(t, result.GrokVersion)
+		require.Equal(t, exit, result.ExitCode)
+		require.Equal(t, exit == 124, result.TimedOut)
+		return result.ProbeDir, result.Error, result.Evidence
+	})
 
-			const outputLimit = 256
-			result, err := probeWithOutputLimit(context.Background(), t.TempDir(), "", outputLimit, probe.Auth{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(result.Error, stream) {
-				t.Fatalf("overflow result error = %q, want %s", result.Error, stream)
-			}
-			artifact, err := os.ReadFile(filepath.Join(result.ProbeDir, stream+".txt")) // #nosec G304 -- result path is probe-owned.
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(artifact) > outputLimit || !strings.Contains(string(artifact), probeOutputTruncatedMark) {
-				t.Fatalf("bounded %s artifact length=%d content=%q", stream, len(artifact), artifact)
-			}
-		})
-	}
+	t.Run("decoded secret whitespace is preserved", func(t *testing.T) {
+		bin := t.TempDir()
+		script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'grok 1.0.25'; exit 0; fi\n" +
+			"echo '{\"type\":\"text\",\"data\":\"ok\"}'\n" +
+			"echo '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "grok"), []byte(script), 0o700)) // #nosec G306 -- test stub.
+		t.Setenv("PATH", bin)
+		t.Setenv("AL_CLAUDE_API_KEY", "%20end%20")
+		result, err := Probe(t.Context(), t.TempDir(), "")
+		require.NoError(t, err)
+		require.Empty(t, result.Error)
+		require.True(t, result.Capabilities.StreamingJSONUsed)
+	})
 }
 
 func TestProbeAPIKeyAuthSkipsStoredLoginAndRedactsOutputs(t *testing.T) {

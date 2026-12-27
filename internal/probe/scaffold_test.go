@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
@@ -87,4 +89,52 @@ func TestCreateStagingDirEscapesRepoTMPDIR(t *testing.T) {
 			t.Fatalf("stageDir %q stayed inside repo %q when TMPDIR=%q", stageDir, repo, tmp)
 		}
 	}
+}
+
+func TestBoundedOutput(t *testing.T) {
+	_, err := NewOutput("Grok", 1)
+	require.Error(t, err)
+	const key = "fixture+key=secret-123456"
+	secrets := []string{"fixture", key, "xy"}
+	for _, tc := range []struct{ first, last, want string }{
+		{"12345678", "901234567890123456789012", "12345678901234567890123456789012"},
+		{"fixture", "+key=secret-123456", "[REDACTED]"},
+		{"fixture%2Bkey", "%3Dsecret-123456 more", "[REDACTED]..."},
+		{"1234567890123456789" + key[:3], key[3:] + "PAST_CUTOFF", "1234567890123456789[REDACTED]..."},
+		{"123456789012345678901234567", key, "123456789012345678901234567[R..."},
+		{"xyxy", "xyxy", "[REDACTED][REDACTED][REDACTED..."},
+	} {
+		out := boundedOutput{limit: 32}
+		for _, chunk := range []string{tc.first, tc.last} {
+			buf := []byte(chunk)
+			n, err := out.Write(buf)
+			require.NoError(t, err)
+			require.Equal(t, len(buf), n)
+			clear(buf)
+		}
+		require.Equal(t, tc.want, string(out.redact("...", secrets)))
+		require.Equal(t, tc.want, string(out.redact("...", secrets)))
+	}
+
+	// Preserve leading/trailing whitespace in expanded forms (e.g. %20end%20 -> " end ").
+	const encodedSpace = "%20end%20"
+	_, envSecrets := Auth{APIKey: encodedSpace}.Environment()
+	out, err := NewOutput("Grok", 128)
+	require.NoError(t, err)
+	_, err = out.Stdout.Write([]byte(`{"type":"end"} and ` + encodedSpace + ` and  end `))
+	require.NoError(t, err)
+	gotOut, _ := out.Redacted(envSecrets)
+	require.Equal(t, `{"type":"end"} and [REDACTED] and [REDACTED]`, string(gotOut))
+}
+
+func TestDetectVersionRedactsAndRejectsExpansionOverflow(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "fake-cli")
+	script := "#!/bin/sh\n" +
+		"if [ \"$TEST_MODE\" = expand ]; then s=\"xy\"; i=0; while [ \"$i\" -lt 13 ]; do s=\"$s$s\"; i=$((i + 1)); done; printf '%s' \"$s\"; exit 0; fi\n" +
+		"echo 'cli 1.0 secret-val'\n"
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o700)) // #nosec G306 -- test stub.
+
+	require.Equal(t, "cli 1.0 [REDACTED]", DetectVersion(t.Context(), bin, []string{"secret-val"}))
+	t.Setenv("TEST_MODE", "expand")
+	require.Empty(t, DetectVersion(t.Context(), bin, []string{"xy"}))
 }

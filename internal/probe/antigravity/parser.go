@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const sharedSkillDedupEvidence = "stdout: duplicate shared skill surfaced once"
+
 var (
 	permissionsLoadedRE = regexp.MustCompile(`cli_setting_manager\.go:\d+\] CLI settings initialized: permissions=.*PROBEALLOWMARKER`)
 	mcpConfigMigratedRE = regexp.MustCompile(`migrate\.go:\d+\] Migrating file .*antigravity-cli/mcp_config\.json to .*config/mcp_config\.json`)
@@ -62,7 +64,7 @@ func ParseCapabilities(logText string, stdoutText string) (CapabilityMatrix, []s
 	// entirely (count=0) flips the bit for an unrelated reason.
 	if strings.Contains(stdoutText, "shared-tier-dup") && strings.Count(stdoutText, "shared-tier-dup") == 1 {
 		capabilities.SharedSkillDedupObserved = true
-		evidence = append(evidence, "stdout: duplicate shared skill surfaced once")
+		evidence = append(evidence, sharedSkillDedupEvidence)
 	}
 
 	return capabilities, evidence

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
@@ -26,46 +25,7 @@ const (
 	probePrompt              = "Call the " + probe.FixtureToolName + " tool and report exactly what it returns."
 	probeRunTimeout          = 45 * time.Second
 	maxStreamingJSONLineSize = 16 * 1024 * 1024
-	maxProbeOutputBytes      = 32 * 1024 * 1024
-	maxProbeVersionBytes     = 64 * 1024
-	probeOutputTruncatedMark = "\n[Agent Layer truncated Grok probe output.]\n"
 )
-
-type boundedProbeOutput struct {
-	buffer    bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (w *boundedProbeOutput) Write(data []byte) (int, error) {
-	written := len(data)
-	if w.truncated {
-		return written, nil
-	}
-	if w.buffer.Len()+len(data) <= w.limit {
-		_, _ = w.buffer.Write(data)
-		return written, nil
-	}
-
-	prefixLimit := w.limit - len(probeOutputTruncatedMark)
-	if w.buffer.Len() > prefixLimit {
-		w.buffer.Truncate(prefixLimit)
-	}
-	remaining := prefixLimit - w.buffer.Len()
-	if remaining > len(data) {
-		remaining = len(data)
-	}
-	if remaining > 0 {
-		_, _ = w.buffer.Write(data[:remaining])
-	}
-	_, _ = w.buffer.WriteString(probeOutputTruncatedMark)
-	w.truncated = true
-	return written, nil
-}
-
-func (w *boundedProbeOutput) Bytes() []byte {
-	return w.buffer.Bytes()
-}
 
 // Probe runs a contained Grok capability probe under tmpRoot. When authHome
 // contains Grok credentials, only auth.json is copied into the disposable
@@ -78,15 +38,16 @@ func Probe(ctx context.Context, tmpRoot string, authHome string) (*Result, error
 // auth.APIKey is non-empty, stored subscription credentials in authHome are
 // never read or copied.
 func ProbeWithOptions(ctx context.Context, tmpRoot string, authHome string, auth probe.Auth) (*Result, error) {
-	return probeWithOutputLimit(ctx, tmpRoot, authHome, maxProbeOutputBytes, auth)
+	return probeWithOutputLimit(ctx, tmpRoot, authHome, probe.MaxOutputBytes, auth)
 }
 
 func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, outputLimit int, auth probe.Auth) (*Result, error) {
 	if tmpRoot == "" {
 		return nil, errors.New("grok probe requires a temporary root")
 	}
-	if outputLimit < len(probeOutputTruncatedMark) {
-		return nil, errors.New("grok probe output limit is too small for the truncation marker")
+	output, err := probe.NewOutput("Grok", outputLimit)
+	if err != nil {
+		return nil, err
 	}
 	grokPath, err := exec.LookPath("grok")
 	if err != nil {
@@ -126,12 +87,10 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	}
 
 	env, secrets := auth.Environment(clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey)
-	version := config.RedactSecrets(detectGrokVersion(ctx, grokPath), secrets...)
+	version := probe.DetectVersion(ctx, grokPath, secrets)
 	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
 	defer cancel()
 
-	stdout := &boundedProbeOutput{limit: outputLimit}
-	stderr := &boundedProbeOutput{limit: outputLimit}
 	// #nosec G204 -- grokPath is resolved from exec.LookPath("grok") and is the explicit probe target.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(grokPath,
@@ -150,8 +109,8 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		env = clientgrok.ApplyAPIKeyEnv(env, stageGrokHome, auth.APIKey)
 	}
 	cmd.Env = env
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout = &output.Stdout
+	cmd.Stderr = &output.Stderr
 
 	start := time.Now()
 	runErr := ownedprocess.Run(runCtx, cmd)
@@ -165,8 +124,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		authPath = ""
 	}
 
-	redactedStdout := []byte(config.RedactSecrets(string(stdout.Bytes()), secrets...))
-	redactedStderr := []byte(config.RedactSecrets(string(stderr.Bytes()), secrets...))
+	redactedStdout, redactedStderr := output.Redacted(secrets)
 
 	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
 		return nil, fmt.Errorf("publish sanitized grok probe outputs: %w", err)
@@ -189,22 +147,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 	if runErr != nil {
 		result.Error = config.RedactSecrets(runErr.Error(), secrets...)
 	}
-	overflowed := make([]string, 0, 2)
-	if stdout.truncated {
-		overflowed = append(overflowed, "stdout")
-	}
-	if stderr.truncated {
-		overflowed = append(overflowed, "stderr")
-	}
-	if len(overflowed) > 0 {
-		overflowErr := fmt.Sprintf("grok probe output exceeded the %d-byte retention limit: %s", outputLimit, strings.Join(overflowed, ", "))
-		result.Evidence = append(result.Evidence, overflowErr)
-		if result.Error == "" {
-			result.Error = overflowErr
-		} else {
-			result.Error += "; " + overflowErr
-		}
-	}
+	output.ReportOverflow(&result.Error, &result.Evidence)
 
 	if streamErr := validateStreamingJSON(bytes.NewReader(redactedStdout)); streamErr == nil {
 		result.Capabilities.StreamingJSONUsed = true
@@ -368,20 +311,4 @@ func seedGrokProbeWorkspace(probeDir string) (workspaceDir, grokHome, promptPath
 		return "", "", "", "", fmt.Errorf("write grok probe trust file: %w", err)
 	}
 	return workspaceDir, grokHome, promptPath, markerPath, nil
-}
-
-func detectGrokVersion(ctx context.Context, grokPath string) string {
-	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	output := &boundedProbeOutput{limit: maxProbeVersionBytes}
-	// #nosec G204 -- grokPath is resolved from exec.LookPath("grok") and is the explicit probe target.
-	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
-	cmd := exec.Command(grokPath, "--version")
-	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
-	cmd.Stdout = output
-	cmd.Stderr = output
-	if err := ownedprocess.Run(runCtx, cmd); err != nil || output.truncated {
-		return ""
-	}
-	return string(bytes.TrimSpace(output.Bytes()))
 }
