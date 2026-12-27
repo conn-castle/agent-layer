@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,10 +210,15 @@ func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {
 
 func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	mainDir, wtDir := setupWorktreeCLIRepo(t)
-	if _, _, err := runCLICmd(t, wtDir, "sync"); err != nil {
-		t.Fatalf("sync worktree: %v", err)
+	_, _, err := runCLICmd(t, wtDir, "sync")
+	require.NoError(t, err)
+	launch := func(client string) error {
+		_, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", client, "--server", "repo-fs")
+		return err
 	}
 
+	t.Setenv(config.BuiltinRepoRootEnvVar, "stale-root")
+	t.Setenv("AL_SECRET_TOKEN", "")
 	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
 	t.Setenv(config.EnvWorkspaceRoot, wtDir)
 	t.Setenv("AL_CLAUDE_API_KEY", "fixture-al-claude-secret")
@@ -220,20 +227,14 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "fixture-native-gemini")
 
 	// Default subscription mode strips AL_*_API_KEY vars while preserving provider-native keys.
-	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
-		t.Fatalf("__mcp-exec subscription mode failed: %v", err)
-	}
+	require.NoError(t, launch("antigravity"))
 	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
-	subEnv := strings.Join(call.Env, "\n")
 	for _, want := range []string{"TOKEN=cli-secret", "OPENAI_API_KEY=fixture-native-openai", "GEMINI_API_KEY=fixture-native-gemini"} {
-		if !strings.Contains(subEnv, want) {
-			t.Fatalf("__mcp-exec subscription env missing %s", want)
-		}
+		require.True(t, slices.Contains(call.Env, want), "missing %s", want)
 	}
+	subEnv := strings.Join(call.Env, "\n")
 	for _, forbidden := range []string{"fixture-al-claude-secret", "fixture-al-agy-secret", "AL_CLAUDE_API_KEY=", "AL_ANTIGRAVITY_API_KEY="} {
-		if strings.Contains(subEnv, forbidden) {
-			t.Fatalf("__mcp-exec subscription env leaked agent API key (%s)", forbidden)
-		}
+		require.False(t, strings.Contains(subEnv, forbidden), "leaked %s", forbidden)
 	}
 
 	// Switching the launching client to auth_method = "api_key" strips provider-native keys too.
@@ -249,22 +250,47 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(updatedCfg), 0o600); err != nil { // #nosec G703 -- test-owned fixture path.
 		t.Fatal(err)
 	}
+	t.Setenv("AL_SECRET_TOKEN", "process-secret")
 	apiCall := testutil.CaptureExec(t, &mcpExecSyscall, nil)
-	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
-		t.Fatalf("__mcp-exec api_key mode failed: %v", err)
-	}
+	require.NoError(t, launch("antigravity"))
+	require.True(t, slices.Contains(apiCall.Env, "TOKEN=process-secret"))
 	apiEnv := strings.Join(apiCall.Env, "\n")
-	if !strings.Contains(apiEnv, "TOKEN=cli-secret") {
-		t.Fatalf("__mcp-exec api_key env missing resolved secret TOKEN=cli-secret")
-	}
 	for _, forbidden := range []string{
 		"fixture-al-claude-secret", "fixture-al-agy-secret",
 		"fixture-native-openai", "fixture-native-gemini",
 		"AL_CLAUDE_API_KEY=", "AL_ANTIGRAVITY_API_KEY=",
 		"OPENAI_API_KEY=", "GEMINI_API_KEY=",
 	} {
-		if strings.Contains(apiEnv, forbidden) {
-			t.Fatalf("__mcp-exec api_key env leaked key (%s)", forbidden)
-		}
+		require.False(t, strings.Contains(apiEnv, forbidden), "leaked %s", forbidden)
+	}
+
+	testutil.CaptureExec(t, &mcpExecSyscall, errors.New("exec failed: fixture-al-agy-secret"))
+	require.EqualError(t, launch("antigravity"), "exec failed: [REDACTED]")
+	testutil.ForbidExec(t, &mcpExecSyscall)
+	require.ErrorContains(t, launch("codex"), "not enabled for client")
+}
+
+func TestWorktreeCLI_MCPExecSources(t *testing.T) {
+	for _, name := range []string{"skills", "instructions", "commands.allow", "config.toml", ".env"} {
+		t.Run(name, func(t *testing.T) {
+			mainDir, wtDir := setupWorktreeCLIRepo(t)
+			path := filepath.Join(mainDir, ".agent-layer", name)
+			require.NoError(t, os.Rename(path, path+".bak"))
+			if name != "commands.allow" {
+				require.NoError(t, os.WriteFile(path, []byte("INVALID LINE"), 0o600))
+			}
+			_, err := config.LoadProjectConfigForWorkspace(mainDir, wtDir)
+			require.ErrorContains(t, err, path)
+
+			call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
+			_, _, err = runCLICmd(t, wtDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+			if name == "config.toml" || name == ".env" {
+				require.ErrorContains(t, err, path)
+				require.False(t, call.Called)
+				return
+			}
+			require.NoError(t, err)
+			call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
+		})
 	}
 }

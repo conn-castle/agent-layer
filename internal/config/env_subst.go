@@ -95,10 +95,14 @@ func (p *ProjectConfig) PlaceholderEnv() map[string]string {
 	if p.PlaceholderEnvOverride != nil {
 		return WithBuiltInEnv(p.PlaceholderEnvOverride, p.EffectiveWorkspaceRoot())
 	}
-	merged := make(map[string]string, len(p.Env))
-	for key, value := range p.Env {
-		merged[key] = value
-	}
+	return PlaceholderEnv(p.Env)
+}
+
+// PlaceholderEnv overlays non-empty process values on the workspace environment
+// for placeholder lookup, preserving built-ins and leaving the child env intact.
+func PlaceholderEnv(env map[string]string) map[string]string {
+	merged := make(map[string]string, len(env))
+	maps.Copy(merged, env)
 	for _, entry := range os.Environ() {
 		key, value, ok := strings.Cut(entry, "=")
 		if !ok || key == "" || value == "" || IsBuiltInEnvVar(key) {
