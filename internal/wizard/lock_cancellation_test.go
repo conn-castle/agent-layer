@@ -8,16 +8,19 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func TestRunProfileCancellationStopsProjectLockWait(t *testing.T) {
+func TestRunProfileCancellationStopsLockWaitAndReplacement(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(basicAgentConfig()), 0o600))
@@ -25,12 +28,52 @@ func TestRunProfileCancellationStopsProjectLockWait(t *testing.T) {
 	profile := strings.ReplaceAll(basicAgentConfig(), `mode = "none"`, `mode = "all"`)
 	require.NoError(t, os.WriteFile(profilePath, []byte(profile), 0o600))
 	var syncCalled atomic.Bool
-	testutil.AssertCanceledLockWaitPreservesProject(t, root, func(ctx context.Context) error {
+	run := func(ctx context.Context) error {
 		return RunProfile(ctx, root, func(context.Context, string) (*alsync.Result, error) {
 			syncCalled.Store(true)
 			return &alsync.Result{}, nil
 		}, "", profilePath, true, io.Discard)
+	}
+	testutil.AssertCanceledLockWaitPreservesProject(t, root, run)
+
+	userDir := filepath.Join(t.TempDir(), "agent-layer")
+	t.Setenv(config.EnvXDGConfigHome, filepath.Dir(userDir))
+	t.Setenv(config.EnvNoUserConfig, "")
+	t.Setenv(config.EnvBenchmarkWorkspace, "")
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
+	require.NoError(t, config.InitUserConfig(userDir))
+	_, err := writeBackup(root, configBackupName, []byte("previous"), 0o600)
+	require.NoError(t, err)
+	before := testutil.SnapshotEvidence(t, root)
+	t.Run("cancel during backup", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		write := writeFileAtomic
+		t.Cleanup(func() { writeFileAtomic = write })
+		writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+			if path == backupPath(root, configBackupName) {
+				cancel()
+			}
+			return write(path, data, perm)
+		}
+		require.ErrorIs(t, run(ctx), context.Canceled)
+		require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 	})
+
+	synctest.Test(t, func(t *testing.T) {
+		sys := projectlock.RealSystem{}
+		require.NoError(t, projectlock.WithDirContext(t.Context(), sys, userDir, func() error {
+			ctx, cancel := context.WithCancel(t.Context())
+			// Virtual time advances only once validation blocks on the user lock.
+			start := time.Now()
+			time.AfterFunc(time.Second, cancel)
+			require.ErrorIs(t, run(ctx), context.Canceled)
+			require.Less(t, time.Since(start), 5*time.Second)
+			return nil
+		}))
+		require.NoError(t, projectlock.With(sys, root, func() error { return nil }))
+	})
+	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 	require.False(t, syncCalled.Load())
 }
 

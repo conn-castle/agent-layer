@@ -65,14 +65,14 @@ func loadSourcesForWorkspace(fsys fs.FS, configRoot, workspaceRoot string, propo
 // combined project source snapshot, and composes machine-level User Config
 // under the user-scope lock (preserving ProjectLock -> UserLock ordering).
 // Callers must already hold the project lock and recover interrupted imports.
-func LoadSourcesLocked(sys System, fsys fs.FS, root string, proposed *config.Config) (*config.ProjectConfig, error) {
-	return LoadSourcesLockedForWorkspace(sys, fsys, root, root, proposed)
+func LoadSourcesLocked(ctx context.Context, sys System, fsys fs.FS, root string, proposed *config.Config) (*config.ProjectConfig, error) {
+	return LoadSourcesLockedForWorkspace(ctx, sys, fsys, root, root, proposed)
 }
 
 // LoadSourcesLockedForWorkspace is LoadSourcesLocked with explicit configRoot
 // (main checkout) and workspaceRoot (active worktree).
-func LoadSourcesLockedForWorkspace(sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
-	return PolicyForEnv(nil).loadSourcesLocked(context.Background(), sys, fsys, configRoot, workspaceRoot, proposed)
+func LoadSourcesLockedForWorkspace(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
+	return PolicyForEnv(nil).loadSourcesLocked(ctx, sys, fsys, configRoot, workspaceRoot, proposed)
 }
 
 func (p Policy) loadSourcesLocked(ctx context.Context, sys System, fsys fs.FS, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
