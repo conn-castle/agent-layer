@@ -584,34 +584,15 @@ func persistSession(root string, session Session) error {
 		return err
 	}
 	return withSessionLock(root, session.Name, func() error {
-		allocatedNewID := false
-		if len(session.SessionMCPServers) > 0 {
-			if session.SessionMCPID == "" {
-				var existing Session
-				if readErr := readJSON(path, &existing); readErr == nil && existing.SessionMCPID != "" {
-					session.SessionMCPID = existing.SessionMCPID
-				} else {
-					id, idErr := newUUID()
-					if idErr != nil {
-						return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", idErr)
-					}
-					session.SessionMCPID = id
-					allocatedNewID = true
-				}
+		if len(session.SessionMCPServers) > 0 && session.SessionMCPID == "" {
+			var existing Session
+			if readErr := readJSON(path, &existing); readErr == nil {
+				session.SessionMCPID = existing.SessionMCPID
 			}
-			digest, saveErr := persistPrivateSessionMCPServers(root, session.SessionMCPID, session.SessionMCPServers)
-			if saveErr != nil {
-				return saveErr
-			}
-			session.SessionMCPDigest = digest
 		}
-		if err := writeJSONAtomic(path, session); err != nil {
-			if allocatedNewID {
-				_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
-			}
-			return err
-		}
-		return nil
+		return publishSessionMCPServers(root, &session, func() error {
+			return writeJSONAtomic(path, session)
+		})
 	})
 }
 

@@ -220,21 +220,63 @@ func readPrivateVerifiedJSON(path string, expectedDigest string, dst any) error 
 	return nil
 }
 
-func persistPrivateSessionMCPServers(root string, sessionMCPID string, servers []SessionMCPServer) (string, error) {
-	normalized := normalizeSessionMCPServers(servers)
-	if len(normalized) == 0 {
-		return "", nil
+// publishSessionMCPServers writes the session's private server definition, then
+// calls publishMapping to write the mapping that references it. The caller holds
+// the session lock. Only the mapping makes a newly allocated definition
+// reachable, so any earlier error removes it, including a write error reported
+// after the file became visible. A reused definition may belong to the current
+// mapping and is never removed.
+func publishSessionMCPServers(root string, session *Session, publishMapping func() error) error {
+	if len(session.SessionMCPServers) == 0 {
+		return publishMapping()
 	}
-	path, err := privateSessionSpecPath(root, sessionMCPID)
+	allocated := session.SessionMCPID == ""
+	if allocated {
+		id, err := newUUID()
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", err)
+		}
+		session.SessionMCPID = id
+	}
+	path, err := privateSessionSpecPath(root, session.SessionMCPID)
 	if err != nil {
-		return "", err
+		return err
 	}
-	data, err := json.Marshal(normalized)
+	session.SessionMCPDigest, err = writePrivateSessionMCPServers(path, session.SessionMCPServers)
+	if err == nil {
+		err = publishMapping()
+	}
+	if err != nil && allocated {
+		if removeErr := removePrivateSessionMCPServers(root, session.SessionMCPID); removeErr != nil {
+			return withSessionMCPRollbackFailure(err, removeErr)
+		}
+	}
+	return err
+}
+
+// withSessionMCPRollbackFailure adds rollbackErr to err as text only, so exit
+// codes and errors.Is still classify the original failure. The CLI prints just
+// the ExitError it finds, so that error must carry the text.
+func withSessionMCPRollbackFailure(err error, rollbackErr error) error {
+	combined := fmt.Errorf("%w; unpublished session MCP definition was not removed: %v", err, rollbackErr)
+	var exit *ExitError
+	if errors.As(err, &exit) {
+		return wrapExitError(exit.Code, combined.Error(), err)
+	}
+	return combined
+}
+
+// writePrivateSessionSpec publishes a private server definition. Tests may
+// override it to inject failures around publication.
+var writePrivateSessionSpec = fsutil.WriteFileAtomic
+
+func writePrivateSessionMCPServers(path string, servers []SessionMCPServer) (string, error) {
+	data, err := json.Marshal(normalizeSessionMCPServers(servers))
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "encode private session MCP servers", err)
 	}
 	data = append(data, '\n')
-	if err := fsutil.WriteFileAtomic(path, data, 0o600); err != nil {
+	if err := writePrivateSessionSpec(path, data, 0o600); err != nil {
 		return "", wrapExitError(ExitConfig, "write private session MCP servers", err)
 	}
 	return sha256Hex(data), nil

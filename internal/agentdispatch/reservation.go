@@ -877,28 +877,19 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			}
 			session.SessionMCPServers = normalizeSessionMCPServers(sessionMCP)
 			session.SessionSkills = cloneSessionSkills(sessionSkills)
-			if len(session.SessionMCPServers) > 0 {
-				if session.SessionMCPID == "" {
-					id, idErr := newUUID()
-					if idErr != nil {
-						return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", idErr)
-					}
-					session.SessionMCPID = id
-				}
-				digest, saveErr := persistPrivateSessionMCPServers(root, session.SessionMCPID, session.SessionMCPServers)
-				if saveErr != nil {
-					return saveErr
-				}
-				session.SessionMCPDigest = digest
-			}
 			session.State = sessionStatePending
 			session.LastUsedAt = time.Now().UTC()
 			path, err := sessionPath(root, name)
 			if err != nil {
 				return err
 			}
-			if err := writeJSONAtomic(path, session); err != nil {
-				return wrapExitError(ExitConfig, "claim reserved dispatch mapping", err)
+			if err := publishSessionMCPServers(root, &session, func() error {
+				if err := writeJSONAtomic(path, session); err != nil {
+					return wrapExitError(ExitConfig, "claim reserved dispatch mapping", err)
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 			claimed = session
 			return nil

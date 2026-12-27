@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -575,6 +576,8 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	session.State = sessionStateDurable
 	session.ActiveRunID = ""
 	session.ActiveClaimKnown = true
+	sessionMCPID := session.SessionMCPID
+	session.SessionMCPID = "" // Saving the mapping again must reuse its published ID.
 	if err := persistSession(root, session); err != nil {
 		t.Fatal(err)
 	}
@@ -607,8 +610,8 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	if err := hydrateSessionMCPServers(root, &afterContinue); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(afterContinue.SessionMCPServers, wantServers) {
-		t.Fatalf("SessionMCPServers changed after Continue: %#v", afterContinue.SessionMCPServers)
+	if afterContinue.SessionMCPID != sessionMCPID || !reflect.DeepEqual(afterContinue.SessionMCPServers, wantServers) {
+		t.Fatalf("session MCP changed after Continue: id=%q want %q servers=%#v", afterContinue.SessionMCPID, sessionMCPID, afterContinue.SessionMCPServers)
 	}
 
 	// 4b. Deleting a conversation's private session MCP file must NOT brick
@@ -685,6 +688,91 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}
 	if len(otherSession.SessionMCPServers) != 0 {
 		t.Fatalf("unrelated parallel session inherited SessionMCPServers: %#v", otherSession.SessionMCPServers)
+	}
+}
+
+// TestFailedStartRollsBackPrivateSessionMCP fails starts once the private
+// definition is visible: either its own write reports an error or the mapping
+// write that follows cannot reach the state directory.
+func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
+	write := writePrivateSessionSpec
+	t.Cleanup(func() { writePrivateSessionSpec = write })
+	for name, tc := range map[string]struct {
+		reserved, reusedID, failMapping, failRollback bool
+		wantCode, wantFiles                           int
+	}{
+		"start mapping":                 {failMapping: true, wantCode: 1},
+		"start post-rename":             {wantCode: ExitConfig},
+		"start mapping rollback":        {failMapping: true, failRollback: true, wantCode: 1, wantFiles: 1},
+		"reserved mapping":              {reserved: true, failMapping: true, wantCode: ExitConfig},
+		"reserved post-rename":          {reserved: true, wantCode: ExitConfig},
+		"reserved post-rename rollback": {reserved: true, failRollback: true, wantCode: ExitConfig, wantFiles: 1},
+		"reserved reused ID":            {reserved: true, reusedID: true, failMapping: true, wantCode: ExitConfig, wantFiles: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateSessionMCPCacheDir(t)
+			writePrivateSessionSpec = write
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			stateDir := dispatchStatePath(root)
+			var launches atomic.Int32
+			opts := StartOptions{
+				Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Hello", Env: []string{},
+				SessionMCPServers: []SessionMCPServer{{Name: "wf", Command: "/bin/wf", Env: map[string]string{"TOKEN": "server-secret"}}},
+				LookPath:          alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: fakeWorkerLauncher(&launches),
+			}
+			if tc.reserved {
+				opts.Reservation = new(reserveInTest(t, root).Handle)
+			}
+			if tc.reusedID {
+				session, err := loadSession(root, *opts.Reservation)
+				require.NoError(t, err)
+				session.SessionMCPServers = opts.SessionMCPServers
+				require.NoError(t, persistSession(root, session))
+			}
+			var before []Session
+			var privateDir string
+			writePrivateSessionSpec = func(path string, data []byte, perm os.FileMode) error {
+				var err error
+				before, err = listSessions(root)
+				require.NoError(t, err)
+				privateDir = filepath.Dir(path)
+				require.NoError(t, write(path, data, perm))
+				if tc.failRollback { // A non-empty directory cannot be unlinked.
+					require.NoError(t, os.Remove(path))
+					require.NoError(t, os.MkdirAll(filepath.Join(path, "child"), 0o700))
+				}
+				if !tc.failMapping {
+					return errors.New("sync directory failed")
+				}
+				require.NoError(t, os.Rename(stateDir, stateDir+".aside"))
+				return os.WriteFile(stateDir, nil, 0o600)
+			}
+			startErr := Start(opts)
+			require.Error(t, startErr)
+			if tc.failMapping {
+				require.NoError(t, os.Remove(stateDir))
+				require.NoError(t, os.Rename(stateDir+".aside", stateDir))
+			}
+
+			require.Zero(t, launches.Load())
+			files, err := os.ReadDir(privateDir)
+			require.NoError(t, err)
+			require.Len(t, files, tc.wantFiles)
+			after, err := listSessions(root)
+			require.NoError(t, err)
+			require.Len(t, after, 1)
+			before[0].ActiveRunID = after[0].ActiveRunID // Failure handling may release the claim.
+			require.Equal(t, before, after)
+			require.NoError(t, hydrateSessionMCPServers(root, &after[0]))
+			record, err := loadRunRecord(root, after[0].RunID)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCode, record.TerminalExitCode)
+			require.Equal(t, tc.failRollback, strings.Contains(record.TerminalReason, "definition was not removed"), record.TerminalReason)
+			require.NotContains(t, record.TerminalReason, "server-secret")
+			if !tc.failMapping { // The CLI prints only the ExitError it finds.
+				require.Equal(t, record.TerminalReason, requireDispatchExitError(t, startErr, tc.wantCode).Error())
+			}
+		})
 	}
 }
 
