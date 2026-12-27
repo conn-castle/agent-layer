@@ -184,36 +184,6 @@ func forkCapability(agent, installed string) CapabilityOption {
 	return CapabilityOption{Supported: true}
 }
 
-// seedIsolatedSessionDir gives a fork its own copy of the source checkpoint.
-// Retention removes the fork checkpoint file before the rest of an invocation,
-// so a file that outlives the copy proves the copy is complete.
-func seedIsolatedSessionDir(ctx context.Context, root, homeID, sourceRunDir string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return dispatchRequestEnded(err)
-	}
-	target, err := isolatedSessionDirPath(root, homeID)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(target, 0o700); err != nil {
-		return wrapExitError(ExitConfig, "create isolated fork session directory", err)
-	}
-	copyErr := isolatedsession.CopyTree(ctx, filepath.Join(sourceRunDir, isolatedsession.CheckpointDir), target)
-	if err := ctx.Err(); err != nil {
-		return dispatchRequestEnded(err)
-	}
-	if _, err := os.Stat(filepath.Join(sourceRunDir, forkCheckpointFile)); err != nil {
-		return exitError(ExitUnavailable, fmt.Sprintf("invocation %s expired during the fork", filepath.Base(sourceRunDir)))
-	}
-	if copyErr != nil {
-		return wrapExitError(ExitConfig, "copy isolated fork checkpoint", copyErr)
-	}
-	return nil
-}
-
 func recordCheckpoint(command providerCommand, run *dispatchRun) {
 	r := &run.Record
 	switch command.Provider {

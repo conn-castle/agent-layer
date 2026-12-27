@@ -12,22 +12,21 @@ import (
 
 const regularOpenFlags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOCTTY | unix.O_NONBLOCK
 
-// OpenRegularFileAt opens one regular child without following links or waiting on a FIFO.
-func OpenRegularFileAt(parent *os.File, name string) (*os.File, error) {
+// ReadRegularFileAt reads one child without following links or waiting on a FIFO.
+// Check the opened descriptor because the directory entry may have changed.
+func ReadRegularFileAt(parent *os.File, name string) ([]byte, error) {
 	file, err := openChild(parent, name, regularOpenFlags|unix.O_NOFOLLOW)
 	if err != nil {
 		return nil, err
 	}
-	return checkRegularFile(file)
-}
-
-// ReadRegularFileAt reads one child without following links or waiting on a FIFO.
-func ReadRegularFileAt(parent *os.File, name string) ([]byte, error) {
-	file, err := OpenRegularFileAt(parent, name)
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
+	if err := RequireRegularFile(info, file.Name()); err != nil {
+		return nil, err
+	}
 	return io.ReadAll(file)
 }
 

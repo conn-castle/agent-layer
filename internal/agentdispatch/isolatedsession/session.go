@@ -14,33 +14,41 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 // CheckpointDir holds a completed turn's private snapshot under its run directory.
 const CheckpointDir = "isolated-checkpoint"
 
-// OpenRegular opens a regular file beneath dir without following symlinks at
-// any component of the container-written path or blocking on a FIFO.
+// OpenRegular opens a regular file below dir. O_NOFOLLOW at every
+// component rejects symlinks a container planted in its session mount, and
+// O_NONBLOCK rejects a FIFO without waiting for a writer.
 func OpenRegular(dir string, parts ...string) (*os.File, error) {
-	if len(parts) == 0 {
-		return nil, fs.ErrInvalid
-	}
-	parent, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY, 0) // #nosec G304 -- dir is a trusted session root.
-	if err != nil {
-		return nil, err
-	}
-	for _, part := range parts[:len(parts)-1] {
-		next, err := fsutil.OpenDirAt(parent, part)
-		_ = parent.Close()
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0) // #nosec G304 -- dir is a validated Agent Layer directory.
+	for i, part := range parts {
 		if err != nil {
 			return nil, err
 		}
-		parent = next
+		kind := unix.O_DIRECTORY
+		if i == len(parts)-1 {
+			kind = unix.O_NONBLOCK
+		}
+		parent := fd
+		fd, err = unix.Openat(parent, part, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|kind, 0)
+		_ = unix.Close(parent)
 	}
-	defer func() { _ = parent.Close() }()
-	return fsutil.OpenRegularFileAt(parent, parts[len(parts)-1])
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), filepath.Join(parts...)) //nolint:gosec // fd is a descriptor returned by unix.Openat.
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%q is not a regular file", file.Name())
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 type ctxReader struct {
@@ -59,6 +67,9 @@ func (c ctxReader) Read(p []byte) (int, error) {
 // dstDir. Optional subdirs select a subtree beneath the trusted srcDir,
 // checking each container-written directory component before descending.
 func CopyTree(ctx context.Context, srcDir, dstDir string, subdirs ...string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -68,9 +79,6 @@ func CopyTree(ctx context.Context, srcDir, dstDir string, subdirs ...string) err
 	}
 	defer func() { _ = src.Close() }()
 	for _, part := range subdirs {
-		if part == "." || !fs.ValidPath(part) || strings.ContainsRune(part, '/') {
-			return fmt.Errorf("invalid session subdirectory %q", part)
-		}
 		info, lstatErr := src.Lstat(part)
 		if lstatErr != nil {
 			return lstatErr
