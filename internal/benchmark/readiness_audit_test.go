@@ -30,9 +30,14 @@ func TestReadinessAuditRemovesEachImageBeforeStartingTheNextTask(t *testing.T) {
 			return nil, nil
 		})
 
-	outcome, err := r.checkAllTaskReadiness(context.Background(), ReadinessAuditOptions{
-		RepoRoot: repository, TaskConcurrency: 1, RemoveTaskImages: true,
-	})
+	r.diskCapacity = func(context.Context) (int64, error) { return 4 << 30, nil }
+	options := ReadinessAuditOptions{RepoRoot: repository, TaskConcurrency: 1, ResourcePreflight: true}
+	_, err := r.checkAllTaskReadiness(t.Context(), options)
+	if err == nil || !strings.Contains(err.Error(), "need about 12.0 GiB, 4.0 GiB available") || len(events) != 0 {
+		t.Fatalf("retaining three images with room for one: error=%v events=%v", err, events)
+	}
+	options.RemoveTaskImages = true
+	outcome, err := r.checkAllTaskReadiness(t.Context(), options)
 	if err != nil {
 		t.Fatal(err)
 	}

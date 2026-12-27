@@ -21,6 +21,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
+func unexpectedDiskCapacity(context.Context) (int64, error) {
+	return 0, errors.New("unexpected Docker disk capacity check")
+}
+
 func TestReadinessDiskPreflightRefusesImpossiblePlanBeforePulls(t *testing.T) {
 	free := func(bytes int64) dockerDiskProbe {
 		return func(context.Context) (int64, error) { return bytes, nil }
