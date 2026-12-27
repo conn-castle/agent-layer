@@ -142,7 +142,7 @@ func TestDisabledAgentArtifactsIgnoreLinkedAndSpecialCandidates(t *testing.T) {
 			var check *UpgradeReadinessCheck
 			detect := func() error {
 				var err error
-				check, err = detectDisabledAgentArtifacts(&installer{root: root, sys: RealSystem{}}, &cfg)
+				check, err = detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &cfg)
 				return err
 			}
 			var err error
@@ -184,7 +184,7 @@ func TestLegacyReadinessIgnoresRedirectedAndSpecialFiles(t *testing.T) {
 			var check *UpgradeReadinessCheck
 			err := testutil.BoundedFIFO(t, fifo, func() error {
 				var err error
-				check, err = detectDisabledAgentArtifacts(&installer{root: root, sys: RealSystem{}}, &config.Config{})
+				check, err = detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &config.Config{})
 				return err
 			})
 			require.NoError(t, err)

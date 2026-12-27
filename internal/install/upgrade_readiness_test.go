@@ -1,12 +1,15 @@
 package install
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -99,7 +102,7 @@ func TestNewReadinessCheck_TextForEachID(t *testing.T) {
 
 func TestBuildUpgradeReadinessChecks_MissingConfig(t *testing.T) {
 	root := t.TempDir()
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -131,7 +134,7 @@ func TestBuildUpgradeReadinessChecks_UnrecognizedConfigKeys(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -180,7 +183,7 @@ func TestBuildUpgradeReadinessChecks_VSCodeNoSyncStaleByMTime(t *testing.T) {
 		t.Fatalf("chtime config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -221,7 +224,7 @@ func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -234,6 +237,39 @@ func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.
 	if !strings.Contains(joined, floatingPlaywrightPackage) {
 		t.Fatalf("expected floating dependency detail, got %q", joined)
 	}
+}
+
+func TestBuildUpgradePlan_Readiness(t *testing.T) {
+	root := t.TempDir()
+	writeTransitionFile(t, root, ".agent-layer/config.toml", []byte(`unknown = true
+agents.claude.enabled = false
+mcp.servers = [{id = "sample", enabled = true, transport = "stdio", command = "${AL_REPO_ROOT}/missing", args = ["tool@latest"]}]`))
+	writeTransitionFile(t, root, ".claude/skills/alpha/SKILL.md", []byte("skill"))
+	writeTransitionFile(t, root, ".codex/skills/old/SKILL.md", []byte("GENERATED FILE"))
+	writeTransitionFile(t, root, ".vscode/prompts/old.prompt.md", []byte("GENERATED FILE"))
+	writeTransitionFile(t, root, ".vscode/prompts/manual.prompt.md", []byte("manual"))
+
+	sys := newFaultSystem(RealSystem{})
+	plan, err := BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
+	require.NoError(t, err)
+	want := [][]string{
+		{"floating_external_dependency_specs", `mcp.servers[0] id="sample" args[0]="tool@latest"`},
+		{"missing_required_config_fields", ".agent-layer/config.toml: approvals.mode must be one of all, mcp, commands, none, yolo"},
+		{"path_expansion_anomalies", fmt.Sprintf(`mcp.servers[0] id="sample" command expands to missing path %q`, filepath.Join(root, "missing"))},
+		{"stale_disabled_agent_artifacts", "claude: .claude/skills", "legacy-skills: .codex/skills/old/SKILL.md", "legacy-skills: .vscode/prompts/old.prompt.md"},
+		{"unrecognized_config_keys", "strict mode: fields in the document are missing in the target struct"},
+	}
+	require.Len(t, plan.ReadinessChecks, len(want))
+	for i, check := range plan.ReadinessChecks {
+		require.Equal(t, want[i][0], check.ID)
+		require.Equal(t, want[i][1:], check.Details)
+	}
+
+	artifact := filepath.Join(root, ".claude", "skills")
+	sys.lstatErrs[artifact] = os.ErrPermission
+	_, err = BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.EqualError(t, err, "readiness check failed to lstat "+artifact+": permission denied")
 }
 
 func TestBuildUpgradeReadinessChecks_DisabledAgentArtifacts(t *testing.T) {
@@ -270,7 +306,7 @@ func TestBuildUpgradeReadinessChecks_DisabledAgentArtifacts(t *testing.T) {
 		t.Fatalf("write antigravity MCP config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -310,7 +346,7 @@ func TestBuildUpgradeReadinessChecks_UnresolvedConfigPlaceholders(t *testing.T) 
 
 	t.Setenv("AL_CONTEXT7_API_KEY", "")
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -351,7 +387,7 @@ func TestBuildUpgradeReadinessChecks_ProcessEnvOverridesDotenv_UsesSystemLookupE
 	processValue := "from-process"
 	sys.lookupEnvs["AL_CONTEXT7_API_KEY"] = &processValue
 
-	inst := &installer{root: root, sys: sys}
+	inst := readinessProject{root, sys}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -392,7 +428,7 @@ func TestBuildUpgradeReadinessChecks_IgnoredEmptyDotenvAssignments_UsesSystemLoo
 	processValue := "from-process"
 	sys.lookupEnvs["AL_CONTEXT7_API_KEY"] = &processValue
 
-	inst := &installer{root: root, sys: sys}
+	inst := readinessProject{root, sys}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -432,7 +468,7 @@ func TestBuildUpgradeReadinessChecks_PathExpansionAnomalies(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
@@ -473,7 +509,7 @@ enabled = false
 		t.Fatalf("write config: %v", err)
 	}
 
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	checks, err := buildUpgradeReadinessChecks(inst)
 	if err != nil {
 		t.Fatalf("buildUpgradeReadinessChecks: %v", err)

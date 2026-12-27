@@ -20,7 +20,7 @@ func TestDisabledArtifactsExcludeNativeCodexCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inst := &installer{root: root, sys: RealSystem{}}
+	inst := readinessProject{root, RealSystem{}}
 	check, err := detectDisabledAgentArtifacts(inst, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
