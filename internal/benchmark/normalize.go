@@ -1554,7 +1554,10 @@ func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage,
 		if count == nil {
 			continue
 		}
-		if count.Last == nil || count.Total == nil {
+		// Require billing and identity counters even on repeated snapshots.
+		if count.Last == nil || count.Last.InputTokens == nil || count.Last.CachedInputTokens == nil ||
+			count.Last.OutputTokens == nil || count.Total == nil || count.Total.InputTokens == nil ||
+			count.Total.OutputTokens == nil {
 			return codexSessionUsage{}, fmt.Errorf("codex session %s has incomplete request-level token usage", filepath.Base(path))
 		}
 		signature := count.Total.RequestKey()
