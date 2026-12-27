@@ -205,17 +205,6 @@ func probeIsolatedSandbox(ctx context.Context, env []string) CapabilityOption {
 	return CapabilityOption{Supported: true}
 }
 
-func localDockerDaemonID(ctx context.Context, env []string) (string, error) {
-	out, err := runDocker(ctx, env, nil, "info", "--format", "{{.ID}}")
-	if err != nil {
-		return "", err
-	}
-	if out == "" {
-		return "", errors.New("docker info returned an empty daemon ID")
-	}
-	return out, nil
-}
-
 // resolveIsolatedBridgeBinary returns a Linux al binary for targetArch.
 func resolveIsolatedBridgeBinary(ctx context.Context, alVersion, targetArch string) (string, error) {
 	if override := strings.TrimSpace(os.Getenv(isolatedBridgeBinEnv)); override != "" {

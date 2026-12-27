@@ -20,6 +20,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -38,7 +39,6 @@ const (
 	SandboxIsolated = "isolated"
 
 	isolatedCredentialMinRemaining = 2 * time.Minute
-	isolatedDockerOpTimeout        = 30 * time.Second
 	isolatedCancelPollInterval     = 200 * time.Millisecond
 	isolatedSessionsDir            = "isolated-sessions"
 	isolatedCheckpointDir          = "isolated-checkpoint"
@@ -56,7 +56,6 @@ const (
 	isolatedMuseSessionMountDir    = isolatedMuseDataDir + "/sessions"
 	isolatedMuseStateHome          = isolatedbridge.HomeDir + "/.local/state"
 	isolatedLabelKey               = "al.isolated"
-	isolatedLabelRunID             = "al.run_id"
 	isolatedDefaultContainerUID    = 1000
 	isolatedDefaultContainerGID    = 1000
 	claudeDisableNonEssentialEnv   = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
@@ -276,7 +275,7 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 		"create", "-i",
 		"--name", name,
 		"--label", isolatedLabelKey+"=true",
-		"--label", isolatedLabelRunID+"="+launch.RunID,
+		"--label", isolateddocker.RunLabel(launch.RunID),
 		"--network", "none",
 		"--read-only",
 		"--cap-drop", "ALL",
@@ -525,109 +524,14 @@ func isolatedContainerTracked(record RunRecord) bool {
 		(record.IsolatedCreateIntent || record.IsolatedContainerID != "" || record.ProviderLaunchIntent || record.PID != 0)
 }
 
-func verifyIsolatedDaemon(ctx context.Context, env []string, record RunRecord) error {
-	if record.IsolatedDaemonID == "" {
-		return nil
+func isolatedDocker(env []string) isolateddocker.CLI {
+	return func(ctx context.Context, args ...string) (string, error) {
+		return runDocker(ctx, env, nil, args...)
 	}
-	actualID, err := localDockerDaemonID(ctx, env)
-	if err != nil {
-		return err
-	}
-	if actualID != record.IsolatedDaemonID {
-		return fmt.Errorf("isolated container for run %s belongs to Docker daemon %s, but active daemon is %s", record.ID, record.IsolatedDaemonID, actualID)
-	}
-	return nil
 }
 
-func createIsolatedContainer(ctx context.Context, env []string, createArgs []string) (string, error) {
-	out, err := runDocker(ctx, env, nil, createArgs...)
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(out)
-	if len(fields) != 1 {
-		return "", fmt.Errorf("docker create returned unexpected container ID %q", out)
-	}
-	return fields[0], nil
-}
-
-func listIsolatedContainers(ctx context.Context, env []string, filter string) ([]string, error) {
-	out, err := runDocker(ctx, env, nil, "ps", "-a", "-q", "--no-trunc", "--filter", filter)
-	if err != nil {
-		return nil, err
-	}
-	return strings.Fields(out), nil
-}
-
-func isolatedRunFilter(runID string) string {
-	return "label=" + isolatedLabelRunID + "=" + runID
-}
-
-// removeIsolatedContainers forcibly removes every container labelled for the
-// run after confirming the active Docker daemon matches the one that created it.
-func removeIsolatedContainers(ctx context.Context, env []string, record RunRecord) error {
-	if strings.TrimSpace(record.ID) == "" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, isolatedDockerOpTimeout)
-	defer cancel()
-	if err := verifyIsolatedDaemon(ctx, env, record); err != nil {
-		return err
-	}
-	return removeMatchingIsolatedContainers(ctx, env, isolatedRunFilter(record.ID))
-}
-
-// removeMatchingIsolatedContainers forcibly removes the containers matching
-// filter. When docker rm fails (e.g. due to a concurrent remover), absence is
-// verified strictly through structured docker ps output rather than English
-// stderr text.
-func removeMatchingIsolatedContainers(ctx context.Context, env []string, filter string) error {
-	ids, err := listIsolatedContainers(ctx, env, filter)
-	if err != nil {
-		return err
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	args := append([]string{"rm", "-f"}, ids...)
-	if _, rmErr := runDocker(ctx, env, nil, args...); rmErr != nil {
-		remaining, listErr := listIsolatedContainers(ctx, env, filter)
-		if listErr == nil && len(remaining) == 0 {
-			return nil
-		}
-		return errors.Join(rmErr, listErr)
-	}
-	return nil
-}
-
-// isolatedContainersAbsentEnv reports whether the originating Docker daemon
-// confirms zero containers remain for record. Any Docker or daemon-identity
-// error returns false (fail closed).
-func isolatedContainersAbsentEnv(env []string, record RunRecord) bool {
-	if strings.TrimSpace(record.ID) == "" {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
-	defer cancel()
-	if err := verifyIsolatedDaemon(ctx, env, record); err != nil {
-		return false
-	}
-	ids, err := listIsolatedContainers(ctx, env, isolatedRunFilter(record.ID))
-	return err == nil && len(ids) == 0
-}
-
-func isolatedContainersAbsent(record RunRecord) bool {
-	return isolatedContainersAbsentEnv(nil, record)
-}
-
-func ensureIsolatedContainersRemoved(env []string, record RunRecord) error {
-	if err := removeIsolatedContainers(context.Background(), env, record); err != nil {
-		return err
-	}
-	if !isolatedContainersAbsentEnv(env, record) {
-		return errors.New("isolated container still present after removal")
-	}
-	return nil
+func isolatedRunContainers(env []string, record RunRecord) isolateddocker.RunContainers {
+	return isolateddocker.RunContainers{Docker: isolatedDocker(env), DaemonID: record.IsolatedDaemonID, RunID: record.ID}
 }
 
 func withIsolatedCancelWatch(root, runID string, fn func(context.Context) error) error {
@@ -1174,11 +1078,8 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 	}
 	name := "al-isolated-" + launch.RunID + "-muse-serve-" + suffix[:8]
 	args := isolatedMuseServeCreateArgs(launch, name)
-	release := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
-		defer cancel()
-		return removeMatchingIsolatedContainers(ctx, command.Env, "name=^/"+name+"$")
-	}
+	docker := isolatedDocker(command.Env)
+	release := func() error { return docker.RemoveNamed(name) }
 	// Create under the run lock with the launch fence checked inside it, as
 	// the provider launch does: cancellation either fences first and prevents
 	// this container, or finds it by its run label.
@@ -1194,9 +1095,7 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 		if terminalDispatchState(current.State) {
 			return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is already %s", current.ID, current.State))
 		}
-		createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
-		defer cancel()
-		containerID, err = createIsolatedContainer(createCtx, command.Env, args)
+		containerID, err = docker.Create(args)
 		return err
 	})
 	if err != nil {

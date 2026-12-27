@@ -1,7 +1,6 @@
 package agentdispatch
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -96,7 +95,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 		current.TerminationObservation = terminationObservationGroupLive
 		return
 	}
-	if isolatedContainerTracked(*current) && !isolatedContainersAbsent(*current) {
+	if isolatedContainerTracked(*current) && isolatedRunContainers(nil, *current).VerifyAbsent() != nil {
 		liveContainerErr := exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s lost its worker and local Docker CLI process but its isolated container is still present; cancel the invocation to remove it before continuing", current.ID))
 		applyTerminationEvidenceInDir(dir, current, liveContainerErr, false, now)
 		current.TerminationObservation = terminationObservationContainerLive
@@ -256,7 +255,7 @@ func cancelInvocation(request CancelRequest) (*Result, error) {
 		terminateErr = ownedGroup.terminate(providerTerminationGrace)
 	}
 	if isolatedContainerTracked(record) {
-		if containerErr := removeIsolatedContainers(context.Background(), request.Env, record); containerErr != nil {
+		if containerErr := isolatedRunContainers(request.Env, record).Remove(); containerErr != nil {
 			terminateErr = errors.Join(terminateErr, containerErr)
 		}
 	}
@@ -271,7 +270,7 @@ func cancelInvocation(request CancelRequest) (*Result, error) {
 	}
 	record = updated
 	if terminateErr != nil {
-		if (!record.beforeLaunch() && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isolatedContainerTracked(record) && !isolatedContainersAbsentEnv(request.Env, record)) {
+		if (!record.beforeLaunch() && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isolatedContainerTracked(record) && isolatedRunContainers(request.Env, record).VerifyAbsent() != nil) {
 			result := publicResult(request.Root, record)
 			return &result, wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
