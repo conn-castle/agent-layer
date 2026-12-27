@@ -1453,7 +1453,8 @@ func codexResponseItemLine(line []byte) bool {
 
 // Skip whole values so only an unambiguous top-level type counts, regardless
 // of whether the payload matches the billing schema.
-func codexResponseItem(line []byte, complete bool) bool {
+func codexResponseItem(line []byte, requireComplete bool) bool {
+	line = bytes.TrimRight(line, " \t\r\n")
 	dec := json.NewDecoder(bytes.NewReader(line))
 	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
 		return false
@@ -1462,7 +1463,7 @@ func codexResponseItem(line []byte, complete bool) bool {
 	key, err := dec.Token()
 	for ; err == nil; key, err = dec.Token() {
 		if key == json.Delim('}') {
-			return complete && response && dec.InputOffset() == int64(len(line))
+			return response && dec.InputOffset() == int64(len(line))
 		}
 		name, ok := key.(string)
 		if !ok {
@@ -1481,7 +1482,30 @@ func codexResponseItem(line []byte, complete bool) bool {
 			break
 		}
 	}
-	return !complete && response && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+	return !requireComplete && response && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) &&
+		!containsCodexBillingEvent(line)
+}
+
+// A retry can start where a nested value was expected. Check the truncated
+// prefix for billing and identity types that could belong to another record.
+func containsCodexBillingEvent(line []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	var typeKey bool
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)
+		}
+		if typeKey {
+			switch token {
+			case "event_msg", "session_meta", "turn_context", "token_count":
+				return true
+			}
+		}
+		name, ok := token.(string)
+		typeKey = ok && strings.EqualFold(name, "type") &&
+			bytes.HasPrefix(bytes.TrimLeft(line[dec.InputOffset():], " \t\r\n"), []byte(":"))
+	}
 }
 
 func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage, error) {
