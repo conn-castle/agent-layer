@@ -1469,8 +1469,8 @@ func TestBenchmarkIsolatesHostUserConfig(t *testing.T) {
 	if !slices.Contains(benchmarkProcessEnvironment(nil), config.EnvNoUserConfig+"=1") {
 		t.Fatalf("benchmarkProcessEnvironment did not set %s=1", config.EnvNoUserConfig)
 	}
-	if !(benchmarkSyncSystem{}).DisableUserConfig() {
-		t.Fatal("benchmarkSyncSystem.DisableUserConfig() must return true")
+	if !benchmarkSyncPolicy.OmitInstalledExecutable || !benchmarkSyncPolicy.DisableCodexWebSearch || !benchmarkSyncPolicy.DisableUserConfig {
+		t.Fatalf("benchmarkSyncPolicy must isolate host launchers, web search, and User Config: %+v", benchmarkSyncPolicy)
 	}
 
 	xdgRoot := t.TempDir()
@@ -1500,17 +1500,17 @@ func TestBenchmarkIsolatesHostUserConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoRoot, ".agent-layer", "commands.allow"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sync.WithLockedProject(benchmarkSyncSystem{}, repoRoot, func(project *config.ProjectConfig) error {
+	if err := sync.WithLockedProjectWithPolicy(benchmarkSyncSystem{}, repoRoot, benchmarkSyncPolicy, func(project *config.ProjectConfig) error {
 		if project.UserConfig.Active || !project.UserConfig.DisabledByEnv {
-			t.Fatalf("benchmarkSyncSystem did not disable User Config: %+v", project.UserConfig)
+			t.Fatalf("benchmarkSyncPolicy did not disable User Config: %+v", project.UserConfig)
 		}
 		for _, inst := range project.Instructions {
 			if strings.Contains(inst.Content, "HOST_PERSONAL_SECRET_RULE") {
-				t.Fatal("host User Config leaked into benchmarkSyncSystem project")
+				t.Fatal("host User Config leaked into benchmarkSyncPolicy project")
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("WithLockedProject: %v", err)
+		t.Fatalf("WithLockedProjectWithPolicy: %v", err)
 	}
 }

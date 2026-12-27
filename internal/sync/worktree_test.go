@@ -530,7 +530,7 @@ func TestWriteCodexConfigKeepsWorktreeTrustOutsideMainCheckout(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
 	project := &config.ProjectConfig{Root: worktree, WorkspaceRoot: worktree}
 
-	warning, err := writeCodexConfigForWorkspace(RealSystem{}, worktree, worktree, project, true, false)
+	warning, err := writeCodexConfigForWorkspace(RealSystem{}, worktree, worktree, project, DefaultPolicy(), true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[storedPath]["trust_level"])
@@ -548,13 +548,13 @@ func TestWriteCodexConfigPrunesMonorepoTrustButKeepsUserProjectSettings(t *testi
 	t.Setenv("CODEX_HOME", "")
 	project := &config.ProjectConfig{Root: configRoot, WorkspaceRoot: workspaceRoot}
 	project.Config.Agents.Codex.LocalConfigDir = testutil.BoolPtr(true)
-	warning, err := writeCodexConfigForWorkspace(RealSystem{}, configRoot, workspaceRoot, project, true, false)
+	warning, err := writeCodexConfigForWorkspace(RealSystem{}, configRoot, workspaceRoot, project, DefaultPolicy(), true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	configPath := filepath.Join(configRoot, ".codex", "config.toml")
 	// A main sync must recognize the subproject of a live linked worktree.
 	project.WorkspaceRoot = configRoot
-	warning, err = writeCodexConfigForWorkspace(RealSystem{}, configRoot, configRoot, project, true, false)
+	warning, err = writeCodexConfigForWorkspace(RealSystem{}, configRoot, configRoot, project, DefaultPolicy(), true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[workspaceRoot]["trust_level"])
@@ -563,7 +563,7 @@ func TestWriteCodexConfigPrunesMonorepoTrustButKeepsUserProjectSettings(t *testi
 	userEdit := strings.Replace(readTestFile(t, configPath), head, head+"custom_setting = true\n", 1)
 	require.NoError(t, os.WriteFile(configPath, []byte(userEdit), 0o600))
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", worktree)
-	warning, err = writeCodexConfigForWorkspace(RealSystem{}, configRoot, configRoot, project, true, false)
+	warning, err = writeCodexConfigForWorkspace(RealSystem{}, configRoot, configRoot, project, DefaultPolicy(), true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	require.Equal(t, map[string]any{"custom_setting": true}, readCodexTestProjects(t, configPath)[workspaceRoot])
@@ -1027,7 +1027,7 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 		return err
 	}}
 	err := WithLockedProjectForWorkspace(sys, mainDir, wt, func(project *config.ProjectConfig) error {
-		_, err := ensureLockedProjectForWorkspaceContext(ctx, sys, mainDir, wt, project)
+		_, err := ensureLockedProjectForWorkspaceContext(ctx, sys, mainDir, wt, project, DefaultPolicy())
 		return err
 	})
 	require.ErrorIs(t, err, context.Canceled)
@@ -1223,7 +1223,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 			_, err = RunWithSystemFSForWorkspaceContext(ctx, failAfterAgents, os.DirFS(mainDir), mainDir, extWT)
 		} else {
 			err = WithLockedProjectForWorkspace(failAfterAgents, mainDir, extWT, func(project *config.ProjectConfig) error {
-				_, ensureErr := ensureLockedProjectForWorkspaceContext(ctx, failAfterAgents, mainDir, extWT, project)
+				_, ensureErr := ensureLockedProjectForWorkspaceContext(ctx, failAfterAgents, mainDir, extWT, project, DefaultPolicy())
 				return ensureErr
 			})
 		}

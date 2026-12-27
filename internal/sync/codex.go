@@ -54,7 +54,7 @@ const (
 // writeCodexConfigWithCLISettings projects shared Codex configuration while
 // allowing callers to exclude terminal-only settings for IDE-only use.
 func writeCodexConfigWithCLISettings(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) error {
-	_, err := writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+	_, err := writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), DefaultPolicy(), includeCLISettings)
 	return err
 }
 
@@ -67,9 +67,9 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 // trusted project layers, so a command removed from commands.allow would
 // otherwise stay approved through main's stale default.rules. When Codex CLI
 // is disabled, sync.go owns generated-rules cleanup in both roots.
-func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, vscodeEnabled bool) (*warnings.Warning, error) {
+func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, policy Policy, codexEnabled, vscodeEnabled bool) (*warnings.Warning, error) {
 	linked := filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
-	warning, err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled)
+	warning, err := writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), policy, codexEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, 
 	if !codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, project.Config.Agents.Codex) && !vscodeEnabled && !mainCodexExists {
 		return warning, nil
 	}
-	warning, err = writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), codexEnabled)
+	warning, err = writeCodexConfigAtTarget(sys, configRoot, configRoot, workspaceRoot, project, project.ConfigPlaceholderEnv(), policy, codexEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -101,9 +101,10 @@ func writeCodexConfigAtTarget(
 	workspaceRoot string,
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
+	policy Policy,
 	includeCLISettings bool,
 ) (*warnings.Warning, error) {
-	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, includeCLISettings)
+	managed, err := buildCodexManagedConfigAtTarget(sys, targetRoot, configRoot, workspaceRoot, project, placeholderEnv, policy, includeCLISettings)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +245,7 @@ func isInRootSymlinkDir(sys System, realRoot, dir string) bool {
 }
 
 func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
-	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+	return buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), DefaultPolicy(), includeCLISettings)
 }
 
 func buildCodexManagedConfigAtTarget(
@@ -254,6 +255,7 @@ func buildCodexManagedConfigAtTarget(
 	workspaceRoot string,
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
+	policy Policy,
 	includeCLISettings bool,
 ) (codexManagedConfig, error) {
 	trustedRoot, err := codexTrustedProjectRoot(targetRoot)
@@ -309,7 +311,7 @@ func buildCodexManagedConfigAtTarget(
 		}
 	}
 	// Codex web search runs on the provider server, outside the benchmark egress proxy.
-	if sys.DisableCodexWebSearch() {
+	if policy.DisableCodexWebSearch {
 		delete(agentSpecific, config.CodexWebSearchKey)
 		builder.WriteString("web_search = \"disabled\"\n")
 	} else if project.Config.Approvals.Mode == config.ApprovalModeYOLO && !config.HasProviderPassthroughKey(agentSpecific, config.CodexWebSearchKey) {
@@ -395,7 +397,7 @@ func buildCodexManagedConfigAtTarget(
 		builder.WriteString(codexHerdREndMarker + "\n")
 	}
 
-	launcherOpts := dispatchLauncherOptions(sys)
+	launcherOpts := policy.dispatchLauncherOptions()
 	if sharedTarget && (project.IsLinkedWorktree() || projectroot.HasLiveLinkedWorktrees(configRoot)) {
 		launcherOpts.SharedHome = true
 	}

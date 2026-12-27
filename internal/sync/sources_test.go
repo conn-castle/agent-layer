@@ -358,3 +358,31 @@ func TestLoadSourcesRejectsTopLevelSymlinksInBothTiers(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyForEnvPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		procNoUser, procBench        string
+		env                          []string
+		wantDisableUser, wantDisable bool
+	}{
+		{"clean process", "", "", nil, false, false},
+		{"process AL_NO_USER_CONFIG", "1", "", nil, true, false},
+		{"process benchmark marker", "", "/app", nil, true, true},
+		{"caller enables over process AL_NO_USER_CONFIG", "1", "", []string{config.EnvNoUserConfig + "="}, false, false},
+		{"caller disables over clean process", "", "", []string{config.EnvNoUserConfig + "=1"}, true, false},
+		{"caller benchmark overrides AL_NO_USER_CONFIG=", "", "", []string{config.EnvBenchmarkWorkspace + "=/app", config.EnvNoUserConfig + "="}, true, true},
+		{"caller clears benchmark marker", "", "/app", []string{config.EnvBenchmarkWorkspace + "=", config.EnvNoUserConfig + "="}, false, false},
+		{"caller omits keys falls back to process", "1", "/app", []string{"XDG_CONFIG_HOME=/tmp/x"}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(config.EnvNoUserConfig, tc.procNoUser)
+			t.Setenv(config.EnvBenchmarkWorkspace, tc.procBench)
+			t.Setenv(config.EnvBenchmarkDispatchTargets, "")
+			got := policyForEnv(tc.env)
+			if got.OmitInstalledExecutable || got.DisableUserConfig != tc.wantDisableUser || got.DisableCodexWebSearch != tc.wantDisable {
+				t.Fatalf("policyForEnv(%v) = %+v, want DisableUserConfig=%v DisableCodexWebSearch=%v", tc.env, got, tc.wantDisableUser, tc.wantDisable)
+			}
+		})
+	}
+}

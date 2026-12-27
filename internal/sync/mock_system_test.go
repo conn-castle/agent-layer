@@ -25,28 +25,6 @@ type MockSystem struct {
 	SleepFunc           func(d time.Duration)
 }
 
-func (m *MockSystem) OmitInstalledExecutable() bool {
-	if m.Fallback != nil {
-		return m.Fallback.OmitInstalledExecutable()
-	}
-	return false
-}
-
-func (m *MockSystem) DisableCodexWebSearch() bool {
-	return m.Fallback != nil && m.Fallback.DisableCodexWebSearch()
-}
-
-func (m *MockSystem) DisableUserConfig() bool {
-	return m.Fallback != nil && m.Fallback.DisableUserConfig()
-}
-
-func (m *MockSystem) LookPath(file string) (string, error) {
-	if m.Fallback != nil {
-		return m.Fallback.LookPath(file)
-	}
-	return "", os.ErrNotExist
-}
-
 func (m *MockSystem) Stat(name string) (os.FileInfo, error) {
 	if m.Fallback != nil {
 		return m.Fallback.Stat(name)

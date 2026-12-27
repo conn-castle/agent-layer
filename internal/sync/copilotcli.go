@@ -26,8 +26,8 @@ type copilotMCPServer struct {
 }
 
 // writeCopilotMCPConfig generates .copilot/mcp-config.json for GitHub Copilot CLI.
-func writeCopilotMCPConfig(sys System, root string, project *config.ProjectConfig) error {
-	cfg, err := buildCopilotMCPConfig(project, dispatchLauncherOptions(sys))
+func writeCopilotMCPConfig(sys System, root string, project *config.ProjectConfig, policy Policy) error {
+	cfg, err := buildCopilotMCPConfig(project, policy.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}
