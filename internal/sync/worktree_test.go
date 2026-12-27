@@ -185,6 +185,7 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 	}
 	var hasConflict, hasGitignore bool
 	for _, w := range linkedworktree.InspectWarnings(mainDir, extWT) {
+		require.Equal(t, warnings.SeverityWarning, w.Severity)
 		hasConflict = hasConflict || w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict
 		hasGitignore = hasGitignore || w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 	}
@@ -1146,7 +1147,13 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	require.False(t, ok)
 	require.NoError(t, os.Mkdir(mainCache, 0o750))
 	hasWarn := func(res *Result, code string) bool {
-		return slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool { return w.Code == code })
+		for _, w := range res.AllWarnings {
+			if w.Code == code {
+				require.Equal(t, warnings.SeverityWarning, w.Severity, code)
+				return true
+			}
+		}
+		return false
 	}
 
 	// Unchanged main inputs emit no staleness warning and write no state inside the worktree.

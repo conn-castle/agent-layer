@@ -1,7 +1,9 @@
+// Package linkedworktree provides read-only diagnostics shared by doctor and sync.
 package linkedworktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,8 +15,18 @@ import (
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
+
+// FS provides the filesystem reads needed to inspect shared storage.
+type FS interface {
+	Lstat(name string) (os.FileInfo, error)
+	Stat(name string) (os.FileInfo, error)
+	Readlink(name string) (string, error)
+	ReadDir(name string) ([]os.DirEntry, error)
+}
 
 type osFS struct{}
 
@@ -23,59 +35,130 @@ func (osFS) Stat(name string) (os.FileInfo, error)      { return os.Stat(name) }
 func (osFS) Readlink(name string) (string, error)       { return os.Readlink(name) }
 func (osFS) ReadDir(name string) ([]os.DirEntry, error) { return os.ReadDir(name) }
 
-// InspectWarnings checks read-only linked-worktree health
-// conditions for al doctor: every working/cache entry `al sync` would refuse to
-// overwrite (non-empty local directories, unmanaged files, and dangling or
-// misdirected symlinks) and missing ignore coverage for shared storage.
+// SharedDirs returns the project-relative directories shared with the main checkout.
+func SharedDirs() []string {
+	return []string{projectpaths.Working, projectpaths.Cache}
+}
+
+// IsLinked reports whether workspaceRoot is a checkout other than configRoot.
+func IsLinked(configRoot, workspaceRoot string) bool {
+	return configRoot != "" && workspaceRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot)
+}
+
+// EntryState describes how sync can handle a shared storage path.
+type EntryState int
+
+// Safe shared storage states.
+const (
+	Missing  EntryState = iota // Sync can create the link.
+	Linked                     // Already points to main.
+	EmptyDir                   // Sync can replace this directory.
+)
+
+// Conflict describes an entry sync refuses to overwrite.
+type Conflict struct {
+	Message, Fix string
+}
+
+func (c *Conflict) Error() string { return c.Message + " " + c.Fix }
+
+// InspectEntry reports a Conflict for unsafe entries. Only preflight and
+// doctor may pass nil mainInfo, when mainDir has yet to be created.
+func InspectEntry(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) (EntryState, error) {
+	info, err := fsys.Lstat(linkPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return Missing, nil
+	}
+	if err != nil {
+		return Missing, fmt.Errorf("inspect linked worktree shared storage %s: %w", linkPath, err)
+	}
+	conflict := func(format, fix string) error {
+		return &Conflict{fmt.Sprintf(format, linkPath, mainDir), fix}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		if sharedLinkTargetsMain(fsys, linkPath, mainDir, mainInfo) {
+			return Linked, nil
+		}
+		return Missing, conflict(messages.WarningsLinkedWorktreeSharedStorageSymlinkFmt, messages.WarningsLinkedWorktreeSharedStorageReplaceFix)
+	}
+	if !info.IsDir() {
+		return Missing, conflict(messages.WarningsLinkedWorktreeSharedStorageFileFmt, messages.WarningsLinkedWorktreeSharedStorageReplaceFix)
+	}
+	entries, err := fsys.ReadDir(linkPath)
+	if err != nil {
+		return Missing, fmt.Errorf("read linked worktree directory %s: %w", linkPath, err)
+	}
+	if len(entries) > 0 {
+		return Missing, conflict(messages.WarningsLinkedWorktreeSharedStorageConflictFmt, messages.WarningsLinkedWorktreeSharedStorageConflictFix)
+	}
+	return EmptyDir, nil
+}
+
+func sharedLinkTargetsMain(fsys FS, linkPath, mainDir string, mainInfo os.FileInfo) bool {
+	if mainInfo != nil {
+		targetInfo, statErr := fsys.Stat(linkPath)
+		return statErr == nil && os.SameFile(targetInfo, mainInfo)
+	}
+	target, err := fsys.Readlink(linkPath)
+	if err != nil || target == "" {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		// Cleaning a path like missing/../cache could turn a broken link into a match.
+		target = strings.TrimRight(filepath.Dir(linkPath), string(os.PathSeparator)) + string(os.PathSeparator) + target
+	}
+	return providerhome.SamePath(target, mainDir)
+}
+
+func warning(code, subject, message, fix string) warnings.Warning {
+	return warnings.Warning{
+		Code: code, Subject: subject, Message: message, Fix: fix,
+		Source: warnings.SourceInternal, Severity: warnings.SeverityWarning,
+	}
+}
+
+// InspectWarnings reports shared storage conflicts and missing ignore coverage.
 func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 	if !IsLinked(configRoot, workspaceRoot) {
 		return nil
 	}
-	fsys := osFS{}
-	conflict := func(relPath, message, fix string) warnings.Warning {
-		return warnings.Warning{
-			Code: warnings.CodeLinkedWorktreeSharedStorageConflict, Subject: relPath,
-			Message: message, Fix: fix,
-			Source: warnings.SourceInternal, Severity: warnings.SeverityWarning,
-		}
-	}
 	var out []warnings.Warning
 	var emptyDirs []string
-	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
-	_, wsExists, wsErr := fsutil.InspectRealDirectory(fsys.Lstat, wsAgentLayer)
-	wsValid := wsErr == nil
-	if !wsValid {
-		if wsExists {
-			out = append(out, conflict(".agent-layer", fmt.Sprintf(messages.WarningsLinkedWorktreeAgentLayerInvalidFmt, wsAgentLayer), messages.WarningsLinkedWorktreeSharedStorageReplaceFix))
-		} else {
-			out = append(out, conflict(".agent-layer", fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, wsAgentLayer, wsErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
-		}
+	conflict := func(subject, message, fix string) {
+		out = append(out, warning(warnings.CodeLinkedWorktreeSharedStorageConflict, subject, message, fix))
 	}
-	for _, relPath := range SharedDirs {
-		linkPath := filepath.Join(workspaceRoot, filepath.FromSlash(relPath))
-		mainDir := filepath.Join(configRoot, filepath.FromSlash(relPath))
-		mainInfo, mainExists, mainErr := fsutil.InspectRealDirectory(fsys.Lstat, mainDir)
-		if mainErr != nil {
-			if mainExists {
-				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, mainDir), messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix))
-			} else {
-				out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, mainDir, mainErr), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
-			}
-			continue
-		}
-		if !wsValid {
-			continue
-		}
-		state, err := ClassifySharedEntry(fsys, linkPath, mainDir, mainInfo)
+	unreadable := func(subject, path string, err error) {
+		conflict(subject, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, path, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix)
+	}
+	inspectDir := func(subject, path, invalid, fix string) (os.FileInfo, error) {
+		info, exists, err := fsutil.InspectRealDirectory(os.Lstat, path)
 		if err != nil {
-			out = append(out, conflict(relPath, fmt.Sprintf(messages.WarningsLinkedWorktreeSharedStorageUnreadableFmt, linkPath, err), messages.WarningsLinkedWorktreeSharedStorageUnreadableFix))
+			if exists {
+				conflict(subject, fmt.Sprintf(invalid, path), fix)
+			} else {
+				unreadable(subject, path, err)
+			}
+		}
+		return info, err
+	}
+
+	parent, parentErr := inspectDir(".agent-layer", filepath.Join(workspaceRoot, ".agent-layer"),
+		messages.WarningsLinkedWorktreeAgentLayerInvalidFmt, messages.WarningsLinkedWorktreeSharedStorageReplaceFix)
+	for _, rel := range SharedDirs() {
+		mainDir := filepath.Join(configRoot, rel)
+		mainInfo, err := inspectDir(rel, mainDir,
+			messages.WarningsLinkedWorktreeSharedStorageMainInvalidFmt, messages.WarningsLinkedWorktreeSharedStorageMainInvalidFix)
+		if err != nil || parentErr != nil || parent == nil {
 			continue
 		}
-		if message, fix, ok := state.Conflict(linkPath, mainDir); ok {
-			out = append(out, conflict(relPath, message, fix))
-		}
-		if state == SharedEntryEmptyDir {
-			emptyDirs = append(emptyDirs, relPath)
+		link := filepath.Join(workspaceRoot, rel)
+		state, err := InspectEntry(osFS{}, link, mainDir, mainInfo)
+		if c, ok := errors.AsType[*Conflict](err); ok {
+			conflict(rel, c.Message, c.Fix)
+		} else if err != nil {
+			unreadable(rel, link, err)
+		} else if state == EmptyDir {
+			emptyDirs = append(emptyDirs, rel)
 		}
 	}
 	if w := GitignoreWarning(configRoot, workspaceRoot, emptyDirs...); w != nil {
@@ -84,51 +167,48 @@ func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 	return out
 }
 
-// GitignoreWarning reports when workspaceRoot's effective ignore rules do not
-// cover the shared-storage links. emptyDirs names existing empty directories
-// whose rules must also match the link that will replace them.
-func GitignoreWarning(configRoot, workspaceRoot string, emptyDirs ...string) *warnings.Warning {
+// IgnoredPaths checks Git's effective rules for sync outputs. Empty directories
+// must also be ignored after sync replaces them with symlinks.
+func IgnoredPaths(ctx context.Context, workspaceRoot string, paths []string, emptyDirs ...string) (bool, error) {
 	runner, err := gitrepo.NewRunner(nil)
 	if err != nil {
-		return nil
+		return false, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ignored, err := runner.IgnoredWorktreePaths(ctx, workspaceRoot, SharedDirs)
-	if err != nil {
-		return nil
+	ignored, err := runner.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
+	if err != nil || !ignored {
+		return false, err
 	}
-	if ignored {
-		for _, path := range emptyDirs {
-			pattern, err := runner.WorktreeIgnorePattern(ctx, workspaceRoot, path)
-			if err == nil && strings.HasSuffix(pattern, "/") {
-				// An ignored parent covers the future link as well. A rule
-				// that only matches the storage directory cannot confirm that.
-				pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
-			}
-			if err != nil || pattern == "" {
-				ignored = false
-				break
-			}
+	for _, path := range emptyDirs {
+		pattern, err := runner.WorktreeIgnorePattern(ctx, workspaceRoot, path)
+		if err == nil && strings.HasSuffix(pattern, "/") {
+			// A directory-only rule suffices only if the parent is ignored.
+			pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
+		}
+		if err != nil || pattern == "" {
+			return false, nil
 		}
 	}
-	if ignored {
-		return nil
-	}
-	return &warnings.Warning{
-		Code: warnings.CodeLinkedWorktreeGitignoreOutdated, Subject: ".gitignore",
-		Message: fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
-		Fix:     fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot),
-		Source:  warnings.SourceInternal, Severity: warnings.SeverityWarning,
-	}
+	return true, nil
 }
 
-// AntigravityHTTPMCPWarnings reports any enabled Antigravity HTTP MCP
-// servers that reference ${AL_REPO_ROOT} when running in a linked Git worktree,
-// since Antigravity's shared .agy/mcp_config.json cannot vary HTTP URLs or
-// headers per worktree.
+// GitignoreWarning reports missing ignore coverage for shared storage links.
+func GitignoreWarning(configRoot, workspaceRoot string, emptyDirs ...string) *warnings.Warning {
+	ignored, err := IgnoredPaths(context.Background(), workspaceRoot, SharedDirs(), emptyDirs...)
+	if err != nil || ignored {
+		return nil
+	}
+	w := warning(warnings.CodeLinkedWorktreeGitignoreOutdated, ".gitignore",
+		fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
+		fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot))
+	return &w
+}
+
+// AntigravityHTTPMCPWarnings flags per-worktree URLs and headers in
+// Antigravity's shared MCP config.
 func AntigravityHTTPMCPWarnings(project *config.ProjectConfig) []warnings.Warning {
-	if project == nil || !project.IsLinkedWorktree() || !config.IsAgentEnabled(project.Config.Agents.Antigravity.Enabled) {
+	if !project.IsLinkedWorktree() || !config.IsAgentEnabled(project.Config.Agents.Antigravity.Enabled) {
 		return nil
 	}
 	var out []warnings.Warning
@@ -139,14 +219,9 @@ func AntigravityHTTPMCPWarnings(project *config.ProjectConfig) []warnings.Warnin
 		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
 			continue
 		}
-		out = append(out, warnings.Warning{
-			Code:     warnings.CodeLinkedWorktreeAntigravityHTTPMCP,
-			Subject:  server.ID,
-			Message:  fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, server.ID),
-			Fix:      messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix,
-			Source:   warnings.SourceInternal,
-			Severity: warnings.SeverityWarning,
-		})
+		out = append(out, warning(warnings.CodeLinkedWorktreeAntigravityHTTPMCP, server.ID,
+			fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, server.ID),
+			messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix))
 	}
 	return out
 }

@@ -7,11 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
-	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/linkedworktree"
@@ -250,7 +248,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 			return nil
 		}
 		if automaticLinkedSync {
-			ignored, _ := gitIgnoresWorkspacePaths(ctx, workspaceRoot, paths)
+			ignored, _ := linkedworktree.IgnoredPaths(ctx, workspaceRoot, paths)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -478,7 +476,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	}
 
 	if linked {
-		outputs = append(outputs, linkedworktree.SharedDirs...)
+		outputs = append(outputs, linkedworktree.SharedDirs()...)
 		// Commit shared working/cache symlinks last so a failed or interrupted
 		// initial sync leaves isLinkedWorktreeSynced false and is retried on
 		// the next launch or dispatch.
@@ -654,14 +652,4 @@ func updateGitignoreForWorkspace(sys System, workspaceRoot, block string) error 
 		return install.EnsureGitignore(sys, gitignorePath, block)
 	}
 	return nil
-}
-
-func gitIgnoresWorkspacePaths(ctx context.Context, workspaceRoot string, paths []string) (bool, error) {
-	runner, err := gitrepo.NewRunner(nil)
-	if err != nil {
-		return false, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return runner.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
 }
