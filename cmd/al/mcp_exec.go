@@ -33,7 +33,7 @@ func newMCPExecCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runMCPExec(strings.TrimSpace(client), strings.TrimSpace(serverID))
+			return runMCPExec(strings.TrimSpace(client), serverID)
 		},
 	}
 	cmd.Flags().StringVar(&client, "client", "", "Target client identifier")

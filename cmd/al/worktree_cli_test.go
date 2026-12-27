@@ -58,6 +58,13 @@ transport = "stdio"
 command = "/bin/echo"
 args = ["${AL_REPO_ROOT}"]
 env = { TOKEN = "${AL_SECRET_TOKEN}" }
+[[mcp.servers]]
+id = " repo-fs "
+enabled = true
+clients = ["antigravity"]
+transport = "stdio"
+command = "/bin/ls"
+args = ["-d", "${AL_REPO_ROOT}"]
 `
 	if err := os.WriteFile(filepath.Join(mainDir, ".agent-layer", "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -241,6 +248,11 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 		}
 	}
 
+	padded := testutil.CaptureExec(t, &mcpExecSyscall, nil)
+	_, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", " repo-fs ")
+	require.NoError(t, err)
+	padded.AssertCalled(t, "/bin/ls", []string{"/bin/ls", "-d", wtDir})
+
 	// Switching the launching client to auth_method = "api_key" strips provider-native keys too.
 	cfgPath := filepath.Join(mainDir, ".agent-layer", "config.toml")
 	rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned fixture path.
@@ -278,6 +290,8 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
 	require.EqualError(t, err, "exec failed: [REDACTED]")
 	testutil.ForbidExec(t, &mcpExecSyscall)
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity")
+	require.ErrorContains(t, err, "requires --client and --server")
 	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "codex", "--server", "repo-fs")
 	require.ErrorContains(t, err, "not enabled for client")
 	base := config.DefaultPaths(mainDir).BaseDir
