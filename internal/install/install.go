@@ -77,34 +77,30 @@ type Options struct {
 }
 
 type installer struct {
-	ctx                      context.Context
-	root                     string
-	overwrite                bool
-	policy                   ApplyPolicy
-	overwriteAll             bool
-	overwriteAllDecided      bool
-	overwriteMemoryAll       bool
-	statuslineSkipAnnounced  bool
-	prompter                 *PromptFuncs
-	outWriter                io.Writer
-	warnWriter               io.Writer
-	diffs                    []string
-	unknowns                 []string
-	pinVersion               string
-	templateEntries          map[string][]templateEntry
-	templateMatchCache       map[string]matchCacheEntry
-	diffMaxLines             int
-	managedDiffPreviews      map[string]DiffPreview
-	memoryDiffPreviews       map[string]DiffPreview
-	pendingMigrationOps      []upgradeMigrationOperation
-	migrationRollbackTargets []string
-	// Non-rename coverage filters managed reviews built after migrations run.
-	migrationManifestCoverage map[string]struct{}
-	migrationConfigMigrations []ConfigKeyMigration
-	migrationReport           UpgradeMigrationReport
-	migrationsPrepared        bool
-	sys                       System
-	converter                 PristineConverter
+	ctx                     context.Context
+	root                    string
+	overwrite               bool
+	policy                  ApplyPolicy
+	overwriteAll            bool
+	overwriteAllDecided     bool
+	overwriteMemoryAll      bool
+	statuslineSkipAnnounced bool
+	prompter                *PromptFuncs
+	outWriter               io.Writer
+	warnWriter              io.Writer
+	diffs                   []string
+	unknowns                []string
+	pinVersion              string
+	templateEntries         map[string][]templateEntry
+	templateMatchCache      map[string]matchCacheEntry
+	diffMaxLines            int
+	managedDiffPreviews     map[string]DiffPreview
+	memoryDiffPreviews      map[string]DiffPreview
+	// migrations is the plan snapshot capture, execution, and post-migration
+	// reviews share. It is nil until prepareUpgradeMigrations runs.
+	migrations *migrationPlan
+	sys        System
+	converter  PristineConverter
 	// conversions are the accepted unmodified shipped copies to convert.
 	conversions        []PristineConversion
 	preparedConversion PreparedConversion

@@ -555,7 +555,10 @@ func (inst *installer) writeTemplateDirsTargetPaths(catalogDirs []templateDir) [
 }
 
 func (inst *installer) runMigrationsTargetPaths() []string {
-	return uniqueNormalizedPaths(inst.migrationRollbackTargets)
+	if inst.migrations == nil {
+		return nil
+	}
+	return inst.migrations.rollbackTargets
 }
 
 func (inst *installer) updateGitignoreTargetPaths() []string {

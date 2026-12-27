@@ -322,6 +322,38 @@ func TestRunWithOverwrite_RollbackScopesToExecutedStepTargets(t *testing.T) {
 	}
 }
 
+// The paths sit outside every template and unknown-file scan, so only the
+// migration plan can put them in the snapshot.
+func TestRunWithOverwrite_RollbackRestoresPartiallyAppliedMigrations(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+	for _, name := range []string{"first-old", "second-old", "second-new"} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(name+"\n"), 0o600))
+	}
+	withMigrationManifestOverride(t, "1.1.0", `{
+  "schema_version": 1,
+  "target_version": "1.1.0",
+  "min_prior_version": "1.0.0",
+  "operations": [
+    {"id": "a-applies", "kind": "rename_file", "rationale": "Move", "from": "first-old", "to": "first-new"},
+    {"id": "b-conflicts", "kind": "rename_file", "rationale": "Conflict", "from": "second-old", "to": "second-new"}
+  ]
+}`)
+
+	err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
+	require.ErrorContains(t, err, "execute migration b-conflicts")
+
+	snapshot := latestSnapshot(t, root)
+	require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
+	require.Equal(t, "runMigrations", snapshot.FailureStep)
+	for _, name := range []string{"first-old", "second-old", "second-new"} {
+		data, readErr := os.ReadFile(filepath.Join(root, name)) // #nosec G304 -- test-controlled path.
+		require.NoError(t, readErr)
+		require.Equal(t, name+"\n", string(data))
+	}
+	require.NoFileExists(t, filepath.Join(root, "first-new"))
+}
+
 func TestRollbackUpgradeSnapshot_RestoresAppliedSnapshot(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer", "tmp"), 0o700); err != nil {

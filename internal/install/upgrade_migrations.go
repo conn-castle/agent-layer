@@ -139,10 +139,14 @@ type sourceVersionResolution struct {
 }
 
 type migrationPlan struct {
-	report                    UpgradeMigrationReport
-	executable                []upgradeMigrationOperation
-	rollbackTargets           []string
-	coveredPaths              map[string]struct{}
+	// report starts as planned; runMigrations records applied and no-op statuses.
+	report          UpgradeMigrationReport
+	executable      []upgradeMigrationOperation
+	rollbackTargets []string
+	// coveredPaths filters previews built before migrations run.
+	coveredPaths map[string]struct{}
+	// postMigrationCoveredPaths omits renames: once migrations run, a rename
+	// destination's diff describes a pending template overwrite.
 	postMigrationCoveredPaths map[string]struct{}
 	configMigrations          []ConfigKeyMigration
 }
@@ -152,12 +156,7 @@ func (inst *installer) prepareUpgradeMigrations() error {
 	if err != nil {
 		return err
 	}
-	inst.pendingMigrationOps = plan.executable
-	inst.migrationRollbackTargets = plan.rollbackTargets
-	inst.migrationManifestCoverage = plan.postMigrationCoveredPaths
-	inst.migrationConfigMigrations = plan.configMigrations
-	inst.migrationReport = plan.report
-	inst.migrationsPrepared = true
+	inst.migrations = &plan
 	return nil
 }
 
@@ -313,21 +312,21 @@ func (inst *installer) upgradeMigrationTargetVersion() (string, error) {
 }
 
 func (inst *installer) runMigrations() error {
-	if !inst.migrationsPrepared {
-		if err := inst.prepareUpgradeMigrations(); err != nil {
-			return err
-		}
+	// Preparing here would be too late: the snapshot would lack the rollback targets.
+	if inst.migrations == nil {
+		return errors.New("upgrade migrations were not prepared before execution")
 	}
-	if len(inst.migrationReport.Entries) == 0 {
+	report := &inst.migrations.report
+	if len(report.Entries) == 0 {
 		return nil
 	}
 
-	entryIndex := make(map[string]int, len(inst.migrationReport.Entries))
-	for idx, entry := range inst.migrationReport.Entries {
+	entryIndex := make(map[string]int, len(report.Entries))
+	for idx, entry := range report.Entries {
 		entryIndex[entry.ID] = idx
 	}
 
-	for _, op := range inst.pendingMigrationOps {
+	for _, op := range inst.migrations.executable {
 		changed, err := inst.executeUpgradeMigrationOperation(op)
 		if err != nil {
 			return fmt.Errorf("execute migration %s (%s): %w", op.ID, op.Kind, err)
@@ -337,13 +336,13 @@ func (inst *installer) runMigrations() error {
 			continue
 		}
 		if changed {
-			inst.migrationReport.Entries[idx].Status = UpgradeMigrationStatusApplied
+			report.Entries[idx].Status = UpgradeMigrationStatusApplied
 			continue
 		}
-		inst.migrationReport.Entries[idx].Status = UpgradeMigrationStatusNoop
+		report.Entries[idx].Status = UpgradeMigrationStatusNoop
 	}
 
-	return writeUpgradeMigrationReport(inst.warnOutput(), inst.migrationReport)
+	return writeUpgradeMigrationReport(inst.warnOutput(), *report)
 }
 
 func writeUpgradeMigrationReport(out io.Writer, report UpgradeMigrationReport) error {
