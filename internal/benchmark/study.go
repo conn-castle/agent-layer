@@ -289,11 +289,9 @@ func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
 	readiness := defaultReadiness()
 	executor := PierExecutor{}
 	checks := studyChecks{
-		datasets:     readiness.datasets,
-		diskCapacity: readiness.diskCapacity,
-		hostArchitecture: func(ctx context.Context) (string, error) {
-			return detectDockerHostArchitecture(ctx, runDockerCommand)
-		},
+		datasets:               readiness.datasets,
+		diskCapacity:           readiness.diskCapacity,
+		hostArchitecture:       readiness.detectDockerHostArchitecture,
 		preflight:              preflight,
 		verifyPier:             verifyPinnedPier,
 		validateAuthentication: validateAuthentication,

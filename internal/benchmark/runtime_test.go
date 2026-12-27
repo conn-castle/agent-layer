@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
@@ -47,7 +49,8 @@ func TestNormalizePierPreservesOutcomeCostAndDiagnostics(t *testing.T) {
 	}
 }
 
-func TestCompletedPierExecutionIsRecoveredWithoutProviderRetry(t *testing.T) {
+func completedPierFixture(t *testing.T, cleanupErr error) ExecutionRequest {
+	t.Helper()
 	model, effort, err := ParseModelSelection("fable:high")
 	if err != nil {
 		t.Fatal(err)
@@ -63,11 +66,12 @@ func TestCompletedPierExecutionIsRecoveredWithoutProviderRetry(t *testing.T) {
 	if err := promoteSanitizedPierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePierExecutionReceipt(request, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePierExecutionReceipt(request, nil, cleanupErr))
+	return request
+}
 
-	retry := request
+func TestCompletedPierExecutionIsRecoveredWithoutProviderRetry(t *testing.T) {
+	retry := completedPierFixture(t, nil)
 	retry.EventID = "would-have-called-provider"
 	result, found, err := (PierExecutor{}).recoverCompletedPierExecution(retry)
 	if err != nil {
@@ -88,64 +92,53 @@ func TestCompletedPierExecutionIsRecoveredWithoutProviderRetry(t *testing.T) {
 }
 
 func TestRecoveredCleanupProducesAcceptedStudyResult(t *testing.T) {
-	model, effort, err := ParseModelSelection("fable:high")
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence := t.TempDir()
-	request := ExecutionRequest{
-		RepoRoot: t.TempDir(), EvidenceDir: evidence, EventID: "first-event",
-		Attempt: 1, Task: "example-task", Model: model, Effort: effort,
-		Arm: ArmBaseline, TaskChecksum: "task-checksum", EnvironmentIdentity: "environment-one",
-	}
-	if err := promoteSanitizedPierArtifacts(request, writePierStage(t, "task-checksum", .5, 3.5)); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePierExecutionReceipt(request, nil, errors.New("docker daemon unavailable")); err != nil {
-		t.Fatal(err)
-	}
-	receiptPath := filepath.Join(evidence, "attempts", "1", "tasks", "example-task", benchmarkArtifactsDir, "first-event", "execution-receipt.json")
-	var original pierExecutionReceipt
-	if err := readStudyJSON(receiptPath, &original); err != nil {
-		t.Fatal(err)
-	}
+	request := completedPierFixture(t, errors.New("docker daemon unavailable"))
+	root, err := artifactDestination(request)
+	require.NoError(t, err)
+	receiptPath := filepath.Join(root, "execution-receipt.json")
+	var original, unchanged, recovered pierExecutionReceipt
+	require.NoError(t, readStudyJSON(receiptPath, &original))
 	retry := request
 	retry.EventID = "would-have-called-provider"
+
+	// A zero-value executor must use the Docker CLI and the host OS.
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, commandDocker), "#!/bin/sh\nprintf '%s ' \"$1\" >> "+shellQuote(filepath.Join(bin, "log"))+`
+case "$1" in
+ps) printf '0123456789ab\texample-task__abc1234\n' ;;
+inspect) printf 'true\tsha256:`+strings.Repeat("a", 64)+`\n' ;;
+esac
+`)
+	t.Setenv("PATH", bin)
 
 	failing := PierExecutor{runDocker: func(context.Context, ...string) ([]byte, error) {
 		return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
 	}}
-	if _, _, err := failing.recoverCompletedPierExecution(retry); err == nil || !strings.Contains(err.Error(), "without a provider retry") {
-		t.Fatalf("failed cleanup retry error = %v", err)
-	}
-	var unchanged pierExecutionReceipt
-	if err := readStudyJSON(receiptPath, &unchanged); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(unchanged, original) {
-		t.Fatalf("failed cleanup retry rewrote receipt: %#v", unchanged)
-	}
+	_, err = failing.Execute(t.Context(), retry)
+	require.ErrorContains(t, err, "without a provider retry")
+	require.ErrorContains(t, err, "list Pier containers")
+	require.NoError(t, readStudyJSON(receiptPath, &unchanged))
+	require.Equal(t, original, unchanged)
 
-	result, found, err := PierExecutor{runDocker: noDockerResources}.recoverCompletedPierExecution(retry)
-	if err != nil || !found || result.EventID != "first-event" {
-		t.Fatalf("recovered result = %#v, found = %t, err = %v", result, found, err)
+	result, err := (PierExecutor{}).Execute(t.Context(), retry)
+	require.NoError(t, err)
+	require.Equal(t, request.EventID, result.EventID)
+	repair := ""
+	if runtime.GOOS == platformLinux {
+		repair = "inspect exec "
 	}
-	var recovered pierExecutionReceipt
-	if err := readStudyJSON(receiptPath, &recovered); err != nil {
-		t.Fatal(err)
-	}
-	expected := original
-	expected.CleanupSucceeded = true
-	if !reflect.DeepEqual(recovered, expected) {
-		t.Fatalf("recovered receipt = %#v, want %#v", recovered, expected)
-	}
+	require.Equal(t, "ps "+repair+"rm network volume image image image image ", readStubFile(t, bin, "log"))
+	require.NoError(t, readStudyJSON(receiptPath, &recovered))
+	original.CleanupSucceeded = true
+	require.Equal(t, original, recovered)
+
 	// The study writes the recovered result as the cell's result; every later
 	// progress check and report must accept it rather than report corruption.
-	resultPath := armResultPath(evidence, "example-task", 1)
+	resultPath := armResultPath(request.EvidenceDir, "example-task", 1)
 	if err := writeJSON(resultPath, result); err != nil {
 		t.Fatal(err)
 	}
-	arm := matrixArm{Mode: ArmBaseline, Loaded: loadedBenchmarkPlan{Model: model, Effort: effort}}
+	arm := matrixArm{Mode: ArmBaseline, Loaded: loadedBenchmarkPlan{Model: request.Model, Effort: request.Effort}}
 	if _, err := readStudyResult(resultPath, "example-task", 1, "task-checksum", "environment-one", arm); err != nil {
 		t.Fatalf("study rejected recovered result: %v", err)
 	}
@@ -210,47 +203,6 @@ func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 func TestLinuxCleanupRepairsLogOwnershipBeforeContainerRemoval(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 1)
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"}
-	var calls []string
-	executor := PierExecutor{hostOS: platformLinux, runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
-		call := strings.Join(arguments, " ")
-		calls = append(calls, call)
-		switch arguments[0] {
-		case "ps":
-			return []byte("0123456789ab\texample-task__abc1234\n"), nil
-		case "inspect":
-			return []byte("true\tsha256:" + strings.Repeat("a", 64) + "\n"), nil
-		case "network", "volume", "image":
-			return nil, nil
-		default:
-			return nil, nil
-		}
-	}}
-	if err := executor.cleanupPierDockerResources(stage, request); err != nil {
-		t.Fatal(err)
-	}
-	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
-	wantInspect := `inspect --format {{.State.Running}}{{"\t"}}{{.Image}} 0123456789ab`
-	wantRepair := "exec --user 0 0123456789ab chown -R " + owner + " /logs"
-	inspect, repair, removal := -1, -1, -1
-	for index, call := range calls {
-		if call == wantInspect {
-			inspect = index
-		}
-		if call == wantRepair {
-			repair = index
-		}
-		if call == "rm --force 0123456789ab" {
-			removal = index
-		}
-	}
-	if inspect < 0 || repair < 0 || removal < 0 || inspect >= repair || repair >= removal {
-		t.Fatalf("ownership repair did not precede removal: %#v", calls)
-	}
-}
-
-func TestLinuxCleanupRepairsStoppedContainerThroughItsPinnedImage(t *testing.T) {
-	stage := writePierStage(t, "task-checksum", .5, 1)
-	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"}
 	image := "sha256:" + strings.Repeat("a", 64)
 	var calls []string
 	executor := PierExecutor{hostOS: platformLinux, runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
@@ -258,8 +210,11 @@ func TestLinuxCleanupRepairsStoppedContainerThroughItsPinnedImage(t *testing.T) 
 		calls = append(calls, call)
 		switch arguments[0] {
 		case "ps":
-			return []byte("0123456789ab\texample-task__abc1234\n"), nil
+			return []byte("abcdef012345\texample-task__abc1234\n0123456789ab\texample-task__abc1234\n"), nil
 		case "inspect":
+			if arguments[len(arguments)-1] == "abcdef012345" {
+				return []byte("true\t" + image), nil
+			}
 			return []byte("false\t" + image + "\n"), nil
 		default:
 			return nil, nil
@@ -269,37 +224,21 @@ func TestLinuxCleanupRepairsStoppedContainerThroughItsPinnedImage(t *testing.T) 
 		t.Fatal(err)
 	}
 	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
-	want := "run --rm --network none --user 0 --volumes-from 0123456789ab --entrypoint chown " + image + " -R " + owner + " /logs"
-	joined := strings.Join(calls, "\n")
-	if !strings.Contains(joined, want+"\nrm --force 0123456789ab") {
-		t.Fatalf("stopped-container ownership repair did not precede removal: %#v", calls)
+	want := []string{
+		`inspect --format {{.State.Running}}{{"\t"}}{{.Image}} abcdef012345`,
+		"exec --user 0 abcdef012345 chown -R " + owner + " /logs",
+		`inspect --format {{.State.Running}}{{"\t"}}{{.Image}} 0123456789ab`,
+		"run --rm --network none --user 0 --volumes-from 0123456789ab --entrypoint chown " + image + " -R " + owner + " /logs",
+		"rm --force abcdef012345 0123456789ab",
 	}
+	require.Contains(t, strings.Join(calls, "\n"), strings.Join(want, "\n"))
 }
 
 func TestCleanupPierDockerResourcesRejectsUnrelatedProject(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 1)
-	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	data, err := os.ReadFile(resultPath) // #nosec G304 -- path is rooted in a test-owned temporary stage.
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		t.Fatal(err)
-	}
-	result["trial_name"] = "unrelated-task__Abc1234"
-	data, err = json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(resultPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	err = (PierExecutor{}).cleanupPierDockerResources(stage, ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"})
-	if err == nil || !strings.Contains(err.Error(), "does not match benchmark task") {
-		t.Fatalf("unrelated cleanup error = %v", err)
-	}
+	request := ExecutionRequest{Task: "unrelated-task", TaskChecksum: "task-checksum"}
+	err := (PierExecutor{runDocker: noDockerResources}).cleanupPierDockerResources(stage, request)
+	require.ErrorContains(t, err, "does not match benchmark task")
 }
 
 func TestPierCleanupIdentifiesTrialDirectoryAfterCancelledResult(t *testing.T) {

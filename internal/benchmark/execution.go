@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -318,9 +319,8 @@ func (request ExecutionRequest) pinnedDatasets() pinnedDatasets {
 	return defaultPinnedDatasets()
 }
 
-// PierExecutor invokes the pinned official Pier adapter once. Its fields are the
-// settings that every cleanup of that invocation's Docker resources uses. An unset
-// field selects the current host OS or the real Docker command.
+// PierExecutor invokes the pinned official Pier adapter once.
+// The zero value uses the host OS and Docker CLI for cleanup.
 type PierExecutor struct {
 	hostOS    string
 	runDocker func(context.Context, ...string) ([]byte, error)
@@ -882,9 +882,7 @@ func runDockerCommand(ctx context.Context, arguments ...string) ([]byte, error) 
 // exact Pier trial that just exited. Pier 0.3.1 can abandon its shielded
 // teardown when cancellation closes the Python event loop.
 func (executor PierExecutor) cleanupPierDockerResources(stage string, request ExecutionRequest) error {
-	if executor.hostOS == "" {
-		executor.hostOS = runtime.GOOS
-	}
+	hostOS := cmp.Or(executor.hostOS, runtime.GOOS)
 	if executor.runDocker == nil {
 		executor.runDocker = runDockerCommand
 	}
@@ -947,7 +945,7 @@ func (executor PierExecutor) cleanupPierDockerResources(stage string, request Ex
 			}
 			ids = append(ids, fields[0])
 		}
-		if resource.name == "container" && executor.hostOS == platformLinux {
+		if resource.name == "container" && hostOS == platformLinux {
 			owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
 			for _, id := range ids {
 				inspectOutput, inspectErr := executor.runDocker(ctx, "inspect", dockerFormatFlag, `{{.State.Running}}{{"\t"}}{{.Image}}`, id)

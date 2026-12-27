@@ -381,16 +381,19 @@ func TestCanonicalizedTerminalTimeoutIsSkippedAndNextCellRuns(t *testing.T) {
 	}
 }
 
-func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *testing.T) {
-	request, stage := terminalVerifierTimeoutFixture(t)
+func timeoutRecoveryPreparation(request ExecutionRequest) matrixPreparation {
 	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}}
 	arm := matrixArmFixture(filepath.Dir(request.EvidenceDir), "recovery", request.Arm, request.Model, request.Effort, tasks)
 	arm.StateDir = request.EvidenceDir
-	preparation := matrixPreparation{
+	return matrixPreparation{
 		arms: []matrixArm{arm}, tasks: tasks,
 		checksums:    map[string]string{request.Task: request.TaskChecksum},
 		environments: map[string]string{request.Task: request.EnvironmentIdentity},
 	}
+}
+
+func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *testing.T) {
+	request, stage := terminalVerifierTimeoutFixture(t)
 	datasets := defaultPinnedDatasets()
 	checkout := filepath.Join(t.TempDir(), "checkout")
 	if err := os.Rename(datasets.cachedTaskRootPath(request.RepoRoot, BenchmarkSourceDeepSWE, ""), checkout); err != nil {
@@ -398,12 +401,12 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 	}
 	datasets.preparedDeepSWE = checkout
 	checks := studyChecks{datasets: datasets, replayVerifier: PierExecutor{runDocker: noDockerResources}.replayVerifier}
-	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil)
+	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, timeoutRecoveryPreparation(request), nil)
 	if err != nil || recovered != 1 {
 		t.Fatalf("recovery-only result = %d, %v", recovered, err)
 	}
 	var result AttemptResult
-	if err := readStudyJSON(armResultPath(arm.StateDir, request.Task, 1), &result); err != nil {
+	if err := readStudyJSON(armResultPath(request.EvidenceDir, request.Task, 1), &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.VerifierOutcome != verifierOutcomeTestTimeout || result.F2PTotal != 3 {
@@ -425,15 +428,7 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 
 func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
 	request, stage := retainedVerifierFailureFixture(t, "VerifierTimeoutError")
-	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}}
-	arm := matrixArmFixture(filepath.Dir(request.EvidenceDir), "recovery", request.Arm, request.Model, request.Effort, tasks)
-	arm.StateDir = request.EvidenceDir
-	preparation := matrixPreparation{
-		arms: []matrixArm{arm}, tasks: tasks,
-		checksums:    map[string]string{request.Task: request.TaskChecksum},
-		environments: map[string]string{request.Task: request.EnvironmentIdentity},
-	}
-	recovered, err := studyChecks{}.recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil)
+	recovered, err := studyChecks{}.recoverTerminalVerifierTimeoutCells(t.Context(), request.RepoRoot, timeoutRecoveryPreparation(request), nil)
 	if err != nil || recovered != 0 {
 		t.Fatalf("unclassified recovery = %d, %v", recovered, err)
 	}
