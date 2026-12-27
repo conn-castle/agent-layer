@@ -33,11 +33,14 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 	if opts.System == nil {
 		return nil, fmt.Errorf(messages.InstallSystemRequired)
 	}
-	inst := newInstaller(root, opts.System)
-	inst.pinVersion = plan.PinVersionChange.Target
-	inst.diffMaxLines = normalizeDiffMaxLines(opts.MaxDiffLines)
+	inst := &installer{
+		root:         root,
+		sys:          opts.System,
+		pinVersion:   plan.PinVersionChange.Target,
+		diffMaxLines: normalizeDiffMaxLines(opts.MaxDiffLines),
+	}
 
-	templatePathByRel, err := inst.discovery.allTemplatePathByRel()
+	templatePathByRel, err := inst.templates().allTemplatePathByRel()
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +53,7 @@ func BuildUpgradePlanDiffPreviews(root string, plan UpgradePlan, opts UpgradePla
 		if err != nil {
 			return nil, err
 		}
-		ungatedTemplatePaths, err = inst.discovery.ungatedTemplatePathByRel()
+		ungatedTemplatePaths, err = inst.templates().ungatedTemplatePathByRel()
 		if err != nil {
 			return nil, err
 		}

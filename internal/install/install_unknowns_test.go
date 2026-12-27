@@ -28,7 +28,7 @@ func TestScanUnknownRoot_StatError(t *testing.T) {
 	firstRoot := filepath.Join(root, ".agent-layer")
 	sys.statErrs[normalizePath(firstRoot)] = statBoom
 
-	inst := newInstaller(root, sys)
+	inst := &installer{root: root, sys: sys}
 	err := inst.scanUnknowns()
 	if err == nil {
 		t.Fatalf("expected error when a scan root fails to stat")
@@ -51,7 +51,7 @@ func TestScanUnknowns_LegacyStatuslineSourceIsKnown(t *testing.T) {
 		t.Fatalf("write legacy statusline source: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestScanUnknowns_SyncLockIsKnown(t *testing.T) {
 		t.Fatalf("write sync lock: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -102,7 +102,6 @@ func setupUnknownFile(t *testing.T) (*installer, string) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 	}
 	return inst, unknownPath
 }
@@ -159,7 +158,6 @@ func TestHandleUnknowns_DeleteError(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			DeleteUnknownAllFunc: func([]string) (bool, error) { return true, nil },
 			DeleteUnknownFunc:    func(string) (bool, error) { return true, nil },
@@ -229,7 +227,7 @@ func TestScanUnknowns_SortsByRelativePath(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := os.WriteFile(inst.upgradeKeepListPath(), []byte(".agent-layer/a/keep.txt\n"), 0o600); err != nil {
 		t.Fatalf("write keep list: %v", err)
 	}
@@ -322,7 +320,6 @@ func TestHandleUnknowns_IndividualDeleteError(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			DeleteUnknownAllFunc: func([]string) (bool, error) {
 				return false, nil // Don't delete all
@@ -346,7 +343,7 @@ func TestUpgradeScansSkipPrivateSnapshots(t *testing.T) {
 
 	_, err := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}, TargetPinVersion: "1.1.0"})
 	require.NoError(t, err)
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	unknowns, err := inst.scanCurrentUnknowns()
 	require.NoError(t, err)
 	require.Empty(t, unknowns)
@@ -365,7 +362,7 @@ func TestBuildKnownPaths_PreservesDispatchRuntimeState(t *testing.T) {
 		t.Fatalf("write dispatch state: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -380,7 +377,7 @@ func TestScanUnknowns_NoUnknownsAfterFreshRun(t *testing.T) {
 		t.Fatalf("seed repo: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -407,7 +404,6 @@ func TestHandleUnknowns_DocsAgentLayerOrphan_DetectedAndDeleted(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			DeleteUnknownAllFunc: func(paths []string) (bool, error) {
 				promptedPaths = paths
@@ -440,7 +436,7 @@ func TestScanUnknowns_DocsAgentLayerOrphan_Detected(t *testing.T) {
 		t.Fatalf("write orphan: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -460,7 +456,7 @@ func TestBuildKnownPaths_IncludesDocsAgentLayerTemplateFiles(t *testing.T) {
 		t.Fatalf("seed repo: %v", err)
 	}
 	seedWorkflowBundleForTest(t, root)
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	known, err := inst.buildKnownPaths()
 	if err != nil {
 		t.Fatalf("buildKnownPaths: %v", err)
@@ -506,7 +502,6 @@ func setupTmpAndOtherUnknowns(t *testing.T) (inst *installer, tmpFile, otherFile
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 	}
 	return inst, tmpFile, otherFile
 }
@@ -638,7 +633,6 @@ func TestHandleUnknowns_OnlyTmpFiles_NoPerFileLoop(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			DeleteUnknownAllFunc:    func([]string) (bool, error) { return false, nil },
 			DeleteUnknownTmpAllFunc: func([]string) (bool, error) { return true, nil },
@@ -684,7 +678,6 @@ func TestHandleUnknowns_TopLevelSummaryCollapsesTmp(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			DeleteUnknownAllFunc: func(paths []string) (bool, error) {
 				captured = paths
@@ -777,7 +770,7 @@ func TestBuildKnownPaths_PreservesImportedSkillState(t *testing.T) {
 		}
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	known, err := inst.buildKnownPaths()
 	if err != nil {
 		t.Fatalf("buildKnownPaths: %v", err)
@@ -807,7 +800,7 @@ func TestScanUnknowns_WizardBackupsArePreserved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatal(err)
 	}

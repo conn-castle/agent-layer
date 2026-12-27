@@ -530,7 +530,7 @@ func TestWriteManagedBaselineIfConsistent_EarlyReturnAndBaselineReadError(t *tes
 	if err := os.WriteFile(statePath, []byte("{bad-json"), 0o600); err != nil {
 		t.Fatalf("corrupt baseline: %v", err)
 	}
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.writeManagedBaselineIfConsistent(baselineStateSourceWrittenByInit); err == nil {
 		t.Fatal("expected baseline decode error")
 	}

@@ -35,7 +35,7 @@ func TestRetiredLocalRootSymlinkIsProtectedWithoutTraversal(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0o600))
 	local := filepath.Join(root, ".agent-layer", "skills", "ship-pr")
 	require.NoError(t, os.Symlink(outside, local))
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	known, err := inst.buildKnownPaths()
 	require.NoError(t, err)
 	require.Contains(t, known, local)

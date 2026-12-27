@@ -56,14 +56,13 @@ func TestBuildPlanChangeDiffPreview_Modes(t *testing.T) {
 	inst := &installer{
 		root:         root,
 		sys:          RealSystem{},
-		discovery:    newTemplateDiscovery(root, RealSystem{}),
 		diffMaxLines: 20,
 	}
 	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	if err := os.WriteFile(blockPath, []byte("# custom block\n"), 0o600); err != nil {
 		t.Fatalf("write managed customization: %v", err)
 	}
-	templatePathByRel, err := inst.discovery.allTemplatePathByRel()
+	templatePathByRel, err := inst.templates().allTemplatePathByRel()
 	if err != nil {
 		t.Fatalf("allTemplatePathByRel: %v", err)
 	}
@@ -103,10 +102,9 @@ func TestBuildPlanChangeDiffPreview_Errors(t *testing.T) {
 	inst := &installer{
 		root:         root,
 		sys:          RealSystem{},
-		discovery:    newTemplateDiscovery(root, RealSystem{}),
 		diffMaxLines: 20,
 	}
-	templatePathByRel, err := inst.discovery.allTemplatePathByRel()
+	templatePathByRel, err := inst.templates().allTemplatePathByRel()
 	if err != nil {
 		t.Fatalf("allTemplatePathByRel: %v", err)
 	}

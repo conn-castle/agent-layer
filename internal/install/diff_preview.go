@@ -60,7 +60,7 @@ func normalizeDiffMaxLines(value int) int {
 }
 
 func (inst *installer) buildManagedDiffPreviews(entries []string) ([]DiffPreview, map[string]DiffPreview, error) {
-	templatePathByRel, err := inst.discovery.managedTemplatePathByRel()
+	templatePathByRel, err := inst.templates().managedTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -90,7 +90,7 @@ func (inst *installer) filterMigrationCoveredDiffs(entries []string) []string {
 }
 
 func (inst *installer) buildMemoryDiffPreviews(entries []string) ([]DiffPreview, map[string]DiffPreview, error) {
-	templatePathByRel, err := inst.discovery.memoryTemplatePathByRel()
+	templatePathByRel, err := inst.templates().memoryTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}

@@ -116,14 +116,17 @@ func BuildUpgradePlan(root string, opts UpgradePlanOptions) (UpgradePlan, error)
 		targetPinVersion = normalized
 	}
 
-	inst := newInstaller(root, opts.System)
-	inst.pinVersion = targetPinVersion
+	inst := &installer{
+		root:       root,
+		pinVersion: targetPinVersion,
+		sys:        opts.System,
+	}
 	migrationPlan, err := inst.planUpgradeMigrations()
 	if err != nil {
 		return UpgradePlan{}, err
 	}
 
-	templateEntries, err := inst.discovery.currentTemplateEntries()
+	templateEntries, err := inst.templates().currentTemplateEntries()
 	if err != nil {
 		return UpgradePlan{}, err
 	}
@@ -257,7 +260,7 @@ func (inst *installer) movedFileUpdates(plan migrationPlan, effects migrationPat
 	if !hasRenameMigration(plan.executable) {
 		return additions, updates, nil
 	}
-	templatePaths, err := inst.discovery.ungatedTemplatePathByRel()
+	templatePaths, err := inst.templates().ungatedTemplatePathByRel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -626,7 +629,7 @@ func (inst *installer) templateOrphans(templateEntries []templatedPath) ([]upgra
 		templatePaths[entry.relPath] = struct{}{}
 	}
 
-	dirs, err := inst.discovery.activeAllTemplateDirs()
+	dirs, err := inst.templates().activeAllTemplateDirs()
 	if err != nil {
 		return nil, err
 	}

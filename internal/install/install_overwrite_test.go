@@ -24,7 +24,6 @@ func TestShouldOverwrite_MemoryPathPromptsPerFile(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return false, false, nil },
 			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) {
@@ -67,7 +66,6 @@ func TestShouldOverwrite_UsesUnifiedOverwritePrompter(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			OverwriteAllUnifiedPreviewFunc: func(managed []DiffPreview, memory []DiffPreview) (bool, bool, error) {
 				unifiedCalled++
@@ -132,9 +130,8 @@ func TestResolveOverwriteAllDecisions_NoDiffsSkipsPrompt(t *testing.T) {
 	root := t.TempDir()
 	unifiedCalls := 0
 	inst := &installer{
-		root:      root,
-		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
+		root: root,
+		sys:  RealSystem{},
 		prompter: &PromptFuncs{
 			OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) {
 				unifiedCalls++
@@ -168,9 +165,8 @@ func TestResolveOverwriteAllDecisions_UnifiedPromptError(t *testing.T) {
 	}
 
 	inst := &installer{
-		root:      root,
-		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
+		root: root,
+		sys:  RealSystem{},
 		prompter: &PromptFuncs{
 			OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) {
 				return false, false, errors.New("unified prompt failed")
@@ -197,7 +193,6 @@ func TestLookupDiffPreview_FallbackPinPreview(t *testing.T) {
 		root:       root,
 		pinVersion: "0.2.0",
 		sys:        RealSystem{},
-		discovery:  newTemplateDiscovery(root, RealSystem{}),
 	}
 	preview, err := inst.lookupDiffPreview(pinVersionRelPath)
 	if err != nil {
@@ -213,7 +208,7 @@ func TestLookupDiffPreview_MissingTemplateMapping(t *testing.T) {
 	sys := newFaultSystem(RealSystem{})
 	path := ".agent-layer/unknown.file"
 	sys.readErrs[filepath.Join(root, filepath.FromSlash(path))] = errors.New("must report mapping error before reading")
-	inst := newInstaller(root, sys)
+	inst := &installer{root: root, sys: sys}
 	_, err := inst.lookupDiffPreview(path)
 	if err == nil || err.Error() != fmt.Sprintf(messages.InstallMissingTemplatePathMappingFmt, path) {
 		t.Fatalf("expected missing-template-mapping error before read, got %v", err)
@@ -222,7 +217,7 @@ func TestLookupDiffPreview_MissingTemplateMapping(t *testing.T) {
 
 func TestLookupDiffPreview_NotExistFallback(t *testing.T) {
 	root := t.TempDir()
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 
 	preview, err := inst.lookupDiffPreview(".agent-layer/gitignore.block")
 	if err != nil {
@@ -246,7 +241,7 @@ func TestListMemoryDiffs_Success(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	diffs, err := inst.listMemoryDiffs()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -276,7 +271,7 @@ func TestShouldOverwrite_UnifiedDecisionCachedAcrossManagedAndMemory(t *testing.
 	sys := newFaultSystem(RealSystem{})
 	unifiedCalls := 0
 	perFileCalls := 0
-	inst := &installer{root: root, overwrite: true, sys: sys, discovery: newTemplateDiscovery(root, sys)}
+	inst := &installer{root: root, overwrite: true, sys: sys}
 	inst.prompter = &PromptFuncs{
 		OverwriteAllUnifiedPreviewFunc: func(managed, memory []DiffPreview) (bool, bool, error) {
 			unifiedCalls++
@@ -331,7 +326,7 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 			sys := newFaultSystem(RealSystem{})
 			sys.readErrs[normalizePath(path)] = wantErr
 			inst := &installer{
-				root: root, sys: sys, discovery: newTemplateDiscovery(root, sys),
+				root: root, sys: sys,
 				prompter: &PromptFuncs{
 					OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) {
 						t.Fatal("prompt must not run after preview error")

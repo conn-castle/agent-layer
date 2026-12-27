@@ -444,7 +444,7 @@ func TestTemplateOrigins_RenamedSymlinkParentStatError(t *testing.T) {
 	if err := os.Symlink(external, sourceDir); err != nil {
 		t.Fatal(err)
 	}
-	inst := &installer{root: root, pinVersion: "1.1.0", sys: RealSystem{}, discovery: newTemplateDiscovery(root, RealSystem{})}
+	inst := &installer{root: root, pinVersion: "1.1.0", sys: RealSystem{}}
 	plan, err := inst.planUpgradeMigrations()
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +453,7 @@ func TestTemplateOrigins_RenamedSymlinkParentStatError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	templatePaths, err := inst.discovery.ungatedTemplatePathByRel()
+	templatePaths, err := inst.templates().ungatedTemplatePathByRel()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -101,7 +101,7 @@ func TestBuildUpgradePlan_ListsUserPathsAndPreviewsNonRegularRemovals(t *testing
 
 func TestBuildUpgradePlan_UnknownDeletionsMatchApplyScan(t *testing.T) {
 	root := t.TempDir()
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.2.3"}))
 	for _, path := range []string{
 		".agent-layer/skills/my-workflow/SKILL.md",
@@ -146,7 +146,7 @@ func TestBuildUpgradePlan_UnknownDeletionsMatchApplyScan(t *testing.T) {
 
 func TestPlanUnknownDeletions_ExcludesRepresentedDeletedKeptAndKnownPaths(t *testing.T) {
 	root := t.TempDir()
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	paths := []string{
 		".agent-layer/skills/orphan-dir/file.md",
 		".agent-layer/skills/rename-dir/file.md",
@@ -178,7 +178,7 @@ func TestPlanUnknownDeletions_ExcludesRepresentedDeletedKeptAndKnownPaths(t *tes
 
 func TestPlanUnknownDeletions_ReportsWhereMigrationsLeaveUnknownPaths(t *testing.T) {
 	root := t.TempDir()
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	for _, path := range []string{
 		".agent-layer/skills/old-name/SKILL.md",
 		".agent-layer/skills/new-name/SKILL.md",
@@ -217,7 +217,7 @@ func TestPlanUnknownDeletions_ReportsWhereMigrationsLeaveUnknownPaths(t *testing
 
 func TestPlanUnknownDeletions_ExcludesStorageRenameDestinations(t *testing.T) {
 	root := t.TempDir()
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	for _, path := range []string{
 		".agent-layer/skills/storage-bound/SKILL.md",
 		".agent-layer/skills/legacy-bound/SKILL.md",
@@ -389,7 +389,7 @@ func TestBuildUpgradePlan_DetectsCategoriesAndRename(t *testing.T) {
 	// Simulate a rename candidate for a selected catalog skill. LICENSE keeps
 	// the directory active after SKILL.md is moved to the orphan path.
 	playwrightDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
-	manager := newInstaller(root, RealSystem{})
+	manager := &installer{root: root, sys: RealSystem{}}
 	if err := manager.writeTemplateDirCached(templateDir{templateRoot: "skills-catalog/benchmark", destRoot: playwrightDir}); err != nil {
 		t.Fatalf("seed playwright catalog skill: %v", err)
 	}
@@ -523,7 +523,7 @@ func TestUpgradeEvidence_ManagedDiffBaselineValidation(t *testing.T) {
 			_, baselineErr := readManagedBaselineState(root, sys)
 			promptCalled := false
 			inst := &installer{
-				root: root, sys: sys, discovery: newTemplateDiscovery(root, sys),
+				root: root, sys: sys,
 				prompter: &PromptFuncs{
 					OverwriteAllUnifiedPreviewFunc: func(managed, memory []DiffPreview) (bool, bool, error) {
 						promptCalled = true
@@ -830,8 +830,8 @@ func TestBuildUpgradePlan_RemovalEvidenceFailuresBeforeFiltering(t *testing.T) {
 				seedWorkflowBundleForTest(t, root)
 				absPath := filepath.Join(root, filepath.FromSlash(path))
 				require.NoError(t, os.WriteFile(absPath, []byte("local\n"), 0o600))
-				inst := newInstaller(root, RealSystem{})
-				entries, err := inst.discovery.currentTemplateEntries()
+				inst := &installer{root: root, sys: RealSystem{}}
+				entries, err := inst.templates().currentTemplateEntries()
 				require.NoError(t, err)
 				for _, entry := range entries {
 					_, err := os.Stat(filepath.Join(root, filepath.FromSlash(entry.relPath)))

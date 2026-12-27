@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,10 +108,21 @@ type installer struct {
 	conversionPreserved bool
 }
 
-// newInstaller returns an installer for one operation, with template discovery
-// reading the same project through the same system.
-func newInstaller(root string, sys System) *installer {
-	return &installer{root: root, sys: sys, discovery: newTemplateDiscovery(root, sys)}
+type templateFile struct {
+	path     string
+	template string
+	perm     fs.FileMode
+}
+
+type templateEntry struct {
+	templatePath string
+	destPath     string
+	perm         fs.FileMode
+}
+
+type templateDir struct {
+	templateRoot string
+	destRoot     string
 }
 
 type matchCacheEntry struct {
@@ -168,15 +180,18 @@ func run(root string, opts Options) error {
 	if warnWriter == nil {
 		warnWriter = os.Stderr
 	}
-	inst := newInstaller(root, sys)
-	inst.ctx = opts.Context
-	inst.overwrite = overwrite
-	inst.policy = opts.ApplyPolicy
-	inst.prompter = opts.Prompter
-	inst.outWriter = opts.OutWriter
-	inst.warnWriter = warnWriter
-	inst.diffMaxLines = normalizeDiffMaxLines(opts.DiffMaxLines)
-	inst.converter = opts.Converter
+	inst := &installer{
+		root:         root,
+		ctx:          opts.Context,
+		overwrite:    overwrite,
+		policy:       opts.ApplyPolicy,
+		prompter:     opts.Prompter,
+		outWriter:    opts.OutWriter,
+		warnWriter:   warnWriter,
+		diffMaxLines: normalizeDiffMaxLines(opts.DiffMaxLines),
+		sys:          sys,
+		converter:    opts.Converter,
+	}
 	if strings.TrimSpace(opts.PinVersion) != "" {
 		normalized, err := version.Normalize(opts.PinVersion)
 		if err != nil {
@@ -276,7 +291,7 @@ func (inst *installer) upgradeTransactionSteps(catalogDirs []templateDir) []tran
 }
 
 func (inst *installer) runUpgradeTransaction(snapshot *upgradeSnapshot) error {
-	catalogDirs, err := inst.discovery.installedCatalogSkillTemplateDirs()
+	catalogDirs, err := inst.templates().installedCatalogSkillTemplateDirs()
 	if err != nil {
 		return err
 	}
@@ -368,7 +383,8 @@ func (inst *installer) writeVSCodeLaunchers() error {
 }
 
 func (inst *installer) writeTemplateFiles() error {
-	for _, file := range inst.discovery.userOwnedSeedFiles() {
+	d := inst.templates()
+	for _, file := range d.userOwnedSeedFiles() {
 		missing, err := inst.seedFileMissing(file.path)
 		if err != nil {
 			return err
@@ -383,14 +399,14 @@ func (inst *installer) writeTemplateFiles() error {
 
 	// Agent-owned internal files: always overwrite to enforce safety invariants.
 	alwaysOverwrite := func(string) (bool, error) { return true, nil }
-	for _, file := range inst.discovery.agentOnlyFiles() {
+	for _, file := range d.agentOnlyFiles() {
 		if err := inst.writeTemplateFile(file.path, file.template, file.perm, alwaysOverwrite, nil); err != nil {
 			return err
 		}
 	}
 
 	// Upgrade-managed files: overwrite behavior is controlled by init/upgrade flags.
-	for _, file := range inst.discovery.managedTemplateFiles() {
+	for _, file := range d.managedTemplateFiles() {
 		if err := inst.writeTemplateFile(file.path, file.template, file.perm, inst.shouldOverwrite, inst.recordDiff); err != nil {
 			return err
 		}
@@ -446,7 +462,7 @@ func (inst *installer) writeVersionFile() error {
 }
 
 func (inst *installer) writeTemplateDirs() error {
-	dirs, err := inst.discovery.activeAllTemplateDirs()
+	dirs, err := inst.templates().activeAllTemplateDirs()
 	if err != nil {
 		return err
 	}

@@ -141,7 +141,7 @@ func TestWriteTemplateFile_OverwriteWithSameMetadataWritesBaseline(t *testing.T)
 			if err != nil {
 				t.Fatalf("stat existing file: %v", err)
 			}
-			inst := newInstaller(root, RealSystem{})
+			inst := &installer{root: root, sys: RealSystem{}}
 			approve := func(string) (bool, error) { return true, nil }
 			if err := inst.writeTemplateFile(path, templatePath, 0o644, approve, nil); err != nil {
 				t.Fatalf("overwrite: %v", err)
@@ -229,7 +229,7 @@ func TestWriteTemplateFile_ExactMatch(t *testing.T) {
 
 func TestBuildKnownPaths_Success(t *testing.T) {
 	root := t.TempDir()
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	known, err := inst.buildKnownPaths()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -258,7 +258,7 @@ func TestWriteTemplateDirCached_Success(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	dir := templateDir{
 		templateRoot: "docs/agent-layer",
 		destRoot:     instrDir,
@@ -366,7 +366,7 @@ func TestAppendTemplateDirDiffs_SectionAwareErrorsAndDiffs(t *testing.T) {
 		t.Fatalf("mkdir issues dir: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	err := inst.appendTemplateDirDiffs(map[string]struct{}{}, templateDir{
 		templateRoot: "docs/agent-layer",
 		destRoot:     memoryDir,
@@ -387,7 +387,7 @@ func TestAppendTemplateDirDiffs_AddsNonSectionAwareMismatch(t *testing.T) {
 		t.Fatalf("write instruction: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	diffs := map[string]struct{}{}
 	if err := inst.appendTemplateDirDiffs(diffs, templateDir{
 		templateRoot: "docs/agent-layer",
@@ -411,7 +411,7 @@ func TestWriteTemplateDirCached_SectionAwareError(t *testing.T) {
 		t.Fatalf("write invalid issues: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	err := inst.writeTemplateDirCached(templateDir{
 		templateRoot: "docs/agent-layer",
 		destRoot:     memoryDir,
@@ -438,7 +438,6 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 		inst := &installer{
 			root:      root,
 			sys:       RealSystem{},
-			discovery: newTemplateDiscovery(root, RealSystem{}),
 			overwrite: true,
 			prompter: &PromptFuncs{
 				OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return false, false, errors.New("prompt boom") },
@@ -454,7 +453,6 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 		inst := &installer{
 			root:      root,
 			sys:       RealSystem{},
-			discovery: newTemplateDiscovery(root, RealSystem{}),
 			overwrite: true,
 			prompter: &PromptFuncs{
 				OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return false, false, nil },
@@ -476,7 +474,6 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 		inst := &installer{
 			root:      root,
 			sys:       sys,
-			discovery: newTemplateDiscovery(root, sys),
 			overwrite: true,
 			prompter: &PromptFuncs{
 				OverwriteAllUnifiedPreviewFunc: func([]DiffPreview, []DiffPreview) (bool, bool, error) { return false, true, nil },
@@ -492,7 +489,7 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 	t.Run("stat error", func(t *testing.T) {
 		sys := newFaultSystem(RealSystem{})
 		sys.statErrs[normalizePath(path)] = errors.New("stat boom")
-		inst := newInstaller(root, sys)
+		inst := &installer{root: root, sys: sys}
 		err := inst.writeSectionAwareTemplateFile(path, "docs/agent-layer/ISSUES.md", 0o644, relPath, ownershipMarkerEntriesStart)
 		if err == nil || !strings.Contains(err.Error(), "failed to stat") {
 			t.Fatalf("expected stat error, got %v", err)
@@ -576,8 +573,9 @@ func TestWriteTemplateFiles_OverwritePolicyPerFileClass(t *testing.T) {
 	for _, overwrite := range []bool{false, true} {
 		t.Run(map[bool]string{false: "keep", true: "overwrite"}[overwrite], func(t *testing.T) {
 			root := t.TempDir()
-			inst := &installer{root: root, sys: RealSystem{}, discovery: newTemplateDiscovery(root, RealSystem{}), overwrite: overwrite, overwriteAll: true, overwriteAllDecided: true}
-			seed, agentOnly, managed := inst.discovery.userOwnedSeedFiles(), inst.discovery.agentOnlyFiles(), inst.discovery.managedTemplateFiles()
+			inst := &installer{root: root, sys: RealSystem{}, overwrite: overwrite, overwriteAll: true, overwriteAllDecided: true}
+			d := inst.templates()
+			seed, agentOnly, managed := d.userOwnedSeedFiles(), d.agentOnlyFiles(), d.managedTemplateFiles()
 			for _, files := range [][]templateFile{seed, agentOnly, managed} {
 				for _, file := range files {
 					if err := os.MkdirAll(filepath.Dir(file.path), 0o700); err != nil {

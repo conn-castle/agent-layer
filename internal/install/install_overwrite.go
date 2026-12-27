@@ -107,9 +107,9 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 		return preview, nil
 	}
 	category := diffPreviewCategoryForPath(relPath)
-	paths := inst.discovery.managedTemplatePathByRel
+	paths := inst.templates().managedTemplatePathByRel
 	if category == DiffPreviewCategoryMemory {
-		paths = inst.discovery.memoryTemplatePathByRel
+		paths = inst.templates().memoryTemplatePathByRel
 	}
 	templatePathByRel, err := paths()
 	if err != nil {

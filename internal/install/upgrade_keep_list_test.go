@@ -29,7 +29,7 @@ func TestScanUnknowns_UpgradeKeepListSuppressesFilesAndDirectories(t *testing.T)
 		t.Fatalf("write keep list: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestScanUnknowns_NestedKeptFileProtectsUnknownParentDirectory(t *testing.T)
 		t.Fatalf("write keep list: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestScanUnknowns_NestedKeptFileDoesNotSuppressSiblingUnknowns(t *testing.T)
 		t.Fatalf("write keep list: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -129,7 +129,6 @@ func TestHandleUnknowns_NestedKeptFileCannotBeDeletedWithParent(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func([]string) ([]string, error) {
 				t.Fatal("protected parent should not be offered for keeping")
@@ -171,7 +170,6 @@ func TestHandleUnknowns_DeletesSiblingOfNestedKeptFile(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
 				if want := []string{".agent-layer/local/delete.txt", ".agent-layer/tmp"}; !reflect.DeepEqual(paths, want) {
@@ -221,7 +219,6 @@ func TestHandleUnknowns_SelectsKeepPathsThenUsesExistingDeletionFlow(t *testing.
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
 				offered = append([]string(nil), paths...)
@@ -272,7 +269,6 @@ func TestHandleUnknowns_RereadsKeepListEditedDuringPrompt(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func([]string) ([]string, error) {
 				// Simulate a hand edit while the prompt is open, including the path
@@ -323,7 +319,6 @@ func TestHandleUnknowns_RereadsKeepListEditedDuringPromptWithoutSelection(t *tes
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func([]string) ([]string, error) {
 				if err := os.WriteFile(keepListPath, []byte(".agent-layer/edited.txt\n"), 0o600); err != nil {
@@ -382,7 +377,6 @@ func TestHandleUnknowns_AllPathsAlreadyKeptDoesNotPrompt(t *testing.T) {
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func([]string) ([]string, error) {
 				t.Fatal("keep selection should not be prompted")
@@ -459,7 +453,7 @@ func TestScanUnknowns_KeptTmpDirectorySuppressesTmpUnknowns(t *testing.T) {
 		t.Fatalf("write keep list: %v", err)
 	}
 
-	inst := newInstaller(root, RealSystem{})
+	inst := &installer{root: root, sys: RealSystem{}}
 	if err := inst.scanUnknowns(); err != nil {
 		t.Fatalf("scanUnknowns: %v", err)
 	}
@@ -486,7 +480,6 @@ func TestHandleUnknowns_KeptTmpDirectoryAndNoOtherUnknownsDoesNotPrompt(t *testi
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func([]string) ([]string, error) {
 				t.Fatal("keep selection should not be prompted when tmp is already kept")
@@ -563,7 +556,6 @@ func TestHandleUnknowns_KeepListOffersTmpLastEvenWhenAlphabeticallyEarlier(t *te
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
 				keepOptions = append([]string(nil), paths...)
@@ -633,7 +625,6 @@ func TestHandleUnknowns_OnlyTmpFiles_OffersTmpDirectoryForKeepList(t *testing.T)
 		root:      root,
 		overwrite: true,
 		sys:       RealSystem{},
-		discovery: newTemplateDiscovery(root, RealSystem{}),
 		prompter: &PromptFuncs{
 			SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
 				keepOptions = append([]string(nil), paths...)
