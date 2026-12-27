@@ -1329,8 +1329,11 @@ esac
 	// Only a proven rejection allows a fresh retry after an interrupted write.
 	for _, tc := range []struct{ script, reason, delivery string }{
 		{"exit 0", "isolated provider input", statusUnknown},
+		{"echo '{broken'; exit 23", "exited with code 23; `al dispatch` exiting 70; last provider error:", statusUnknown},
 		{stubClaudeOK, "isolated provider input", promptDelivered},
 		{stubClaudeSession + claudeAuthFailureSequence, "Failed to authenticate", promptNotDelivered},
+		{stubClaudeSession + strings.Replace(claudeAuthFailureSequence, "exit 1", "kill -KILL $$", 1), "Failed to authenticate", statusUnknown},
+		{stubClaudeSession + strings.Replace(claudeAuthFailureSequence, "exit 1", "echo '{}'; exit 1", 1), "Failed to authenticate", statusUnknown},
 	} {
 		run, cmd := prepare(t, start("early exit"), dispatchModeFresh, runtimeSessionID)
 		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "early-exit")
@@ -1341,6 +1344,24 @@ esac
 		require.True(t, run.Record.TerminationConfirmed)
 		require.Equal(t, tc.delivery, run.Record.promptDelivery(), "%v", err)
 	}
+
+	t.Run("Muse prompt file leaves stdin empty", func(t *testing.T) {
+		run, err := newDispatchRun(root, AgentMuse, "1.5.1", dispatchModeFresh)
+		mustNoErr(t, err)
+		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, run.Record.ID
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+		target, _ := lookupTarget(AgentMuse)
+		prompt := bytes.Repeat([]byte("x"), 2<<20)
+		cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, prompt, "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, run, img, cred)
+		mustNoErr(t, err)
+		cmd.ObserveMuseApprovals = false
+		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "muse-file")
+		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n[ \"$(wc -c)\" -eq 0 ] || exit 42\n"+stubMuseOK)
+		result, err := executeProvider(cmd, prompt, run, root, nil, func(string) error { return nil })
+		mustNoErr(t, err)
+		require.Equal(t, "ok", result.Answer)
+	})
 
 	// Continue rejects mismatched SandboxHost and succeeds inheriting SandboxIsolated.
 	requireDispatchExitCode(t, Continue(ContinueOptions{

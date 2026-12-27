@@ -45,6 +45,7 @@ const (
 	isolatedMuxMaxHandshakeBytes = 1 << 20 // 1 MiB
 	isolatedMuxMaxAckBytes       = 4096
 	isolatedMuxMaxHeaderBytes    = 512
+	isolatedMuxOutputDrained     = "output-drained"
 	isolatedMuxStreamKindProxy   = "proxy"
 	isolatedMuxStreamKindMCP     = "mcp"
 	isolatedChildKillGrace       = 500 * time.Millisecond
@@ -55,7 +56,15 @@ const (
 // processes an isolated container may spawn over the mux.
 var isolatedMuxMaxMCPStreams = 32
 
-var errIsolatedPromptClosed = errors.New("isolated provider input closed before the prompt was fully written")
+// Transport errors may include the failed write's contents.
+type isolatedInputError struct {
+	written      int64
+	sessionEnded bool
+}
+
+func (e *isolatedInputError) Error() string {
+	return fmt.Sprintf("isolated provider input transfer failed after %d bytes", e.written)
+}
 
 type isolatedBridgeConfig struct {
 	HomeDir         string
@@ -170,7 +179,7 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 		ack.Error = err.Error()
 	}
 	ackErr := json.NewEncoder(control).Encode(ack)
-	_ = control.Close()
+	defer func() { _ = control.Close() }()
 	if err := errors.Join(err, ackErr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "prepare isolated container environment: %v\n", err)
 		return 1
@@ -219,7 +228,14 @@ func runIsolatedBridgeServer(ctx context.Context, cfg isolatedBridgeConfig, tran
 		ensureIsolatedGroupDead(pgid)
 	}
 
-	child.drain(session.CloseChan(), pgid)
+	// A local mux close also looks like EOF to the host, and Docker reports
+	// a numeric status even for a killed child. Confirm a clean drain here.
+	if child.drain(session.CloseChan(), pgid) && !muxKilled && providerExitedNormally(waitErr) {
+		_ = control.SetWriteDeadline(time.Now().Add(isolatedStdoutDrainGrace))
+		if _, err := io.WriteString(control, isolatedMuxOutputDrained); err != nil {
+			_, _ = fmt.Fprintf(stderr, "confirm isolated provider output drain: %v\n", err)
+		}
+	}
 	_ = session.GoAway()
 	return exitCodeFromWaitError(waitErr)
 }
@@ -469,6 +485,7 @@ type isolatedMuxHost struct {
 	cancel       context.CancelFunc
 	acpStdinRead *os.File
 	inputDone    chan struct{}
+	control      *yamux.Stream
 	wg           sync.WaitGroup
 	closeOnce    sync.Once
 }
@@ -521,22 +538,21 @@ func startIsolatedMuxHost(
 		// Copy handles short writes and treats source EOF as a clean half-close.
 		var input io.Reader = bytes.NewReader(prompt)
 		if acpStdinRead != nil {
+			// Release a pending RPC writer if the stream fails mid-request.
+			defer func() { _ = acpStdinRead.Close() }()
 			input = acpStdinRead
 		}
 		n, err := io.Copy(providerStream, input)
 		if err == nil || muxCtx.Err() != nil || onMuxErr == nil {
 			return
 		}
-		if acpStdinRead == nil {
-			// Yamux can return a transport write error before it closes the
-			// session. Close it here so buffered rejection output drains to EOF
-			// even if the write failed while the session was still live.
-			_ = session.Close()
-			onMuxErr(fmt.Errorf("%w (wrote %d of %d bytes)", errIsolatedPromptClosed, n, len(prompt)))
-			return
-		}
-		// Transport diagnostics can include the failed write's contents.
-		onMuxErr(fmt.Errorf("isolated provider input transfer failed after %d bytes", n))
+		// Yamux may surface the transport's broken pipe before reporting
+		// session shutdown. In either case the peer has stopped reading.
+		onMuxErr(&isolatedInputError{
+			written: n,
+			sessionEnded: errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrSessionShutdown) ||
+				errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe),
+		})
 	})
 
 	host.wg.Go(func() {
@@ -565,12 +581,9 @@ func (h *isolatedMuxHost) performHandshake(handshake isolatedBridgeHandshake) er
 	if err := control.Close(); err != nil {
 		return fmt.Errorf("half-close isolated control stream: %w", err)
 	}
-	rawAck, err := io.ReadAll(io.LimitReader(control, isolatedMuxMaxAckBytes+1))
+	rawAck, err := readMuxHeaderLine(control, isolatedMuxMaxAckBytes)
 	if err != nil {
 		return fmt.Errorf("read isolated control handshake ack: %w", err)
-	}
-	if len(rawAck) == 0 || len(rawAck) > isolatedMuxMaxAckBytes {
-		return errors.New("isolated control handshake ack was empty or oversized")
 	}
 	var ack isolatedBridgeAck
 	if err := json.Unmarshal(rawAck, &ack); err != nil {
@@ -583,6 +596,7 @@ func (h *isolatedMuxHost) performHandshake(handshake isolatedBridgeHandshake) er
 		}
 		return fmt.Errorf("isolated container bridge setup failed: %s", reason)
 	}
+	h.control = control
 	return nil
 }
 
@@ -641,6 +655,7 @@ type bridgeChild struct {
 	stream                *yamux.Stream
 	stdin                 io.WriteCloser
 	stdout                *os.File
+	stdoutErr             error
 	stdinDone, stdoutDone chan struct{}
 }
 
@@ -670,16 +685,18 @@ func startBridgeChild(cmd *exec.Cmd, stream *yamux.Stream) (*bridgeChild, error)
 	}()
 	go func() {
 		defer close(child.stdoutDone)
-		_, _ = io.Copy(stream, r)
+		_, child.stdoutErr = io.Copy(stream, r)
 		_ = r.Close()
 		_ = stream.Close()
 	}()
 	return child, nil
 }
 
-func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) {
+func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) bool {
+	var drained bool
 	select {
 	case <-c.stdoutDone:
+		drained = c.stdoutErr == nil
 	case <-cancelled:
 	case <-time.After(isolatedStdoutDrainGrace):
 		if containerPGID > 0 {
@@ -691,18 +708,25 @@ func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) {
 	_ = c.stdin.Close()
 	<-c.stdoutDone
 	<-c.stdinDone
+	return drained
 }
 
 // finish runs after the provider exits and the RPC writer has closed. Unblock
 // pending writes and join input reporting before cancelling the remaining work.
 // An explicit stop still calls close directly to cancel blocked reads and writes.
-func (h *isolatedMuxHost) finish() {
+func (h *isolatedMuxHost) finish() bool {
 	if h == nil {
-		return
+		return true
 	}
+	// Missing confirmation rules out a fresh retry, including after a
+	// transport failure that truncated the provider's final records.
+	_ = h.control.SetReadDeadline(time.Now().Add(isolatedStdoutDrainGrace))
+	var receipt [len(isolatedMuxOutputDrained)]byte
+	_, err := io.ReadFull(h.control, receipt[:])
 	_ = h.session.Close()
 	<-h.inputDone
 	h.close()
+	return err == nil && string(receipt[:]) == isolatedMuxOutputDrained
 }
 
 func (h *isolatedMuxHost) close() {
