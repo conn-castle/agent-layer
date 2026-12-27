@@ -50,7 +50,8 @@ type Block struct {
 // Document is a lightweight line-based TOML split into preamble, table blocks,
 // and array-of-table blocks. Sections, Arrays, and Order exclude headers nested
 // under an array-of-tables element; those appear only in the owning element's
-// SubTables.
+// SubTables. Arrays uses canonical dotted paths so equivalent headers share
+// one ordered list while each block retains its source spelling.
 type Document struct {
 	Preamble []string
 	Sections map[string]*Block
@@ -622,7 +623,7 @@ func ParseDocument(content string) Document {
 	var order []string
 	var preamble []string
 	var current *Block
-	var currentIsArray bool
+	var arrayKey string
 	var currentParent *Block
 
 	flush := func() {
@@ -632,8 +633,8 @@ func ParseDocument(content string) Document {
 		switch {
 		case currentParent != nil:
 			currentParent.SubTables = append(currentParent.SubTables, current)
-		case currentIsArray:
-			arrays[current.Name] = append(arrays[current.Name], current)
+		case arrayKey != "":
+			arrays[arrayKey] = append(arrays[arrayKey], current)
 		default:
 			if _, exists := sections[current.Name]; !exists {
 				sections[current.Name] = current
@@ -641,7 +642,7 @@ func ParseDocument(content string) Document {
 			}
 		}
 		current = nil
-		currentIsArray = false
+		arrayKey = ""
 		currentParent = nil
 	}
 
@@ -663,12 +664,15 @@ func ParseDocument(content string) Document {
 		if ok {
 			flush()
 			current = &Block{Name: name, Lines: []string{line}}
-			currentIsArray = isArray
+			if isArray {
+				arrayKey = name
+			}
 			path, pathOK := ParseKeyPath(name)
 			if pathOK {
 				currentParent = owningArrayElement(latestArrayElements, path)
 			}
 			if isArray && currentParent == nil && pathOK {
+				arrayKey = FormatDottedKeyPath(path)
 				latestArrayElements[keyPathID(path)] = current
 			}
 			_, state = ScanLineForComment(line, state)

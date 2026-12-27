@@ -20,6 +20,7 @@ package wizard
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -328,8 +329,14 @@ var httpIncompatibleKeys = []string{"command", "args", envKey}
 // catalog only when the user selected (enabled) it; an unselected missing default stays absent.
 // User-defined non-catalog blocks follow the same never-delete rule (see the trailing loop).
 func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Document, choices *Choices) ([]*tomlpatch.Block, error) {
-	currentBlocks := parseMCPBlocks(currentDoc.Arrays[mcpServersSection])
-	catalogBlocks := parseMCPBlocks(catalogDoc.Arrays[mcpServersSection])
+	currentBlocks, err := parseMCPBlocks(currentDoc.Arrays[mcpServersSection])
+	if err != nil {
+		return nil, fmt.Errorf("parse configured MCP servers: %w", err)
+	}
+	catalogBlocks, err := parseMCPBlocks(catalogDoc.Arrays[mcpServersSection])
+	if err != nil {
+		return nil, fmt.Errorf("parse catalog MCP servers: %w", err)
+	}
 
 	currentByID := make(map[string]mcpBlock, len(currentBlocks))
 	for _, block := range currentBlocks {
@@ -475,13 +482,19 @@ func defaultServerIDs(choices *Choices, templateBlocks []mcpBlock) []string {
 }
 
 // parseMCPBlocks extracts MCP server IDs and block lines from parsed array blocks.
-func parseMCPBlocks(blocks []*tomlpatch.Block) []mcpBlock {
+func parseMCPBlocks(blocks []*tomlpatch.Block) ([]mcpBlock, error) {
 	result := make([]mcpBlock, 0, len(blocks))
-	for _, block := range blocks {
-		id := tomlpatch.ExtractBlockKeyValue(block.Lines, "id")
-		result = append(result, mcpBlock{id: id, Block: block})
+	for i, block := range blocks {
+		// Decode the body without its array header, retaining the source for edits.
+		var server struct {
+			ID string `toml:"id"`
+		}
+		if err := toml.Unmarshal([]byte(strings.Join(block.Lines[1:], "\n")), &server); err != nil {
+			return nil, fmt.Errorf("mcp.servers[%d]: %w", i, err)
+		}
+		result = append(result, mcpBlock{id: server.ID, Block: block})
 	}
-	return result
+	return result, nil
 }
 
 // setOptionalKeyValue updates or comments out an optional key based on the provided value.
@@ -798,16 +811,13 @@ func extraSectionBlocks(sections map[string]*tomlpatch.Block, templateSections m
 // arrays are from the current config; returns cloned blocks for arrays not handled by MCP logic.
 func extraArrayBlocks(arrays map[string][]*tomlpatch.Block) []*tomlpatch.Block {
 	extra := make([]*tomlpatch.Block, 0)
-	for name, blocks := range arrays {
+	for _, name := range slices.Sorted(maps.Keys(arrays)) {
 		if name == mcpServersSection {
 			continue
 		}
-		for _, block := range blocks {
+		for _, block := range arrays[name] {
 			extra = append(extra, block.Clone())
 		}
 	}
-	sort.SliceStable(extra, func(i, j int) bool {
-		return extra[i].Name < extra[j].Name
-	})
 	return extra
 }
