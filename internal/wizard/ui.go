@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"charm.land/bubbles/v2/key"
@@ -16,6 +17,8 @@ import (
 
 // UI defines the interaction methods.
 type UI interface {
+	// Script returns the fixed answers for this run, or nil for interactive prompts.
+	Script() Script
 	Select(title string, options []string, current *string) error
 	MultiSelect(title string, options []string, selected *[]string) error
 	Confirm(title string, value *bool) error
@@ -24,12 +27,23 @@ type UI interface {
 	Note(title string, body string) error
 }
 
+// Script supplies non-interactive prompts. The wizard checks completeness
+// before any writes and on successful early exits. Blank secrets cannot be retried.
+type Script interface {
+	SetOutput(io.Writer)
+	SelectModel(title string, value *string) error
+	AssertComplete() error
+}
+
 // HuhUI implements UI using charmbracelet/huh.
 type HuhUI struct {
 	ctx        context.Context
 	isTerminal func() bool
 	ctrlCAbort bool // set by key filter during form.Run(); reset before each form
 }
+
+// Script returns nil because terminal prompts are interactive.
+func (*HuhUI) Script() Script { return nil }
 
 var runFormFunc = func(form *huh.Form) error { return form.Run() }
 

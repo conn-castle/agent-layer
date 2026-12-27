@@ -169,7 +169,7 @@ func TestRun_ScriptedUnusedAnswersDoNotWrite(t *testing.T) {
 				require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
 			}
 			label, _ := approvalModeLabelForValue(config.ApprovalModeAll)
-			ui := &ScriptedUI{used: map[string]struct{}{}, answers: scriptedAnswers{
+			answers := scriptedAnswers{
 				Select: map[string]string{messages.WizardApprovalModeTitle: label,
 					messages.WizardClaudeModelTitle: "unused-with-claude-disabled"},
 				MultiSelect: map[string][]string{
@@ -177,10 +177,11 @@ func TestRun_ScriptedUnusedAnswersDoNotWrite(t *testing.T) {
 					messages.WizardEnableCLISkillsTitle: {}, messages.WizardEnableDefaultMCPServersTitle: {},
 				},
 				Confirm: map[string]bool{messages.WizardStatuslinePrompt: false, messages.WizardEnableWarningsPrompt: false, messages.WizardApplyChangesPrompt: true},
-			}}
-			if !installed {
-				ui.answers.Confirm[messages.WizardInstallPrompt] = true
 			}
+			if !installed {
+				answers.Confirm[messages.WizardInstallPrompt] = true
+			}
+			ui := struct{ UI }{&ScriptedUI{used: map[string]struct{}{}, answers: answers}}
 			var out bytes.Buffer
 			err := RunWithWriter(context.Background(), root, ui, func(context.Context, string) (*alsync.Result, error) {
 				t.Fatal("sync ran before answer validation")

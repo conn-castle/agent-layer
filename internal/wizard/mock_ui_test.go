@@ -9,6 +9,8 @@ type MockUI struct {
 	NoteFunc        func(title string, body string) error
 }
 
+func (*MockUI) Script() Script { return nil }
+
 func (m *MockUI) Select(title string, options []string, current *string) error {
 	if m.SelectFunc != nil {
 		return m.SelectFunc(title, options, current)

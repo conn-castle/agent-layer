@@ -26,7 +26,7 @@ import (
 // root is the repo root; runSync executes sync after writes; pinVersion is used when install is required.
 // profilePath points to a TOML file; apply controls whether writes are performed or preview-only output is shown.
 // The profile is validated before any write, and a missing install is performed only when apply is true.
-func RunProfile(ctx context.Context, root string, runSync syncer, pinVersion string, profilePath string, apply bool, out io.Writer) error {
+func RunProfile(ctx context.Context, root string, runSync SyncFunc, pinVersion string, profilePath string, apply bool, out io.Writer) error {
 	if err := install.CheckWizardSource(root, install.RealSystem{}); err != nil {
 		return err
 	}

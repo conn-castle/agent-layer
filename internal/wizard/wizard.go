@@ -31,33 +31,36 @@ var (
 	errWizardCancelled    = errors.New("wizard cancelled")
 )
 
-// RunWithWriter starts the interactive wizard and writes user-facing output to out.
+// RunWithWriter starts the wizard and writes user-facing output to out.
 // pinVersion is written to .agent-layer/al.version when install is needed.
-func RunWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinVersion string, out io.Writer) error {
+func RunWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer) error {
 	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, false)
 }
 
 // RunAfterFreshInitWithWriter runs the wizard immediately after `al init`
 // created the bare operational layout, using fresh agent and statusline defaults.
-func RunAfterFreshInitWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinVersion string, out io.Writer) error {
+func RunAfterFreshInitWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer) error {
 	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, true)
 }
 
-func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinVersion string, out io.Writer, freshInitDefaults bool) (err error) {
+func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer, freshInitDefaults bool) (err error) {
 	if err := install.CheckWizardSource(root, install.RealSystem{}); err != nil {
 		return err
 	}
 	if out == nil {
 		out = os.Stdout
 	}
-	scripted, isScripted := ui.(*ScriptedUI)
-	if isScripted {
-		scripted.out = out
+	var script Script
+	if ui != nil {
+		script = ui.Script()
+	}
+	if script != nil {
+		script.SetOutput(out)
 		// Declined install and other successful early exits must also reject
 		// answers for prompts that were never consumed.
 		defer func() {
 			if err == nil {
-				err = scripted.AssertComplete()
+				err = script.AssertComplete()
 			}
 		}()
 	}
@@ -77,7 +80,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync syncer, pinV
 	}
 
 	var cfg *config.ProjectConfig
-	if freshInstall && isScripted {
+	if freshInstall && script != nil {
 		// Use the exact install defaults without creating a scaffold.
 		var defaults *config.Config
 		defaults, err = config.LoadTemplateConfig()
@@ -161,7 +164,7 @@ func ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pin
 			return false, false, nil
 		}
 
-		if _, scripted := ui.(*ScriptedUI); !scripted {
+		if ui.Script() == nil {
 			if err := installWizardConfig(ctx, root, pinVersion, out); err != nil {
 				return false, false, err
 			}
@@ -852,15 +855,15 @@ func appendPreviewSection(preview, section string) string {
 	return preview + "\n\n" + section
 }
 
-func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui UI, choices *Choices, runSync syncer, out io.Writer, freshInstall bool, pinVersion string) error {
+func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui UI, choices *Choices, runSync SyncFunc, out io.Writer, freshInstall bool, pinVersion string) error {
 	confirmApply := true
-	scripted, isScripted := ui.(*ScriptedUI)
-	if isScripted {
+	script := ui.Script()
+	if script != nil {
 		// Validate every scripted answer before installing or writing files.
-		if err := scripted.Confirm(messages.WizardApplyChangesPrompt, &confirmApply); err != nil {
+		if err := ui.Confirm(messages.WizardApplyChangesPrompt, &confirmApply); err != nil {
 			return err
 		}
-		if err := scripted.AssertComplete(); err != nil {
+		if err := script.AssertComplete(); err != nil {
 			return err
 		}
 		if freshInstall {
@@ -904,7 +907,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	if err := ui.Note(messages.WizardRewritePreviewTitle, rewritePreview); err != nil {
 		return err
 	}
-	if !isScripted {
+	if script == nil {
 		if err := ui.Confirm(messages.WizardApplyChangesPrompt, &confirmApply); err != nil {
 			return err
 		}
@@ -1001,7 +1004,7 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 					disableServer = true
 					break
 				}
-				if _, scripted := ui.(*ScriptedUI); scripted {
+				if ui.Script() != nil {
 					return fmt.Errorf("wizard answers leave %s blank but decline disabling MCP server %s; provide a secret or confirm disabling the server", key, server.ID)
 				}
 			}
