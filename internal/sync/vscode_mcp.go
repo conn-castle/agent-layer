@@ -23,8 +23,8 @@ type vscodeMCPServer struct {
 }
 
 // writeVSCodeMCPConfig generates .vscode/mcp.json.
-func writeVSCodeMCPConfig(sys System, root string, project *config.ProjectConfig) error {
-	cfg, err := buildVSCodeMCPConfig(project, dispatchLauncherOptions(sys))
+func (p Policy) writeVSCodeMCPConfig(sys System, root string, project *config.ProjectConfig) error {
+	cfg, err := buildVSCodeMCPConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}

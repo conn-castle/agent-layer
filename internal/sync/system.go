@@ -3,29 +3,14 @@ package sync
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
-	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
 // System abstracts system-level operations to enable dependency injection in sync logic.
 type System interface {
-	// OmitInstalledExecutable reports whether generated Agent Dispatch launchers omit
-	// the host's installed al entry: true for portable staging such as benchmark
-	// bundles; false for ordinary sync. Implementations must return a constant,
-	// side-effect-free answer for the whole sync run because each launcher writer
-	// reads it independently.
-	OmitInstalledExecutable() bool
-	// DisableCodexWebSearch reports whether benchmark policy disables native web search.
-	DisableCodexWebSearch() bool
-	// DisableUserConfig reports whether machine-level User Config loading is
-	// disabled for this sync run.
-	DisableUserConfig() bool
-	LookPath(file string) (string, error)
 	Stat(name string) (os.FileInfo, error)
 	Lstat(name string) (os.FileInfo, error)
 	Readlink(name string) (string, error)
@@ -47,25 +32,6 @@ type System interface {
 
 // RealSystem implements System using actual system calls.
 type RealSystem struct{ projectlock.RealSystem }
-
-// OmitInstalledExecutable returns false: ordinary sync records the installed entry.
-func (RealSystem) OmitInstalledExecutable() bool { return false }
-
-// DisableCodexWebSearch detects treatment processes and dispatches launched by the benchmark gate.
-func (RealSystem) DisableCodexWebSearch() bool {
-	return os.Getenv(config.EnvBenchmarkWorkspace) != "" || os.Getenv(config.EnvBenchmarkDispatchTargets) != ""
-}
-
-// DisableUserConfig disables machine-level User Config when AL_NO_USER_CONFIG
-// or benchmark isolation markers are set in the process environment.
-func (RealSystem) DisableUserConfig() bool {
-	return config.UserConfigDisabledByEnv()
-}
-
-// LookPath searches for an executable named file in the directories named by the PATH environment variable.
-func (RealSystem) LookPath(file string) (string, error) {
-	return exec.LookPath(file)
-}
 
 // Stat returns a FileInfo describing the named file.
 func (RealSystem) Stat(name string) (os.FileInfo, error) {
@@ -132,9 +98,4 @@ func (RealSystem) RemoveAll(path string) error {
 // staged skill tree and to roll a failed publication back.
 func (RealSystem) Rename(oldpath string, newpath string) error {
 	return os.Rename(oldpath, newpath)
-}
-
-// dispatchLauncherOptions reads the per-sync launcher capability.
-func dispatchLauncherOptions(sys System) projection.DispatchLauncherOptions {
-	return projection.DispatchLauncherOptions{OmitInstalledExecutable: sys.OmitInstalledExecutable()}
 }

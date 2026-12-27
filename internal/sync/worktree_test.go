@@ -1027,7 +1027,7 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 		return err
 	}}
 	err := WithLockedProjectForWorkspace(sys, mainDir, wt, func(project *config.ProjectConfig) error {
-		_, err := ensureLockedProjectForWorkspaceContext(ctx, sys, mainDir, wt, project)
+		_, err := PolicyForEnv(nil).EnsureLockedProjectForWorkspace(ctx, sys, mainDir, wt, project)
 		return err
 	})
 	require.ErrorIs(t, err, context.Canceled)
@@ -1144,7 +1144,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".agents", "skills", "user-wt-skill", "SKILL.md")), "SKILL_V1")
 
 	sentinel := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
-	unrelated := []string{filepath.Join(extWT, ".gitignore"), filepath.Join(extWT, ".mcp.json"), filepath.Join(extWT, ".claude", "settings.json")}
+	unrelated := []string{filepath.Join(extWT, ".gitignore"), filepath.Join(extWT, ".mcp.json"), filepath.Join(extWT, ".claude", "settings.json"), filepath.Join(extWT, ".codex", "config.toml")}
 	for _, p := range unrelated {
 		require.NoError(t, os.Chtimes(p, sentinel, sentinel))
 	}
@@ -1223,7 +1223,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 			_, err = RunWithSystemFSForWorkspaceContext(ctx, failAfterAgents, os.DirFS(mainDir), mainDir, extWT)
 		} else {
 			err = WithLockedProjectForWorkspace(failAfterAgents, mainDir, extWT, func(project *config.ProjectConfig) error {
-				_, ensureErr := ensureLockedProjectForWorkspaceContext(ctx, failAfterAgents, mainDir, extWT, project)
+				_, ensureErr := PolicyForEnv(nil).EnsureLockedProjectForWorkspace(ctx, failAfterAgents, mainDir, extWT, project)
 				return ensureErr
 			})
 		}

@@ -96,13 +96,14 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 	}
 	var project *config.ProjectConfig
 	var result *sync.Result
-	err = sync.WithLockedProjectForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	policy := sync.PolicyForEnv(nil)
+	err = policy.WithLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		if err := sync.EnsureEnabled(name, enabled(&loaded.Config)); err != nil {
 			return err
 		}
 		project = loaded
 		var runErr error
-		result, runErr = sync.EnsureLockedProjectForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot, loaded)
+		result, runErr = policy.EnsureLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, loaded)
 		return runErr
 	})
 	if err != nil {

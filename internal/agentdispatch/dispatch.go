@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -803,13 +804,13 @@ func prepareFresh(project *config.ProjectConfig, target targetMeta, opts runOpti
 	return target, version, prompt, nil
 }
 
-func prepareProjection(project *config.ProjectConfig, configRoot string, workspaceRoot string, stderr io.Writer) error {
+func prepareProjection(project *config.ProjectConfig, configRoot string, workspaceRoot string, policy sync.Policy, stderr io.Writer) error {
 	// The caller holds the project lock and passes the one canonical snapshot
 	// used for prompt construction and every dispatch projection. In linked
 	// Git worktrees this runs full workspace sync only on initial use so
 	// workspace-root generated files and .gitignore are not rewritten mid-flight;
 	// explicit `al sync` refreshes them.
-	result, err := sync.EnsureLockedProjectForWorkspace(sync.RealSystem{}, configRoot, workspaceRoot, project)
+	result, err := policy.EnsureLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, project)
 	if err != nil {
 		return syncRunExitError(err)
 	}

@@ -358,3 +358,29 @@ func TestLoadSourcesRejectsTopLevelSymlinksInBothTiers(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyForEnvPrecedence(t *testing.T) {
+	const marker, optOut = config.EnvBenchmarkWorkspace + "=", config.EnvNoUserConfig + "="
+	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
+	check := func(processMarker, processOptOut string, disableUser, disableSearch bool, env ...string) {
+		t.Helper()
+		t.Setenv(config.EnvBenchmarkWorkspace, processMarker)
+		t.Setenv(config.EnvNoUserConfig, processOptOut)
+		p := PolicyForEnv(env)
+		if p.OmitInstalledExecutable || p.DisableUserConfig != disableUser || p.DisableCodexWebSearch != disableSearch {
+			t.Fatalf("PolicyForEnv(%v) = %+v, want DisableUserConfig=%v DisableCodexWebSearch=%v", env, p, disableUser, disableSearch)
+		}
+	}
+	check("", "", false, false)
+	check("", "1", true, false)
+	check("/app", "", true, true)
+	check(" ", "", false, true)
+	check("", "", false, true, marker+" ")
+	check("", "1", false, false, optOut)
+	check("", "", true, false, optOut+"1")
+	check("", "", true, true, marker+"/app", optOut)
+	check("", "", true, true, marker+"/app", marker)
+	check("/app", "", true, false, marker)
+	check("/app", "", false, false, marker, optOut)
+	check("/app", "1", true, true, "XDG_CONFIG_HOME=/tmp/x")
+}

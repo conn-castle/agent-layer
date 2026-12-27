@@ -39,8 +39,8 @@ type mcpServer struct {
 }
 
 // writeMCPConfig generates the native project file shared by Claude and Muse.
-func writeMCPConfig(sys System, root string, project *config.ProjectConfig) error {
-	cfg, err := buildMCPConfig(project, dispatchLauncherOptions(sys))
+func (p Policy) writeMCPConfig(sys System, root string, project *config.ProjectConfig) error {
+	cfg, err := buildMCPConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}

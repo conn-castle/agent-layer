@@ -21,6 +21,16 @@ func RunWithProject(sys System, root string, project *config.ProjectConfig) (*Re
 		return nil, fmt.Errorf(messages.SyncProjectRequired)
 	}
 	return withProjectSyncLock(sys, root, func() (*Result, error) {
-		return runWithProjectLocked(sys, root, project)
+		return RunLockedProject(sys, root, project)
 	})
 }
+
+// Focused writer tests use ordinary launchers without any policy overrides.
+var (
+	writeAntigravityMCPConfig    = Policy{}.writeAntigravityMCPConfig
+	writeCodexConfigForWorkspace = Policy{}.writeCodexConfigForWorkspace
+	writeCopilotMCPConfig        = Policy{}.writeCopilotMCPConfig
+	writeGrokConfig              = Policy{}.writeGrokConfig
+	writeMCPConfig               = Policy{}.writeMCPConfig
+	writeVSCodeMCPConfig         = Policy{}.writeVSCodeMCPConfig
+)

@@ -52,17 +52,6 @@ type benchmarkSyncSystem struct {
 	sync.RealSystem
 }
 
-// OmitInstalledExecutable keeps staging independent of the host al installation.
-func (benchmarkSyncSystem) OmitInstalledExecutable() bool {
-	return true
-}
-
-// DisableCodexWebSearch applies benchmark policy independently of the host environment.
-func (benchmarkSyncSystem) DisableCodexWebSearch() bool { return true }
-
-// DisableUserConfig isolates benchmark treatment staging from host User Config.
-func (benchmarkSyncSystem) DisableUserConfig() bool { return true }
-
 func (benchmarkSyncSystem) Now() time.Time {
 	return time.Unix(0, 0).UTC()
 }
@@ -407,12 +396,14 @@ func buildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	// Sync needs syntactically resolved values to render normal client
 	// projections. Resolve them only from disposable sentinel values, never
 	// from the host environment: projections are hashed and uploaded.
-	if err := sync.WithLockedProject(benchmarkSyncSystem{}, root, func(project *alconfig.ProjectConfig) error {
+	policy := sync.Policy{OmitInstalledExecutable: true, DisableCodexWebSearch: true, DisableUserConfig: true}
+	sys := benchmarkSyncSystem{}
+	if err := policy.WithLockedProjectForWorkspace(context.Background(), sys, root, root, func(project *alconfig.ProjectConfig) error {
 		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
 		for _, name := range credentialNames {
 			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
 		}
-		_, err := sync.RunLockedProject(benchmarkSyncSystem{}, root, project)
+		_, err := policy.RunLockedProjectForWorkspace(sys, root, root, project)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)

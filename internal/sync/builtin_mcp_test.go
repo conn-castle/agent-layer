@@ -272,13 +272,6 @@ func TestUserServersNeverReceiveTheDispatchToolTimeout(t *testing.T) {
 	}
 }
 
-type portableLauncherSystem struct {
-	RealSystem
-	omit bool
-}
-
-func (sys portableLauncherSystem) OmitInstalledExecutable() bool { return sys.omit }
-
 // TestSyncDispatchLauncherInstalledEntry exercises the actual sync boundary and
 // discovers every generated launcher file across the enabled clients.
 func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
@@ -340,20 +333,30 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 					}
 
 					var ordinary map[string][]string
+					portable := &Policy{OmitInstalledExecutable: true}
 					for _, mode := range []struct {
-						name string
-						sys  System
-						omit bool
+						name   string
+						sys    System
+						omit   bool
+						policy *Policy
 					}{
-						{"ordinary", RealSystem{}, false},
-						{"omitted", portableLauncherSystem{omit: true}, true},
-						{"omitted-through-wrapper", struct{ System }{portableLauncherSystem{omit: true}}, true},
-						{"omitted-through-mock", &MockSystem{Fallback: portableLauncherSystem{omit: true}}, true},
-						{"ordinary-after-omission", RealSystem{}, false},
-						{"explicit-retain", portableLauncherSystem{}, false},
+						{"ordinary", RealSystem{}, false, nil},
+						{"omitted", RealSystem{}, true, portable},
+						{"omitted-through-wrapper", struct{ System }{RealSystem{}}, true, portable},
+						{"omitted-through-mock", &MockSystem{Fallback: RealSystem{}}, true, portable},
+						{"ordinary-after-omission", RealSystem{}, false, nil},
+						{"explicit-retain", RealSystem{}, false, &Policy{}},
 					} {
 						t.Run(mode.name, func(t *testing.T) {
-							_, err := RunWithSystemFS(mode.sys, os.DirFS(root), root)
+							var err error
+							if mode.policy == nil {
+								_, err = RunWithSystemFS(mode.sys, os.DirFS(root), root)
+							} else {
+								err = mode.policy.WithLockedProjectForWorkspace(t.Context(), mode.sys, root, root, func(project *config.ProjectConfig) error {
+									_, err := mode.policy.RunLockedProjectForWorkspace(mode.sys, root, root, project)
+									return err
+								})
+							}
 							require.NoError(t, err)
 							launchers := generatedDispatchLaunchers(t, root)
 							for _, path := range []string{".mcp.json", ".vscode/mcp.json", ".codex/config.toml", ".copilot/mcp-config.json", ".grok/config.toml", agyPath} {

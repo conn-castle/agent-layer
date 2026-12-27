@@ -224,8 +224,8 @@ func buildAntigravitySettings(project *config.ProjectConfig) map[string]any {
 }
 
 // writeAntigravityMCPConfig generates .agy/antigravity-cli/mcp_config.json.
-func writeAntigravityMCPConfig(sys System, root string, project *config.ProjectConfig) error {
-	cfg, err := buildAntigravityMCPConfig(project, dispatchLauncherOptions(sys))
+func (p Policy) writeAntigravityMCPConfig(sys System, root string, project *config.ProjectConfig) error {
+	cfg, err := buildAntigravityMCPConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}

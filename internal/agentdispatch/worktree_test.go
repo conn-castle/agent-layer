@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -384,6 +385,11 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	mainDir, wtDir, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
 	t.Setenv("PATH", testPath(binDir))
+	replaceDispatchConfigText(t, mainDir, `mode = "all"`, `mode = "yolo"`)
+	userDir := filepath.Join(xdgDir, "agent-layer")
+	mustNoErr(t, config.InitUserConfig(userDir))
+	writeTestFile(t, filepath.Join(userDir, "config.toml"), "[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n", 0o600)
+	writeTestFile(t, filepath.Join(userDir, "instructions", "personal.md"), "HOST_PERSONAL_RULE\n", 0o600)
 	skillDir := filepath.Join(mainDir, ".agent-layer", "skills", "alpha")
 	if err := os.MkdirAll(skillDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -396,12 +402,12 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "dispatch.log")
 	t.Setenv("AL_TEST_LOG", logPath)
 
-	runStart := func(opts StartOptions) {
+	runStart := func(ws, marker string, opts StartOptions) {
 		t.Helper()
 		var out bytes.Buffer
-		opts.Context, opts.Root, opts.WorkspaceRoot, opts.WorkDir = context.Background(), mainDir, wtDir, wtDir
+		opts.Context, opts.Root, opts.WorkspaceRoot, opts.WorkDir = context.Background(), mainDir, ws, ws
 		opts.Agent, opts.Stdout, opts.Stderr, opts.launchWorker = AgentClaude, &out, &bytes.Buffer{}, launchWorker
-		opts.Env = testWorktreeEnv(binDir, homeDir, xdgDir, logPath)
+		opts.Env = testWorktreeEnv(binDir, homeDir, xdgDir, logPath, config.EnvBenchmarkWorkspace+"="+marker, config.EnvNoUserConfig+"=")
 		var res Result
 		if err := Start(opts); err != nil {
 			t.Fatalf("Start(%s): %v", opts.Prompt, err)
@@ -422,20 +428,31 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 		}
 	}
 	updateBlock("upgrade before first dispatch")
-	runStart(StartOptions{Prompt: "initial"})
+	for _, ws := range []string{mainDir, wtDir} {
+		runStart(ws, "/app", StartOptions{Prompt: "initial"})
+		assertFileDoesNotContain(t, filepath.Join(ws, "AGENTS.md"), "HOST_PERSONAL_RULE")
+		assertFileContains(t, filepath.Join(ws, ".codex", "config.toml"), `web_search = "disabled"`)
+		assertFileDoesNotContain(t, filepath.Join(ws, ".codex", "config.toml"), `web_search = "live"`)
+	}
 	if status := testutil.RunGit(t, wtDir, "status", "--porcelain"); status != "" {
 		t.Fatalf("initial dispatch left the worktree dirty:\n%s", status)
 	}
+	t.Setenv(config.EnvBenchmarkWorkspace, "/app")
+	runStart(mainDir, "", StartOptions{Prompt: "clear benchmark marker"})
+	assertFileContains(t, filepath.Join(mainDir, ".codex", "config.toml"), `web_search = "live"`)
 	updateBlock("upgrade after first dispatch")
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	allowAlpha := []string{"alpha"}
-	runStart(StartOptions{
+	runStart(wtDir, "", StartOptions{
 		Prompt: "scoped", Skill: "alpha", AllowedSkills: &allowAlpha,
 		SessionMCPServers: []SessionMCPServer{{Name: "sess-mcp", Command: "/bin/echo", Args: []string{"ok"}}},
 	})
 	waitForWorkers()
+	// A second dispatch refreshes personal instructions but leaves Codex untouched.
+	assertFileContains(t, filepath.Join(wtDir, "AGENTS.md"), "HOST_PERSONAL_RULE")
+	assertFileContains(t, filepath.Join(wtDir, ".codex", "config.toml"), `web_search = "disabled"`)
 
 	logBytes, err := os.ReadFile(logPath) // #nosec G304 -- test-owned log path.
 	if err != nil || !strings.Contains(string(logBytes), "--mcp-config ") || !strings.Contains(string(logBytes), "--settings ") {

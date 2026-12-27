@@ -283,7 +283,8 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 	var target targetMeta
 	var version string
 	var prompt []byte
-	err := sync.WithLockedProjectForWorkspaceWithEnv(context.Background(), sync.RealSystem{}, opts.Root, workspaceRoot, opts.Env, func(loaded *config.ProjectConfig) error {
+	policy := sync.PolicyForEnv(opts.Env)
+	err := policy.WithLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
@@ -296,7 +297,7 @@ func prepareStart(opts runOptions, requested targetMeta, stderr io.Writer, depth
 		if opts.Sandbox == SandboxIsolated {
 			return nil
 		}
-		if err := prepareProjection(project, opts.Root, workspaceRoot, stderr); err != nil {
+		if err := prepareProjection(project, opts.Root, workspaceRoot, policy, stderr); err != nil {
 			return err
 		}
 		if err := checkProviderTrust(project, target.Name, opts.Env); err != nil {
