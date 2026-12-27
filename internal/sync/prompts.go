@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 const (
@@ -279,29 +280,42 @@ func removeSkillRoot(sys System, liveRoot string) error {
 // cleanLegacySkillOutputs removes retired projections while preserving native
 // client entries. Shared native roots are never removed recursively: a client
 // may install its cache after our directory snapshot.
-func cleanLegacySkillOutputs(sys System, root string) error {
-	for _, projection := range config.LegacySkillProjections {
-		path := filepath.Join(append([]string{root}, projection.Dir...)...)
-		if err := cleanLegacySkillOutput(sys, path, projection.PreservedEntries); err != nil {
-			return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
+func cleanLegacySkillOutputs(sys System, root string) ([]warnings.Warning, error) {
+	var skipped []warnings.Warning
+	for _, legacy := range config.LegacySkillProjections {
+		rel := filepath.Join(legacy.Dir...)
+		info, blocked, err := projection.InspectArtifact(root, rel, sys.Lstat)
+		if err != nil {
+			return nil, err
+		}
+		path := filepath.Join(root, rel)
+		if blocked != "" {
+			skipped = append(skipped, warnings.Warning{
+				Code:     warnings.CodeLegacySkillCleanupSkipped,
+				Subject:  path,
+				Message:  fmt.Sprintf(messages.WarningsLegacySkillCleanupSkippedFmt, blocked),
+				Fix:      messages.WarningsLegacySkillCleanupSkippedFix,
+				Source:   warnings.SourceInternal,
+				Severity: warnings.SeverityWarning,
+			})
+			continue
+		}
+		if info == nil {
+			continue
+		}
+		if err := cleanLegacySkillOutput(sys, path, info, legacy.PreservedEntries); err != nil {
+			return nil, fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 		}
 	}
-	return nil
+	return skipped, nil
 }
 
-func cleanLegacySkillOutput(sys System, path string, preserved []string) error {
-	if len(preserved) == 0 {
-		return sys.RemoveAll(path)
-	}
-	info, err := sys.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+func cleanLegacySkillOutput(sys System, path string, info os.FileInfo, preserved []string) error {
 	if !info.IsDir() {
 		return sys.Remove(path) // Remove a link/file without touching its target.
+	}
+	if len(preserved) == 0 {
+		return sys.RemoveAll(path)
 	}
 	entries, err := sys.ReadDir(path)
 	if os.IsNotExist(err) {

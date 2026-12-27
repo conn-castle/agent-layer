@@ -53,6 +53,8 @@ If a project uses Agent Layer, it must use Agent Layer to manage skills. `.agent
 - `.github/skills/`
 - `.vscode/prompts/`
 
+Legacy skill cleanup never follows symlinks. If a parent such as `.gemini` is a symlink or file, sync skips that path, reports `LEGACY_SKILL_CLEANUP_SKIPPED`, and continues with the other projections. As with other warnings, explicit `al sync` exits with a nonzero status. If the listed directory itself is a symlink, sync removes only the link. Upgrade readiness scans real directories and reads only regular files.
+
 The `.codex/skills/` root is shared with Codex's bundled-skill installer. Agent Layer preserves the native `.system` namespace and leaves that root in place, even when empty, so a concurrent native installation cannot be recursively removed. Upgrade readiness does not inspect that cache. Other entries in `.codex/skills/`, and any content in the other listed directories — generated or hand-authored — are removed during sync. Users who want skills surfaced through Codex, Antigravity, GitHub Copilot, or Copilot CLI must define them in one of the two canonical source tiers. The unconditional removal is intentional: it keeps the projection deterministic and prevents drift between a source and any disposable client folder.
 
 ## VS Code Settings Contract

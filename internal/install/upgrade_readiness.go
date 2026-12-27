@@ -418,8 +418,7 @@ func detectVSCodeNoSyncStaleness(inst *installer, cfg *config.Config, configPath
 		}
 		if skillCount > 0 {
 			// Current skill projections preserve source bytes without a generated marker.
-			sharedSkillsDir := filepath.Join(inst.root, projection.SharedSkillsDir)
-			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, sharedSkillsDir, skillManifestFileName, false)
+			skillFiles, newestSkill, skillsErr := listReadinessFilesWithSuffix(inst, projection.SharedSkillsDir, skillManifestFileName, false)
 			if skillsErr != nil {
 				return nil, skillsErr
 			}
@@ -495,7 +494,7 @@ func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*Upgrade
 		}
 	}
 	for _, legacy := range config.LegacySkillProjections {
-		dir := filepath.Join(inst.root, filepath.Join(legacy.Dir...))
+		dir := filepath.Join(legacy.Dir...)
 		paths, _, err := listReadinessFilesWithSuffix(inst, dir, legacy.Suffix, true, legacy.PreservedEntries...)
 		if err != nil {
 			return nil, err
@@ -510,39 +509,24 @@ func detectDisabledAgentArtifacts(inst *installer, cfg *config.Config) (*Upgrade
 // Exclusive skill roots need only an Lstat. Read file contents only through
 // real directories and only for regular files, never symlinks or FIFOs.
 func (inst *installer) hasDisabledArtifact(artifact projection.ClientArtifact) (bool, error) {
+	info, _, err := projection.InspectArtifact(inst.root, artifact.RelPath, inst.sys.Lstat)
+	if err != nil || info == nil {
+		return false, err
+	}
 	if artifact.Evidence == nil {
-		path := filepath.Join(inst.root, artifact.RelPath)
-		_, err := inst.sys.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		if err != nil {
-			return false, readinessErr("lstat", path, err)
-		}
 		return true, nil
 	}
-	current := inst.root
-	parts := strings.Split(artifact.RelPath, "/")
-	for i, part := range parts {
-		current = filepath.Join(current, part)
-		info, err := inst.sys.Lstat(current)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return false, nil
-			}
-			return false, readinessErr("lstat", current, err)
-		}
-		if leaf := i == len(parts)-1; (leaf && !info.Mode().IsRegular()) || (!leaf && !info.IsDir()) {
-			return false, nil
-		}
+	if !info.Mode().IsRegular() {
+		return false, nil
 	}
-	data, err := inst.sys.ReadFile(current)
+	path := filepath.Join(inst.root, artifact.RelPath)
+	data, err := inst.sys.ReadFile(path)
 	if err != nil {
-		return false, readinessErr("read", current, err)
+		return false, readinessErr("read", path, err)
 	}
 	matched, err := artifact.Evidence(data)
 	if err != nil {
-		return false, readinessErr("evaluate", current, err)
+		return false, readinessErr("evaluate", path, err)
 	}
 	return matched, nil
 }
@@ -580,17 +564,16 @@ func countMarkdownFiles(inst *installer, root string) (int, error) {
 	return count, nil
 }
 
-func listReadinessFilesWithSuffix(inst *installer, root string, suffix string, requireMarker bool, preservedEntries ...string) ([]string, time.Time, error) {
-	if _, err := inst.sys.Stat(root); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, time.Time{}, nil
-		}
-		return nil, time.Time{}, readinessErr("stat", root, err)
+func listReadinessFilesWithSuffix(inst *installer, relDir string, suffix string, requireMarker bool, preservedEntries ...string) ([]string, time.Time, error) {
+	info, _, err := projection.InspectArtifact(inst.root, relDir, inst.sys.Lstat)
+	if err != nil || info == nil || !info.IsDir() {
+		return nil, time.Time{}, err
 	}
 
+	root := filepath.Join(inst.root, relDir)
 	paths := make([]string, 0)
 	latest := time.Time{}
-	err := inst.sys.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	err = inst.sys.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -600,10 +583,14 @@ func listReadinessFilesWithSuffix(inst *installer, root string, suffix string, r
 			}
 			return nil
 		}
-		if entry.IsDir() {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), suffix) {
 			return nil
 		}
-		if !strings.HasSuffix(entry.Name(), suffix) {
+		info, err := inst.sys.Lstat(path)
+		if err != nil {
+			return readinessErr("lstat", path, err)
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		if requireMarker {
@@ -614,10 +601,6 @@ func listReadinessFilesWithSuffix(inst *installer, root string, suffix string, r
 			if !projection.HasGeneratedFileMarker(data) {
 				return nil
 			}
-		}
-		info, err := inst.sys.Stat(path)
-		if err != nil {
-			return readinessErr("stat", path, err)
 		}
 		paths = append(paths, path)
 		latest = maxModTime(latest, info.ModTime())

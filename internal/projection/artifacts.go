@@ -3,6 +3,9 @@ package projection
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -117,6 +120,32 @@ type ClientArtifact struct {
 	Client   string
 	RelPath  string
 	Evidence func([]byte) (bool, error)
+}
+
+// InspectArtifact uses Lstat on each component of a workspace-relative output.
+// Missing artifacts have nil info. A symlink or file in place of a parent also
+// returns nil info and identifies the parent that blocked inspection. The leaf
+// itself may be a link, which cleanup can unlink without following it.
+func InspectArtifact(root, relPath string, lstat func(string) (os.FileInfo, error)) (info os.FileInfo, blockedParent string, err error) {
+	if !filepath.IsLocal(relPath) {
+		return nil, "", fmt.Errorf("invalid workspace artifact path %q", relPath)
+	}
+	current := root
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(relPath)), "/")
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, err = lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", nil
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("inspect artifact %s: %w", current, err)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return nil, current, nil
+		}
+	}
+	return info, "", nil
 }
 
 // DisabledClientArtifacts lists outputs to check for stale projections.

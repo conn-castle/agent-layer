@@ -42,7 +42,7 @@ func TestLegacyCleanupPreservesCodexCacheInstalledDuringCleanup(t *testing.T) {
 		}
 		return os.RemoveAll(path)
 	}
-	if err := cleanLegacySkillOutputs(sys, root); err != nil {
+	if _, err := cleanLegacySkillOutputs(sys, root); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(cache) // #nosec G304 -- test-owned native cache fixture.
@@ -52,7 +52,7 @@ func TestLegacyCleanupPreservesCodexCacheInstalledDuringCleanup(t *testing.T) {
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatalf("retired skill remains: %v", err)
 	}
-	if err := cleanLegacySkillOutputs(RealSystem{}, root); err != nil {
+	if _, err := cleanLegacySkillOutputs(RealSystem{}, root); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(cache); err != nil || string(got) != "native bytes" { // #nosec G304 -- test-owned native cache fixture.
@@ -73,7 +73,7 @@ func TestLegacyCodexCleanupDoesNotFollowRootSymlink(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanLegacySkillOutputs(RealSystem{}, root); err != nil {
+	if _, err := cleanLegacySkillOutputs(RealSystem{}, root); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {

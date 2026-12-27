@@ -20,6 +20,7 @@ const (
 	CodePolicyClaudeReasoningUnknown        = "POLICY_CLAUDE_REASONING_EFFORT_UNKNOWN"
 	CodeCodexHerdRTitleDisabled             = "CODEX_HERDR_TITLE_RECOVERY_UNAVAILABLE"
 	CodeCodexWorktreeTrustPruneFailed       = "CODEX_WORKTREE_TRUST_PRUNE_FAILED"
+	CodeLegacySkillCleanupSkipped           = "LEGACY_SKILL_CLEANUP_SKIPPED"
 	CodeLinkedWorktreeSharedStorageConflict = "LINKED_WORKTREE_SHARED_STORAGE_CONFLICT"
 	CodeLinkedWorktreeGitignoreOutdated     = "LINKED_WORKTREE_GITIGNORE_OUTDATED"
 	CodeLinkedWorktreeAntigravityHTTPMCP    = "LINKED_WORKTREE_ANTIGRAVITY_HTTP_MCP"
