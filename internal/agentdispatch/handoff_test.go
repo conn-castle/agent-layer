@@ -829,7 +829,7 @@ func TestInterruptedSessionEvidence(t *testing.T) {
 				mustNoErr(t, writeRunRecord(run.Dir, r))
 				if tc.mode == dispatchModeFresh {
 					r.ProviderSessionID, r.PromptDelivery = runtimeSessionID, tc.cancelledDelivery
-					requireDispatchExitCode(t, finishDispatchCancellation(dispatchExecution{Root: root, Run: run}), ExitTargetFailure)
+					requireDispatchExitCode(t, finishDispatchCancellation(dispatchExecution{Root: root, Run: run}, nil), ExitTargetFailure)
 				}
 				mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: r.ID, Stdout: &out}))
 			}

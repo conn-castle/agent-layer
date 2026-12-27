@@ -68,7 +68,7 @@ func executeDispatch(request dispatchExecution) error {
 	}
 	request.redactSecrets = config.CollectAPIKeySecrets(request.Env, request.Project.Env)
 	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
-		return finishDispatchCancellation(request)
+		return finishDispatchCancellation(request, nil)
 	}
 	// Preparation checked compatibility, so a failure here means the recorded or
 	// tested version changed since. Reject it before creating a provider session.
@@ -372,9 +372,6 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		}
 		return cause
 	}
-	if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
-		return finishDispatchCancellation(request)
-	}
 	now := time.Now().UTC()
 	recovery := recoveryAcceptanceUnknown
 	if request.Run.Record.PromptDelivery == "" && request.Run.Record.beforeLaunch() {
@@ -397,19 +394,21 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 		} else {
 			request.Run.Record = updated
 		}
+	} else if current, err := loadRunRecord(request.Root, request.Run.Record.ID); err == nil && current.State == dispatchStateCancelled {
+		// A cancelled run always rejects the write above, so checking only
+		// afterwards leaves no gap for a cancellation to slip through.
+		if _, retained := errors.AsType[retainedSessionMCPError](cause); !retained {
+			cause = nil
+		}
+		return finishDispatchCancellation(request, cause)
 	}
 	if request.Run.Record.TerminationConfirmed {
 		if rmErr := removeSessionMCPRuntimeDir(request.Run.Dir); rmErr != nil {
 			_, _ = fmt.Fprintf(writerOrDiscard(request.Stderr), "warning: dispatch run %s failed and session MCP runtime cleanup failed: %v\n", request.Run.Record.ID, rmErr)
 		}
 	}
-	if err := releaseIfConfirmed(request.Root, request.Run.Record); err != nil {
-		return err
-	}
-	if writeErr != nil {
-		return writeErr
-	}
-	return cause
+	cause = withSecondaryFailure(cause, "record dispatch failure", writeErr)
+	return withSecondaryFailure(cause, "release dispatch conversation", releaseIfConfirmed(request.Root, request.Run.Record))
 }
 
 func setDispatchFailure(record *RunRecord, cause error, recovery string, now time.Time) {
@@ -503,9 +502,11 @@ func retainUnprovenProviderOwnership(request dispatchExecution) error {
 // finishDispatchCancellation is called only by the owning execution after no
 // provider was launched or the provider wait path returned. That ownership
 // boundary, rather than publication of the cancelled state, releases the
-// conversation for another execution.
-func finishDispatchCancellation(request dispatchExecution) error {
-	cleanupErr := redactError(removeDispatchPrompt(request), request.redactSecrets...)
+// conversation for another execution. cleanupErr is an earlier cleanup failure
+// to record and report with the cancellation.
+func finishDispatchCancellation(request dispatchExecution, cleanupErr error) error {
+	cancelled := exitError(ExitTargetFailure, fmt.Sprintf("dispatch run %s was cancelled", request.Run.Record.ID))
+	cleanupErr = redactError(errors.Join(cleanupErr, removeDispatchPrompt(request)), request.redactSecrets...)
 	now := time.Now().UTC()
 	updated, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
 		if cleanupErr != nil {
@@ -519,7 +520,7 @@ func finishDispatchCancellation(request dispatchExecution) error {
 		return nil
 	})
 	if err != nil {
-		return errors.Join(cleanupErr, err)
+		return withSecondaryFailure(cancelled, "record dispatch cancellation", errors.Join(cleanupErr, err))
 	}
 	request.Run.Record = updated
 	if updated.TerminationConfirmed {
@@ -528,9 +529,9 @@ func finishDispatchCancellation(request dispatchExecution) error {
 		}
 	}
 	if err := releaseIfConfirmed(request.Root, updated); err != nil {
-		return errors.Join(cleanupErr, err)
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("release dispatch conversation: %w", err))
 	}
-	return errors.Join(cleanupErr, exitError(ExitTargetFailure, fmt.Sprintf("dispatch run %s was cancelled", request.Run.Record.ID)))
+	return withSecondaryFailure(cancelled, "cleanup failed", cleanupErr)
 }
 
 func terminalExitCode(err error) int {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -204,13 +205,43 @@ func TestFailureFinalizationRetainsClaimWhenTerminalWriteFails(t *testing.T) {
 	}
 	project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentCodex)}
 	err = finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: dispatchModeFresh}, exitError(ExitTargetFailure, "provider failed"))
-	requireDispatchExitCode(t, err, ExitUnavailable)
+	failure := requireDispatchExitError(t, err, ExitTargetFailure)
+	if !strings.HasPrefix(failure.Error(), "provider failed; ") || !strings.Contains(failure.Error(), "changed concurrently") {
+		t.Fatalf("failed terminal write hid a failure: %v", failure)
+	}
 	retained, err := loadSession(root, session.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if retained.ActiveRunID != run.Record.ID {
 		t.Fatalf("unconfirmed failed write released the claim: %#v", retained)
+	}
+}
+
+// cancelOnReadError cancels the run when its text is first read, which failure
+// recording does just before it writes the run record.
+type cancelOnReadError struct{ cancel func() }
+
+func (e cancelOnReadError) Error() string {
+	e.cancel()
+	return "definition was not removed"
+}
+
+func TestCancellationDuringFailureWriteKeepsRetainedDefinitionWarning(t *testing.T) {
+	root := t.TempDir()
+	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+	mustNoErr(t, err)
+	session, err := reserveSession(root, run, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	cause := retainedSessionMCPError{cancelOnReadError{sync.OnceFunc(func() {
+		_, _, _, cancelErr := beginCancellation(root, run.Record.ID, nil)
+		mustNoErr(t, cancelErr)
+	})}}
+	failure := requireDispatchExitError(t, finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, cause), ExitTargetFailure)
+	record, err := loadRunRecord(root, run.Record.ID)
+	mustNoErr(t, err)
+	if record.State != dispatchStateCancelled || !record.TerminationConfirmed || !strings.Contains(record.TerminalReason, "definition was not removed") || !strings.Contains(failure.Error(), "definition was not removed") {
+		t.Fatalf("cancelled record = %#v, returned %v", record, failure)
 	}
 }
 

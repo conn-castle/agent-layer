@@ -220,21 +220,20 @@ func readPrivateVerifiedJSON(path string, expectedDigest string, dst any) error 
 	return nil
 }
 
-func persistPrivateSessionMCPServers(root string, sessionMCPID string, servers []SessionMCPServer) (string, error) {
-	normalized := normalizeSessionMCPServers(servers)
-	if len(normalized) == 0 {
-		return "", nil
-	}
-	path, err := privateSessionSpecPath(root, sessionMCPID)
-	if err != nil {
-		return "", err
-	}
-	data, err := json.Marshal(normalized)
+// Cancellation must still report a private definition left on disk.
+type retainedSessionMCPError struct{ error }
+
+func (e retainedSessionMCPError) Unwrap() error { return e.error }
+
+var writePrivateSessionSpec = fsutil.WriteFileAtomic
+
+func writePrivateSessionMCPServers(path string, servers []SessionMCPServer) (string, error) {
+	data, err := json.Marshal(normalizeSessionMCPServers(servers))
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "encode private session MCP servers", err)
 	}
 	data = append(data, '\n')
-	if err := fsutil.WriteFileAtomic(path, data, 0o600); err != nil {
+	if err := writePrivateSessionSpec(path, data, 0o600); err != nil {
 		return "", wrapExitError(ExitConfig, "write private session MCP servers", err)
 	}
 	return sha256Hex(data), nil
