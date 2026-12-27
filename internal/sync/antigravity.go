@@ -326,6 +326,12 @@ func ensureAntigravityPathRealParentContained(root string, path string) error {
 	}
 	parent := filepath.Dir(filepath.Clean(path))
 	realParent, parentErr := filepath.EvalSymlinks(parent)
+	// MkdirAll creates a missing parent under its deepest existing ancestor,
+	// so that ancestor is the one that must stay inside .agy.
+	for os.IsNotExist(parentErr) && parent != agyRoot {
+		parent = filepath.Dir(parent)
+		realParent, parentErr = filepath.EvalSymlinks(parent)
+	}
 	if parentErr != nil {
 		if os.IsNotExist(parentErr) {
 			return nil

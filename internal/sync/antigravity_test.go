@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -677,6 +679,24 @@ func TestWriteAntigravityMCPConfigRejectsEscapedMigratedSymlinkParent(t *testing
 	if strings.Contains(outsideContent, `"updated"`) {
 		t.Fatalf("outside config must not be updated, got:\n%s", outsideContent)
 	}
+}
+
+func TestWriteAntigravityMCPConfigChecksMissingMigratedSymlinkParent(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	legacyPath := filepath.Join(root, projection.AntigravityMCPConfigPath)
+	configPath := filepath.Join(root, ".agy", "config")
+	require.NoError(t, os.MkdirAll(filepath.Dir(legacyPath), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join("..", "config", "new", "mcp_config.json"), legacyPath))
+
+	require.NoError(t, os.Symlink(outside, configPath))
+	err := writeAntigravityMCPConfig(RealSystem{}, root, &config.ProjectConfig{})
+	require.ErrorContains(t, err, "resolves outside .agy")
+	require.NoDirExists(t, filepath.Join(outside, "new"))
+
+	require.NoError(t, os.Remove(configPath))
+	require.NoError(t, writeAntigravityMCPConfig(RealSystem{}, root, &config.ProjectConfig{}))
+	require.FileExists(t, filepath.Join(configPath, "new", "mcp_config.json"))
 }
 
 func TestWriteAntigravityMCPConfigRejectsEscapedDirectMigratedParent(t *testing.T) {
