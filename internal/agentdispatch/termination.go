@@ -199,7 +199,7 @@ func observeTerminationInDirEnv(dir string, env []string, record RunRecord) (con
 	if confirmed && dir != "" && !trySessionMCPProcessesStoppedAndFenced(dir, true) {
 		return false, terminationObservationGroupLive, ""
 	}
-	if confirmed && isolatedContainerTracked(record) && !isolatedContainersAbsentEnv(env, record) {
+	if confirmed && isolatedContainerTracked(record) && isolatedRunContainers(env, record).VerifyAbsent() != nil {
 		return false, terminationObservationContainerLive, ""
 	}
 	return confirmed, observation, proof

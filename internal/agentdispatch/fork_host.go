@@ -156,7 +156,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 		}
 	}
 	if command.Isolated != nil {
-		if rmErr := ensureIsolatedContainersRemoved(command.Env, r); rmErr != nil {
+		if rmErr := isolatedRunContainers(command.Env, r).RemoveAndVerify(); rmErr != nil {
 			return "", newUnprovenProviderTerminationError(err, "remove isolated dispatch fork host container", rmErr)
 		}
 		r.IsolatedContainerID = ""

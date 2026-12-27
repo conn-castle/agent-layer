@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -179,7 +180,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		// cleanup under the launch lock before declaring a safe failure.
 		failLaunch := func(primary error, stage string, preStart bool) error {
 			if command.Isolated != nil {
-				if err := ensureIsolatedContainersRemoved(command.Env, current); err != nil {
+				if err := isolatedRunContainers(command.Env, current).RemoveAndVerify(); err != nil {
 					return newUnprovenProviderTerminationError(primary, "remove isolated dispatch container after "+stage+" failure", err)
 				}
 			}
@@ -193,7 +194,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		current.MuseRecovery = run.Record.MuseRecovery
 		path := filepath.Join(run.Dir, dispatchRunFile)
 		if command.Isolated != nil {
-			if err := checkLocalDockerHostEnv(command.Env); err != nil {
+			if err := isolateddocker.CheckLocalHost(command.Env); err != nil {
 				return &preStartFailure{err: wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)}
 			}
 			now := time.Now().UTC()
@@ -208,9 +209,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 				return &preStartFailure{err: wrapExitError(ExitConfig, "write isolated container create intent", err)}
 			}
 			run.Record = current
-			createCtx, cancel := context.WithTimeout(context.Background(), isolatedDockerOpTimeout)
-			containerID, err := createIsolatedContainer(createCtx, command.Env, command.Isolated.CreateArgs)
-			cancel()
+			containerID, err := isolateddocker.Create(command.Env, command.Isolated.CreateArgs)
 			if err != nil {
 				primary := wrapExitError(ExitTargetFailure, "create isolated dispatch container", err)
 				return failLaunch(primary, "create", true)
@@ -305,7 +304,7 @@ func stopUnpublishedProvider(cmd *exec.Cmd, env []string, record RunRecord, prim
 	waitErr := cmd.Wait()
 	var containerErr error
 	if isolatedContainerTracked(record) {
-		containerErr = ensureIsolatedContainersRemoved(env, record)
+		containerErr = isolatedRunContainers(env, record).RemoveAndVerify()
 	}
 	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil {
 		return newUnprovenProviderTerminationError(primary, proofMessage, errors.Join(killErr, waitErr, containerErr))
@@ -613,7 +612,7 @@ func executeProviderWithTermination(
 	if command.Isolated != nil {
 		termination.onBeforeStop = func() { pipes.bridge.Load().close() }
 		termination.onStop = func() error {
-			return removeIsolatedContainers(context.Background(), command.Env, run.Record)
+			return isolatedRunContainers(command.Env, run.Record).Remove()
 		}
 	}
 	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
@@ -892,7 +891,7 @@ func executeProviderWithTermination(
 		setFailure(err)
 	}
 	if command.Isolated != nil {
-		if rmErr := removeIsolatedContainers(context.Background(), command.Env, run.Record); rmErr != nil {
+		if rmErr := isolatedRunContainers(command.Env, run.Record).Remove(); rmErr != nil {
 			terminationErr = errors.Join(terminationErr, rmErr)
 		}
 	}

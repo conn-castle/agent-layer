@@ -28,6 +28,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
@@ -1015,6 +1016,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 		{"launched/present", dockerStub("daemon-1", "echo container-abc"), true, true, false, "daemon-1", false, terminationObservationContainerLive},
 		{"launched/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", true, true, false, "daemon-1", false, terminationObservationContainerLive},
 		{"launched/daemon-mismatch", dockerStub("daemon-other", "exit 0"), true, true, false, "daemon-1", false, terminationObservationContainerLive},
+		{"launched/unrecorded-daemon", dockerStub("daemon-1", "exit 0"), true, true, false, "", false, terminationObservationContainerLive},
 		{"create-intent/empty", dockerStub("daemon-1", "exit 0"), false, true, false, "daemon-1", true, ""},
 		{"create-intent/present", dockerStub("daemon-1", "echo container-abc"), false, true, false, "daemon-1", false, terminationObservationContainerLive},
 		{"create-intent/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", false, true, false, "daemon-1", false, terminationObservationContainerLive},
@@ -1080,7 +1082,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			calledMarker := filepath.Join(binDir, "docker-called")
 			writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
 			t.Setenv("PATH", testPath(binDir))
-			t.Setenv(isolatedDockerHost, remoteHost)
+			t.Setenv("DOCKER_HOST", remoteHost)
 
 			prelaunch := RunRecord{
 				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
@@ -1091,9 +1093,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 			if confirmed, obs, _ := observeTerminationInDir("", prelaunch); confirmed || obs != terminationObservationContainerLive {
 				t.Fatalf("prelaunch with remote DOCKER_HOST = (%v, %q), want (false, %q)", confirmed, obs, terminationObservationContainerLive)
 			}
-			if err := removeIsolatedContainers(t.Context(), nil, prelaunch); err == nil || !strings.Contains(err.Error(), "local Docker daemon") {
-				t.Fatalf("removeIsolatedContainers error = %v, want local Docker daemon error", err)
-			}
+			require.ErrorContains(t, isolatedRunContainers(nil, prelaunch).Remove(), "local Docker daemon")
 
 			remoteRoot := writeDispatchRepo(t, dispatchRepoConfig{})
 			remoteOrphan := isolatedOrphan(t, remoteRoot)
@@ -1191,7 +1191,10 @@ set -eu
 state=%q
 case "$1" in
 info)
-  if [ "${3:-}" = "{{.ID}}" ]; then echo "daemon-1"; else printf 'x86_64\ndaemon-1\n\n'; fi ;;
+  if [ -f "$state/unreachable" ]; then echo "daemon unreachable" >&2; exit 1; fi
+  daemon="daemon-1"
+  if [ -f "$state/other-daemon" ]; then daemon="daemon-2"; fi
+  if [ "${3:-}" = "{{.ID}}" ]; then echo "$daemon"; else printf 'x86_64\n%%s\n\n' "$daemon"; fi ;;
 image) echo "sha256:fakeimage0000" ;;
 create)
   run_id=""
@@ -1510,11 +1513,8 @@ esac
 		var out bytes.Buffer
 		mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: id, Stdout: &out, Env: env}))
 		res := decodeResultJSON(t, out.Bytes())
-		loaded, err := loadRunRecord(root, id)
-		mustNoErr(t, err)
-		if !res.TerminationConfirmed || !isolatedContainersAbsent(loaded) {
-			t.Fatalf("unconfirmed cancellation: %+v", res)
-		}
+		require.True(t, res.TerminationConfirmed)
+		require.NoFileExists(t, filepath.Join(stateDir, "cid-"+id+".run"))
 		return res
 	}
 	// Cancelling a child leaves the running parent alone.
@@ -1614,8 +1614,16 @@ esac
 
 	// Docker may allocate a container without returning an ID. In both
 	// failure cases cleanup must be retried by label before releasing the claim.
-	for _, stage := range []string{"create", "start"} {
-		t.Run(stage, func(t *testing.T) {
+	// Until the originating daemon answers, neither the failed launch nor a
+	// cancellation can confirm termination.
+	for _, tc := range []struct{ stage, fault, wantErr string }{
+		{"create", "fail-rm", "transient rm failure"},
+		{"create", "unreachable", "daemon unreachable"},
+		{"create", "other-daemon", "daemon-2"},
+		{"start", "fail-rm", "transient rm failure"},
+	} {
+		stage := tc.stage
+		t.Run(stage+"/"+tc.fault, func(t *testing.T) {
 			run, err := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, dispatchModeFresh)
 			mustNoErr(t, err)
 			run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, rec.IsolatedHomeID
@@ -1633,13 +1641,14 @@ esac
 					return exec.Command(filepath.Join(fakeDir, "no-such-docker"), args...)
 				}
 			}
-			failRM := filepath.Join(stateDir, "fail-rm")
-			writeTestFile(t, failRM, "1", 0o600)
+			fault := filepath.Join(stateDir, tc.fault)
+			writeTestFile(t, fault, "1", 0o600)
 			_, err = executeProvider(cmd, []byte("hello"), run, root, factory, func(string) error { return nil })
 			var unproven *unprovenProviderTerminationError
 			if !errors.As(err, &unproven) {
 				t.Fatalf("expected unproven termination, got %v", err)
 			}
+			require.ErrorContains(t, err, tc.wantErr)
 			_ = recordDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, err)
 			failed, err := loadRunRecord(root, run.Record.ID)
 			mustNoErr(t, err)
@@ -1647,7 +1656,14 @@ esac
 			if failed.ProviderLaunchIntent || failed.IsolatedContainerID != wantID || failed.TerminationConfirmed || (stage == "start" && failed.PromptDelivery != promptNotDelivered) {
 				t.Fatalf("unexpected launch evidence: %+v", failed)
 			}
-			mustNoErr(t, os.Remove(failRM))
+			var out bytes.Buffer
+			require.ErrorContains(t, Cancel(CancelRequest{Root: root, InvocationID: failed.ID, Stdout: &out, Env: env}), tc.wantErr)
+			require.False(t, decodeResultJSON(t, out.Bytes()).TerminationConfirmed)
+			claimed, err := loadSession(root, session.Name)
+			mustNoErr(t, err)
+			require.Equal(t, failed.ID, claimed.ActiveRunID)
+			require.FileExists(t, filepath.Join(stateDir, "cid-"+failed.ID+".run"))
+			mustNoErr(t, os.Remove(fault))
 			if stage == "create" {
 				mustNoErr(t, os.Remove(filepath.Join(stateDir, "fail-create")))
 			}
@@ -1696,7 +1712,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
 	if versiondispatch.NoNetwork() {
-		ids, lsErr := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
+		ids, lsErr := isolateddocker.Run(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")
 		}
@@ -1728,8 +1744,8 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	tag := "al-isolated-test:" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	dockerfile := fmt.Sprintf("FROM %s\nRUN mkdir -p /home/agent /workspace /run/al-isolated /run/al-session /opt/al/bin\nCOPY --chmod=0755 claude al /opt/al/bin/\nWORKDIR /workspace\n", baseDebian)
 	mustNoErr(t, dockerBuild(t.Context(), nil, tag, arch, dockerfile, buildDir, map[string]string{"claude": probeBin, "al": alBin}))
-	t.Cleanup(func() { _, _ = runDocker(context.Background(), nil, nil, "image", "rm", "-f", tag) })
-	imgID, err := runDocker(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
+	t.Cleanup(func() { _, _ = isolateddocker.Run(context.Background(), nil, nil, "image", "rm", "-f", tag) })
+	imgID, err := isolateddocker.Run(t.Context(), nil, nil, "image", "ls", "-q", "--no-trunc", "--filter", "reference="+tag)
 	mustNoErr(t, err)
 
 	testProxy := proxytest.Echo(t, "api.anthropic.com")
@@ -1760,7 +1776,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 		run, rerr := newDispatchRun(root, AgentClaude, isolatedClaudeVersion, mode)
 		mustNoErr(t, rerr)
 		t.Cleanup(func() {
-			_ = removeIsolatedContainers(context.Background(), nil, run.Record)
+			_ = isolatedRunContainers(nil, run.Record).Remove()
 			_ = removeSessionMCPRuntimeDir(run.Dir)
 		})
 		run.Record.Sandbox = SandboxIsolated
@@ -1781,8 +1797,8 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	}
 
 	res1, rec1 := runTurn(dispatchModeFresh, "turn1")
-	if res1.Answer != "turn1-verified" || !rec1.TerminationConfirmed || !isolatedContainersAbsent(rec1) {
-		t.Fatalf("turn 1 failed: answer=%q confirmed=%v absent=%v", res1.Answer, rec1.TerminationConfirmed, isolatedContainersAbsent(rec1))
+	if absentErr := isolatedRunContainers(nil, rec1).VerifyAbsent(); res1.Answer != "turn1-verified" || !rec1.TerminationConfirmed || absentErr != nil {
+		t.Fatalf("turn 1 failed: answer=%q confirmed=%v absent=%v", res1.Answer, rec1.TerminationConfirmed, absentErr)
 	}
 	// Verify host session dir holds turn1 marker and zero credentials.
 	sessDir, err := isolatedSessionDirPath(root, homeID)
@@ -1795,7 +1811,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	}
 
 	res2, rec2 := runTurn(dispatchModeResume, "turn2")
-	if res2.Answer != "turn2-verified:persisted-across-turns" || !rec2.TerminationConfirmed || !isolatedContainersAbsent(rec2) {
+	if res2.Answer != "turn2-verified:persisted-across-turns" || !rec2.TerminationConfirmed || isolatedRunContainers(nil, rec2).VerifyAbsent() != nil {
 		t.Fatalf("turn 2 failed: answer=%q confirmed=%v", res2.Answer, rec2.TerminationConfirmed)
 	}
 
@@ -1808,7 +1824,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	mustNoErr(t, err)
 	mustNoErr(t, seedIsolatedSessionDir(t.Context(), root, homeID, filepathForRun(root, rec1.ID)))
 	resFork, recFork := runTurn(dispatchModeFork, "fork1")
-	if resFork.Answer != "fork1-verified:persisted-across-turns" || !recFork.TerminationConfirmed || !isolatedContainersAbsent(recFork) {
+	if resFork.Answer != "fork1-verified:persisted-across-turns" || !recFork.TerminationConfirmed || isolatedRunContainers(nil, recFork).VerifyAbsent() != nil {
 		t.Fatalf("isolated fork failed: answer=%q confirmed=%v", resFork.Answer, recFork.TerminationConfirmed)
 	}
 }
