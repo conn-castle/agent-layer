@@ -16,8 +16,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
@@ -62,38 +60,15 @@ func CreateDir(tmpRoot string, provider string, probedAt time.Time) (string, err
 // capability probe strictly outside tmpRoot and its containing repository
 // workspace, even when TMPDIR points inside the repository.
 func CreateStagingDir(provider string, tmpRoot string) (string, error) {
-	// The outermost containing workspace also covers nested worktrees.
-	root := providerhome.ResolvePath(tmpRoot)
-	if gitRoot, found, err := projectroot.FindGitRoot(root); err != nil {
+	workspace, err := projectroot.ContainingWorkspace(tmpRoot)
+	if err != nil {
 		return "", err
-	} else if found {
-		root = gitRoot
 	}
-	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == ".agent-layer" {
-			root = filepath.Dir(dir)
-		}
+	stage, err := projectroot.MkdirTempOutside("al-probe-"+provider+"-", workspace)
+	if err != nil {
+		return "", fmt.Errorf("create %s probe staging directory: %w", provider, err)
 	}
-	var lastErr error
-	for _, parent := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
-		parent = providerhome.ResolvePath(parent)
-		if projectpaths.Contains(root, parent) {
-			continue
-		}
-		stage, err := os.MkdirTemp(parent, "al-probe-"+provider+"-")
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if !projectpaths.Contains(root, providerhome.ResolvePath(stage)) {
-			return stage, nil
-		}
-		_ = os.RemoveAll(stage)
-	}
-	if lastErr == nil {
-		lastErr = errors.New("no temporary directory available outside the repository")
-	}
-	return "", fmt.Errorf("create %s probe staging directory: %w", provider, lastErr)
+	return stage, nil
 }
 
 // WriteOutputs records a provider run's stdout and stderr in probeDir.

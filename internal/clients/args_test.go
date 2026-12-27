@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,10 +84,18 @@ func TestMergeJSONSettingsArgKeepsFilesOutOfArgv(t *testing.T) {
 	if err := os.WriteFile(src, []byte(`{"env":{"FILE_SECRET":"keep-private"},"modelProvider":"antigravity"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resolvedRepo := providerhome.ResolvePath(repo)
-	for _, tmp := range []string{working, repo, alias} {
+	// The first root is a worktree nested in repo; Git discovery fails for the second.
+	nested, broken := filepath.Join(repo, ".agent-layer", "worktrees", "task"), t.TempDir()
+	if err := errors.Join(
+		os.MkdirAll(nested, 0o700),
+		os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: elsewhere\n"), 0o600),
+		os.Symlink("missing", filepath.Join(broken, ".git")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, tmp := range []string{working, repo, alias, broken} {
 		t.Setenv("TMPDIR", tmp)
-		args, cleanup, err = MergeJSONSettingsArg([]string{"--settings", src, "--debug"}, map[string]any{"modelProvider": "gemini"}, repo)
+		args, cleanup, err = MergeJSONSettingsArg([]string{"--settings", src, "--debug"}, map[string]any{"modelProvider": "gemini"}, nested, broken)
 		if err != nil {
 			t.Fatalf("TMPDIR=%q: %v", tmp, err)
 		}
@@ -97,9 +106,11 @@ func TestMergeJSONSettingsArgKeepsFilesOutOfArgv(t *testing.T) {
 			cleanup()
 			t.Fatalf("file-backed args = %q", args)
 		}
-		if projectpaths.Contains(resolvedRepo, providerhome.ResolvePath(args[1])) {
-			cleanup()
-			t.Fatalf("merged settings %q stayed inside repo %q when TMPDIR=%q", args[1], repo, tmp)
+		for _, root := range []string{repo, broken} {
+			if projectpaths.Contains(providerhome.ResolvePath(root), providerhome.ResolvePath(args[1])) {
+				cleanup()
+				t.Fatalf("merged settings %q stayed inside %q when TMPDIR=%q", args[1], root, tmp)
+			}
 		}
 		info, err := os.Stat(args[1])
 		if err != nil || info.Mode().Perm() != 0o600 {
@@ -112,8 +123,8 @@ func TestMergeJSONSettingsArgKeepsFilesOutOfArgv(t *testing.T) {
 			t.Fatalf("merged settings data=%q err=%v", data, err)
 		}
 		cleanup()
-		if _, err := os.Stat(args[1]); !os.IsNotExist(err) {
-			t.Fatalf("cleanup did not remove %s: %v", args[1], err)
+		if _, err := os.Stat(filepath.Dir(args[1])); !os.IsNotExist(err) {
+			t.Fatalf("cleanup did not remove the directory of %s: %v", args[1], err)
 		}
 	}
 }
