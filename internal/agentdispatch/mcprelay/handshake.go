@@ -224,9 +224,7 @@ func (t *handshakeTracker) commitResponse(decision responseDecision) {
 		t.mu.Lock()
 		if !t.failed && !t.ready {
 			t.ready = true
-			if t.readiness != nil {
-				t.readiness.Ready()
-			}
+			t.readiness.Ready()
 		}
 		t.mu.Unlock()
 	case responseFailed:
@@ -234,9 +232,7 @@ func (t *handshakeTracker) commitResponse(decision responseDecision) {
 		if !t.ready && !t.failed {
 			t.failed = true
 			t.clearPendingLocked()
-			if t.readiness != nil {
-				t.readiness.Failed(decision.errMsg)
-			}
+			t.readiness.Failed(decision.errMsg)
 		}
 		t.mu.Unlock()
 	}
@@ -253,9 +249,7 @@ func (t *handshakeTracker) markFailedUnlessPassthrough(reason string) bool {
 	if !t.failed {
 		t.failed = true
 		t.clearPendingLocked()
-		if t.readiness != nil {
-			t.readiness.Failed(reason)
-		}
+		t.readiness.Failed(reason)
 	}
 	return false
 }
@@ -271,9 +265,7 @@ func (t *handshakeTracker) markFailedUnlessReady(reason string) {
 	if !t.failed {
 		t.failed = true
 		t.clearPendingLocked()
-		if t.readiness != nil {
-			t.readiness.Failed(reason)
-		}
+		t.readiness.Failed(reason)
 	}
 }
 

@@ -12,10 +12,6 @@ import (
 )
 
 const (
-	// DefaultMaxStartupFrameBytes is the default byte limit for each JSON-RPC
-	// line exchanged before raw passthrough is armed.
-	DefaultMaxStartupFrameBytes = 16 * 1024 * 1024
-
 	// MaxPendingRequests is the maximum number of in-flight startup JSON-RPC
 	// request IDs retained for response matching before evicting the oldest.
 	MaxPendingRequests = 256
@@ -39,10 +35,11 @@ type Streams struct {
 	ServerOut io.Reader
 }
 
-// Config configures a startup-handshake and passthrough Relay.
+// Config configures a startup-handshake and passthrough Relay. All fields are
+// required.
 type Config struct {
 	// MaxStartupFrameBytes bounds each JSON-RPC line before raw passthrough
-	// is armed. Non-positive values default to DefaultMaxStartupFrameBytes.
+	// is armed.
 	MaxStartupFrameBytes int
 
 	// Readiness receives at most one terminal startup transition.
@@ -65,12 +62,8 @@ type Relay struct {
 
 // New constructs a Relay with the given configuration.
 func New(cfg Config) *Relay {
-	maxBytes := cfg.MaxStartupFrameBytes
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxStartupFrameBytes
-	}
 	return &Relay{
-		maxStartupFrameBytes: maxBytes,
+		maxStartupFrameBytes: cfg.MaxStartupFrameBytes,
 		onAbort:              cfg.OnAbort,
 		tracker:              newHandshakeTracker(cfg.Readiness),
 	}
@@ -90,12 +83,6 @@ func (r *Relay) Run(streams Streams) {
 // termination.
 func (r *Relay) FailUnlessReady(reason string) {
 	r.tracker.markFailedUnlessReady(reason)
-}
-
-func (r *Relay) abort() {
-	if r.onAbort != nil {
-		r.onAbort()
-	}
 }
 
 func frameLimitExceededMessage(maxBytes int) string {
@@ -186,7 +173,7 @@ func (r *Relay) relayStdin(clientIn io.Reader, serverIn io.WriteCloser) {
 					}
 					if effectiveLen > r.maxStartupFrameBytes {
 						if !r.tracker.markFailedUnlessPassthrough(frameLimitExceededMessage(r.maxStartupFrameBytes)) {
-							r.abort()
+							r.onAbort()
 							return
 						}
 						if !flushStartupLineAndChunks(serverIn, &lineBuf, chunk) {
@@ -207,7 +194,7 @@ func (r *Relay) relayStdin(clientIn io.Reader, serverIn io.WriteCloser) {
 				}
 				if lineBuf.Len()+contentLen > r.maxStartupFrameBytes {
 					if !r.tracker.markFailedUnlessPassthrough(frameLimitExceededMessage(r.maxStartupFrameBytes)) {
-						r.abort()
+						r.onAbort()
 						return
 					}
 					if !flushStartupLineAndChunks(serverIn, &lineBuf, part, chunk) {
@@ -234,7 +221,7 @@ func (r *Relay) relayStdin(clientIn io.Reader, serverIn io.WriteCloser) {
 			if errors.Is(readErr, io.EOF) {
 				if lineBuf.Len() > 0 {
 					if lineBuf.Len() > r.maxStartupFrameBytes && !r.tracker.markFailedUnlessPassthrough(frameLimitExceededMessage(r.maxStartupFrameBytes)) {
-						r.abort()
+						r.onAbort()
 						return
 					}
 					if !r.tracker.isPassthrough() {
@@ -245,7 +232,7 @@ func (r *Relay) relayStdin(clientIn io.Reader, serverIn io.WriteCloser) {
 				return
 			}
 			if !r.tracker.markFailedUnlessPassthrough(readErr.Error()) {
-				r.abort()
+				r.onAbort()
 			}
 			return
 		}
@@ -273,7 +260,7 @@ func (r *Relay) relayStdout(serverOut io.Reader, clientOut io.Writer) {
 				decision = r.tracker.prepareResponse(line)
 			}
 			if _, writeErr := clientOut.Write(line); writeErr != nil {
-				r.abort()
+				r.onAbort()
 				return
 			}
 			r.tracker.commitResponse(decision)
@@ -281,7 +268,7 @@ func (r *Relay) relayStdout(serverOut io.Reader, clientOut io.Writer) {
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
 				r.tracker.markFailedUnlessReady(readErr.Error())
-				r.abort()
+				r.onAbort()
 			}
 			return
 		}
@@ -289,6 +276,6 @@ func (r *Relay) relayStdout(serverOut io.Reader, clientOut io.Writer) {
 
 	// Readiness confirmed: stream remaining output verbatim with no frame-size limit.
 	if _, copyErr := io.Copy(clientOut, reader); copyErr != nil {
-		r.abort()
+		r.onAbort()
 	}
 }
