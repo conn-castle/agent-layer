@@ -114,6 +114,30 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 	return &cfg, nil
 }
 
+const (
+	legacyGemini       = "gemini"
+	legacyClaudeVSCode = "claude-vscode"
+)
+
+var legacyDispatchAgents = []string{agentAntigravity, agentClaude, agentCodex}
+
+// IsRetiredConfigKeyPath recognizes migration keys and their descendants.
+// Doctor quotes the hyphenated alias in its displayed paths.
+func IsRetiredConfigKeyPath(path string) bool {
+	matches := func(key string) bool {
+		return path == key || strings.HasPrefix(path, key+".") || strings.HasPrefix(path, key+"[")
+	}
+	if matches("agents."+legacyGemini) || matches("agents."+legacyClaudeVSCode) || matches(`agents["`+legacyClaudeVSCode+`"]`) {
+		return true
+	}
+	for _, agent := range legacyDispatchAgents {
+		if matches("agents." + agent + ".dispatch") {
+			return true
+		}
+	}
+	return false
+}
+
 // HasLegacyGeminiConfig reports whether `data` contains a legacy `[agents.gemini]`
 // table or any subkey under it. Parses the raw TOML map so whitespace, tabs,
 // comments, and TOML inline-table forms are all handled correctly — the previous
@@ -127,7 +151,7 @@ func HasLegacyGeminiConfig(data []byte) bool {
 	if !ok {
 		return false
 	}
-	_, ok = agents["gemini"]
+	_, ok = agents[legacyGemini]
 	return ok
 }
 
@@ -142,7 +166,7 @@ func HasLegacyDispatchConfig(data []byte) bool {
 	if !ok {
 		return false
 	}
-	for _, agent := range []string{agentAntigravity, agentClaude, agentCodex} {
+	for _, agent := range legacyDispatchAgents {
 		config, ok := agents[agent].(map[string]any)
 		if !ok {
 			continue
@@ -193,7 +217,7 @@ func HasRetiredConfigAliases(data []byte) bool {
 		return false
 	}
 	agents, _ := raw["agents"].(map[string]any)
-	if _, ok := agents["claude-vscode"]; ok {
+	if _, ok := agents[legacyClaudeVSCode]; ok {
 		return true
 	}
 	mcp, _ := raw["mcp"].(map[string]any)
@@ -202,7 +226,7 @@ func HasRetiredConfigAliases(data []byte) bool {
 		table, _ := server.(map[string]any)
 		clients, _ := table["clients"].([]any)
 		for _, client := range clients {
-			if client == "gemini" {
+			if client == legacyGemini {
 				return true
 			}
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -45,8 +46,8 @@ func stubUpdateCheck(t *testing.T, result update.CheckResult, err error) *int {
 func stubNoMCPServerWarnings(t *testing.T) {
 	t.Helper()
 	orig := checkMCPServers
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return nil, warnings.MCPSummary{}
 	}
 	t.Cleanup(func() { checkMCPServers = orig })
 }
@@ -111,16 +112,7 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 	writeDoctorTestRepo(t, root)
 	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
-	origInstructions := checkInstructions
-	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
-	}
+	stubNoMCPServerWarnings(t)
 
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
 	testutil.WithWorkingDir(t, root, func() {
@@ -139,16 +131,7 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 	writeDoctorTestRepo(t, root)
 	calls := stubUpdateCheck(t, update.CheckResult{}, &update.RateLimitError{StatusCode: 429, Status: "429 Too Many Requests"})
 
-	origInstructions := checkInstructions
-	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
-	}
+	stubNoMCPServerWarnings(t)
 
 	origStdout := os.Stdout
 	r, w, err := os.Pipe()
@@ -199,13 +182,13 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 		checkInstructions = origInstructions
 		checkMCPServers = origMCP
 	})
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) {
+	checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		calledInstructions = true
-		return nil, nil
+		return nil, warnings.InstructionSummary{}, nil
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		calledMCP = true
-		return nil, warnings.MCPSummary{}, nil
+		return nil, warnings.MCPSummary{}
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
@@ -377,62 +360,37 @@ func TestDoctorCommand_InstructionsError(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
 	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	stubNoMCPServerWarnings(t)
+	require.NoError(t, os.Mkdir(filepath.Join(root, "AGENTS.md"), 0o700))
 
-	origInstructions := checkInstructions
-	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
+	out, _, err := runCLICmd(t, root, "doctor")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Instructions: size unavailable (")
+	require.NotContains(t, out, "Failed to check instructions:")
+	require.Contains(t, out, messages.DoctorSuccessSummary)
+	require.Positive(t, *calls)
 
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) {
-		return nil, errors.New("instructions failed")
-	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, nil
-	}
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
-		err := cmd.RunE(cmd, nil)
-		if err == nil {
-			t.Fatal("expected doctor error")
-		}
-	})
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	writeDoctorTestRepoWithWarnings(t, root)
+	out, _, err = runCLICmd(t, root, "doctor")
+	require.Error(t, err)
+	require.Contains(t, out, "Instructions: size unavailable (")
+	require.Contains(t, out, "Failed to check instructions:")
+	require.Equal(t, 2, *calls)
 }
 
-func TestDoctorCommand_MCPError(t *testing.T) {
+func TestDoctorCommand_MCPWarningFails(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
 	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
-
-	origInstructions := checkInstructions
 	origMCP := checkMCPServers
-	t.Cleanup(func() {
-		checkInstructions = origInstructions
-		checkMCPServers = origMCP
-	})
-
-	checkInstructions = func(string, *int) ([]warnings.Warning, error) {
-		return nil, nil
+	t.Cleanup(func() { checkMCPServers = origMCP })
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+		return []warnings.Warning{{Code: warnings.CodeMCPServerUnreachable, Subject: "srv", Message: "mcp failed"}}, warnings.MCPSummary{}
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-		return nil, warnings.MCPSummary{}, errors.New("mcp failed")
-	}
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
-		err := cmd.RunE(cmd, nil)
-		if err == nil {
-			t.Fatal("expected doctor error")
-		}
-	})
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	out, _, err := runCLICmd(t, root, "doctor")
+	require.Error(t, err)
+	require.Contains(t, out, "mcp failed")
+	require.Positive(t, *calls)
 }
 
 func TestPrintResult_AllStatuses(t *testing.T) {
@@ -813,19 +771,20 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 			stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 			origInstructions := checkInstructions
-			origMeasure := measureInstructions
 			origMCP := checkMCPServers
 			origPolicy := checkPolicy
 			t.Cleanup(func() {
 				checkInstructions = origInstructions
-				measureInstructions = origMeasure
 				checkMCPServers = origMCP
 				checkPolicy = origPolicy
 			})
-			checkInstructions = func(string, *int) ([]warnings.Warning, error) { return nil, nil }
-			measureInstructions = func(string) (int, string, error) { return 1234, "AGENTS.md", nil }
-			checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
-				return nil, warnings.MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 7, TotalSchemaTokens: 4200}, nil
+			instructionCalls := 0
+			checkInstructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
+				instructionCalls++
+				return nil, warnings.InstructionSummary{Tokens: 1234, Subject: "AGENTS.md"}, nil
+			}
+			checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+				return nil, warnings.MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 7, TotalSchemaTokens: 4200}
 			}
 			checkPolicy = func(*config.ProjectConfig) []warnings.Warning { return nil }
 
@@ -843,6 +802,7 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 				}
 			})
 
+			require.Equal(t, 1, instructionCalls)
 			s := out.String()
 			for _, want := range []string{
 				messages.DoctorSizeSummaryHeader,
@@ -948,9 +908,9 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 	checkModels = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
 		return nil
 	}
-	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary, error) {
+	checkMCPServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		t.Error("MCP discovery started after cancellation")
-		return nil, warnings.MCPSummary{}, nil
+		return nil, warnings.MCPSummary{}
 	}
 	// agy is checked first and hangs; grok would run next if cancellation were ignored.
 	binDir := t.TempDir()
@@ -991,4 +951,72 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 	if _, err := os.Stat(later); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("grok version check ran after cancellation: %v", err)
 	}
+}
+
+func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
+	root := t.TempDir()
+	writeDoctorTestRepo(t, root)
+	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	stubNoMCPServerWarnings(t)
+	t.Setenv(config.EnvNoUserConfig, "")
+	xdg := t.TempDir()
+	t.Setenv(config.EnvXDGConfigHome, xdg)
+	user := config.UserPaths(filepath.Join(xdg, "agent-layer"))
+	project := config.DefaultPaths(root)
+	require.NoError(t, os.MkdirAll(user.InstructionsDir, 0o700))
+	require.NoError(t, os.WriteFile(user.ConfigPath, []byte("[[instructions.local]]\nselectors=['u.md']\norder=0\n[[instructions.local]]\nselectors=['00_rules.md']\norder=10\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(user.InstructionsDir, "00_rules.md"), []byte("shadowed"), 0o600))
+	personal := filepath.Join(user.InstructionsDir, "u.md")
+	local := filepath.Join(project.InstructionsDir, "00_rules.md")
+	strict, err := os.ReadFile(project.ConfigPath)
+	require.NoError(t, err)
+
+	// Remove the source config and project file before sizing. A second read
+	// would miss both the user instructions and any pending import.
+	orig := checkInstructions
+	t.Cleanup(func() { checkInstructions = orig })
+	checkInstructions = func(ctx context.Context, configRoot, workspace string, threshold *int, fallback *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
+		require.NoError(t, os.Rename(user.ConfigPath, user.ConfigPath+".saved"))
+		require.NoError(t, os.Rename(local, local+".saved"))
+		warns, summary, err := orig(ctx, configRoot, workspace, threshold, fallback)
+		require.NoError(t, os.Rename(local+".saved", local))
+		require.NoError(t, os.Rename(user.ConfigPath+".saved", user.ConfigPath))
+		return warns, summary, err
+	}
+	require.NoError(t, os.WriteFile(personal, []byte("user rules"), 0o600))
+	for _, prefix := range []string{"", "unknown_key=true\n"} {
+		require.NoError(t, os.WriteFile(project.ConfigPath, append([]byte(prefix), strict...), 0o600)) // #nosec G703 -- test-owned fixture.
+		out, _, err := runCLICmd(t, root, "doctor")
+		require.Equal(t, prefix != "", err != nil, out)
+		require.NoFileExists(t, projectlock.DirPath(user.BaseDir))
+		require.Contains(t, out, fmt.Sprintf("Instructions (local and imported): %d tokens", warnings.EstimateTokens("user rules\n\nbase")))
+		require.Contains(t, out, `User instruction "00_rules.md" is shadowed`)
+	}
+	require.NoError(t, os.WriteFile(project.ConfigPath, strict, 0o600)) // #nosec G703 -- test-owned fixture.
+	require.NoError(t, os.MkdirAll(filepath.Join(user.ImportedSkillsDir, ".staging"), 0o700))
+	out, _, err := runCLICmd(t, root, "doctor")
+	require.Error(t, err)
+	require.NoFileExists(t, projectlock.DirPath(user.BaseDir))
+	require.Contains(t, out, "Instructions: size unavailable (unfinished User Config import transaction")
+
+	checkInstructions = orig
+	// A directory at User Config sync.lock must fail al doctor without modifying it.
+	require.NoError(t, os.RemoveAll(filepath.Join(user.ImportedSkillsDir, ".staging")))
+	lockDir := projectlock.DirPath(user.BaseDir)
+	lockMarker := filepath.Join(lockDir, "keep")
+	require.NoError(t, os.Mkdir(lockDir, 0o700))
+	require.NoError(t, os.WriteFile(lockMarker, []byte("ok"), 0o600))
+	out, _, err = runCLICmd(t, root, "doctor")
+	require.Error(t, err)
+	require.Contains(t, out, "[FAIL]")
+	require.FileExists(t, lockMarker)
+	require.NoError(t, os.RemoveAll(lockDir))
+
+	t.Chdir(root)
+	require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, user.BaseDir, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		require.ErrorIs(t, execute(ctx, []string{"al", "doctor"}, io.Discard, io.Discard), context.DeadlineExceeded)
+		return nil
+	}))
 }

@@ -49,8 +49,39 @@ func TestCollectWarningsInstructionsError(t *testing.T) {
 		Root: root,
 	}
 
-	if _, err := collectWarnings(project, nil); err == nil {
+	if _, err := collectWarnings(t.Context(), project, nil); err == nil {
 		t.Fatal("expected collectWarnings to fail when AGENTS.md cannot be read as a file")
+	}
+
+	// Without AGENTS.md, collectWarnings sizes project.Instructions instead of
+	// re-reading process-env User Config.
+	if err := os.Remove(agentsPath); err != nil {
+		t.Fatalf("remove AGENTS.md dir: %v", err)
+	}
+	xdg := t.TempDir()
+	userDir := filepath.Join(xdg, "agent-layer")
+	if err := os.MkdirAll(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[mcp]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvXDGConfigHome, xdg)
+	t.Setenv(config.EnvNoUserConfig, "")
+	project.Instructions = []config.InstructionFile{{Name: "00_rules.md", Content: "short"}}
+	high := 4000
+	project.Config.Warnings.InstructionTokenThreshold = &high
+	got, err := collectWarnings(t.Context(), project, nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("collectWarnings without AGENTS.md = (%v, %v), want (nil, nil)", got, err)
+	}
+	// Disabled threshold skips reading even an unreadable AGENTS.md.
+	if err := os.MkdirAll(agentsPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project.Config.Warnings.InstructionTokenThreshold = nil
+	if _, err := collectWarnings(t.Context(), project, nil); err != nil {
+		t.Fatalf("collectWarnings with nil threshold = %v, want nil", err)
 	}
 }
 

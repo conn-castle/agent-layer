@@ -107,20 +107,11 @@ func allConfigUnknownKeysNeedUpgrade(details []configUnknownKeyDetail) bool {
 		return false
 	}
 	for _, detail := range details {
-		if !configUnknownKeyNeedsUpgrade(detail.Path) {
+		if !config.IsRetiredConfigKeyPath(detail.Path) {
 			return false
 		}
 	}
 	return true
-}
-
-func configUnknownKeyNeedsUpgrade(path string) bool {
-	for _, retired := range []string{legacyGeminiSection, "agents.claude-vscode", `agents["claude-vscode"]`, "agents.antigravity.dispatch", "agents.claude.dispatch", "agents.codex.dispatch"} {
-		if path == retired || strings.HasPrefix(path, retired+".") || strings.HasPrefix(path, retired+"[") {
-			return true
-		}
-	}
-	return false
 }
 
 // configUnknownKeys returns detected unknown config keys using the current schema.

@@ -80,8 +80,7 @@ func TestCheckMCPServers_NoEnabledServers(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	warnings, summary, err := CheckMCPServers(context.Background(), cfg, &MockConnector{}, nil)
-	require.NoError(t, err)
+	warnings, summary := CheckMCPServers(context.Background(), cfg, &MockConnector{}, nil)
 	assert.Empty(t, warnings)
 	assert.True(t, summary.Available, "no enabled servers is not a discovery failure")
 	assert.Equal(t, 0, summary.EnabledServers)
@@ -125,8 +124,7 @@ func TestCheckMCPServers(t *testing.T) {
 		},
 	}
 
-	warnings, summary, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-	require.NoError(t, err)
+	warnings, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
 	assert.Empty(t, warnings)
 
 	assert.True(t, summary.Available)
@@ -157,8 +155,7 @@ func TestCheckMCPServers_SummaryExcludesUnreachableServers(t *testing.T) {
 		},
 	}
 
-	_, summary, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-	require.NoError(t, err)
+	_, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
 	assert.True(t, summary.Available)
 	assert.Equal(t, 3, summary.EnabledServers, "s1, s2, and the built-in server")
 	assert.Equal(t, 2, summary.ReachableServers)
@@ -223,8 +220,7 @@ func TestCheckMCPServers_Warnings(t *testing.T) {
 		mock.Results[id] = DiscoveryResult{ServerID: id}
 	}
 
-	warnings, _, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-	require.NoError(t, err)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
 
 	// We expect multiple warnings.
 	// 1. TOO_MANY_SERVERS_ENABLED (7 > 6)
@@ -299,8 +295,7 @@ func TestCheckMCPServers_ToolNameCollisionWarningsDeterministicOrder(t *testing.
 	}
 
 	for range 25 {
-		warnings, _, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-		require.NoError(t, err)
+		warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
 		require.Len(t, warnings, 2)
 
 		assert.Equal(t, CodeMCPToolNameCollision, warnings[0].Code)
@@ -347,8 +342,7 @@ func TestCheckMCPServers_ThresholdsDisabled(t *testing.T) {
 		},
 	}
 
-	warnings, _, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-	require.NoError(t, err)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
 
 	codes := make(map[string]bool)
 	for _, w := range warnings {
@@ -378,8 +372,7 @@ func TestCheckMCPServers_ResolveServerError(t *testing.T) {
 	}
 
 	mock := &MockConnector{Results: map[string]DiscoveryResult{}}
-	warnings, _, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-	require.NoError(t, err)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
 	require.Len(t, warnings, 1)
 	assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
 	assert.Equal(t, "bad-server", warnings[0].Subject)
@@ -404,8 +397,7 @@ func TestCheckMCPServers_ResolvesProcessEnv(t *testing.T) {
 	}
 
 	mock := &MockConnector{Results: map[string]DiscoveryResult{"remote": {ServerID: "remote"}}}
-	warnings, summary, err := CheckMCPServers(context.Background(), cfg, mock, nil)
-	require.NoError(t, err)
+	warnings, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
 	assert.Empty(t, warnings)
 	assert.True(t, summary.Available)
 }
@@ -663,12 +655,11 @@ func TestCheckMCPServers_OriginRefusal(t *testing.T) {
 				server.HTTPTransport = config.HTTPTransportStreamable
 			}
 			cfg := &config.ProjectConfig{Config: config.Config{Agents: receivingAgents(), MCP: config.MCPConfig{Servers: []config.MCPServer{server}}}}
-			warnings, _, err := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, func(e MCPDiscoveryEvent) {
+			warnings, _ := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, func(e MCPDiscoveryEvent) {
 				if e.ServerID == mode && e.Status == MCPDiscoveryStatusError {
 					assert.EqualError(t, e.Err, messages.WarningsMCPOriginRefused)
 				}
 			})
-			require.NoError(t, err)
 			require.Len(t, warnings, 1)
 			assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
 			assert.Equal(t, fmt.Sprintf(messages.WarningsMCPConnectFailedFmt, errMCPOriginRefused), warnings[0].Message)
@@ -1240,8 +1231,7 @@ func TestCheckMCPServers_OAuthServerNotValidated(t *testing.T) {
 		mu.Unlock()
 	}
 
-	warnings, summary, err := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, statusFn)
-	require.NoError(t, err)
+	warnings, summary := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, statusFn)
 	assert.Empty(t, warnings, "OAuth server with AuthStatusNotVerifiable should not produce warnings")
 	assert.True(t, summary.Available)
 	assert.Equal(t, 2, summary.EnabledServers, "figma and the built-in server")
@@ -1317,8 +1307,7 @@ func TestCheckMCPServers_RedactsResolvedSecretsFromDiscoveryErrors(t *testing.T)
 		mu.Unlock()
 	}
 
-	warnings, _, err := CheckMCPServers(context.Background(), cfg, echoingConnector{}, statusFn)
-	require.NoError(t, err)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, echoingConnector{}, statusFn)
 
 	messages := map[string]string{}
 	for _, w := range warnings {
@@ -1382,8 +1371,7 @@ func TestCheckMCPServers_RedactsNormalizedSecretPaths(t *testing.T) {
 					eventErr = event.Err
 				}
 			}
-			warnings, _, err := CheckMCPServers(context.Background(), cfg, tc.connector, statusFn)
-			require.NoError(t, err)
+			warnings, _ := CheckMCPServers(context.Background(), cfg, tc.connector, statusFn)
 			require.Len(t, warnings, 1)
 			assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
 			require.Error(t, eventErr)
@@ -1422,8 +1410,7 @@ func TestCheckMCPServers_KeepsErrorsWithoutResolvedValues(t *testing.T) {
 		}
 	}
 	mock := &MockConnector{Results: map[string]DiscoveryResult{"remote": {ServerID: "remote", Error: cause}}}
-	warnings, _, err := CheckMCPServers(context.Background(), cfg, mock, statusFn)
-	require.NoError(t, err)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, statusFn)
 	require.Len(t, warnings, 1)
 	assert.Equal(t, fmt.Sprintf("cannot connect, initialize, or list tools: %v", cause), warnings[0].Message)
 	assert.Same(t, cause, eventErr)
@@ -1451,8 +1438,7 @@ func TestCheckMCPServers_RedactsRealHTTPConnectionError(t *testing.T) {
 		Env: map[string]string{"AL_TAVILY_API_KEY": "tvly-SUPERSECRET123"},
 	}
 
-	warnings, _, err := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, nil)
-	require.NoError(t, err)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, nil)
 	var unreachable int
 	for _, w := range warnings {
 		if w.Code != CodeMCPServerUnreachable {

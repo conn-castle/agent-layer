@@ -123,7 +123,6 @@ const (
 	DoctorMCPCheckDone               = " done"
 	DoctorMCPSkippedOSFmt            = "⏩ Skipping MCP server %s: its os filter excludes %s\n"
 	DoctorInstructionsCheckFailedFmt = "Failed to check instructions: %v"
-	DoctorMCPCheckFailedFmt          = "Failed to check MCP servers: %v"
 	DoctorFailureSummary             = "❌ Some checks failed or triggered warnings. Please address the items above."
 	DoctorFailureError               = "doctor checks failed"
 	DoctorSuccessSummary             = "✅ All systems go. Agent Layer is ready."

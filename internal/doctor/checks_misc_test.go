@@ -58,14 +58,15 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 
 	configResult := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
 	if configResult.Status != StatusFail {
 		t.Fatalf("expected config FAIL result, got %v", results)
 	}
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
+	if cfg == nil || !load.EnvAvailable {
+		t.Fatalf("expected a lenient config with usable env, got %+v", load)
 	}
 
 	// AL_REPO_ROOT must still be injected even when .env is missing.
@@ -117,11 +118,15 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 
 	secretsResult := requireResultByCheckName(t, results, messages.DoctorCheckNameSecrets)
 	if secretsResult.Status != StatusFail {
 		t.Fatalf("expected Secrets FAIL for malformed .env, got %v", secretsResult)
+	}
+	if load.EnvAvailable {
+		t.Fatalf("expected EnvAvailable=false for malformed .env, got %+v", load)
 	}
 	if secretsResult.Recommendation != messages.DoctorEnvFileUnreadableRecommend {
 		t.Fatalf("expected actionable recommendation, got %q", secretsResult.Recommendation)

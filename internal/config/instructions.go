@@ -100,7 +100,7 @@ func validateInstructionsWithDir(source string, cfg InstructionsConfig, localDir
 // LocalInstructionEntry selects active local Markdown sources; directories and
 // auxiliary files retain the legacy reader's ignored-entry behavior.
 func LocalInstructionEntry(entry fs.DirEntry) bool {
-	return !entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(entry.Name(), ".md")
+	return skilltree.IsLocalInstructionEntry(entry)
 }
 
 // UnconfiguredLocalInstruction explains how to establish explicit ownership.

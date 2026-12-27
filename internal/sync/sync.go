@@ -179,7 +179,7 @@ func ensureLockedProjectForWorkspaceContext(ctx context.Context, sys System, con
 					extra = append(extra, *w)
 				}
 			}
-			return collectPostSyncResult(sys, configRoot, ws, project, true, extra)
+			return collectPostSyncResult(ctx, sys, configRoot, ws, project, true, extra)
 		}
 	}
 	return runWithProjectLockedForWorkspaceContext(ctx, sys, configRoot, ws, project, linked)
@@ -524,10 +524,10 @@ func runWithProjectLockedForWorkspaceContext(ctx context.Context, sys System, co
 		}
 	}
 
-	return collectPostSyncResult(sys, configRoot, workspaceRoot, project, linked, extraWarnings)
+	return collectPostSyncResult(ctx, sys, configRoot, workspaceRoot, project, linked, extraWarnings)
 }
 
-func collectPostSyncResult(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, linked bool, extraWarnings []warnings.Warning) (*Result, error) {
+func collectPostSyncResult(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, linked bool, extraWarnings []warnings.Warning) (*Result, error) {
 	agents := project.Config.Agents
 	codexEnabled := config.IsAgentEnabled(agents.Codex.Enabled)
 	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
@@ -558,7 +558,7 @@ func collectPostSyncResult(sys System, configRoot, workspaceRoot string, project
 		}
 	}
 	extraWarnings = append(extraWarnings, AntigravityHTTPMCPWorktreeWarnings(project)...)
-	rawWarnings, err := collectWarnings(project, extraWarnings)
+	rawWarnings, err := collectWarnings(ctx, project, extraWarnings)
 	if err != nil {
 		return nil, err
 	}
@@ -592,11 +592,22 @@ func preflightMuseApprovals(project *config.ProjectConfig) error {
 
 // collectWarnings gathers all sync-time warnings based on the project config.
 // extra warnings (e.g. from post-steps) are included before noise control is applied.
-func collectWarnings(project *config.ProjectConfig, extra []warnings.Warning) ([]warnings.Warning, error) {
-	// Instructions size checks run after sync generation.
-	instructionWarnings, err := warnings.CheckInstructionsForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), project.Config.Warnings.InstructionTokenThreshold)
-	if err != nil {
-		return nil, err
+func collectWarnings(ctx context.Context, project *config.ProjectConfig, extra []warnings.Warning) ([]warnings.Warning, error) {
+	// Instructions size checks run after sync generation; reuse project.Instructions
+	// when AGENTS.md is absent so sync never re-reads process-env User Config.
+	var instructionWarnings []warnings.Warning
+	if threshold := project.Config.Warnings.InstructionTokenThreshold; threshold != nil {
+		var err error
+		instructionWarnings, _, err = warnings.CheckInstructionsContext(
+			ctx,
+			project.Root,
+			project.EffectiveWorkspaceRoot(),
+			threshold,
+			&warnings.InstructionFallback{Instructions: project.Instructions},
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 	policyWarnings := warnings.CheckPolicy(project)
 	collected := make([]warnings.Warning, 0, len(extra)+len(instructionWarnings)+len(policyWarnings))

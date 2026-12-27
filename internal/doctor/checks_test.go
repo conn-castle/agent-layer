@@ -1,14 +1,19 @@
 package doctor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
 func TestCheckStructure(t *testing.T) {
@@ -188,10 +193,8 @@ func TestCheckConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// Missing config
-	results, cfg := CheckConfig(tmpDir)
-	if cfg != nil {
-		t.Error("Expected nil config for missing file")
-	}
+	results, load := CheckConfigForWorkspace(tmpDir, tmpDir)
+	require.Empty(t, load)
 	if len(results) != 1 || results[0].Status != StatusFail {
 		t.Error("Expected failure for missing config")
 	}
@@ -204,8 +207,8 @@ func TestCheckConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	results, cfg = CheckConfig(tmpDir)
-	if cfg != nil {
+	results, load = CheckConfigForWorkspace(tmpDir, tmpDir)
+	if load.Config != nil {
 		t.Error("Expected nil config for invalid file")
 	}
 	if len(results) != 1 || results[0].Status != StatusFail {
@@ -256,10 +259,11 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, cfg = CheckConfig(tmpDir)
-	if cfg == nil {
-		t.Error("Expected valid config")
-	}
+	results, load = CheckConfigForWorkspace(tmpDir, tmpDir)
+	require.NotNil(t, load.Config)
+	require.True(t, load.EnvAvailable)
+	require.True(t, load.SkillsAvailable)
+	require.NoError(t, load.InstructionsErr)
 	if len(results) != 1 || results[0].Status != StatusOK {
 		t.Errorf("Expected success for valid config, got %v", results)
 	}
@@ -372,7 +376,7 @@ func TestCheckUserConfig(t *testing.T) {
 		t.Helper()
 		xdg := t.TempDir()
 		userDir := filepath.Join(xdg, "agent-layer")
-		if err := config.InitUserConfig(userDir); err != nil {
+		if err := os.MkdirAll(filepath.Join(userDir, "instructions"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n[[instructions.local]]\nselectors = [\"shared.md\"]\norder = 10\n"), 0o600); err != nil {
@@ -403,7 +407,7 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 	brokenXDG := t.TempDir()
 	brokenDir := filepath.Join(brokenXDG, "agent-layer")
-	if err := config.InitUserConfig(brokenDir); err != nil {
+	if err := os.MkdirAll(brokenDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(brokenDir, "config.toml"), []byte("[mcp]\n"), 0o600); err != nil {
@@ -411,9 +415,8 @@ func TestCheckUserConfig(t *testing.T) {
 	}
 	stagingXDG := t.TempDir()
 	stagingDir := filepath.Join(stagingXDG, "agent-layer")
-	if err := config.InitUserConfig(stagingDir); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(stagingDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stagingDir, "config.toml"), nil, 0o600))
 	staging := filepath.Join(stagingDir, "skills-imported", ".staging")
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		t.Fatal(err)
@@ -438,13 +441,15 @@ func TestCheckUserConfig(t *testing.T) {
 		{"project opt-out", activeXDG, "", "", config.UserConfigSettings{Enabled: &f}, StatusOK, 0, []string{"enabled = false"}},
 		{"not configured", t.TempDir(), "", "", config.UserConfigSettings{}, StatusOK, 0, []string{"Not configured"}},
 		{"disallowed section", brokenXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"[mcp]"}},
-		{"pending staging read-only", stagingXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import"}},
+		{"pending staging read-only", stagingXDG, "", "", config.UserConfigSettings{}, StatusFail, 0, []string{"Unfinished User Config import", "--user-config"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(config.EnvXDGConfigHome, tc.xdg)
 			t.Setenv(config.EnvNoUserConfig, tc.noUser)
 			t.Setenv(config.EnvBenchmarkWorkspace, tc.benchWS)
-			results := CheckUserConfig(makeProj(tc.uc))
+			results, userErr := CheckUserConfig(t.Context(), makeProj(tc.uc))
+			require.Equal(t, tc.wantStatus == StatusFail, userErr != nil)
+			require.NoFileExists(t, projectlock.DirPath(filepath.Join(tc.xdg, "agent-layer")))
 			var msgs []string
 			warns := 0
 			for _, r := range results {
@@ -453,7 +458,7 @@ func TestCheckUserConfig(t *testing.T) {
 				} else if r.Status != tc.wantStatus {
 					t.Fatalf("unexpected status %v in %+v", r.Status, results)
 				}
-				msgs = append(msgs, r.Message)
+				msgs = append(msgs, r.Message, r.Recommendation)
 			}
 			all := strings.Join(msgs, "\n")
 			if warns != tc.wantWarns {
@@ -466,7 +471,39 @@ func TestCheckUserConfig(t *testing.T) {
 			}
 		})
 	}
-	if _, err := os.Stat(staging); err != nil {
-		t.Fatalf("doctor must not mutate pending staging directory: %v", err)
-	}
+	require.DirExists(t, staging)
+	t.Setenv(config.EnvNoUserConfig, "")
+	t.Setenv("HOME", "")
+	t.Setenv(config.EnvXDGConfigHome, "")
+	results, err := CheckUserConfig(t.Context(), &config.ProjectConfig{})
+	require.NoError(t, err) // Missing HOME does not prevent project-only sizing.
+	require.Equal(t, StatusFail, results[0].Status)
+	require.Contains(t, results[0].Recommendation, "XDG_CONFIG_HOME")
+
+	t.Setenv(config.EnvXDGConfigHome, activeXDG)
+	// A directory at sync.lock must fail doctor without modifying the directory.
+	lockDir := projectlock.DirPath(activeDir)
+	lockMarker := filepath.Join(lockDir, "keep")
+	require.NoError(t, os.Mkdir(lockDir, 0o700))
+	require.NoError(t, os.WriteFile(lockMarker, []byte("ok"), 0o600))
+	results, err = CheckUserConfig(t.Context(), makeProj(config.UserConfigSettings{}))
+	require.Error(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, StatusFail, results[0].Status)
+	require.FileExists(t, lockMarker)
+	require.NoError(t, os.RemoveAll(lockDir))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = CheckUserConfig(ctx, &config.ProjectConfig{})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoFileExists(t, projectlock.DirPath(activeDir))
+	require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, activeDir, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		results, err := CheckUserConfig(ctx, makeProj(config.UserConfigSettings{}))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Empty(t, results)
+		return nil
+	}))
 }

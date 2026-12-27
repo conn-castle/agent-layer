@@ -56,7 +56,11 @@ enabled = false
 		t.Fatal(err)
 	}
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
+	if load.InstructionsErr == nil {
+		t.Fatalf("expected InstructionsErr!=nil, got %+v", load)
+	}
 
 	// Should report a FAIL result for the validation error.
 	result := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
@@ -369,10 +373,16 @@ func TestConfigUnknownKeyNeedsUpgrade(t *testing.T) {
 	for _, path := range []string{
 		"agents.gemini",
 		"agents.gemini.enabled",
+		"agents.claude-vscode",
+		`agents["claude-vscode"]`,
+		`agents["claude-vscode"].enabled`,
+		"agents.antigravity.dispatch",
+		"agents.claude.dispatch.default_agent",
+		"agents.codex.dispatch",
 		`agents.gemini["legacy-key"]`,
 	} {
-		if !configUnknownKeyNeedsUpgrade(path) {
-			t.Fatalf("configUnknownKeyNeedsUpgrade(%q) = false, want true", path)
+		if !allConfigUnknownKeysNeedUpgrade([]configUnknownKeyDetail{{Path: path}}) {
+			t.Fatalf("allConfigUnknownKeysNeedUpgrade(%q) = false, want true", path)
 		}
 	}
 
@@ -381,8 +391,8 @@ func TestConfigUnknownKeyNeedsUpgrade(t *testing.T) {
 		"agents.antigravity",
 		"agents.vscode.model",
 	} {
-		if configUnknownKeyNeedsUpgrade(path) {
-			t.Fatalf("configUnknownKeyNeedsUpgrade(%q) = true, want false", path)
+		if allConfigUnknownKeysNeedUpgrade([]configUnknownKeyDetail{{Path: path}}) {
+			t.Fatalf("allConfigUnknownKeysNeedUpgrade(%q) = true, want false", path)
 		}
 	}
 }

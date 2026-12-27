@@ -16,6 +16,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
+	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -42,6 +43,95 @@ type UserConfig struct {
 type LoadedUserConfig struct {
 	Instructions []InstructionFile
 	Skills       []Skill
+}
+
+// UserConfigLoadOptions controls lock acquisition and environment overrides.
+type UserConfigLoadOptions struct {
+	ReadOnly       bool
+	LockSystem     projectlock.System // defaults to projectlock.RealSystem
+	Env            []string           // nil uses the process environment
+	DisabledByEnv  bool
+	FailOnDirError bool // doctor diagnoses missing HOME/XDG_CONFIG_HOME
+}
+
+// UserConfigPendingStagingError reports an unfinished User Config import
+// transaction that blocks reading User Config until recovered.
+type UserConfigPendingStagingError struct {
+	StagingDir string
+}
+
+// Error returns the recovery guidance for the pending User Config transaction.
+func (e *UserConfigPendingStagingError) Error() string {
+	return fmt.Sprintf("unfinished User Config import transaction at %s; run an 'al skills' or 'al instructions' command with '--user-config' to recover", e.StagingDir)
+}
+
+// UserConfigPathError distinguishes invalid paths from errors inside the lock.
+type UserConfigPathError struct {
+	Err error
+}
+
+func (e *UserConfigPathError) Error() string { return e.Err.Error() }
+func (e *UserConfigPathError) Unwrap() error { return e.Err }
+
+// LoadAndComposeUserConfig loads a snapshot under the User Config lock.
+// Callers needing both locks must acquire the project lock first.
+func LoadAndComposeUserConfig(ctx context.Context, project *ProjectConfig, opts UserConfigLoadOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	userDir, dirErr := UserConfigDirFromEnviron(opts.Env)
+	if opts.DisabledByEnv || !UserConfigEnabled(project.Config) {
+		ComposeUserConfig(project, nil, userDir, opts.DisabledByEnv)
+		return nil
+	}
+
+	// Missing HOME/XDG means no User Config for ordinary sync and warnings.
+	project.UserConfig = UserConfigReport{Path: userDir}
+	if dirErr != nil {
+		if opts.FailOnDirError {
+			return &UserConfigPathError{dirErr}
+		}
+		return nil
+	}
+	resolvedDir, exists, err := ResolveUserConfigDir(userDir)
+	if err == nil && exists {
+		exists, err = userConfigFileExists(resolvedDir)
+	}
+	if err != nil {
+		return &UserConfigPathError{err}
+	}
+	if !exists {
+		return nil
+	}
+	if opts.LockSystem == nil {
+		opts.LockSystem = projectlock.RealSystem{}
+	}
+	lockUser := projectlock.WithDirContext
+	if opts.ReadOnly {
+		lockUser = projectlock.WithReadOnlyDir
+	}
+	var loadedUser *LoadedUserConfig
+	if err := lockUser(ctx, opts.LockSystem, resolvedDir, func() error {
+		pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
+		if stagingErr != nil {
+			return stagingErr
+		}
+		if pending != "" {
+			return &UserConfigPendingStagingError{StagingDir: pending}
+		}
+		stillExists, stillErr := UserConfigExists(resolvedDir)
+		if stillErr != nil || !stillExists {
+			return stillErr
+		}
+		var loadErr error
+		loadedUser, loadErr = LoadUserConfig(resolvedDir)
+		return loadErr
+	}); err != nil {
+		return err
+	}
+
+	ComposeUserConfig(project, loadedUser, userDir, false)
+	return nil
 }
 
 // UserConfigDisabledByEnv reports whether machine-level User Config is disabled
@@ -90,6 +180,9 @@ func UserConfigDirFromEnv(getenv func(string) string, userHomeDir func() (string
 // from a KEY=VALUE environment slice, honoring XDG_CONFIG_HOME and HOME from
 // that slice before falling back to os.UserHomeDir.
 func UserConfigDirFromEnviron(env []string) (string, error) {
+	if env == nil {
+		return UserConfigDir()
+	}
 	return UserConfigDirFromEnv(
 		func(key string) string {
 			val, _ := lookupEnviron(env, key)
@@ -161,6 +254,10 @@ func UserConfigExists(dir string) (bool, error) {
 	if err != nil || !exists {
 		return false, err
 	}
+	return userConfigFileExists(resolved)
+}
+
+func userConfigFileExists(resolved string) (bool, error) {
 	configPath := UserPaths(resolved).ConfigPath
 	cfgInfo, err := os.Lstat(configPath)
 	if errors.Is(err, os.ErrNotExist) {

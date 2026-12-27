@@ -26,23 +26,10 @@ import (
 )
 
 var (
-	checkInstructions             = warnings.CheckInstructions
-	checkInstructionsForWorkspace = func(configRoot, workspaceRoot string, threshold *int) ([]warnings.Warning, error) {
-		if configRoot == workspaceRoot {
-			return checkInstructions(configRoot, threshold)
-		}
-		return warnings.CheckInstructionsForWorkspace(configRoot, workspaceRoot, threshold)
-	}
-	measureInstructions             = warnings.MeasureInstructions
-	measureInstructionsForWorkspace = func(configRoot, workspaceRoot string) (int, string, error) {
-		if configRoot == workspaceRoot {
-			return measureInstructions(configRoot)
-		}
-		return warnings.MeasureInstructionsForWorkspace(configRoot, workspaceRoot)
-	}
-	checkMCPServers = warnings.CheckMCPServers
-	checkPolicy     = warnings.CheckPolicy
-	checkModels     = doctor.CheckModelsWithProgress
+	checkInstructions = warnings.CheckInstructionsContext
+	checkMCPServers   = warnings.CheckMCPServers
+	checkPolicy       = warnings.CheckPolicy
+	checkModels       = doctor.CheckModelsWithProgress
 )
 
 func newDoctorCmd() *cobra.Command {
@@ -91,12 +78,20 @@ func newDoctorCmd() *cobra.Command {
 			report(doctor.CheckStructureForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)...)
 
 			// 2. Check Config
-			configResults, cfg := doctor.CheckConfigForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
+			configResults, cfgLoad := doctor.CheckConfigForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
 			report(configResults...)
+			cfg := cfgLoad.Config
 
 			// 2b. Check User Config (composes effective user instructions/skills into cfg)
 			if cfg != nil {
-				report(doctor.CheckUserConfig(cfg)...)
+				results, userErr := doctor.CheckUserConfig(ctx, cfg)
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				report(results...)
+				if cfgLoad.InstructionsErr == nil {
+					cfgLoad.InstructionsErr = userErr
+				}
 			}
 			// Start discovery alongside the remaining checks; no sync is needed.
 			var modelResults chan doctor.Result
@@ -124,11 +119,9 @@ func newDoctorCmd() *cobra.Command {
 
 			if cfg != nil {
 				// 4. Check Secrets.
-				// CheckConfig's lenient fallback emits a Secrets FAIL when .env is
-				// malformed/unreadable (it cannot populate cfg.Env in that case).
-				// Skipping CheckSecrets here avoids a misleading "Missing secret"
-				// cascade layered on top of the real root cause.
-				if !doctor.HasFailResultForCheck(configResults, messages.DoctorCheckNameSecrets) {
+				// Skip CheckSecrets when lenient fallback could not read .env to avoid
+				// a misleading "Missing secret" cascade layered on top of the root cause.
+				if cfgLoad.EnvAvailable {
 					report(doctor.CheckSecrets(cfg)...)
 				}
 
@@ -136,11 +129,9 @@ func newDoctorCmd() *cobra.Command {
 				report(doctor.CheckAgents(ctx, cfg)...)
 
 				// 6. Check Skills.
-				// CheckConfig's lenient fallback already emits a Skills result when
-				// skills loading failed (it cannot populate cfg.Skills in that case).
-				// Skipping CheckSkills here avoids a contradictory second "No skills
-				// configured" OK line layered on top of that FAIL.
-				if !doctor.HasFailResultForCheck(configResults, messages.DoctorCheckNameSkills) {
+				// Skip CheckSkills when skills failed to load so doctor does not emit a
+				// contradictory "No skills configured" OK line on top of that FAIL.
+				if cfgLoad.SkillsAvailable {
 					report(doctor.CheckSkills(cfg)...)
 				}
 
@@ -171,29 +162,23 @@ func newDoctorCmd() *cobra.Command {
 
 			// 9. Run Warning System (Instructions + MCP)
 			// Only run if basic config loaded successfully, otherwise we might crash or be useless.
-			var (
-				warningList []warnings.Warning
-				instTokens  int
-				instSubject string
-				instErr     error
-				mcpSummary  warnings.MCPSummary
-			)
 			if cfg != nil {
 				if !quiet {
 					_, _ = fmt.Fprintln(out, messages.DoctorWarningSystemHeader)
 				}
 
-				// Instructions check
-				instWarnings, err := checkInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot, cfg.Config.Warnings.InstructionTokenThreshold)
-				if err != nil {
-					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorInstructionsCheckFailedFmt, err))
-					hasFail = true
-				} else {
-					warningList = append(warningList, instWarnings...)
+				threshold := cfg.Config.Warnings.InstructionTokenThreshold
+				warningList, inst, instErr := checkInstructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, threshold, &warnings.InstructionFallback{
+					Instructions: cfg.Instructions,
+					Err:          cfgLoad.InstructionsErr,
+				})
+				if err := ctx.Err(); err != nil {
+					return err
 				}
-				// Measure instructions for the size summary (independent of the threshold check
-				// above, which is skipped entirely when the threshold is disabled).
-				instTokens, instSubject, instErr = measureInstructionsForWorkspace(roots.ConfigRoot, roots.WorkspaceRoot)
+				if instErr != nil && threshold != nil {
+					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorInstructionsCheckFailedFmt, instErr))
+					hasFail = true
+				}
 
 				// MCP check (Doctor runs discovery)
 				enabledServerIDs := projection.EffectiveEnabledServerIDs(cfg.Config)
@@ -207,15 +192,9 @@ func newDoctorCmd() *cobra.Command {
 					}
 				}
 				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
-				mcpWarnings, summary, err := checkMCPServers(ctx, cfg, nil, reportProgress)
+				mcpWarnings, mcpSummary := checkMCPServers(ctx, cfg, nil, reportProgress)
 				stopProgress()
-				if err != nil {
-					_, _ = fmt.Fprintln(out, color.RedString(messages.DoctorMCPCheckFailedFmt, err))
-					hasFail = true
-				} else {
-					mcpSummary = summary
-					warningList = append(warningList, mcpWarnings...)
-				}
+				warningList = append(warningList, mcpWarnings...)
 
 				warningList = append(warningList, checkPolicy(cfg)...)
 				noiseMode := cfg.Config.Warnings.NoiseMode
@@ -225,28 +204,19 @@ func newDoctorCmd() *cobra.Command {
 					noiseMode = warnings.NoiseModeDefault
 				}
 				warningList = warnings.ApplyNoiseControl(warningList, noiseMode)
-			}
 
-			if len(warningList) > 0 && !quiet {
-				for _, w := range warningList {
-					_, _ = fmt.Fprintln(out, w.String())
-					_, _ = fmt.Fprintln(out) // Spacer
+				if len(warningList) > 0 && !quiet {
+					for _, w := range warningList {
+						_, _ = fmt.Fprintln(out, w.String())
+						_, _ = fmt.Fprintln(out) // Spacer
+					}
+					hasFail = true // Warnings cause exit 1 per spec
+					_, _ = fmt.Fprintln(out)
 				}
-				hasFail = true // Warnings cause exit 1 per spec
-				_, _ = fmt.Fprintln(out)
-			}
 
-			// Size summary: always printed when config loaded, even with --quiet or a quiet
-			// noise mode. It is informational, not a warning, so its visibility is independent
-			// of warning suppression.
-			if cfg != nil {
+				// The size summary is informational, even in quiet mode.
 				skillText := doctor.SkillCatalogMetadata(cfg)
-				// Skills are unmeasurable (not merely empty) when the lenient
-				// fallback emitted a Skills FAIL because loading failed. Naming
-				// them as excluded avoids silently reporting 0 tokens, mirroring
-				// how instructions and MCP unavailability are surfaced.
-				skillsAvailable := !doctor.HasFailResultForCheck(configResults, messages.DoctorCheckNameSkills)
-				renderSizeSummary(out, cfg.Config.Warnings, instTokens, instSubject, instErr, warnings.EstimateTokens(skillText), skillsAvailable, mcpSummary)
+				renderSizeSummary(out, cfg.Config.Warnings, inst.Tokens, inst.Subject, instErr, warnings.EstimateTokens(skillText), cfgLoad.SkillsAvailable, mcpSummary)
 			}
 
 			if hasFail {
