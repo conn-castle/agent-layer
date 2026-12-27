@@ -197,6 +197,9 @@ func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, sys System,
 // roots in workspaceRoot when machine-level User Config changed, leaving
 // unrelated worktree files (.gitignore, MCP configs, client settings) untouched.
 func refreshLinkedWorktreeUserConfig(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	if err := preflightOutputParent(sys, workspaceRoot, copilotInstructionsPath); err != nil {
+		return err
+	}
 	agents := project.Config.Agents
 	sharedSkills := config.SharedAgentSkillsEnabled(agents)
 	claudeSkills := config.IsAgentEnabled(agents.Claude.Enabled) || config.IsAgentEnabled(agents.ClaudeVSCode.Enabled)
@@ -259,6 +262,16 @@ func runReadOnlyPreflights(configRoot, workspaceRoot string, project *config.Pro
 		return err
 	}
 	return preflightMuseApprovals(project)
+}
+
+// Check selected output directories before running any steps. Writers still
+// create missing directories and recheck them immediately before use.
+func preflightOutputParent(sys System, workspaceRoot, output string) error {
+	dir := filepath.Dir(filepath.Join(workspaceRoot, output))
+	if _, _, err := inspectRealDirectory(sys, dir); err != nil {
+		return fmt.Errorf("prepare %s: %w", output, err)
+	}
+	return nil
 }
 
 func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, automaticLinkedSync bool) (*Result, error) {
@@ -328,6 +341,9 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 		steps = append(steps, write)
 		outputs = append(outputs, paths...)
 	}
+	if err := preflightOutputParent(sys, workspaceRoot, copilotInstructionsPath); err != nil {
+		return nil, err
+	}
 	projectFiles(func() error {
 		return writeInstructionShimsForWorkspace(sys, configRoot, workspaceRoot, project.Instructions)
 	}, agentInstructionsPath, ClaudeInstructionsPath, copilotInstructionsPath)
@@ -371,6 +387,9 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	vscodeEnabled := config.IsAgentEnabled(agents.VSCode.Enabled)
 
 	if projection.VSCodeSettingsEnabled(agents) {
+		if err := preflightOutputParent(sys, workspaceRoot, projection.VSCodeSettingsPath); err != nil {
+			return nil, err
+		}
 		projectFiles(func() error { return writeVSCodeSettings(sys, workspaceRoot, project) }, projection.VSCodeSettingsPath)
 	}
 	if vscodeEnabled {

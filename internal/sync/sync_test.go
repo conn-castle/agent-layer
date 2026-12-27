@@ -137,7 +137,17 @@ func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 				// Full sync stops at settings before reaching the MCP writer.
 				err = writeVSCodeMCPConfig(RealSystem{}, workspace, project)
 			} else {
+				outputs := []string{".gitignore", "AGENTS.md", ".claude/CLAUDE.md", ".agents/skills/alpha/SKILL.md"}
+				const previous = instructionHeader + "previous output\n"
+				for _, output := range outputs {
+					file := filepath.Join(workspace, output)
+					require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+					require.NoError(t, os.WriteFile(file, []byte(previous), 0o600))
+				}
 				_, err = RunLockedProjectForWorkspace(RealSystem{}, main, workspace, project)
+				for _, output := range outputs {
+					require.Equal(t, previous, readTestFile(t, filepath.Join(workspace, output)), output)
+				}
 			}
 			require.ErrorContains(t, err, dir)
 			require.Equal(t, original, readTestFile(t, path))
@@ -309,6 +319,7 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, ".vscode")))
 	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, ".gemini")))
 	for _, parent := range []string{".codex", ".gemini", ".github"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(root, parent, "skills"), 0o700))
