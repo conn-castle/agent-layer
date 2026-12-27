@@ -12,8 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/install"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestCheckStructure(t *testing.T) {
@@ -64,6 +68,81 @@ func TestCheckStructure(t *testing.T) {
 	for _, r := range results {
 		if r.Status != StatusOK {
 			t.Errorf("Expected OK status for existing directory %s, got %s", r.CheckName, r.Status)
+		}
+	}
+}
+
+// Doctor must fail on exactly the working/cache entries sync refuses, repeat
+// sync's explanation, and change neither checkout.
+func TestLinkedWorktreeChecksMatchSyncWithoutWriting(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	base := t.TempDir()
+	main := testutil.InitGitRepo(t, filepath.Join(base, "main"))
+	require.NoError(t, install.Run(main, install.Options{System: install.RealSystem{}}))
+	testutil.RunGit(t, main, "add", ".gitignore")
+	testutil.RunGit(t, main, "commit", "--quiet", "-m", "init")
+	configPath := filepath.Join(main, ".agent-layer", "config.toml")
+	configData := `[approvals]
+mode = "all"
+[[mcp.servers]]
+id = "repo-http"
+enabled = true
+transport = "http"
+url = "https://example.test/${AL_REPO_ROOT}"
+`
+	for _, agent := range []string{"antigravity", "claude", "claude_vscode", "codex", "copilot_cli", "grok", "muse", "vscode"} {
+		configData += fmt.Sprintf("[agents.%s]\nenabled = %t\n", agent, agent == "antigravity")
+	}
+	require.NoError(t, os.WriteFile(configPath, []byte(configData), 0o600))
+
+	for i, tc := range []struct {
+		name     string
+		occupy   func(path string) error
+		unignore bool
+		want     []Status
+	}{
+		{name: "missing", occupy: func(string) error { return nil }, want: []Status{StatusOK}},
+		{name: "empty directory", occupy: func(p string) error { return os.Mkdir(p, 0o750) }, want: []Status{StatusOK}},
+		{name: "local files", occupy: func(p string) error { return os.MkdirAll(filepath.Join(p, "local"), 0o750) }, want: []Status{StatusOK, StatusFail}},
+		{name: "file", occupy: func(p string) error { return os.WriteFile(p, nil, 0o600) }, want: []Status{StatusOK, StatusFail}},
+		{name: "foreign symlink", occupy: func(p string) error { return os.Symlink(base, p) }, want: []Status{StatusOK, StatusFail}},
+		{name: "not ignored", occupy: func(string) error { return nil }, unignore: true, want: []Status{StatusOK, StatusWarn}},
+	} {
+		for _, dir := range linkedworktree.SharedDirs {
+			t.Run(tc.name+"/"+filepath.Base(dir), func(t *testing.T) {
+				name := fmt.Sprintf("wt-%d-%s", i, filepath.Base(dir))
+				wt := testutil.AddWorktree(t, main, filepath.Join(base, name), name)
+				entry := filepath.Join(wt, filepath.FromSlash(dir))
+				require.NoError(t, os.MkdirAll(filepath.Dir(entry), 0o750))
+				require.NoError(t, tc.occupy(entry))
+				if tc.unignore {
+					require.NoError(t, os.WriteFile(filepath.Join(wt, ".gitignore"), nil, 0o600))
+				}
+
+				before := testutil.SnapshotEvidence(t, main, wt)
+				results := CheckStructureForWorkspace(main, wt)
+				configResults, _ := CheckConfigForWorkspace(main, wt)
+				require.Equal(t, before, testutil.SnapshotEvidence(t, main, wt))
+
+				var got []Status
+				for _, r := range results {
+					got = append(got, r.Status)
+				}
+				require.Equal(t, tc.want, got)
+				require.Contains(t, configResults, Result{
+					Status: StatusWarn, CheckName: messages.DoctorCheckNameConfig,
+					Message:        fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, "repo-http"),
+					Recommendation: messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix,
+				})
+
+				_, err := alsync.RunForWorkspaceContext(t.Context(), main, wt)
+				if last := results[len(results)-1]; last.Status == StatusFail {
+					require.EqualError(t, err, last.Message+" "+last.Recommendation)
+				} else {
+					require.NoError(t, err)
+				}
+			})
 		}
 	}
 }

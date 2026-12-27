@@ -19,6 +19,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
+	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -183,7 +184,7 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 		t.Fatalf("conflict must preserve local file: got %q", got)
 	}
 	var hasConflict, hasGitignore bool
-	for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
+	for _, w := range linkedworktree.InspectWarnings(mainDir, extWT) {
 		hasConflict = hasConflict || w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict
 		hasGitignore = hasGitignore || w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 	}
@@ -851,7 +852,7 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
 	cache := filepath.Join(extWT, ".agent-layer", "cache")
 	conflict := func() bool {
-		for _, w := range InspectLinkedWorktreeWarnings(mainDir, extWT) {
+		for _, w := range linkedworktree.InspectWarnings(mainDir, extWT) {
 			if w.Code == warnings.CodeLinkedWorktreeSharedStorageConflict {
 				return true
 			}
@@ -1044,7 +1045,7 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 			require.NoError(t, install.EnsureGitignore(RealSystem{}, gitignore, worktreeBlock))
 			testutil.RunGit(t, wt, "add", ".gitignore")
 			testutil.RunGit(t, wt, "commit", "-qm", "use worktree ignore rules")
-			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(InspectLinkedWorktreeWarnings(mainDir, wt), func(w warnings.Warning) bool {
+			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(linkedworktree.InspectWarnings(mainDir, wt), func(w warnings.Warning) bool {
 				return w.Code == warnings.CodeLinkedWorktreeGitignoreOutdated
 			}))
 			require.DirExists(t, cache)

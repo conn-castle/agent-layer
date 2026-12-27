@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,23 @@ func RequireRealDirectory(path string) error {
 		return fmt.Errorf(messages.TransitionRealDirectoryFmt, path)
 	}
 	return nil
+}
+
+// InspectRealDirectory returns the info for dir without following a symlink and
+// reports whether anything exists there. A missing path is not an error; a
+// symlink or non-directory is. lstat lets callers inject filesystem access.
+func InspectRealDirectory(lstat func(string) (os.FileInfo, error), dir string) (os.FileInfo, bool, error) {
+	info, err := lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, true, fmt.Errorf("%s must be a real directory, not a symlink or file", dir)
+	}
+	return info, true, nil
 }
 
 // EnsurePrivateDir creates path as a real owner-only directory (0700).
