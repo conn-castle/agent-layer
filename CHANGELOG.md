@@ -1,6 +1,31 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## v1.14.1 - 2026-12-27
+
+### Security
+- Sync and cleanup now check workspace boundaries before writing Codex settings and rules, VS Code files, Copilot instructions and MCP config, shared skills, and Antigravity MCP directories. Legacy skill cleanup also checks the workspace boundary. Instruction diagnostics, skill lockfiles and active status line sources reject special files that could block reads.
+- Upgrade and rollback restrict the snapshot directory to `0700` and write snapshots with mode `0600`. Older snapshot files keep their permissions until rewritten.
+- Benchmark Pier preflight errors omit raw output and untrusted paths that could expose credentials. Submission excerpts redact launch credentials and refreshed tokens.
+
+### Fixed
+- Agent Dispatch honors cancellation during lock acquisition and provider checks, finishes any sync already in progress before stopping, and recognizes wait conditions met on the last poll. Interrupted isolated input delivery now surfaces provider errors and requires bridge confirmation before retry. Antigravity and Grok probes bound and redact captured output.
+- Benchmark pricing rejects incomplete Codex token counters and malformed billing records with nested response markers. Preparation, runtime checks and image cleanup are scoped to each study.
+- Upgrades preserve TOML formatting, comments and key order when inserting defaults, including the v1.14.0 Grok setting. Upgrades recheck the keep list before deletions and use the same migration plan through rollback.
+- The wizard matches quoted TOML paths and exact MCP server IDs, respects declined secret overrides and profile cancellation, and holds the project lock while writing skills and status lines.
+- Sync preserves custom Grok and Antigravity status lines and exact JSON numbers in shared hook files. Cleanup checks HerdR hook ownership and validates the entire legacy Muse MCP ownership list before removing servers.
+- Rooted MCP launchers preserve exact server IDs. Stdio MCP startup and project quota checks skip unrelated project sources. CLI fixes cover quiet flag values, version dispatch, fish completion paths, interrupted dispatch locks, read-only User Config diagnostics and skill versus instruction import errors.
+
+### Changed
+- Reduced repeated project discovery and TOML decoding. Dispatch, launchers and quota checks share provider home and authentication logic. CLI, MCP and benchmark code share dispatch result and usage handling.
+- Separated the isolated bridge, CONNECT proxy, Docker lifecycle and session MCP relay from dispatch orchestration. Separated sync policy and trust checks from writes, centralized install ownership checks, and shared TOML editing and process supervision across commands.
+
+### Upgrade notes
+- `safe auto` from v1.14.0 with no migration operations. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers.
+- `needs review` for linked output directories, special files and shared checkouts. Preserve external content before replacing rejected links with local directories or regular files. Use the same account for upgrade and rollback.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.14.1` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow applicable earlier upgrade and downgrade notes.
+
 ## v1.14.0 - 2026-12-26
 
 ### Added
