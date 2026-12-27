@@ -325,55 +325,73 @@ exit 7
 	}
 }
 
-// heldReader delays reads that start after hold is set until release closes.
-type heldReader struct {
-	io.ReadCloser
-	hold    atomic.Bool
-	release chan struct{}
+// failSignal reports a failed write after giving the session time to close.
+type failSignal struct {
+	io.WriteCloser
+	failed chan struct{}
 }
 
-func (r *heldReader) Read(p []byte) (int, error) {
-	if r.hold.Load() {
-		<-r.release
+func (w *failSignal) Write(p []byte) (int, error) {
+	n, err := w.WriteCloser.Write(p)
+	if err != nil {
+		time.AfterFunc(20*time.Millisecond, func() { close(w.failed) })
 	}
-	return r.ReadCloser.Read(p)
+	return n, err
 }
 
 // A provider can exit before a busy host sends its input or reads its output.
-// The failed input write must not discard that output.
+// The failed input write must not discard that output or wait forever for EOF.
 func TestIsolatedMuxKeepsOutputWhenInputWriteFails(t *testing.T) {
-	pipe := func() (*os.File, *os.File) {
-		r, w, err := os.Pipe()
-		mustNoErr(t, err)
-		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-		return r, w
+	for name, stdoutHeldOpen := range map[string]bool{"stdout closes": false, "helper holds stdout open": true} {
+		t.Run(name, func(t *testing.T) {
+			bridgeIn, hostOut := io.Pipe()
+			bridgeOutput, bridgeOut := io.Pipe()
+			hostIn, relay := io.Pipe()
+			stdout, stdoutWrite := io.Pipe()
+			input, inputWrite, err := os.Pipe()
+			mustNoErr(t, err)
+			t.Cleanup(func() { _ = errors.Join(relay.Close(), stdout.Close(), input.Close(), inputWrite.Close()) })
+			cfg := isolatedbridge.Config{HomeDir: t.TempDir(), ProxyListenAddr: "127.0.0.1:0"}
+			go isolatedbridge.Serve(t.Context(), cfg, &isolatedbridge.Stdio{ReadCloser: bridgeIn, WriteCloser: bridgeOut}, nil)
+			signal := &failSignal{WriteCloser: hostOut, failed: make(chan struct{})}
+			go func() {
+				// Hold the provider's output until the bridge exits and input fails.
+				var held bytes.Buffer
+				buf := make([]byte, 4096)
+				for err := error(nil); err == nil; {
+					var n int
+					n, err = bridgeOutput.Read(buf)
+					if held.Len() > 0 || bytes.Contains(buf[:n], []byte("kept")) {
+						held.Write(buf[:n])
+					} else {
+						_, _ = relay.Write(buf[:n])
+					}
+				}
+				_, _ = io.WriteString(inputWrite, "late")
+				select {
+				case <-signal.failed:
+				case <-t.Context().Done():
+				}
+				_, _ = held.WriteTo(relay)
+				if !stdoutHeldOpen {
+					_ = relay.Close()
+				}
+			}()
+			launch := &isolatedProviderLaunch{Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}}}
+			failures := make(chan error, 2)
+			host, err := startIsolatedMuxHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, launch, nil, stdoutWrite, input, func(err error) { failures <- err })
+			mustNoErr(t, err)
+			t.Cleanup(host.close)
+			out, err := io.ReadAll(stdout)
+			mustNoErr(t, err)
+			require.Equal(t, "kept", string(out))
+			var failure *isolatedInputError
+			require.ErrorAs(t, <-failures, &failure)
+			require.True(t, failure.sessionEnded, "a timeout replaced the write error")
+			require.True(t, host.finish(), "drain confirmation was lost")
+			host.wg.Wait()
+		})
 	}
-	bridgeIn, hostOut := pipe()
-	hostIn, bridgeOut := pipe()
-	input, inputWrite := pipe()
-	stdout, stdoutWrite := pipe()
-	held := &heldReader{ReadCloser: hostIn, release: make(chan struct{})}
-	cfg := isolatedbridge.Config{HomeDir: t.TempDir(), ProxyListenAddr: "127.0.0.1:0"}
-	exited := make(chan int, 1)
-	go func() {
-		exited <- isolatedbridge.Serve(t.Context(), cfg, &isolatedbridge.Stdio{ReadCloser: bridgeIn, WriteCloser: bridgeOut}, nil)
-	}()
-	// Larger than one buffered read, but small enough for the pipe to hold.
-	launch := &isolatedProviderLaunch{Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "sleep 0.1; printf %08192d 1"}}}
-	failures := make(chan error, 2)
-	host, err := startIsolatedMuxHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: held, WriteCloser: hostOut}, launch, nil, stdoutWrite, input, func(err error) { failures <- err })
-	mustNoErr(t, err)
-	held.hold.Store(true)
-	require.Zero(t, <-exited)
-	_, err = io.WriteString(inputWrite, "late")
-	mustNoErr(t, err)
-	time.AfterFunc(50*time.Millisecond, func() { close(held.release) }) // The write fails first.
-	out, err := io.ReadAll(stdout)
-	mustNoErr(t, err)
-	require.Len(t, out, 8192)
-	require.ErrorContains(t, <-failures, "isolated provider input")
-	require.True(t, host.finish(), "drain confirmation was lost")
-	host.wg.Wait()
 }
 
 func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {

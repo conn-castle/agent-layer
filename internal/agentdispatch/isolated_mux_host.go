@@ -60,9 +60,10 @@ func readMuxHeaderLine(r io.Reader, maxBytes int) ([]byte, error) {
 	return nil, errors.New("mux stream header exceeded limit")
 }
 
-// isolatedMuxTransport holds a failed write until reads end. Yamux closes both
-// directions on a write error, so input sent after the bridge exits would
-// otherwise discard provider output still waiting in the pipe.
+// isolatedMuxTransport holds a failed write until reads end or DrainGrace
+// passes. Yamux closes both directions on a write error, so input sent after
+// the bridge exits would otherwise discard provider output still waiting in the
+// pipe. A helper that keeps stdout open must not hold the error indefinitely.
 type isolatedMuxTransport struct {
 	io.ReadWriteCloser
 	readsEnded chan struct{}
@@ -85,7 +86,10 @@ func (t *isolatedMuxTransport) Read(p []byte) (int, error) {
 func (t *isolatedMuxTransport) Write(p []byte) (int, error) {
 	n, err := t.ReadWriteCloser.Write(p)
 	if err != nil {
-		<-t.readsEnded
+		select {
+		case <-t.readsEnded:
+		case <-time.After(isolatedbridge.DrainGrace):
+		}
 	}
 	return n, err
 }
