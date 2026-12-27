@@ -21,7 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -392,6 +395,8 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 
 	runRTDir := sessionMCPRuntimeDirForTest(t, runDir)
 	t.Cleanup(func() { _ = os.RemoveAll(runRTDir) })
+	require.NoError(t, os.MkdirAll(runRTDir, 0o700))
+	require.NoError(t, mcpprocs.Activate(runRTDir))
 
 	run := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", runDir, "--server", "wf", "--spec", specPath, "--digest", specDigest)
 	run.Dir = tmp
@@ -523,6 +528,8 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	// Compute the canonical private runtime directory under /tmp (independent of TMPDIR).
 	hsRTDir := sessionMCPRuntimeDirForTest(t, hsRunDir)
 	t.Cleanup(func() { _ = os.RemoveAll(hsRTDir) })
+	require.NoError(t, os.MkdirAll(hsRTDir, 0o700))
+	require.NoError(t, mcpprocs.Activate(hsRTDir))
 
 	hsTmp := filepath.Join(tmp, "hs-tmp")
 	if err := os.MkdirAll(hsTmp, 0o700); err != nil {

@@ -17,12 +17,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 const (
-	sessionMCPActiveFile = "session-mcp.active"
 	sessionMCPSpecFile   = "spec.json"
 	sessionMCPClaudeFile = "claude-mcp.json"
 	sessionMCPSubcommand = "__dispatch-session-mcp"
@@ -397,7 +397,7 @@ func stageSessionMCPSpec(runDir string, workDir string, baseEnv []string, server
 	}
 	// Mark the private runtime dir active so termination confirmation knows this
 	// invocation can spawn tracked session MCP wrapper process groups.
-	if err := publishBytes(filepath.Join(rtDir, sessionMCPActiveFile), []byte("active\n"), os.Rename); err != nil {
+	if err := mcpprocs.Activate(rtDir); err != nil {
 		return stagedSessionMCP{}, wrapExitError(ExitConfig, "write session MCP active marker", err)
 	}
 	return stagedSessionMCP{

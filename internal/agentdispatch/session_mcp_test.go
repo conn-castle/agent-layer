@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
@@ -776,20 +779,128 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := readSessionMCPProcsLocked(rtDir)
-	if err != nil || len(doc.Processes) != 1 || doc.Processes[0].Server != "wf" || doc.Processes[0].PID != os.Getpid() {
-		t.Fatalf("recorded session MCP processes = %#v err=%v", doc, err)
+	procs, err := mcpprocs.Close(rtDir)
+	if err != nil || len(procs) != 1 || procs[0].Server != "wf" || procs[0].PID != os.Getpid() {
+		t.Fatalf("recorded session MCP processes = %#v err=%v", procs, err)
 	}
 
 	// Once fenced closed, wrapper must refuse to exec.
-	if err := publishBytes(filepath.Join(rtDir, sessionMCPClosedFile), []byte("closed\n"), os.Rename); err != nil {
-		t.Fatal(err)
-	}
 	called := false
 	sessionMCPExec = func(string, []string, []string) error { called = true; return nil }
 	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, staged.Digest, false); err == nil || called {
 		t.Fatalf("fenced wrapper should have refused without execing (err=%v, called=%t)", err, called)
 	}
+}
+
+// Other al versions share this file and its JSON format.
+const sessionMCPProcsFile = "session-mcp-procs.json"
+
+func activeSessionMCPDir(t *testing.T, runDir string) string {
+	t.Helper()
+	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
+	mustNoErr(t, err)
+	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
+	mustNoErr(t, mcpprocs.Activate(rtDir))
+	return rtDir
+}
+
+func registerTestSessionMCPProcess(t *testing.T, runDir, server string, pid int, startIdentity string) string {
+	t.Helper()
+	rtDir := activeSessionMCPDir(t, runDir)
+	mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+		return mcpprocs.Process{Server: server, PID: pid, ProcessGroupID: pid, ProcessStartIdentity: startIdentity}, nil
+	}))
+	return rtDir
+}
+
+func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
+	stopped := RunRecord{LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true}
+	late := func() (mcpprocs.Process, error) {
+		t.Error("claimed a process after shutdown")
+		return mcpprocs.Process{}, nil
+	}
+	check := func(list string, want bool) {
+		t.Helper()
+		runDir := t.TempDir()
+		rtDir := activeSessionMCPDir(t, runDir)
+		path := filepath.Join(rtDir, sessionMCPProcsFile)
+		switch list {
+		case "":
+		case "dangling link":
+			mustNoErr(t, os.Symlink("missing", path))
+		default:
+			writeTestFile(t, path, list, 0o600)
+		}
+		confirmed, _, _ := observeTerminationInDir(runDir, stopped)
+		require.Equal(t, want, confirmed, "process list %q", list)
+		// Even an unreadable list must be fenced before returning.
+		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
+		// Cleanup can delete the fence before the rest of the directory.
+		mustNoErr(t, os.Remove(filepath.Join(rtDir, "session-mcp.closed")))
+		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
+	}
+	check("", true)
+	check(`{"processes":[],"future":1}`, true)
+	check(`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999,"process_start_identity":"dead"}]}`, true)
+	check(`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999}]}`, false)
+	for _, bad := range []string{`{"processes":[`, `{"processes":[]}{}`, `null`, `{}`, `{"processes":null}`, "dangling link"} {
+		check(bad, false)
+	}
+
+	runDir := t.TempDir()
+	rtDir := activeSessionMCPDir(t, runDir)
+	process := mcpprocs.Process{Server: "wf", PID: 42, ProcessGroupID: 42, ProcessStartIdentity: "start"}
+	closed := make(chan error, 1)
+	var procs []mcpprocs.Process
+	mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+		confirmed, _, _ := observeTerminationInDir(runDir, stopped)
+		require.False(t, confirmed, "termination confirmed during registration")
+		go func() {
+			var err error
+			procs, err = mcpprocs.Close(rtDir)
+			closed <- err
+		}()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close did not wait for registration: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return process, nil
+	}))
+	mustNoErr(t, <-closed)
+	require.Equal(t, []mcpprocs.Process{process}, procs)
+
+	// A waiting wrapper must also be refused if cleanup removes the fence
+	// and another wrapper recreates the directory before the lock is released.
+	runDir = t.TempDir()
+	rtDir = activeSessionMCPDir(t, runDir)
+	waiter := make(chan error, 1)
+	mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+		go func() { waiter <- mcpprocs.Register(rtDir, late) }()
+		time.Sleep(50 * time.Millisecond)
+		mustNoErr(t, removeSessionMCPRuntimeDir(runDir))
+		_, err := ensureSessionMCPRuntimeDir(runDir)
+		return process, err
+	}))
+	require.Error(t, <-waiter)
+}
+
+func TestSessionMCPRuntimeCleanupRestoresPermissionsAndSparesLinkTargets(t *testing.T) {
+	lockedRun := t.TempDir()
+	locked := activeSessionMCPDir(t, lockedRun)
+	mustNoErr(t, os.Chmod(locked, 0o500)) // #nosec G302 -- cleanup must restore owner write permission.
+	require.NoError(t, removeSessionMCPRuntimeDir(lockedRun))
+	require.NoDirExists(t, locked)
+
+	other := activeSessionMCPDir(t, t.TempDir())
+	linkedRun := t.TempDir()
+	linked, err := sessionMCPRuntimeDirPath(linkedRun)
+	mustNoErr(t, err)
+	mustNoErr(t, os.Symlink(other, linked))
+	require.NoError(t, removeSessionMCPRuntimeDir(linkedRun))
+	_, err = os.Lstat(linked)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, mcpprocs.Register(other, func() (mcpprocs.Process, error) { return mcpprocs.Process{}, nil }))
 }
 
 func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
@@ -826,22 +937,7 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 	if startID == "" {
 		t.Fatal("could not capture sleeper start identity")
 	}
-	procsDoc := sessionMCPProcsDocument{
-		Processes: []sessionMCPProcess{{
-			Server:               "wf",
-			PID:                  sleeper.Process.Pid,
-			ProcessGroupID:       sleeper.Process.Pid,
-			ProcessStartIdentity: startID,
-		}},
-	}
-	rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-	if err := writeJSONAtomic(filepath.Join(rtDir, sessionMCPProcsFile), procsDoc); err != nil {
-		t.Fatal(err)
-	}
+	registerTestSessionMCPProcess(t, run.Dir, "wf", sleeper.Process.Pid, startID)
 
 	// Simulate provider already stopped & cancelled, unconfirmed.
 	now := time.Now().UTC()
@@ -1100,29 +1196,11 @@ func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 	if err := zombieCmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = zombieCmd.Wait()
-		_ = removeSessionMCPRuntimeDir(zombieRunDir)
-	})
-	// Poll briefly until the unreaped child enters zombie state.
-	zombieDeadline := time.Now().Add(2 * time.Second)
-	for !processIsZombie(zombieCmd.Process.Pid) && time.Now().Before(zombieDeadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !processIsZombie(zombieCmd.Process.Pid) {
-		t.Fatalf("unreaped child pid %d did not enter zombie state within deadline", zombieCmd.Process.Pid)
-	}
-	zombieRT, err := ensureSessionMCPRuntimeDir(zombieRunDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { _ = zombieCmd.Wait() })
+	waitForProcessZombie(t, zombieCmd.Process.Pid)
 	wrapperPID := os.Getpid()
 	wrapperStart := processStartIdentity(wrapperPID)
-	if err := writeJSONAtomic(filepath.Join(zombieRT, sessionMCPProcsFile), sessionMCPProcsDocument{
-		Processes: []sessionMCPProcess{{Server: "z", PID: wrapperPID, ProcessGroupID: wrapperPID, ProcessStartIdentity: wrapperStart}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	zombieRT := registerTestSessionMCPProcess(t, zombieRunDir, "z", wrapperPID, wrapperStart)
 	if err := writeSessionMCPHandshakeStatus(zombieRT, sessionMCPHandshakeStatus{
 		Server:               "z",
 		Nonce:                "zn",
@@ -1216,22 +1294,7 @@ func TestCancelTerminatesSurvivingSessionMCPFromRunningState(t *testing.T) {
 		_ = syscall.Kill(-sleeperPID, syscall.SIGKILL)
 		<-reaped
 	})
-	procsDoc := sessionMCPProcsDocument{
-		Processes: []sessionMCPProcess{{
-			Server:               "wf",
-			PID:                  sleeperPID,
-			ProcessGroupID:       sleeperPID,
-			ProcessStartIdentity: sleeperStart,
-		}},
-	}
-	rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-	if err := writeJSONAtomic(filepath.Join(rtDir, sessionMCPProcsFile), procsDoc); err != nil {
-		t.Fatal(err)
-	}
+	registerTestSessionMCPProcess(t, run.Dir, "wf", sleeperPID, sleeperStart)
 	// Leave invocation in running state with dead worker & dead provider leader.
 	run.Record.State = dispatchStateRunning
 	run.Record.PID = deadPID
