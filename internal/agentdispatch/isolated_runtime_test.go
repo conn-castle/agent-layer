@@ -200,15 +200,22 @@ exit 7
 		go func() { _, _ = io.WriteString(w, data); _ = w.Close() }()
 		return r
 	}
-	echo, host, done := startMux(t.Context(), isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput("rpc"), unexpectedStop)
+	// The reply fits in yamux but backs up the stdout pipe. Cleanup after a
+	// successful exit must leave it available to a slow reader.
+	echoCtx, cancelEcho := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelEcho()
+	final := strings.Repeat("x", 128<<10) + "final\n"
+	echo, host, done := startMux(echoCtx, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput(final), unexpectedStop)
+	require.Zero(t, <-done)
+	cancelEcho()
 	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
 	replyRPC, err := io.ReadAll(echo)
 	mustNoErr(t, err)
-	require.Equal(t, "rpc", string(replyRPC))
+	require.Equal(t, len(final), len(replyRPC))
+	require.Equal(t, final, string(replyRPC))
 	drained, inputErr := host.Finish()
 	mustNoErr(t, inputErr)
 	require.True(t, drained)
-	require.Zero(t, <-done)
 
 	// Exit after one line with more than a full yamux window still pending.
 	input := "private-input\n" + strings.Repeat("x", 2<<20)

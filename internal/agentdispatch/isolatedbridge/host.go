@@ -113,10 +113,14 @@ type Host struct {
 }
 
 // StartHost takes ownership of transport, Stdin and Stdout, including on setup
-// failure. Cancelling ctx interrupts the handshake and any pending I/O.
+// failure. Cancelling ctx stops the session but allows buffered output to drain.
 func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig) (*Host, error) {
 	closeInput := sync.OnceFunc(func() { _ = cfg.Stdin.Close() })
-	closeOutput := sync.OnceFunc(func() { _ = cfg.Stdout.Close() })
+	outputDone := make(chan struct{})
+	closeOutput := sync.OnceFunc(func() {
+		_ = cfg.Stdout.Close()
+		close(outputDone)
+	})
 	session, err := yamux.Client(newIsolatedMuxTransport(transport), newMuxConfig())
 	if err != nil {
 		closeInput()
@@ -129,8 +133,14 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 	host.wg.Go(func() {
 		<-muxCtx.Done()
 		closeInput()
-		closeOutput()
 		_ = session.Close()
+		// Cleanup can cancel a successful run while the reader is behind.
+		// Yamux still serves buffered bytes after Close. Bound a stalled writer.
+		select {
+		case <-outputDone:
+		case <-time.After(drainGrace):
+			closeOutput()
+		}
 	})
 	mcpSem := make(chan struct{}, isolatedMuxMaxMCPStreams)
 	host.wg.Go(func() {
@@ -144,6 +154,7 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 	})
 
 	if err := host.performHandshake(cfg.Handshake); err != nil {
+		closeOutput()
 		cancel()
 		host.wg.Wait()
 		return nil, err
@@ -151,6 +162,7 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 
 	providerStream, err := session.OpenStream()
 	if err != nil {
+		closeOutput()
 		cancel()
 		host.wg.Wait()
 		return nil, fmt.Errorf("open isolated provider stream: %w", err)
@@ -231,7 +243,9 @@ func (cfg *HostConfig) handleContainerStream(ctx context.Context, stream *yamux.
 	_ = stream.SetReadDeadline(time.Time{})
 	switch hdr.Kind {
 	case streamKindProxy:
-		cfg.Proxy.ServeConn(ctx, stream)
+		if cfg.Proxy != nil {
+			cfg.Proxy.ServeConn(ctx, stream)
+		}
 	case streamKindMCP:
 		if cfg.MCPCommand != nil && slices.Contains(cfg.Handshake.AllowedMCPServers, hdr.Server) {
 			select {
