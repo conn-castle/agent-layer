@@ -81,13 +81,17 @@ func (e *IsolatedCredentialError) IsAuthRequired() bool {
 // dispatch. If the access token expires too soon, renew once on the host and
 // repeat strict selection. Muse cannot renew its login.
 func SelectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, error) {
+	return systemCredentialHost().selectIsolatedCredential(ctx, req)
+}
+
+func (h credentialHost) selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, error) {
 	if req.Agent == agentGrok && req.Project != nil {
 		req.Model = textFrom(req.Model, req.Project.Config.Agents.Grok.Model)
 	}
-	cred, fail := selectIsolatedCredential(ctx, req)
+	cred, fail := h.selectIsolatedOnce(ctx, req)
 	if fail.Reason == ReasonAccessTokenExpired && req.Agent != agentMuse {
-		if fail = renewIsolatedLogin(ctx, req); fail.Status == "" {
-			cred, fail = selectIsolatedCredential(ctx, req)
+		if fail = h.renewIsolatedLogin(ctx, req); fail.Status == "" {
+			cred, fail = h.selectIsolatedOnce(ctx, req)
 		}
 		switch fail.Reason {
 		case ReasonAccessTokenExpired:
@@ -116,11 +120,11 @@ func (req IsolatedCredentialRequest) now() time.Time {
 	return req.Now
 }
 
-func renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) Failure {
+func (h credentialHost) renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) Failure {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute) // Includes waiting for the renewal lock.
 	defer cancel()
 	authReq := Request{Agent: req.Agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, ConfiguredModel: req.Model}
-	auth, fail := Load(ctx, authReq)
+	auth, fail := h.load(ctx, authReq)
 	if fail.Status != "" {
 		if fail.Reauth == nil {
 			fail.renewal = "could not read the host login"
@@ -131,12 +135,12 @@ func renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) Fail
 	// the access token, since the refresh grant need only be valid now.
 	deadline := req.now().Add(req.MinRemaining)
 	if exp := jwtExpiry(auth.token); auth.Expired(deadline) || exp != nil && !exp.After(deadline) {
-		_, fail = Renew(ctx, authReq, auth, req.now)
+		_, fail = h.renew(ctx, authReq, auth, req.now)
 	}
 	return fail
 }
 
-func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, Failure) {
+func (h credentialHost) selectIsolatedOnce(ctx context.Context, req IsolatedCredentialRequest) (IsolatedCredential, Failure) {
 	if req.Project == nil || req.Project.Root == "" {
 		return IsolatedCredential{}, unsupportedAuth(reasonCredentialPath)
 	}
@@ -148,7 +152,7 @@ func selectIsolatedCredential(ctx context.Context, req IsolatedCredentialRequest
 	}
 	now := req.now()
 	check := isolatedFreshness{now: now.UTC(), deadline: now.Add(req.MinRemaining)}
-	s := launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.Model)
+	s := h.launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.Model)
 	switch req.Agent {
 	case agentClaude:
 		return isolatedClaude(ctx, s, check)
@@ -270,7 +274,7 @@ func isolatedJSON(relativePath string, payload any) (IsolatedCredential, Failure
 }
 
 func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
-	auth, raw, fail := claudeStoredCredential(ctx, s, claudeKeyringRead())
+	auth, raw, fail := claudeStoredCredential(ctx, s)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
@@ -470,8 +474,7 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 }
 
 func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
-	read := museKeyringRead()
-	file, allowKeychain, fail := museCredentialPath(s, read != nil)
+	file, allowKeychain, fail := museCredentialPath(s)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
@@ -523,7 +526,7 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	if meta.Storage == credentialStoreKeychain && allowKeychain {
-		raw, fail := read(ctx, "ai.meta.dev.credentials", "meta")
+		raw, fail := s.host.museKeyring(ctx, "ai.meta.dev.credentials", "meta")
 		if fail.Status != "" {
 			return IsolatedCredential{}, fail
 		}

@@ -238,20 +238,42 @@ func contextFailure(ctx context.Context) Failure {
 	return transientFailure(ReasonCanceled)
 }
 
+// credentialHost supplies the host inputs for one operation and all its rereads.
+// A nil Claude or Muse reader means the platform has no Keychain support.
+type credentialHost struct {
+	codexSystemConfig     string
+	claudeManagedSettings string
+	osUserHome            func() string
+	codexKeyring          keyringReader
+	claudeKeyring         keyringReader
+	antigravityKeyring    keyringReader
+	museKeyring           keyringReader
+	renewalMaxBudget      time.Duration
+}
+
+func systemCredentialHost() credentialHost {
+	return credentialHost{
+		codexSystemConfig:     "/etc/codex/config.toml",
+		claudeManagedSettings: claudeManagedSettingsPath(),
+		osUserHome:            osUserHome,
+		codexKeyring:          readCodexKeyring,
+		claudeKeyring:         macOSKeyring(),
+		antigravityKeyring:    readKeyring,
+		museKeyring:           macOSKeyring(),
+		renewalMaxBudget:      nativeRenewalMaxBudget,
+	}
+}
+
 type credentialSource struct {
+	host                                      credentialHost
 	root, workspaceRoot, workDir, file, model string
 	env                                       []string
 	config                                    map[string]any
 }
 
-// Replaced in tests.
-var (
-	codexSystemConfig = "/etc/codex/config.toml"
-	codexKeyringRead  = readCodexKeyring
-)
-
-func launchCredentialSource(project *config.ProjectConfig, workDir string, env []string, agent, model string) credentialSource {
+func (h credentialHost) launchCredentialSource(project *config.ProjectConfig, workDir string, env []string, agent, model string) credentialSource {
 	s := credentialSource{
+		host: h,
 		root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, model: model,
 		env: clients.BuildEnv(env, project.Env, nil),
 	}
@@ -272,15 +294,19 @@ func launchCredentialSource(project *config.ProjectConfig, workDir string, env [
 
 // Load reads the selected native or detached subscription credential for req.
 func Load(ctx context.Context, req Request) (Credential, Failure) {
+	return systemCredentialHost().load(ctx, req)
+}
+
+func (h credentialHost) load(ctx context.Context, req Request) (Credential, Failure) {
 	if ctx.Err() != nil {
 		return Credential{}, contextFailure(ctx)
 	}
-	s := credentialSource{file: req.File, workDir: req.WorkDir}
+	s := credentialSource{host: h, file: req.File, workDir: req.WorkDir}
 	if req.File == "" {
 		if req.Project == nil {
 			return Credential{}, unsupportedAuth(reasonCredentialPath)
 		}
-		s = launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.ConfiguredModel)
+		s = h.launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.ConfiguredModel)
 	}
 	var auth Credential
 	var fail Failure
@@ -294,7 +320,7 @@ func Load(ctx context.Context, req Request) (Credential, Failure) {
 	case agentAntigravity:
 		auth, _, _, fail = antigravityCredential(ctx, s)
 	case agentMuse:
-		auth, fail = museCredential(s, runtime.GOOS == platformDarwin)
+		auth, fail = museCredential(s)
 	default:
 		return Credential{}, unsupportedAuth("provider_not_supported")
 	}
@@ -529,7 +555,7 @@ func codexCredential(ctx context.Context, s credentialSource) (Credential, []byt
 		var raw []byte
 		var fail Failure
 		if filepath.Base(s.file) == codexVaultFilename && filepath.Base(filepath.Dir(s.file)) == codexSecretsDirectory {
-			raw, fail = readCodexVault(ctx, s.file, filepath.Dir(filepath.Dir(s.file)), readCodexKeyring)
+			raw, fail = readCodexVault(ctx, s.file, filepath.Dir(filepath.Dir(s.file)), s.host.codexKeyring)
 		} else {
 			raw, fail = credentialFile(s.file)
 		}
@@ -543,7 +569,7 @@ func codexCredential(ctx context.Context, s credentialSource) (Credential, []byt
 	if fail.Status != "" {
 		return Credential{}, nil, fail
 	}
-	raw, fail := codexStoredCredential(ctx, settings, codexKeyringRead)
+	raw, fail := codexStoredCredential(ctx, settings, s.host.codexKeyring)
 	if fail.Status != "" {
 		return Credential{}, nil, fail
 	}
@@ -560,7 +586,7 @@ func codexCredential(ctx context.Context, s credentialSource) (Credential, []byt
 	}
 	lockDir := settings.home
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
-		lockDir = existingDirOrFallback(lockDir, osUserLockDir())
+		lockDir = existingDirOrFallback(lockDir, s.host.osUserLockDir())
 	}
 	auth.native = s.native(lockDir, codexHomeEnv, settings.home)
 	return auth, raw, Failure{}
@@ -623,10 +649,14 @@ type codexSettings struct {
 // environment. Alternate or uncertain routes always defer to the provider.
 // Only check file metadata, never open the credential store.
 func LoginFileMissing(agent string, project *config.ProjectConfig, workDir string, env []string) bool {
+	return systemCredentialHost().loginFileMissing(agent, project, workDir, env)
+}
+
+func (h credentialHost) loginFileMissing(agent string, project *config.ProjectConfig, workDir string, env []string) bool {
 	if project == nil || config.UsesAPIKeyAuth(project.Config, agent) {
 		return false
 	}
-	s := credentialSource{root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, env: env}
+	s := credentialSource{host: h, root: project.Root, workspaceRoot: project.EffectiveWorkspaceRoot(), workDir: workDir, env: env}
 	var path string
 	switch agent {
 	case agentCodex:
@@ -662,7 +692,7 @@ func LoginFileMissing(agent string, project *config.ProjectConfig, workDir strin
 		if !s.has("XDG_CONFIG_HOME", "HOME") {
 			return false
 		}
-		file, keychain, fail := museCredentialPath(s, runtime.GOOS == platformDarwin)
+		file, keychain, fail := museCredentialPath(s)
 		if keychain || fail.Status != "" {
 			return false
 		}
@@ -688,7 +718,7 @@ func codexLaunchSettings(s credentialSource) (codexSettings, Failure) {
 	}
 	var system, native map[string]any
 	if runtime.GOOS != "windows" {
-		if fail := settingsFile(codexSystemConfig, &system); fail.Status != "" {
+		if fail := settingsFile(s.host.codexSystemConfig, &system); fail.Status != "" {
 			return codexSettings{}, fail
 		}
 	}

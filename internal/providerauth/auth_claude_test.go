@@ -17,17 +17,6 @@ import (
 
 const claudeOAuthFixture = `{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh"}}`
 
-func useClaudeManagedSettings(t *testing.T, contents string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "managed-settings.json")
-	if contents != "" {
-		writeFixture(t, path, contents)
-	}
-	original := claudeManagedSettingsPath
-	claudeManagedSettingsPath = func() string { return path }
-	t.Cleanup(func() { claudeManagedSettingsPath = original })
-}
-
 func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 	absoluteDir := t.TempDir()
 	for _, tc := range []struct {
@@ -49,13 +38,16 @@ func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			useClaudeManagedSettings(t, tc.managedSettings)
+			host := testCredentialHost(t, nil)
+			if tc.managedSettings != "" {
+				writeFixture(t, host.claudeManagedSettings, tc.managedSettings)
+			}
 			base, err := filepath.EvalSymlinks(t.TempDir())
 			require.NoError(t, err)
 			root, userHome := filepath.Join(base, "repo"), filepath.Join(base, "user")
 			configDir := filepath.Join(root, ".claude-config")
 			workspace := filepath.Join(root, "workspace")
-			s := credentialSource{root: root, workDir: workspace, env: []string{
+			s := credentialSource{host: host, root: root, workDir: workspace, env: []string{
 				"HOME=" + userHome, "CLAUDE_CONFIG_DIR=" + configDir,
 			}}
 			if tc.workspaceFallback {
@@ -78,7 +70,7 @@ func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 				require.NoError(t, os.Symlink(target, filepath.Join(workspace, "link")))
 			}
 
-			auth, fail := claudeCredentialFrom(t.Context(), s, nil)
+			auth, fail := claudeCredential(t.Context(), s)
 			require.Empty(t, fail.Status, "failure: %+v", fail)
 			assert.Equal(t, fakeToken, auth.token)
 			require.NotNil(t, auth.native)
@@ -89,7 +81,7 @@ func TestQuotaClaudeFileSecureStorage(t *testing.T) {
 }
 
 func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, nil)
 	for _, tc := range []struct {
 		name         string
 		userSelector bool
@@ -113,16 +105,16 @@ func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 					writeFixture(t, filepath.Join(dir, ".claude", filename), fmt.Sprintf(`{"env":{"%s":"./repo-store"}}`, claudeSecureStorageEnv))
 				}
 			}
-			s := credentialSource{root: root, workDir: workDir,
+			s := credentialSource{host: host, root: root, workDir: workDir,
 				env:    []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + configDir},
 				config: map[string]any{"env": map[string]any{claudeSecureStorageEnv: "./projected-store"}},
 			}
 			var keychainService string
-			read := func(_ context.Context, service, _ string) ([]byte, Failure) {
+			s.host.claudeKeyring = func(_ context.Context, service, _ string) ([]byte, Failure) {
 				keychainService = service
 				return nil, missingCredentials()
 			}
-			auth, fail := claudeCredentialFrom(t.Context(), s, read)
+			auth, fail := claudeCredential(t.Context(), s)
 			require.Empty(t, fail.Status, "failure: %+v", fail)
 			assert.Equal(t, fakeToken, auth.token)
 			digest := sha256.Sum256([]byte(store))
@@ -138,14 +130,14 @@ func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 }
 
 func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, nil)
 	root, home, otherHome := t.TempDir(), t.TempDir(), t.TempDir()
 	configDir := filepath.Join(root, ".claude-config")
 	store := filepath.Join(home, ".claude")
 	writeFixture(t, filepath.Join(store, claudeCredentials), claudeOAuthFixture)
 	writeFixture(t, filepath.Join(configDir, "settings.json"), fmt.Sprintf(`{"env":{"%s":"","HOME":%q}}`, claudeSecureStorageEnv, otherHome))
-	s := credentialSource{root: root, workDir: root, env: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + configDir}}
-	auth, fail := claudeCredentialFrom(t.Context(), s, nil)
+	s := credentialSource{host: host, root: root, workDir: root, env: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + configDir}}
+	auth, fail := claudeCredential(t.Context(), s)
 	require.Empty(t, fail.Status, "failure: %+v", fail)
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
@@ -155,14 +147,12 @@ func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
 }
 
 func TestQuotaClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, missingKeyring)
 	home, store := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(store, claudeCredentials), claudeOAuthFixture)
-	s := credentialSource{root: home, env: []string{"HOME=" + home, claudeSecureStorageEnv + "=" + store}}
-	read := func(context.Context, string, string) ([]byte, Failure) {
-		return nil, missingCredentials()
-	}
-	auth, fail := claudeCredentialFrom(t.Context(), s, read)
+	s := credentialSource{host: host, root: home, env: []string{"HOME=" + home, claudeSecureStorageEnv + "=" + store}}
+
+	auth, fail := claudeCredential(t.Context(), s)
 	require.Empty(t, fail.Status, "failure: %+v", fail)
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
@@ -170,18 +160,17 @@ func TestQuotaClaudeKeychainMissUsesFileSecureStorage(t *testing.T) {
 }
 
 func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, nil)
 	t.Setenv("HOME", "")
 	dir := t.TempDir()
 	env := []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_SECURESTORAGE_CONFIG_DIR="}
-	assert.False(t, LoginFileMissing(agentClaude, nil, dir, env),
+	assert.False(t, host.loginFileMissing(agentClaude, nil, dir, env),
 		"a nil project must defer to the provider")
-	assert.False(t, LoginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
+	assert.False(t, host.loginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
 		"an unresolved credential directory must defer to the provider")
 }
 
 func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
-	useClaudeManagedSettings(t, "")
 	loginExpired := Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	for _, tc := range []struct {
 		name, file string
@@ -204,7 +193,7 @@ func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
 				writeFixture(t, filepath.Join(home, ".claude", claudeCredentials), tc.file)
 			}
 			read := func(context.Context, string, string) ([]byte, Failure) { return nil, tc.keychain }
-			auth, fail := claudeCredentialFrom(t.Context(), credentialSource{root: home, env: []string{"HOME=" + home}}, read)
+			auth, fail := claudeCredential(t.Context(), credentialSource{host: testCredentialHost(t, read), root: home, env: []string{"HOME=" + home}})
 			assert.Equal(t, tc.want, fail)
 			if tc.want.Status == "" {
 				assert.Equal(t, fakeToken, auth.token)
@@ -214,7 +203,7 @@ func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
 }
 
 func TestClaudeSubdirectoryUsesProjectSettings(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, nil)
 	root, home := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
 	req := Request{
@@ -226,36 +215,36 @@ func TestClaudeSubdirectoryUsesProjectSettings(t *testing.T) {
 	// Stale generated <root>/.claude/settings.json must be ignored for read-only
 	// inspection when removed from config, but must disable native renewal.
 	writeFixture(t, filepath.Join(root, ".claude", "settings.json"), `{"env":{"ANTHROPIC_API_KEY":"stale-api"}}`)
-	auth, fail := Load(t.Context(), req)
+	auth, fail := host.load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 	assert.Nil(t, auth.native)
 
 	// Removing stale settings restores native renewal.
 	require.NoError(t, os.Remove(filepath.Join(root, ".claude", "settings.json")))
-	auth, fail = Load(t.Context(), req)
+	auth, fail = host.load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 	assert.NotNil(t, auth.native)
 
 	req.Project.Config.Agents.Claude.AgentSpecific = map[string]any{
 		"env": map[string]any{"ANTHROPIC_BASE_URL": "https://fixture.example"},
 	}
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Equal(t, reasonCustomEndpoint, fail.Reason)
 
 	// Subdirectory settings.json is applied before repo-root settings.local.json.
 	writeFixture(t, filepath.Join(root, "subdir", ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://subdir.example"}}`)
 	writeFixture(t, filepath.Join(root, ".claude", "settings.local.json"), `{"env":{"ANTHROPIC_BASE_URL":"","CLAUDE_CONFIG_DIR":"other"}}`)
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Equal(t, reasonCustomAuth, fail.Reason)
 
 	// More-specific subdirectory settings.local.json must override repo-root settings.local.json.
 	writeFixture(t, filepath.Join(root, "subdir", ".claude", "settings.local.json"), fmt.Sprintf(`{"env":{"CLAUDE_CONFIG_DIR":%q}}`, home))
-	_, fail = Load(t.Context(), req)
+	_, fail = host.load(t.Context(), req)
 	assert.Empty(t, fail.Status)
 }
 
 func TestClaudeBooleanProviderFlags(t *testing.T) {
-	useClaudeManagedSettings(t, "")
+	host := testCredentialHost(t, nil)
 	root, home := t.TempDir(), t.TempDir()
 	writeFixture(t, filepath.Join(home, claudeCredentials), `{"claudeAiOauth":{"accessToken":"fixture-token"}}`)
 	for _, tc := range []struct {
@@ -278,7 +267,7 @@ func TestClaudeBooleanProviderFlags(t *testing.T) {
 				WorkDir: root,
 				Env:     append([]string{claudeConfigEnv + "=" + home}, tc.env...),
 			}
-			_, fail := Load(t.Context(), req)
+			_, fail := host.load(t.Context(), req)
 			assert.Equal(t, tc.reason, fail.Reason)
 		})
 	}
