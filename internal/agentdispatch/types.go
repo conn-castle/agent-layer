@@ -119,6 +119,18 @@ func wrapExitError(code int, message string, err error) *ExitError {
 	return &ExitError{Code: code, Message: message, Err: err}
 }
 
+// withSecondaryFailure adds a later failure to err as text only, so exit codes
+// and errors.Is still classify err. The CLI prints just the ExitError it finds,
+// so that error must carry the text.
+func withSecondaryFailure(err error, message string, secondary error) error {
+	combined := fmt.Errorf("%w; %s: %v", err, message, secondary)
+	var exit *ExitError
+	if errors.As(err, &exit) {
+		return wrapExitError(exit.Code, combined.Error(), err)
+	}
+	return combined
+}
+
 // FailureKindAuthRequired classifies a failed dispatch caused by missing,
 // expired, or rejected provider authentication.
 const FailureKindAuthRequired = "auth_required"

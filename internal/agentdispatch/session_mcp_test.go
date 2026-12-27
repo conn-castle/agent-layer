@@ -769,9 +769,13 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 			require.Equal(t, tc.wantCode, record.TerminalExitCode)
 			require.Equal(t, tc.failRollback, strings.Contains(record.TerminalReason, "definition was not removed"), record.TerminalReason)
 			require.NotContains(t, record.TerminalReason, "server-secret")
-			if !tc.failMapping { // The CLI prints only the ExitError it finds.
-				require.Equal(t, record.TerminalReason, requireDispatchExitError(t, startErr, tc.wantCode).Error())
+			var exit *ExitError
+			if errors.As(startErr, &exit) {
+				startErr = exit // The CLI prints only this error.
 			}
+			require.Equal(t, tc.wantCode, terminalExitCode(startErr))
+			require.Contains(t, startErr.Error(), record.TerminalReason)
+			require.Equal(t, tc.failMapping, strings.Contains(startErr.Error(), "release dispatch conversation"), startErr.Error())
 		})
 	}
 }

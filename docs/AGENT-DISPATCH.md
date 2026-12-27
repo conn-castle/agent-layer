@@ -326,7 +326,7 @@ are removed once the provider exits or fails, runtime tracking directories are
 removed once termination is confirmed (or during retention pruning), and
 per-session definitions are pruned when the conversation expires under
 `dispatch.session_retention_days`. If a start fails before its conversation
-mapping is saved, its new definition is removed immediately, and the recorded
+mapping is saved, its new definition is removed immediately, and the reported
 failure says so if that removal fails. Concurrent conversations in the same checkout
 are isolated from each other, interactive sessions, and nested dispatches; the
 repository working tree is never modified.

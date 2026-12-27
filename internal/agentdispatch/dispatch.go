@@ -403,11 +403,11 @@ func recordDispatchFailure(request dispatchExecution, cause error) error {
 			_, _ = fmt.Fprintf(writerOrDiscard(request.Stderr), "warning: dispatch run %s failed and session MCP runtime cleanup failed: %v\n", request.Run.Record.ID, rmErr)
 		}
 	}
-	if err := releaseIfConfirmed(request.Root, request.Run.Record); err != nil {
-		return err
-	}
 	if writeErr != nil {
-		return writeErr
+		cause = withSecondaryFailure(cause, "record dispatch failure", writeErr)
+	}
+	if err := releaseIfConfirmed(request.Root, request.Run.Record); err != nil {
+		cause = withSecondaryFailure(cause, "release dispatch conversation", err)
 	}
 	return cause
 }

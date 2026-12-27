@@ -248,22 +248,10 @@ func publishSessionMCPServers(root string, session *Session, publishMapping func
 	}
 	if err != nil && allocated {
 		if removeErr := removePrivateSessionMCPServers(root, session.SessionMCPID); removeErr != nil {
-			return withSessionMCPRollbackFailure(err, removeErr)
+			return withSecondaryFailure(err, "unpublished session MCP definition was not removed", removeErr)
 		}
 	}
 	return err
-}
-
-// withSessionMCPRollbackFailure adds rollbackErr to err as text only, so exit
-// codes and errors.Is still classify the original failure. The CLI prints just
-// the ExitError it finds, so that error must carry the text.
-func withSessionMCPRollbackFailure(err error, rollbackErr error) error {
-	combined := fmt.Errorf("%w; unpublished session MCP definition was not removed: %v", err, rollbackErr)
-	var exit *ExitError
-	if errors.As(err, &exit) {
-		return wrapExitError(exit.Code, combined.Error(), err)
-	}
-	return combined
 }
 
 // writePrivateSessionSpec publishes a private server definition. Tests may

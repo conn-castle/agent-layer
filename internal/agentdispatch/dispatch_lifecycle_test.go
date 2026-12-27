@@ -204,7 +204,10 @@ func TestFailureFinalizationRetainsClaimWhenTerminalWriteFails(t *testing.T) {
 	}
 	project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentCodex)}
 	err = finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: dispatchModeFresh}, exitError(ExitTargetFailure, "provider failed"))
-	requireDispatchExitCode(t, err, ExitUnavailable)
+	failure := requireDispatchExitError(t, err, ExitTargetFailure)
+	if !strings.HasPrefix(failure.Error(), "provider failed; ") || !strings.Contains(failure.Error(), "changed concurrently") {
+		t.Fatalf("failed terminal write hid a failure: %v", failure)
+	}
 	retained, err := loadSession(root, session.Name)
 	if err != nil {
 		t.Fatal(err)
