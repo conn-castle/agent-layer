@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -360,6 +362,27 @@ func TestFindRepoRootGitSpecialFileErrors(t *testing.T) {
 	if _, err := FindRepoRoot(root); err == nil {
 		t.Fatal("expected error when .git is neither directory nor regular file")
 	}
+}
+
+func TestCreateTempOutsideRechecksParent(t *testing.T) {
+	workspace := resolvedTestPath(t, t.TempDir())
+	tmp := resolvedTestPath(t, t.TempDir())
+	t.Setenv("TMPDIR", tmp)
+	path, err := CreateTempOutside([]string{workspace}, func(parent string) (string, func(), error) {
+		if parent == tmp {
+			require.NoError(t, os.Remove(tmp))
+			require.NoError(t, os.Symlink(workspace, tmp))
+		}
+		dir, err := os.MkdirTemp(parent, "swap-")
+		return dir, func() { _ = os.Remove(dir) }, err
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.Remove(path) })
+	require.Equal(t, workspace, resolvedTestPath(t, tmp))
+	require.NotEqual(t, tmp, filepath.Dir(path))
+	entries, err := os.ReadDir(workspace)
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }
 
 func resolvedTestPath(t *testing.T, path string) string {

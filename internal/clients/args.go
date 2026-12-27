@@ -2,16 +2,12 @@ package clients
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
@@ -95,54 +91,36 @@ func writeTempSettingsFile(data []byte, excludeRoots []string) (string, error) {
 		if root == "" {
 			continue
 		}
-		resolved := providerhome.ResolvePath(root)
-		if gitRoot, found, err := projectroot.FindGitRoot(resolved); err == nil && found {
-			resolved = gitRoot
-		}
-		for dir := resolved; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-			if filepath.Base(dir) == ".agent-layer" {
-				resolved = filepath.Dir(dir)
-			}
-		}
-		if !slices.Contains(excluded, resolved) {
-			excluded = append(excluded, resolved)
-		}
+		// Keep excluding the workspace even if Git discovery fails.
+		workspace, _ := projectroot.ContainingWorkspace(root)
+		excluded = append(excluded, workspace)
 	}
-	insideExcluded := func(path string) bool {
-		return slices.ContainsFunc(excluded, func(root string) bool { return projectpaths.Contains(root, path) })
+
+	var file *os.File
+	discard := func() {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 	}
-	var lastErr error
-	for _, parent := range []string{os.TempDir(), "/tmp", "/var/tmp"} {
-		parent = providerhome.ResolvePath(parent)
-		if insideExcluded(parent) {
-			continue
-		}
-		file, err := os.CreateTemp(parent, "al-settings-*.json") // #nosec G304 -- parent is a verified system temp directory outside the repository.
+	path, err := projectroot.CreateTempOutside(excluded, func(parent string) (string, func(), error) {
+		f, err := os.CreateTemp(parent, "al-settings-*.json")
 		if err != nil {
-			lastErr = err
-			continue
+			return "", nil, err
 		}
-		path := file.Name()
-		if insideExcluded(providerhome.ResolvePath(path)) {
-			_ = file.Close()
-			_ = os.Remove(path)
-			continue
-		}
-		if _, err := file.Write(data); err != nil {
-			_ = file.Close()
-			_ = os.Remove(path)
-			return "", fmt.Errorf("write merged --settings file: %w", err)
-		}
-		if err := file.Close(); err != nil {
-			_ = os.Remove(path)
-			return "", fmt.Errorf("close merged --settings file: %w", err)
-		}
-		return path, nil
+		file = f
+		return file.Name(), discard, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("create merged --settings file: %w", err)
 	}
-	if lastErr == nil {
-		lastErr = errors.New("no temporary directory available outside the repository")
+	if _, err := file.Write(data); err != nil {
+		discard()
+		return "", fmt.Errorf("write merged --settings file: %w", err)
 	}
-	return "", fmt.Errorf("create merged --settings file: %w", lastErr)
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close merged --settings file: %w", err)
+	}
+	return path, nil
 }
 
 // MergeArgs removes generated options explicitly supplied by the caller before
