@@ -1316,14 +1316,14 @@ ALPHA_TOKEN = "${AL_ALPHA}"
 		{
 			name: "non-MCP array",
 			content: `
-[[extra.items]]
+[[extra."\xE9"]]
 name = "one"
-[extra.items.meta]
+[extra."\xE9".meta]
 owner = "one"
 
-[[extra.items]]
+[[extra."é"]]
 name = "two"
-[extra.items.meta]
+[extra."é".meta]
 owner = "two"
 `,
 		},

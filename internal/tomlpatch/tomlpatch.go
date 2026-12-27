@@ -50,7 +50,8 @@ type Block struct {
 // Document is a lightweight line-based TOML split into preamble, table blocks,
 // and array-of-table blocks. Sections, Arrays, and Order exclude headers nested
 // under an array-of-tables element; those appear only in the owning element's
-// SubTables.
+// SubTables. Arrays uses canonical dotted paths so equivalent headers share
+// one ordered list while each block retains its source spelling.
 type Document struct {
 	Preamble []string
 	Sections map[string]*Block
@@ -187,28 +188,21 @@ func StateInMultiline(state StringState) bool {
 }
 
 // WalkLinesOutsideMultiline walks lines while skipping callbacks inside
-// multiline TOML string bodies.
+// multiline strings and inline tables.
 func WalkLinesOutsideMultiline(lines []string, fn func(i int, line string, state StringState) LineWalkResult) {
 	state := StateNone
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if StateInMultiline(state) {
-			_, state = ScanLineForComment(line, state)
-			continue
+	tableDepth, skipThrough := 0, -1
+	for i, line := range lines {
+		if i > skipThrough && !StateInMultiline(state) && tableDepth == 0 {
+			result := fn(i, line, state)
+			if result.Stop {
+				return
+			}
+			skipThrough = result.AdvanceTo
 		}
-
-		result := fn(i, line, state)
-		if result.AdvanceTo < i {
-			result.AdvanceTo = i
-		}
-
-		for j := i; j <= result.AdvanceTo && j < len(lines); j++ {
-			_, state = ScanLineForComment(lines[j], state)
-		}
-		if result.Stop {
-			return
-		}
-		i = result.AdvanceTo
+		_, delta, next := scanLine(line, state, '#', '{', '}')
+		tableDepth += delta
+		state = next
 	}
 }
 
@@ -499,7 +493,10 @@ func FindInsertIndex(lines []string, afterKey string) int {
 	if afterKey != "" {
 		insertAt := -1
 		WalkLinesOutsideMultiline(lines, func(i int, line string, state StringState) LineWalkResult {
-			if _, ok := ParseKeyLineWithState(line, afterKey, state); ok {
+			if parsed, ok := ParseKeyLineWithState(line, afterKey, state); ok {
+				if !parsed.Commented {
+					i = MultilineValueEndIndex(lines, i)
+				}
 				insertAt = i + 1
 				return LineWalkResult{Stop: true}
 			}
@@ -622,7 +619,7 @@ func ParseDocument(content string) Document {
 	var order []string
 	var preamble []string
 	var current *Block
-	var currentIsArray bool
+	var arrayKey string
 	var currentParent *Block
 
 	flush := func() {
@@ -632,8 +629,8 @@ func ParseDocument(content string) Document {
 		switch {
 		case currentParent != nil:
 			currentParent.SubTables = append(currentParent.SubTables, current)
-		case currentIsArray:
-			arrays[current.Name] = append(arrays[current.Name], current)
+		case arrayKey != "":
+			arrays[arrayKey] = append(arrays[arrayKey], current)
 		default:
 			if _, exists := sections[current.Name]; !exists {
 				sections[current.Name] = current
@@ -641,7 +638,7 @@ func ParseDocument(content string) Document {
 			}
 		}
 		current = nil
-		currentIsArray = false
+		arrayKey = ""
 		currentParent = nil
 	}
 
@@ -663,12 +660,15 @@ func ParseDocument(content string) Document {
 		if ok {
 			flush()
 			current = &Block{Name: name, Lines: []string{line}}
-			currentIsArray = isArray
+			if isArray {
+				arrayKey = name
+			}
 			path, pathOK := ParseKeyPath(name)
 			if pathOK {
 				currentParent = owningArrayElement(latestArrayElements, path)
 			}
 			if isArray && currentParent == nil && pathOK {
+				arrayKey = FormatDottedKeyPath(path)
 				latestArrayElements[keyPathID(path)] = current
 			}
 			_, state = ScanLineForComment(line, state)
@@ -819,11 +819,12 @@ func parseKeyPathSegment(input string) (string, string, bool) {
 		if !ok {
 			return "", "", false
 		}
-		value, err := strconv.Unquote(input[:idx+1])
-		if err != nil {
+		// TOML hex escapes denote Unicode code points, not Go string bytes.
+		var decoded struct{ Key string }
+		if err := toml.Unmarshal([]byte("Key = "+input[:idx+1]), &decoded); err != nil {
 			return "", "", false
 		}
-		return value, input[idx+1:], true
+		return decoded.Key, input[idx+1:], true
 	case '\'':
 		idx := strings.Index(input[1:], "'")
 		if idx < 0 {

@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -107,51 +109,62 @@ env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
 // wizard passes (their id is outside the catalog, so prune does not apply).
 func TestPatchConfig_Catalog_PreservesCustomServerThroughEnableDisable(t *testing.T) {
 	defaults := catalogTestDefaults(t)
-	contextID := "context7"
-
-	content := fmt.Sprintf(`[mcp]
-
-[[mcp.servers]]
-id = "%s"
-enabled = false
+	const catalog = `[["mcp".'servers']]
+id = """
+context\u0037"""`
+	const custom = `[[mcp . servers]] # local
+id = """
+my\u002dcustom-server"""`
+	const unrelated = `[["mcp.servers"]]
+id = "my-custom-server"
+enabled = true`
+	const content = catalog + `
 transport = "stdio"
 command = "npx"
-args = ["-y", "@upstash/context7-mcp@2.1.1"]
+[mcp.servers.env]
+TOKEN = "keep"
 
-[[mcp.servers]]
-id = "my-custom-server"
+` + custom + `
 enabled = true
 transport = "stdio"
 command = "my-custom-cli"
-args = ["--something"]
-`, contextID)
+env = {
+  enabled = "keep"
+}
 
-	t.Run("custom block survives when default is enabled", func(t *testing.T) {
+` + unrelated
+
+	for _, tc := range []struct{ enableDefault, disableCustom bool }{
+		{enableDefault: true, disableCustom: true},
+		{enableDefault: false, disableCustom: false},
+	} {
 		choices := NewChoices()
 		choices.DefaultMCPServers = defaults
 		choices.EnabledMCPServersTouched = true
-		choices.EnabledMCPServers = map[string]bool{contextID: true}
+		choices.EnabledMCPServers["context7"] = tc.enableDefault
+		choices.CustomMCPServersTouched = tc.disableCustom
+		choices.CustomMCPServersEnabled["my-custom-server"] = false
 
 		out, err := PatchConfig(content, choices)
 		require.NoError(t, err)
-		assert.Contains(t, out, `id = "my-custom-server"`)
-		assert.Contains(t, out, `command = "my-custom-cli"`)
-	})
-
-	t.Run("custom block survives when default is disabled", func(t *testing.T) {
-		choices := NewChoices()
-		choices.DefaultMCPServers = defaults
-		choices.EnabledMCPServersTouched = true
-		choices.EnabledMCPServers = map[string]bool{contextID: false}
-
-		out, err := PatchConfig(content, choices)
+		var cfg config.Config
+		require.NoError(t, toml.Unmarshal([]byte(out), &cfg))
+		require.Len(t, cfg.MCP.Servers, 2)
+		first, second := cfg.MCP.Servers[0], cfg.MCP.Servers[1]
+		assert.Equal(t, "context7", first.ID)
+		assert.Equal(t, "my-custom-server", second.ID)
+		assert.Equal(t, &tc.enableDefault, first.Enabled)
+		keepCustom := !tc.disableCustom
+		assert.Equal(t, &keepCustom, second.Enabled)
+		assert.Equal(t, "keep", first.Env["TOKEN"])
+		assert.Equal(t, "keep", second.Env["enabled"])
+		for _, original := range []string{catalog, custom, unrelated, `command = "my-custom-cli"`} {
+			assert.Contains(t, out, original)
+		}
+		again, err := PatchConfig(out, choices)
 		require.NoError(t, err)
-		// Disabling a default keeps its block (enabled = false), not deletes it.
-		assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, contextID))
-		assert.False(t, mcpServerEnabled(t, out, contextID))
-		assert.Contains(t, out, `id = "my-custom-server"`)
-		assert.Contains(t, out, `command = "my-custom-cli"`)
-	})
+		assert.Equal(t, out, again)
+	}
 }
 
 // TestPatchConfig_Catalog_TouchedFalsePreservesAll covers the no-op branch:
@@ -169,7 +182,10 @@ id = "%s"
 enabled = false
 transport = "stdio"
 command = "npx"
+[mcp.servers.env]
+TOKEN = "keep"
 `, id)
+	content = strings.ReplaceAll(content, "\n", "\r\n")
 	choices := NewChoices()
 	choices.DefaultMCPServers = defaults
 	choices.EnabledMCPServersTouched = false
