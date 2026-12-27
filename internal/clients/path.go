@@ -16,12 +16,6 @@ func ResolvePath(path string) string { return providerhome.ResolvePath(path) }
 // directory. Absolute user overrides retain their spelling.
 func ResolveHome(current string) string { return providerhome.ResolveHome(current) }
 
-// ClearStaleHome clears this project's managed home and normalizes any other
-// relative override before a child changes its working directory.
-func ClearStaleHome(root string, env []string, key, name string) []string {
-	return ClearStaleHomeForWorkspace(root, root, env, key, name)
-}
-
 // ClearStaleHomeForWorkspace clears an inherited home matching either
 // configRoot/<name> or workspaceRoot/<name>, while preserving and normalizing
 // unrelated overrides.

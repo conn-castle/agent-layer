@@ -78,42 +78,6 @@ func TestHomeSelectionPhysicalPathsAndDisabledCleanup(t *testing.T) {
 			}
 		}
 	}
-
-	// Unset vs empty override and linked-worktree redirect warning vs shorthand.
-	wt := t.TempDir()
-	on, off := true, false
-	for _, tc := range []struct {
-		name    string
-		env     []string
-		local   bool
-		wantSet bool
-		wantVal string
-		wantWrn string
-	}{
-		{"unset/off", nil, false, false, "", ""},
-		{"empty/off", []string{"CLAUDE_CONFIG_DIR="}, false, true, "", ""},
-		{"unset/on", nil, true, true, filepath.Join(root, HomeDirName), ""},
-		{"empty/on", []string{"CLAUDE_CONFIG_DIR="}, true, true, filepath.Join(root, HomeDirName), ""},
-		{"worktree redirect warns", []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(wt, HomeDirName)}, true, true, filepath.Join(root, HomeDirName), "redirecting worktree"},
-		{"worktree shorthand silent", []string{"CLAUDE_CONFIG_DIR=" + HomeDirName}, true, true, filepath.Join(root, HomeDirName), ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Chdir(wt)
-			flag := &off
-			if tc.local {
-				flag = &on
-			}
-			var warn strings.Builder
-			gotEnv := ConfigureEnvironmentForWorkspace(root, wt, tc.env, config.ClaudeConfig{LocalConfigDir: flag}, &warn)
-			got, ok := clients.GetEnv(gotEnv, EnvConfigDir)
-			if ok != tc.wantSet || got != tc.wantVal {
-				t.Fatalf("CLAUDE_CONFIG_DIR = (%q, %t), want (%q, %t)", got, ok, tc.wantVal, tc.wantSet)
-			}
-			if (tc.wantWrn == "" && warn.Len() > 0) || (tc.wantWrn != "" && !strings.Contains(warn.String(), tc.wantWrn)) {
-				t.Fatalf("warning = %q, want substring %q", warn.String(), tc.wantWrn)
-			}
-		})
-	}
 }
 
 func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {

@@ -108,13 +108,13 @@ func ConfigureEnvironment(root string, env []string, cfg config.CodexConfig, war
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
 	current, ok := clients.GetEnv(env, EnvHome)
 	localConfigDir := config.CodexLocalConfigDirEnabled(cfg)
+	if !ok && !localConfigDir {
+		return env
+	}
 	// providerhome.SelectCodex is shared with the linked-worktree trust check so
 	// both always agree on the home native Codex loads.
 	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, ok, localConfigDir)
 	if !selection.Export {
-		if !ok {
-			return env
-		}
 		return clients.UnsetEnv(env, EnvHome)
 	}
 	if warning != nil {

@@ -38,9 +38,9 @@ const (
 	// its session index beside that directory.
 	EnvSessionsDir = "MUSE_SESSIONS_DIR"
 
-	dataDirName = providerhome.MuseDataDirName
+	dataDirName = ".muse-data"
 	// sessionsDirName matches the layout Muse uses under XDG_DATA_HOME.
-	sessionsDirName = providerhome.MuseSessionsDirName
+	sessionsDirName = dataDirName + "/muse/sessions"
 )
 
 var execFunc = clients.ExecHandoff
@@ -53,34 +53,28 @@ var execFunc = clients.ExecHandoff
 func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning io.Writer) ([]string, error) {
 	configRoot := project.Root
 	workspaceRoot := project.EffectiveWorkspaceRoot()
-	current, ok := clients.GetEnv(env, EnvSessionsDir)
-	localConfigDir := project.Config.Agents.Muse.LocalConfigDir != nil && *project.Config.Agents.Muse.LocalConfigDir
-	selection := providerhome.SelectMuse(configRoot, workspaceRoot, current, ok, localConfigDir)
-	if !selection.Export {
-		if !ok {
-			return env, nil
-		}
-		return clients.UnsetEnv(env, EnvSessionsDir), nil
+	enabled := project.Config.Agents.Muse.LocalConfigDir
+	if enabled == nil || !*enabled {
+		return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName), nil
 	}
-	expected := filepath.Join(configRoot, filepath.FromSlash(sessionsDirName))
-	if warning != nil {
-		switch {
-		case selection.WorktreeRedirect:
-			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvSessionsDir, current, expected)
-		case selection.Foreign:
+	current, ok := clients.GetEnv(env, EnvSessionsDir)
+	selection := providerhome.Select(configRoot, workspaceRoot, current, sessionsDirName, ok, true)
+	expected := filepath.Join(configRoot, sessionsDirName)
+	if selection.Foreign {
+		if warning != nil {
 			_, _ = fmt.Fprintf(warning, messages.ClientsMuseSessionsDirWarningFmt, current, expected)
 		}
+		return clients.SetUniqueEnv(env, EnvSessionsDir, selection.Home), nil
 	}
-	if localConfigDir && !selection.Foreign {
-		dataDir := filepath.Join(configRoot, dataDirName)
-		if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
-			return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)
-		}
-		// Export the managed path rather than an alias spelling so Muse keeps
-		// its adjacent session index inside private .muse-data.
-		return clients.SetUniqueEnv(env, EnvSessionsDir, expected), nil
+	if selection.WorktreeRedirect && warning != nil {
+		_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvSessionsDir, current, expected)
 	}
-	return clients.SetUniqueEnv(env, EnvSessionsDir, selection.Home), nil
+	// Pin managed aliases so the adjacent session index stays inside .muse-data.
+	dataDir := filepath.Join(configRoot, dataDirName)
+	if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
+		return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)
+	}
+	return clients.SetUniqueEnv(env, EnvSessionsDir, expected), nil
 }
 
 // BaseArgs returns common interactive Muse flags for trust and approvals.

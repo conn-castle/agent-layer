@@ -135,23 +135,17 @@ func ConfigureEnvironment(root string, env []string, cfg config.ClaudeConfig, wa
 // repo-local homes anchored to configRoot (main checkout) while resolving
 // relative shorthand and stale home guards against workspaceRoot.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
-	current, ok := clients.GetEnv(env, EnvConfigDir)
-	localConfigDir := cfg.LocalConfigDir != nil && *cfg.LocalConfigDir
-	selection := providerhome.SelectClaude(configRoot, workspaceRoot, current, ok, localConfigDir)
-	if !selection.Export {
-		if !ok {
-			return env
-		}
-		return clients.UnsetEnv(env, EnvConfigDir)
+	if cfg.LocalConfigDir == nil || !*cfg.LocalConfigDir {
+		return ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot, env)
 	}
+	current, ok := clients.GetEnv(env, EnvConfigDir)
+	selection := providerhome.Select(configRoot, workspaceRoot, current, HomeDirName, ok, true)
 	if warning != nil {
 		expected := filepath.Join(configRoot, HomeDirName)
 		switch {
 		case selection.WorktreeRedirect:
 			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvConfigDir, current, expected)
 		case selection.Foreign:
-			// Best-effort warning; a stderr write failure does not change the returned
-			// env (the user's CLAUDE_CONFIG_DIR is kept, made absolute if relative).
 			_, _ = fmt.Fprintf(warning, messages.ClientsClaudeConfigDirWarningFmt, current, expected)
 		}
 	}

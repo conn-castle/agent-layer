@@ -199,22 +199,22 @@ func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warn
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
 	current, ok := clients.GetEnv(env, EnvHome)
 	localConfigDir := config.GrokLocalConfigDirEnabled(cfg)
-	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, ok, localConfigDir)
-	if !selection.Export {
-		if ok {
+	if ok || localConfigDir {
+		selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, ok, localConfigDir)
+		if !selection.Export {
 			env = clients.UnsetEnv(env, EnvHome)
-		}
-	} else {
-		if warning != nil {
-			expected := HomeDir(configRoot)
-			switch {
-			case selection.WorktreeRedirect:
-				_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
-			case selection.Foreign:
-				_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
+		} else {
+			if warning != nil {
+				expected := HomeDir(configRoot)
+				switch {
+				case selection.WorktreeRedirect:
+					_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
+				case selection.Foreign:
+					_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
+				}
 			}
+			env = clients.SetUniqueEnv(env, EnvHome, selection.Home)
 		}
-		env = clients.SetUniqueEnv(env, EnvHome, selection.Home)
 	}
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
 	if config.GrokDisableMemory(cfg) {

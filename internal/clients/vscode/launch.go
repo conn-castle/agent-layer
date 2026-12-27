@@ -29,29 +29,17 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 
-	switch {
-	case config.IsAgentEnabled(cfg.Config.Agents.VSCode.Enabled) && config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex):
-		codexHome := filepath.Join(cfg.Root, codex.HomeDirName)
-		env = clients.SetUniqueEnv(env, codex.EnvHome, codexHome)
-		if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
-			return err
-		}
-	case !config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex):
+	codexLocal := config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex)
+	if config.IsAgentEnabled(cfg.Config.Agents.VSCode.Enabled) && codexLocal {
+		env = clients.SetUniqueEnv(env, codex.EnvHome, filepath.Join(cfg.Root, codex.HomeDirName))
+	} else if current, ok := clients.GetEnv(env, codex.EnvHome); !codexLocal || current != "" {
 		env = codex.ConfigureEnvironmentForWorkspace(cfg.Root, workspaceRoot, env, cfg.Config.Agents.Codex, nil)
-	default:
-		// VS Code is disabled while Codex local_config_dir is enabled: do not opt
-		// Codex into a repo home when CODEX_HOME is unset or empty, and otherwise
-		// normalize or redirect inherited overrides via Codex's shared selection.
-		if current, ok := clients.GetEnv(env, codex.EnvHome); ok {
-			if current == "" {
-				env = clients.SetUniqueEnv(env, codex.EnvHome, "")
-			} else {
-				env = codex.ConfigureEnvironmentForWorkspace(cfg.Root, workspaceRoot, env, cfg.Config.Agents.Codex, nil)
-				if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
-					return err
-				}
-			}
-		}
+	} else if ok {
+		// Disabled VS Code preserves an explicit empty override without opting into a home.
+		env = clients.SetUniqueEnv(env, codex.EnvHome, "")
+	}
+	if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
+		return err
 	}
 
 	if config.IsAgentEnabled(cfg.Config.Agents.Grok.Enabled) {

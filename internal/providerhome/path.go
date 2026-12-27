@@ -1,7 +1,7 @@
-// Package providerhome resolves provider home directories (CODEX_HOME,
-// CLAUDE_CONFIG_DIR, GROK_HOME, MUSE_SESSIONS_DIR, and similar) the same way
-// for launchers and for read-only checks that must agree with them. It has no
-// Agent Layer dependencies, so both the client launchers and sync can import it.
+// Package providerhome resolves provider home directories (CODEX_HOME and
+// similar) the same way for launchers and for read-only checks that must agree
+// with them. It has no Agent Layer dependencies, so both the client launchers
+// and sync can import it.
 package providerhome
 
 import (
@@ -88,48 +88,23 @@ func ResolveHome(current string) string {
 	return ResolvePath(current)
 }
 
-// resolveRelativeHomeForWorkspace preserves project-home shorthand from
-// subfolders and dual-root linked worktrees: bare shorthand (e.g. ".codex" or
-// ".muse-data/muse/sessions") at the worktree root resolves to configRoot/<name>
-// even when a disposable <workspaceRoot>/<name> directory exists, while
-// preserving caller-local subdirectory homes and explicit non-shorthand
-// relative overrides (retaining physical symlink-before-.. semantics).
-func resolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name string) string {
-	selected := ResolveHome(current)
-	if current == "" || filepath.IsAbs(current) {
-		return selected
-	}
-	nativeName := filepath.FromSlash(name)
-	if homeShorthand(current, name) {
-		if workspaceRoot != "" && SamePath(selected, filepath.Join(workspaceRoot, nativeName)) {
-			return filepath.Join(configRoot, nativeName)
-		}
-		// Inspect the bare caller-relative entry without following it. Trailing
-		// dot components would traverse a dangling symlink and report it absent.
-		if _, err := os.Lstat(nativeName); os.IsNotExist(err) {
-			return filepath.Join(configRoot, nativeName)
-		}
-	}
-	if expected := filepath.Join(configRoot, nativeName); SamePath(selected, expected) {
-		return expected
-	}
-	return selected
-}
-
-// isHomeShorthand reports whether current is a bare home-directory shorthand
-// spelling for name (such as ".codex", "./.codex", or ".codex/").
-func isHomeShorthand(current, name string) bool {
-	return current != "" && !filepath.IsAbs(current) && homeShorthand(current, name)
-}
-
-// homeShorthand recognizes spelling variations without cleaning .. or other
-// components, whose meaning may depend on the filesystem.
-func homeShorthand(current, name string) bool {
-	want := shorthandParts(name)
-	if len(want) == 0 {
+// projectShorthand recognizes bare home names at the workspace root or in
+// subdirectories without a caller-local home. Never clean away .. components.
+func projectShorthand(current, name string, atWorkspace bool) bool {
+	if filepath.IsAbs(current) {
 		return false
 	}
-	return slices.Equal(shorthandParts(current), want)
+	want := shorthandParts(name)
+	if len(want) == 0 || !slices.Equal(shorthandParts(current), want) {
+		return false
+	}
+	if atWorkspace {
+		return true
+	}
+	// Inspect the bare entry without following it. A trailing dot would
+	// traverse a dangling symlink and report it absent.
+	_, err := os.Lstat(filepath.FromSlash(name))
+	return os.IsNotExist(err)
 }
 
 func shorthandParts(path string) []string {

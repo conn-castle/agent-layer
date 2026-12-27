@@ -29,7 +29,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 		callerHomes      bool
 		relativeHomes    bool
 		rootAlias        bool
-		linkedWorktree   bool
+		workspaceRoot    string
 	}{
 		{
 			name:          "enabled providers receive repository homes",
@@ -161,16 +161,14 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			absent:     []string{"CODEX_HOME"},
 		},
 		{
-			name:       "disabled VS Code preserves empty CODEX_HOME without creating repo home",
+			name:       "disabled VS Code preserves empty CODEX_HOME",
 			codexLocal: true,
 			inherited:  func(string) map[string]string { return map[string]string{"CODEX_HOME": ""} },
 			want:       func(string) map[string]string { return map[string]string{"CODEX_HOME": ""} },
 		},
 		{
-			name:           "disabled VS Code redirects linked-worktree CODEX_HOME to main and clears stale worktree homes",
-			linkedWorktree: true,
-			codexLocal:     true,
-			wantCodexHome:  true,
+			name:          "disabled extensions redirect Codex and clear stale worktree homes",
+			workspaceRoot: t.TempDir(), codexLocal: true, wantCodexHome: true,
 			inherited: func(wt string) map[string]string {
 				return map[string]string{
 					"CODEX_HOME":        filepath.Join(wt, ".codex"),
@@ -178,30 +176,10 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 					"GROK_HOME":         filepath.Join(wt, ".grok-config"),
 				}
 			},
-			want: func(main string) map[string]string {
-				return map[string]string{"CODEX_HOME": filepath.Join(main, ".codex")}
+			want: func(root string) map[string]string {
+				return map[string]string{"CODEX_HOME": filepath.Join(root, ".codex")}
 			},
 			absent: []string{"CLAUDE_CONFIG_DIR", "GROK_HOME"},
-		},
-		{
-			name:           "enabled VS Code extensions force main homes over linked-worktree overrides",
-			linkedWorktree: true,
-			vscodeEnabled:  true, codexLocal: true, claudeEnabled: true, claudeLocal: true, grokEnabled: true, grokLocal: true,
-			inherited: func(wt string) map[string]string {
-				return map[string]string{
-					"CODEX_HOME":        filepath.Join(wt, ".codex"),
-					"CLAUDE_CONFIG_DIR": filepath.Join(wt, ".claude-config"),
-					"GROK_HOME":         filepath.Join(wt, ".grok-config"),
-				}
-			},
-			want: func(main string) map[string]string {
-				return map[string]string{
-					"CODEX_HOME":        filepath.Join(main, ".codex"),
-					"CLAUDE_CONFIG_DIR": filepath.Join(main, ".claude-config"),
-					"GROK_HOME":         filepath.Join(main, ".grok-config"),
-				}
-			},
-			wantGrokHome0700: true,
 		},
 		{
 			name:        "enabled Grok with local_config_dir false clears stale repo home",
@@ -230,12 +208,8 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 				}
 				root = alias
 			}
-			workspace := root
-			if test.linkedWorktree {
-				workspace = t.TempDir()
-			}
 			t.Setenv("HOME", t.TempDir())
-			caller := filepath.Join(workspace, "caller")
+			caller := filepath.Join(root, "caller")
 			if err := os.Mkdir(caller, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +229,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-			cfg := &config.ProjectConfig{Root: root, WorkspaceRoot: workspace}
+			cfg := &config.ProjectConfig{Root: root, WorkspaceRoot: test.workspaceRoot}
 			cfg.Config.Agents.VSCode.Enabled = &test.vscodeEnabled
 			cfg.Config.Agents.Codex.LocalConfigDir = &test.codexLocal
 			cfg.Config.Agents.ClaudeVSCode.Enabled = &test.claudeEnabled
@@ -264,7 +238,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			cfg.Config.Agents.Grok.LocalConfigDir = &test.grokLocal
 
 			env := []string{"PATH=" + os.Getenv("PATH"), "AL_TEST_ENV_FILE=" + envPath}
-			for key, value := range test.inherited(workspace) {
+			for key, value := range test.inherited(cfg.EffectiveWorkspaceRoot()) {
 				env = clients.SetEnv(env, key, value)
 			}
 			if err := Launch(cfg, &run.Info{ID: "test", Dir: root}, env, nil); err != nil {
@@ -284,11 +258,9 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 					t.Fatalf("%s = (%q, %t), want (%q, true)", key, got, ok, value)
 				}
 			}
-			if test.linkedWorktree {
-				for _, name := range []string{".codex", ".claude-config", ".grok-config"} {
-					if _, err := os.Lstat(filepath.Join(workspace, name)); !os.IsNotExist(err) {
-						t.Fatalf("worktree home %s unexpectedly created: %v", name, err)
-					}
+			if test.workspaceRoot != "" {
+				if entries, err := os.ReadDir(test.workspaceRoot); err != nil || len(entries) != 0 {
+					t.Fatalf("expected untouched worktree, got %v, %v", entries, err)
 				}
 			}
 			for _, key := range test.absent {
