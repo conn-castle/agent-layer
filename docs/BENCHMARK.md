@@ -77,6 +77,8 @@ al benchmark run benchmark-study/study.toml --dry-run
 
 The dry run validates and snapshots all declared inputs, checks tools and provider authentication, prepares the treatment, certifies missing task environments, and reports cached versus missing cells. When the host and Docker daemon are `amd64`, dry-run runtime preflight scales automatically up to `min(NumCPU/4, 4)` concurrent image-disjoint task groups (running in parallel on hosts with at least 8 CPUs) and automatically scales down if available Docker disk is below that concurrency budget, while reclaiming each task's images when finished (running tasks that share a base image serially within one worker); on non-`amd64` Docker daemons or emulated architectures it stays serial. Pass `--task` to scope runtime preflight to specific task(s) without changing study identity. Successful task-and-experiment runtime preflights are stored as content-addressed receipts and reused by later identical dry runs. It never performs provider inference.
 
+Pier preflight errors report the failure phase, exit status, cleanup failures and recognized exception types when available. Raw Pier and Docker output and trial exception messages can contain credentials, so preflight omits them. It shows a submission failure excerpt only after redaction. If you see only an exit status, check that `uvx` can resolve the pinned Pier version and that Docker is running, then retry the affected task with `--dry-run --task <task>`.
+
 ### 4. Run or resume
 
 ```bash

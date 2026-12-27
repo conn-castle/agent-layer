@@ -392,12 +392,16 @@ func requirePreflightEvidenceFiles(stage string, required ...string) error {
 func validatePierTreatmentPreflight(stage string, request ExecutionRequest) error {
 	raw, err := readPierTaskResult(stage, request)
 	if err != nil {
-		return err
+		// Decode and checksum errors can quote untrusted result fields.
+		if pierTaskResultMissing(err) {
+			return fmt.Errorf("treatment runtime preflight failed: %w", errPierTaskResultAbsent)
+		}
+		return errors.New("treatment runtime preflight failed: could not validate the Pier task result")
 	}
 	if string(raw.ExceptionInfo) != "" && string(raw.ExceptionInfo) != "null" {
 		// exception_info quotes trial output, so name only a recognized type.
 		exception := pierExceptionType(raw)
-		if !slices.Contains(pierAgentFailureTypes, exception) {
+		if exception != "RuntimeError" && !slices.Contains(pierAgentFailureTypes, exception) && !verifierFailureType(exception) {
 			exception = "Pier recorded a trial exception"
 		}
 		return fmt.Errorf("treatment runtime preflight failed: %s", exception)

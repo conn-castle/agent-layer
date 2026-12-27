@@ -510,24 +510,37 @@ func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 	root := t.TempDir()
 	installAuditCheckout(t, root)
 	installReadinessTestBoundaries(t, readinessTestFS("#!/bin/bash\ntrue\n"), nil)
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
+	var cleanupErr error
+	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
+		if cleanupErr != nil {
+			return []byte("raw-docker launch-secret"), cleanupErr
+		}
+		return nil, nil
+	})
+	t.Setenv("AL_REMOVED_TOKEN", "")
 	writeReadinessTaskFixture(t, root, testReadinessTask, testReadinessImage, "#!/bin/bash\ntrue\n")
 	t.Setenv("DOCKER_CONFIG", root)
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	request := ExecutionRequest{
 		RepoRoot: root, EvidenceDir: root, Task: testReadinessTask, TaskChecksum: "checksum",
 		Attempt: 1, EventID: "trial", Model: Model{Adapter: adapterCodex}, Arm: ArmTreatment, AgentTimeoutMultiplier: 1,
-		Bundle: &TreatmentBundle{AdapterPath: root, CredentialNames: []string{"AL_TEST_TOKEN"}},
+		Bundle: &TreatmentBundle{AdapterPath: root, CredentialNames: []string{"AL_TEST_TOKEN", "AL_REMOVED_TOKEN"}},
 	}
 	for _, tc := range []struct{ kind, message, exit, want string }{
 		{"$AL_TEST_TOKEN", "raw-message", "7", "pier treatment runtime preflight failed: exit status 7"},
 		{"$AL_TEST_TOKEN", "raw-message", "0", "runtime preflight failed: Pier recorded a trial exception"},
+		{"RuntimeError", "raw-message", "0", "runtime preflight failed: RuntimeError"},
+		{"VerifierTimeoutError", "raw-message", "0", "runtime preflight failed: VerifierTimeoutError"},
 		{"AgentSetupTimeoutError", "raw-message", "0", "runtime preflight failed: AgentSetupTimeoutError"},
-		{"NonZeroAgentExitCodeError", submissionFailurePublished, "0", "collect benchmark submission: git failed: [REDACTED] [REDACTED] [REDACTED]"},
+		{"NonZeroAgentExitCodeError", submissionFailurePublished, "0", "collect benchmark submission: git failed: [REDACTED] [REDACTED] [REDACTED] [REDACTED]"},
 	} {
+		cleanupErr = nil
+		if tc.exit != "0" {
+			cleanupErr = context.DeadlineExceeded
+		}
 		writeVerifierStageFile(t, root, ".codex/auth.json", `{"token":"provider-secret"}`)
-		writeVerifierStageFile(t, root, ".agent-layer/.env", "AL_TEST_TOKEN=launch-secret")
-		// The fake Pier removes one credential and changes the other after launch.
+		writeVerifierStageFile(t, root, ".agent-layer/.env", "AL_TEST_TOKEN=launch-secret\nAL_REMOVED_TOKEN=removed-secret")
+		// The fake Pier removes two credentials and rotates another after launch.
 		writeExecutable(t, filepath.Join(root, commandUVX), `#!/bin/sh
 trial="$DOCKER_CONFIG/../jobs/one"
 mkdir -p "$trial/agent"
@@ -535,7 +548,7 @@ auth=$(cat .codex/auth.json)
 rm .codex/auth.json
 echo "AL_TEST_TOKEN=$AL_TEST_TOKEN-raw-suffix" > .agent-layer/.env
 echo "raw-output $auth $AL_TEST_TOKEN"
-echo "git failed: $auth $AL_TEST_TOKEN $AL_TEST_TOKEN-raw-suffix" > "$trial/agent/submission-error.txt"
+echo "git failed: $auth $AL_REMOVED_TOKEN $AL_TEST_TOKEN $AL_TEST_TOKEN-raw-suffix" > "$trial/agent/submission-error.txt"
 cat > "$trial/result.json" <<EOF
 {"task_checksum":"checksum","trial_name":"`+testReadinessTask+`__Abc1234",
  "exception_info":{"exception_type":"`+tc.kind+`","auth":$auth,"exception_message":"$AL_TEST_TOKEN `+tc.message+`"}}
@@ -543,9 +556,29 @@ EOF
 exit `+tc.exit)
 		err := (PierExecutor{}).Preflight(t.Context(), request)
 		require.ErrorContains(t, err, tc.want)
+		if cleanupErr != nil {
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit)
+			require.Equal(t, 7, exit.ExitCode())
+			require.ErrorIs(t, err, cleanupErr)
+		}
 		require.NotContains(t, err.Error(), "secret")
 		require.NotContains(t, err.Error(), "raw-")
 	}
+
+	// An unreadable credential for an unused provider must not block a valid trial.
+	cleanupErr = nil
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".grok-config", "auth.json"), 0o700))
+	writeVerifierStageFile(t, root, ".codex/auth.json", `{"token":"provider-secret"}`)
+	request.Bundle.CredentialNames = nil
+	writeExecutable(t, filepath.Join(root, commandUVX), `#!/bin/sh
+trial="$DOCKER_CONFIG/../jobs/one"
+mkdir -p "$trial/agent" "$trial/artifacts"
+touch "$trial/artifacts/model.patch"
+echo `+digestBytes(nil)+` > "$trial/agent/submission.sha256"
+echo '{"task_checksum":"checksum","trial_name":"`+testReadinessTask+`__Abc1234"}' > "$trial/result.json"
+`)
+	require.NoError(t, (PierExecutor{}).Preflight(t.Context(), request))
 }
 
 func TestPreflightPierSubmissionErrorShowsOnlySanitizedDiagnostic(t *testing.T) {
@@ -559,7 +592,12 @@ func TestPreflightPierSubmissionErrorShowsOnlySanitizedDiagnostic(t *testing.T) 
 	}
 	submissionErr := validatePierSubmission(stage)
 	require.ErrorContains(t, submissionErr, "2 exported model patches")
-	err := preflightPierSubmissionError(request, stage, submissionErr, context.Canceled, nil)
+	err := preflightPierSubmissionError(request, stage, submissionErr, context.Canceled, os.ErrPermission)
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, err.Error(), "git failed")
+
+	err = preflightPierSubmissionError(request, stage, submissionErr, context.Canceled, nil)
 	require.ErrorIs(t, err, submissionErr)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "collect benchmark submission: git failed: [REDACTED]")

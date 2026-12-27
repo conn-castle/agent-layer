@@ -173,7 +173,9 @@ func sanitizePierArtifacts(request ExecutionRequest, stage string) error {
 	if err := preserveReplayPatch(stage); err != nil {
 		return err
 	}
-	values, err := benchmarkCredentialValues(request.RepoRoot, request.Bundle)
+	// Preflight already captured the launch values. Also redact any
+	// replacements, even if another credential has since disappeared.
+	values, err := readBenchmarkCredentialValues(request.RepoRoot, request.Bundle, !request.PreflightOnly)
 	if err != nil {
 		return err
 	}
