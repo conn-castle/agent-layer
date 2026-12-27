@@ -153,7 +153,7 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 				dispatchEnv := append(projection.BuiltInDispatchEnvVars(), config.RequiredAPIKeyEnvVars(project.Config)...)
 				for _, key := range dispatchEnv {
 					fallback := ""
-					if key == "AL_DISPATCH_ACTIVE" {
+					if key == projection.EnvDispatchActive {
 						// Empty depth is invalid; an ordinary session starts at zero.
 						fallback = "0"
 					}

@@ -11,11 +11,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
+// Launch-side names for the dispatch context defined by internal/projection.
 const (
-	// EnvDispatchActive tracks the current Agent Dispatch nesting depth inside dispatched children.
-	EnvDispatchActive = "AL_DISPATCH_ACTIVE"
-	// EnvDispatchMaxDepth forwards the effective per-conversation maximum dispatch depth cap to dispatched children.
-	EnvDispatchMaxDepth = "AL_DISPATCH_MAX_DEPTH"
+	EnvDispatchActive   = projection.EnvDispatchActive
+	EnvDispatchMaxDepth = projection.EnvDispatchMaxDepth
+	EnvRunID            = projection.EnvRunID
+	EnvRunDir           = projection.EnvRunDir
 )
 
 // BuildEnv merges base env with project env and run metadata.
@@ -44,8 +45,8 @@ func BuildEnv(base []string, projectEnv map[string]string, runInfo *run.Info) []
 	env = UnsetEnv(env, "AL_MCP_WORKING_DIR")
 	if runInfo != nil {
 		env = mergeEnv(env, map[string]string{
-			"AL_RUN_DIR": runInfo.Dir,
-			"AL_RUN_ID":  runInfo.ID,
+			EnvRunDir: runInfo.Dir,
+			EnvRunID:  runInfo.ID,
 		})
 	}
 	return env

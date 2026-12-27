@@ -241,7 +241,7 @@ func continueReservation(opts ContinueOptions, publish publishResult) error {
 	if err != nil {
 		return err
 	}
-	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
+	parent, _ := clients.GetEnv(env, clients.EnvRunID)
 	record, session, claimed, err := claimContinuationReservationWithMaxDepth(opts.Context, opts.Root, record.Name, record.ID, depthState.Depth, depthState.MaxDepth, func(current *RunRecord, s Session, prev RunRecord) {
 		current.Agent = target.Name
 		current.ProviderVersion = version
@@ -329,7 +329,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	if err != nil {
 		return err
 	}
-	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
+	parent, _ := clients.GetEnv(env, clients.EnvRunID)
 	record, claimed, err := claimReservation(opts.Context, opts.Root, record.ID, func(current *RunRecord) {
 		current.Agent = target.Name
 		current.ProviderVersion = version

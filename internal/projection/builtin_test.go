@@ -740,10 +740,10 @@ func mustRootedDispatchServer(t *testing.T, cfg config.Config, client, root stri
 	return server, ok
 }
 
-func TestBuiltInDispatchEnvVarsIncludesMaxDepthCap(t *testing.T) {
+func TestBuiltInDispatchEnvVarsIncludesLaunchContext(t *testing.T) {
 	t.Parallel()
 	vars := BuiltInDispatchEnvVars()
-	for _, want := range []string{"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH", config.EnvNoUserConfig, config.EnvXDGConfigHome} {
+	for _, want := range []string{"AL_DISPATCH_ACTIVE", "AL_DISPATCH_MAX_DEPTH", "AL_RUN_ID", "AL_RUN_DIR", config.EnvNoUserConfig, config.EnvXDGConfigHome} {
 		if !slices.Contains(vars, want) {
 			t.Fatalf("BuiltInDispatchEnvVars() = %v, missing %s", vars, want)
 		}
