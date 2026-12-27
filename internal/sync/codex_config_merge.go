@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
@@ -782,7 +783,7 @@ func pruneWorktreeTrust(editor *tomlpatch.Editor, existing map[string]any, manag
 	var grants []tomlpatch.AssignmentInfo
 	for info := range tomlpatch.Assignments(editor.Lines) {
 		if !info.StandardContext || len(info.TablePath) != 2 || info.TablePath[0] != config.CodexProjectsKey ||
-			!slices.Equal(info.KeyPath, []string{codexTrustLevelKey}) || info.Start != info.End {
+			!slices.Equal(info.KeyPath, []string{providertrust.CodexTrustLevelKey}) || info.Start != info.End {
 			continue
 		}
 		line := editor.Lines[info.Start]
@@ -794,7 +795,7 @@ func pruneWorktreeTrust(editor *tomlpatch.Editor, existing map[string]any, manag
 		if explicitLevel, explicit := tomlpatch.ValueAtPath(managed.AgentSpecific, info.FullPath); explicit {
 			if !reflect.DeepEqual(level, explicitLevel) {
 				// Only the original generated grant can be replaced here.
-				if level != codexTrustLevelTrusted {
+				if level != providertrust.CodexTrustLevelTrusted {
 					continue
 				}
 				editor.RewriteAssignment(info.LineRange, tomlpatch.FormatValue(explicitLevel))
@@ -802,7 +803,7 @@ func pruneWorktreeTrust(editor *tomlpatch.Editor, existing map[string]any, manag
 			editor.Lines[info.Start] = strings.TrimRight(tomlpatch.StripLineComment(editor.Lines[info.Start]), " \t")
 			continue
 		}
-		if level == codexTrustLevelTrusted {
+		if level == providertrust.CodexTrustLevelTrusted {
 			grants = append(grants, info)
 		}
 	}
@@ -856,7 +857,7 @@ func renderProjectBlock(projectPath string, entry map[string]any, trackedWorktre
 	lines = append(lines, "[projects."+tomlpatch.FormatKey(projectPath)+"]")
 	for _, key := range keys {
 		line := tomlpatch.FormatKey(key) + " = " + tomlpatch.FormatValue(entry[key])
-		if trackedWorktreeTrust && key == codexTrustLevelKey {
+		if trackedWorktreeTrust && key == providertrust.CodexTrustLevelKey {
 			line += " # " + codexWorktreeTrustMarker
 		}
 		lines = append(lines, line)

@@ -1,4 +1,6 @@
-package sync
+// Package providertrust checks whether the Codex or Grok home a launch will use
+// already trusts the workspace. Checks only read; sync owns seeding trust.
+package providertrust
 
 import (
 	"fmt"
@@ -13,11 +15,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
+	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
+// Keys and levels Codex uses in a [projects."<path>"] trust entry.
 const (
-	codexTrustLevelKey       = "trust_level"
-	codexTrustLevelTrusted   = "trusted"
+	CodexTrustLevelKey       = "trust_level"
+	CodexTrustLevelTrusted   = "trusted"
 	codexTrustLevelUntrusted = "untrusted"
 )
 
@@ -89,7 +93,7 @@ func CheckLinkedWorktreeCodexTrust(configRoot, workspaceRoot string, env []strin
 		return nil
 	}
 	if config.CodexLocalConfigDirEnabled(cfg) && providerhome.SamePath(home, filepath.Join(configRoot, providerhome.CodexDirName)) {
-		if synced, err := isLinkedWorktreeSynced(RealSystem{}, configRoot, workspaceRoot); err == nil && !synced {
+		if synced, err := worktreestate.IsSynced(worktreestate.OSFS{}, configRoot, workspaceRoot); err == nil && !synced {
 			return nil
 		}
 	}
@@ -165,7 +169,7 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	byPath := make(map[string]string, len(projects))
 	for rawKey, rawVal := range projects {
 		if entry, ok := rawVal.(map[string]any); ok {
-			if level, _ := entry[codexTrustLevelKey].(string); strings.TrimSpace(level) != "" {
+			if level, _ := entry[CodexTrustLevelKey].(string); strings.TrimSpace(level) != "" {
 				byPath[cleanTrustPath(rawKey)] = strings.TrimSpace(level)
 			}
 		}
@@ -173,7 +177,7 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 
 	for i, candidate := range chain {
 		if level, ok := byPath[candidate]; ok {
-			if level == codexTrustLevelTrusted {
+			if level == CodexTrustLevelTrusted {
 				return nil
 			}
 			// Only an entry on the reported root itself must be changed; an
@@ -184,7 +188,9 @@ func checkCodexTrustAtHome(configRoot, workspaceRoot, effectiveHome string) *Cod
 	return prereq(false)
 }
 
-func codexHomeTargetsMain(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) bool {
+// CodexHomeTargetsMain reports whether Codex launches from workspaceRoot use
+// main's managed home.
+func CodexHomeTargetsMain(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) bool {
 	return config.CodexLocalConfigDirEnabled(cfg) &&
 		providerhome.SamePath(effectiveCodexHome(configRoot, workspaceRoot, env, projectEnv, cfg), filepath.Join(configRoot, providerhome.CodexDirName))
 }

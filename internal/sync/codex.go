@@ -16,8 +16,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
+	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
 const codexHeader = `# ` + projection.GeneratedFileMarker + ` — MAY CONTAIN SECRETS
@@ -60,11 +62,11 @@ func writeCodexConfigWithCLISettings(sys System, root string, project *config.Pr
 
 func shouldWriteMainCodexHome(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
 	cfg := project.Config.Agents.Codex
-	if !isLinkedWorktreeRoots(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
+	if !worktreestate.IsLinked(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
 		return false
 	}
 	_, err := sys.Stat(filepath.Join(configRoot, ".codex"))
-	return err == nil || vscodeEnabled || codexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, cfg)
+	return err == nil || vscodeEnabled || providertrust.CodexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, cfg)
 }
 
 // writeCodexConfigForWorkspace writes the disposable project layer under
@@ -712,7 +714,7 @@ func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentS
 		return nil
 	}
 	appendCodexSectionBreak(builder)
-	block := renderProjectBlock(repoRoot, map[string]any{codexTrustLevelKey: codexTrustLevelTrusted}, trackedWorktreeTrust)
+	block := renderProjectBlock(repoRoot, map[string]any{providertrust.CodexTrustLevelKey: providertrust.CodexTrustLevelTrusted}, trackedWorktreeTrust)
 	builder.WriteString(strings.Join(block, "\n") + "\n")
 	return nil
 }

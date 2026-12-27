@@ -22,6 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/warnings"
+	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
 const testWorktreeConfigTOML = `[approvals]
@@ -1079,7 +1080,7 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 		return runForWorkspace(t.Context(), sys, mainDir, ws, true)
 	}
 	synced := func() bool {
-		ok, err := isLinkedWorktreeSynced(RealSystem{}, mainDir, extWT)
+		ok, err := worktreestate.IsSynced(worktreestate.OSFS{}, mainDir, extWT)
 		require.NoError(t, err)
 		return ok
 	}

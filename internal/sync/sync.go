@@ -16,8 +16,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
+	"github.com/conn-castle/agent-layer/internal/worktreestate"
 )
 
 // Result holds the outcome of a sync operation.
@@ -79,9 +81,9 @@ func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, sys System,
 	if err != nil {
 		return nil, err
 	}
-	linked := isLinkedWorktreeRoots(configRoot, ws)
+	linked := worktreestate.IsLinked(configRoot, ws)
 	if linked {
-		synced, err := isLinkedWorktreeSynced(sys, configRoot, ws)
+		synced, err := worktreestate.IsSynced(sys, configRoot, ws)
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +213,7 @@ func preflightInstructionAndSkillParents(sys System, workspaceRoot string) error
 // create missing directories and recheck them immediately before use.
 func preflightOutputParent(sys System, workspaceRoot, output string) error {
 	dir := filepath.Dir(filepath.Join(workspaceRoot, output))
-	if _, _, err := inspectRealDirectory(sys, dir); err != nil {
+	if _, _, err := worktreestate.InspectRealDirectory(sys, dir); err != nil {
 		return fmt.Errorf("prepare %s: %w", output, err)
 	}
 	return nil
@@ -221,7 +223,7 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	linked := isLinkedWorktreeRoots(configRoot, workspaceRoot)
+	linked := worktreestate.IsLinked(configRoot, workspaceRoot)
 
 	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
 		return nil, err
@@ -475,9 +477,9 @@ func (p Policy) runLocked(ctx context.Context, sys System, configRoot, workspace
 	}
 
 	if linked {
-		outputs = append(outputs, linkedWorktreeSharedDirs...)
+		outputs = append(outputs, worktreestate.SharedDirs...)
 		// Commit shared working/cache symlinks last so a failed or interrupted
-		// initial sync leaves isLinkedWorktreeSynced false and is retried on
+		// initial sync leaves worktreestate.IsSynced false and is retried on
 		// the next launch or dispatch.
 		steps = append(steps, func() error { return syncLinkedWorktreeSharedStorage(sys, configRoot, workspaceRoot) })
 		steps = append([]func() error{
@@ -517,12 +519,12 @@ func collectPostSyncResult(ctx context.Context, sys System, configRoot, workspac
 		}
 	}
 	if linked && (codexEnabled || vscodeEnabled) {
-		for _, prereq := range CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
+		for _, prereq := range providertrust.CheckLinkedWorktreeCodexTrustForAgents(configRoot, workspaceRoot, os.Environ(), project.Env, agents) {
 			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}
 	if config.IsAgentEnabled(agents.Grok.Enabled) {
-		if prereq := CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), project.Env, agents.Grok); prereq != nil {
+		if prereq := providertrust.CheckGrokTrust(configRoot, workspaceRoot, os.Environ(), project.Env, agents.Grok); prereq != nil {
 			extraWarnings = append(extraWarnings, prereq.Warning())
 		}
 	}
