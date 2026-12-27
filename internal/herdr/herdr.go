@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 // Environment names supplied by HerdR or Agent Layer's development launcher.
@@ -436,13 +437,13 @@ func resumeArgv(spec providerSpec, id string, env map[string]string) ([]string, 
 func providerHomeKey(provider string) string {
 	switch provider {
 	case providerCodex:
-		return "CODEX_HOME"
+		return providerhome.CodexEnv
 	case providerClaude:
-		return "CLAUDE_CONFIG_DIR"
+		return providerhome.ClaudeEnv
 	case providerGrok:
-		return "GROK_HOME"
+		return providerhome.GrokEnv
 	case providerMuse:
-		return "MUSE_SESSIONS_DIR"
+		return providerhome.MuseSessionsEnv
 	default:
 		return ""
 	}

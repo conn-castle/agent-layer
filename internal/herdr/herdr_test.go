@@ -916,7 +916,7 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 				if tc.provider == providerGrok {
 					home = filepath.Join(root, ".grok-config")
 				}
-				key := providerHomeKey(tc.provider)
+				key := map[string]string{providerClaude: "CLAUDE_CONFIG_DIR", providerCodex: "CODEX_HOME", providerGrok: "GROK_HOME", providerMuse: "MUSE_SESSIONS_DIR"}[tc.provider]
 				if key != "" && !tc.unset {
 					env = append(env, key+"="+home)
 				}

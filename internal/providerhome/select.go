@@ -2,11 +2,19 @@ package providerhome
 
 import "path/filepath"
 
-// CodexDirName is the repo-local CODEX_HOME directory under the project root.
-const CodexDirName = ".codex"
+// Repo-local home directories and the path overrides used by native clients.
+const (
+	AntigravityDirName = ".agy" // Passed via --gemini_dir.
+	ClaudeDirName      = ".claude-config"
+	CodexDirName       = ".codex"
+	GrokDirName        = ".grok-config"
+	MuseDataDirName    = ".muse-data"
 
-// GrokDirName is the repo-local GROK_HOME directory under the project root.
-const GrokDirName = ".grok-config"
+	ClaudeEnv       = "CLAUDE_CONFIG_DIR"
+	CodexEnv        = "CODEX_HOME"
+	GrokEnv         = "GROK_HOME"
+	MuseSessionsEnv = "MUSE_SESSIONS_DIR" // Selects muse/sessions under the data root.
+)
 
 // Selection is the provider home Agent Layer hands to a native client for
 // one launch. Launchers apply it to the child environment; read-only checks use
