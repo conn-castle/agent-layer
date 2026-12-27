@@ -835,6 +835,9 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		require.Equal(t, want, confirmed, "process list %q", list)
 		// Even an unreadable list must be fenced before returning.
 		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
+		// Cleanup can delete the fence before the rest of the directory.
+		mustNoErr(t, os.Remove(filepath.Join(rtDir, "session-mcp.closed")))
+		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
 	}
 	check("", true)
 	check(`{"processes":[],"future":1}`, true)
@@ -880,6 +883,24 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		return process, err
 	}))
 	require.Error(t, <-waiter)
+}
+
+func TestSessionMCPRuntimeCleanupRestoresPermissionsAndSparesLinkTargets(t *testing.T) {
+	lockedRun := t.TempDir()
+	locked := activeSessionMCPDir(t, lockedRun)
+	mustNoErr(t, os.Chmod(locked, 0o500)) // #nosec G302 -- cleanup must restore owner write permission.
+	require.NoError(t, removeSessionMCPRuntimeDir(lockedRun))
+	require.NoDirExists(t, locked)
+
+	other := activeSessionMCPDir(t, t.TempDir())
+	linkedRun := t.TempDir()
+	linked, err := sessionMCPRuntimeDirPath(linkedRun)
+	mustNoErr(t, err)
+	mustNoErr(t, os.Symlink(other, linked))
+	require.NoError(t, removeSessionMCPRuntimeDir(linkedRun))
+	_, err = os.Lstat(linked)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, mcpprocs.Register(other, func() (mcpprocs.Process, error) { return mcpprocs.Process{}, nil }))
 }
 
 func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {

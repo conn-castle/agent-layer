@@ -44,15 +44,6 @@ func Activate(dir string) error {
 	return fsutil.WriteFileAtomic(filepath.Join(dir, activeFile), []byte("active\n"), 0o600)
 }
 
-// Deactivate must precede removal of dir, which also deletes the fence.
-func Deactivate(dir string) error {
-	err := os.Remove(filepath.Join(dir, activeFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
 // Register calls claim under the lock so Close waits for the wrapper to record
 // its process group once it detaches from the parent.
 func Register(dir string, claim func() (Process, error)) error {
@@ -67,8 +58,8 @@ func Register(dir string, claim func() (Process, error)) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// Check activity after the fence in case cleanup removed the directory
-	// and a late wrapper recreated it while we waited for the lock.
+	// Cleanup deletes the fence along with dir, which a late wrapper may have
+	// recreated. Only dispatch writes the marker, and fencing removes it.
 	if _, err := os.Lstat(filepath.Join(dir, activeFile)); errors.Is(err, fs.ErrNotExist) {
 		return ErrClosed
 	} else if err != nil {
@@ -139,7 +130,11 @@ func lockedSnapshot(dir string, how int, fence bool) ([]Process, error) {
 		path := filepath.Join(dir, closedFile)
 		_, err := os.Lstat(path)
 		if errors.Is(err, fs.ErrNotExist) {
-			err = fsutil.WriteFileAtomic(path, []byte("closed\n"), 0o600)
+			// Cleanup may delete the fence before the marker, so drop the marker now.
+			err = os.Remove(filepath.Join(dir, activeFile))
+			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				err = fsutil.WriteFileAtomic(path, []byte("closed\n"), 0o600)
+			}
 		}
 		if err != nil {
 			return nil, err
