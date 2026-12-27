@@ -29,7 +29,6 @@ var errProviderCapacity = errors.New("provider model is at capacity")
 const providerCapacityMessage = "Selected model is at capacity. Please try a different model."
 
 var (
-	ensurePinnedBenchmarkCheckout   = ensurePinnedCheckout
 	runBenchmarkDockerCommand       = runDockerCommand
 	readAntigravitySystemCredential = readSystemAntigravityOAuthCredential
 	antigravityKeyringCommand       = exec.CommandContext
@@ -100,6 +99,7 @@ type ExecutionRequest struct {
 	// earlier immutable infrastructure-failure receipt; it never retries a cell
 	// within the failed invocation.
 	ResumeFailedInfrastructure bool
+	datasets                   *pinnedDatasets
 	resumedFailedEventIDs      []string
 	antigravityCredentialsPath string
 	artifactSecrets            [][]byte
@@ -301,6 +301,13 @@ var pierAgentFailureTypes = []string{
 	"AgentSetupTimeoutError", "AgentTimeoutError", "EnvironmentStartTimeoutError", "NonZeroAgentExitCodeError",
 }
 
+func (request ExecutionRequest) pinnedDatasets() pinnedDatasets {
+	if request.datasets != nil {
+		return *request.datasets
+	}
+	return defaultPinnedDatasets()
+}
+
 // PierExecutor invokes the pinned official Pier adapter once.
 type PierExecutor struct{}
 
@@ -345,7 +352,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 			return AttemptResult{}, err
 		}
 	}
-	checkout, err := ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
+	checkout, err := request.pinnedDatasets().ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -1327,8 +1334,7 @@ func prepareBenchmarkDockerConfig(stage string) (string, error) {
 	return target, nil
 }
 
-func ensurePinnedCheckout(ctx context.Context, repoRoot string) (string, error) {
-	checkout := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit)
+func ensurePinnedCheckout(ctx context.Context, checkout string) (string, error) {
 	if valid, err := validateExistingPinnedCheckout(ctx, checkout); err != nil {
 		return "", err
 	} else if valid {

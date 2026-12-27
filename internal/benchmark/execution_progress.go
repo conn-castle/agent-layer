@@ -87,9 +87,8 @@ func loadBenchmarkTaskTimeouts(source, checkout, task string, agentMultiplier fl
 	}, nil
 }
 
-func missingStudyCellsTimeoutSum(repoRoot string, preparation matrixPreparation) (time.Duration, error) {
+func missingStudyCellsTimeoutSum(checkout string, preparation matrixPreparation) (time.Duration, error) {
 	source := preparation.selection.benchmarkSource()
-	checkout := cachedTaskRootPath(repoRoot, source, preparation.selection.benchmarkDataset())
 	var total time.Duration
 	for armIndex := range preparation.arms {
 		arm := preparation.arms[armIndex]

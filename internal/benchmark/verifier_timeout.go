@@ -104,7 +104,7 @@ func internalVerifierTestTimeout(stage string) (bool, error) {
 }
 
 func pinnedTaskTestTotals(request ExecutionRequest) (int, int, error) {
-	taskRoot := filepath.Join(cachedTaskRootPath(request.RepoRoot, request.BenchmarkSource, request.Dataset), "tasks", request.Task)
+	taskRoot := filepath.Join(request.pinnedDatasets().cachedTaskRootPath(request.RepoRoot, request.BenchmarkSource, request.Dataset), "tasks", request.Task)
 	checksum, err := TaskTreeChecksum(taskRoot)
 	if err != nil {
 		return 0, 0, fmt.Errorf("verify pinned task before scoring verifier timeout: %w", err)

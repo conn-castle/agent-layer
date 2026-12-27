@@ -132,13 +132,13 @@ func (r taskReadiness) checkAllTaskReadiness(ctx context.Context, options Readin
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
-	checkout, err := r.ensureTaskRoot(ctx, options.RepoRoot, source, dataset)
+	checkout, err := r.datasets.ensurePinnedTaskRoot(ctx, options.RepoRoot, source, dataset)
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
 	var tasks []benchmarkPlanTask
 	if isSWERebenchSource(source) {
-		tasks, err = listPinnedHarborTasks(checkout, dataset)
+		tasks, err = r.datasets.release.listTasks(checkout, dataset)
 	} else {
 		tasks, err = listPinnedBenchmarkTasks(checkout)
 	}

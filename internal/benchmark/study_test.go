@@ -201,10 +201,6 @@ func TestConcurrentStudyPreparationsUseOnlyTheirOwnChecks(t *testing.T) {
 }
 
 func TestConcurrentStudiesPreflightAndReclaimOnlyTheirOwnImages(t *testing.T) {
-	originalCheckout := ensurePinnedBenchmarkCheckout
-	t.Cleanup(func() { ensurePinnedBenchmarkCheckout = originalCheckout })
-	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return "checkout", nil }
-
 	failure := errors.New("study failed")
 	first := []string{"first-task"}
 	for _, study := range []struct {
@@ -223,6 +219,7 @@ func TestConcurrentStudiesPreflightAndReclaimOnlyTheirOwnImages(t *testing.T) {
 		writeBareStudy(t, root, "luna", "low")
 		checks, _ := stubStudyInfrastructure(t, root)
 		t.Run(study.name, func(t *testing.T) {
+			checks.datasets.preparedDeepSWE = root
 			checks.preflight = func([]parsedSelection) error {
 				t.Parallel() // All studies enter preparation before runtime checks begin.
 				return nil
@@ -241,7 +238,10 @@ func TestConcurrentStudiesPreflightAndReclaimOnlyTheirOwnImages(t *testing.T) {
 				record("check:" + req.Task)
 				return study.preflightErr
 			}
-			checks.loadTaskReadiness = func(_, _, task string) (loadedTaskReadiness, error) {
+			checks.loadTaskReadiness = func(_, checkout, task string) (loadedTaskReadiness, error) {
+				if checkout != root {
+					return loadedTaskReadiness{}, fmt.Errorf("unexpected checkout %q for %q", checkout, root)
+				}
 				return loadedTaskReadiness{pinnedImage: root + "/" + task}, nil
 			}
 			checks.reclaimImages = func(_ context.Context, image loadedTaskReadiness) error {
