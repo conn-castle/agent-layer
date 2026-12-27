@@ -29,14 +29,10 @@ var errProviderCapacity = errors.New("provider model is at capacity")
 const providerCapacityMessage = "Selected model is at capacity. Please try a different model."
 
 var (
-	preflightBenchmark        = preflight
 	preflightTreatmentRuntime = func(ctx context.Context, request ExecutionRequest) error {
 		return (PierExecutor{}).Preflight(ctx, request)
 	}
-	validateBenchmarkAuthentication = validateAuthentication
 	ensurePinnedBenchmarkCheckout   = ensurePinnedCheckout
-	prepareBenchmarkTaskSet         = defaultReadiness().prepareBenchmarkTasks
-	verifyBenchmarkPier             = verifyPinnedPier
 	runBenchmarkDockerCommand       = runDockerCommand
 	readAntigravitySystemCredential = readSystemAntigravityOAuthCredential
 	antigravityKeyringCommand       = exec.CommandContext

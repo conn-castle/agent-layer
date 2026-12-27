@@ -86,11 +86,10 @@ func rewriteReplayProvider(t *testing.T, stage, provider string) {
 func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *testing.T) {
 	root := t.TempDir()
 	writeBareStudy(t, root, modelGrok45, "minimal")
-	stubStudyInfrastructure(t, root)
+	checks, _ := stubStudyInfrastructure(t, root)
 
-	originalAuthentication := validateBenchmarkAuthentication
 	originalRuntimePreflight := preflightTreatmentRuntime
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
+	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{adapterGrok: {
 			Provider: adapterGrok, Check: authCheckJSONFilePresence,
 			AuthenticationMethod: authMethodJSONFile, VerifiedAt: time.Now().UTC(),
@@ -98,11 +97,10 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	}
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	t.Cleanup(func() {
-		validateBenchmarkAuthentication = originalAuthentication
 		preflightTreatmentRuntime = originalRuntimePreflight
 	})
 
-	dry, err := runStudyWithExecutor(context.Background(), StudyOptions{
+	dry, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1, DryRun: true,
 	}, &postInferenceReplayExecutor{rejectCalls: true})
 	if err != nil {
@@ -130,7 +128,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	}
 
 	executor := &postInferenceReplayExecutor{}
-	outcome, err := runStudyWithExecutor(context.Background(), StudyOptions{
+	outcome, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 	}, executor)
 	if err != nil {
@@ -187,14 +185,14 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 		t.Fatalf("fixture replay retained streams=%#v err=%v", streams, err)
 	}
 
-	validateBenchmarkAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
+	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return nil, errors.New("cached replay reached authentication")
 	}
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
 		return errors.New("cached replay reached runtime preflight")
 	}
 	cachedExecutor := &postInferenceReplayExecutor{rejectCalls: true}
-	cached, err := runStudyWithExecutor(context.Background(), StudyOptions{
+	cached, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 	}, cachedExecutor)
 	if err != nil {

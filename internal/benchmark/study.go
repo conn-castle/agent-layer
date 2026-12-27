@@ -268,13 +268,31 @@ func studyManifestHasTemplateProvenance(manifest immutableStudyManifest) bool {
 	return false
 }
 
+// studyChecks holds the prerequisite checks one study runs, in field order,
+// before it can bind new work or reach paid execution.
+type studyChecks struct {
+	preflight              func([]parsedSelection) error
+	verifyPier             func(context.Context) error
+	validateAuthentication func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error)
+	prepareTasks           func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error)
+}
+
+func defaultStudyChecks() studyChecks {
+	return studyChecks{
+		preflight:              preflight,
+		verifyPier:             verifyPinnedPier,
+		validateAuthentication: validateAuthentication,
+		prepareTasks:           defaultReadiness().prepareBenchmarkTasks,
+	}
+}
+
 // RunStudy is intentionally the only paid public entry point. The command itself
 // is authorization unless DryRun or RecoveryOnly selects a no-inference path.
 func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
-	return runStudyWithExecutor(ctx, options, PierExecutor{})
+	return defaultStudyChecks().runStudyWithExecutor(ctx, options, PierExecutor{})
 }
 
-func runStudyWithExecutor(ctx context.Context, options StudyOptions, executor taskExecutor) (outcome StudyOutcome, returnErr error) {
+func (checks studyChecks) runStudyWithExecutor(ctx context.Context, options StudyOptions, executor taskExecutor) (outcome StudyOutcome, returnErr error) {
 	if options.DryRun && options.RecoveryOnly {
 		return StudyOutcome{}, fmt.Errorf("benchmark study cannot combine dry-run and recovery-only modes")
 	}
@@ -285,7 +303,7 @@ func runStudyWithExecutor(ctx context.Context, options StudyOptions, executor ta
 	}
 	defer prepared.cleanupInputs()
 	emitStudyProgress(options, StudyProgress{Phase: "preflight", Message: "Checking tools, authentication, treatment, and task readiness"})
-	preparation, err := prepareStudyExecution(ctx, options, &prepared)
+	preparation, err := checks.prepareStudyExecution(ctx, options, &prepared)
 	if err != nil {
 		return StudyOutcome{}, err
 	}
@@ -625,7 +643,7 @@ type studyRuntimePreflight struct {
 	request    ExecutionRequest
 }
 
-func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *preparedStudy) (matrixPreparation, error) {
+func (checks studyChecks) prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *preparedStudy) (matrixPreparation, error) {
 	if options.TaskConcurrency == 0 {
 		options.TaskConcurrency = 1
 	}
@@ -672,13 +690,13 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	if err := validateStudyPricing(*prepared); err != nil {
 		return matrixPreparation{}, err
 	}
-	if err := preflightBenchmark(selections); err != nil {
+	if err := checks.preflight(selections); err != nil {
 		return matrixPreparation{}, err
 	}
-	if err := verifyBenchmarkPier(ctx); err != nil {
+	if err := checks.verifyPier(ctx); err != nil {
 		return matrixPreparation{}, err
 	}
-	authentication, err := validateBenchmarkAuthentication(ctx, options.RepoRoot, selections)
+	authentication, err := checks.validateAuthentication(ctx, options.RepoRoot, selections)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
@@ -705,7 +723,7 @@ func prepareStudyExecution(ctx context.Context, options StudyOptions, prepared *
 	emitStudyProgress(options, StudyProgress{Phase: "tasks", Message: "Preparing and certifying task environments"})
 	source := prepared.selection.benchmarkSource()
 	dataset := prepared.selection.benchmarkDataset()
-	checksums, environments, err := prepareBenchmarkTaskSet(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, benchmarkTarget{source: source, dataset: dataset}, tasks)
+	checksums, environments, err := checks.prepareTasks(withTaskCertificationRetention(ctx, options.ReclaimTaskImages, options.Tasks), options.RepoRoot, benchmarkTarget{source: source, dataset: dataset}, tasks)
 	if err != nil {
 		return matrixPreparation{}, err
 	}
