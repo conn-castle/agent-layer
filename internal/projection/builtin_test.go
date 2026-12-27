@@ -535,69 +535,64 @@ func writeExecutable(t *testing.T, path, content string) string {
 func TestReleaseLauncherRunsRecordedEntryWithoutClientPath(t *testing.T) {
 	clearLauncherEnv(t)
 	base := t.TempDir()
-	root := filepath.Join(base, "repo")
+	root := filepath.Join(base, "repo with spaces")
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	installDir := filepath.Join(base, "install $() `false` ; space")
-	installed := writeExecutable(t, filepath.Join(installDir, "al"), "#!/bin/sh\nprintf '%s\\n' \"$PATH\" \"$PWD\" \"$AL_INSTALLED_EXECUTABLE\" \"$@\"\n")
+	const probe = "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$PATH\" \"$PWD\" \"$AL_MCP_WORKING_DIR\" \"$AL_MCP_SHARED_HOME\" \"$AL_INSTALLED_EXECUTABLE\" \"$@\"\n"
+	installed := writeExecutable(t, filepath.Join(installDir, "al"), probe)
+	fallbackDir := filepath.Join(base, "fallback bin")
+	fallback := writeExecutable(t, filepath.Join(fallbackDir, "al"), probe)
 	t.Setenv("PATH", installDir)
-	server, _ := mustRootedDispatchServer(t, dispatchCallerConfig(ClientCodex), ClientCodex, root)
-	for _, arg := range server.Args {
-		if strings.Contains(arg, "${") {
-			t.Fatalf("client-interpretable argv: %s", arg)
+	dispatch, _ := mustRootedDispatchServer(t, dispatchCallerConfig(ClientCodex), ClientCodex, root)
+	const client, id = "client name", "server $(false)"
+	wrapper, err := RootedMCPExecServer(client, id, root, base, DispatchLauncherOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wrapper.Args) != 9 || !slices.Equal(wrapper.Args[7:], []string{client, id}) ||
+		strings.Contains(wrapper.Args[1], client) || strings.Contains(wrapper.Args[1], id) {
+		t.Fatalf("expected positional client and server IDs in %q", wrapper.Args)
+	}
+	cwd, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(clientPath, wantPath, entry, recorded string) {
+		t.Helper()
+		for _, tc := range []struct {
+			server       ResolvedMCPServer
+			shared, args string
+		}{
+			{dispatch, "", "dispatch\nmcp-server"},
+			{wrapper, "1", "__mcp-exec\n--client\n" + client + "\n--server\n" + id},
+		} {
+			if tc.server.Command != "/bin/sh" || strings.Contains(strings.Join(tc.server.Args, " "), "${") {
+				t.Fatalf("unexpected launcher: %+v", tc.server)
+			}
+			cmd := exec.Command(tc.server.Command, tc.server.Args...) // #nosec G204 -- generated launcher under test.
+			cmd.Dir = base
+			cmd.Env = []string{"PATH=" + clientPath}
+			out, err := cmd.Output()
+			want := strings.Join([]string{entry, wantPath, root, cwd, tc.shared, recorded, tc.args, ""}, "\n")
+			if err != nil || string(out) != want {
+				t.Fatalf("client PATH %q: output %q, error %v; want %q", clientPath, out, err, want)
+			}
 		}
 	}
-	for _, tc := range []struct{ clientPath, wantPath string }{
-		{"/usr/bin:/bin", "/usr/bin:/bin:" + installDir},
-		{"/usr/bin:" + installDir + ":/bin", "/usr/bin:" + installDir + ":/bin"},
-		{"", installDir},
-	} {
-		cmd := exec.Command(server.Command, server.Args...) // #nosec G204 -- generated launcher under test.
-		cmd.Dir = base
-		cmd.Env = []string{"PATH=" + tc.clientPath}
-		out, err := cmd.Output()
-		want := strings.Join([]string{tc.wantPath, root, installed, "dispatch", "mcp-server", ""}, "\n")
-		if err != nil || string(out) != want {
-			t.Fatalf("client PATH %q: output %q, error %v; want %q", tc.clientPath, out, err, want)
-		}
-	}
-}
-
-// TestReleaseLauncherFallsBackWhenRecordedEntryIsGone proves a moved or
-// uninstalled al degrades to today's PATH lookup instead of failing outright.
-func TestReleaseLauncherFallsBackWhenRecordedEntryIsGone(t *testing.T) {
-	clearLauncherEnv(t)
-	root := t.TempDir()
-	installed := writeExecutable(t, filepath.Join(t.TempDir(), "al"), "#!/bin/sh\nprintf recorded\n")
-	fallbackDir := t.TempDir()
-	writeExecutable(t, filepath.Join(fallbackDir, "al"), "#!/bin/sh\nprintf fallback\n")
-	t.Setenv("PATH", filepath.Dir(installed))
-	server, _ := mustRootedDispatchServer(t, dispatchCallerConfig(ClientCodex), ClientCodex, root)
-	run := func() string {
-		cmd := exec.Command(server.Command, server.Args...) // #nosec G204 -- generated launcher under test.
-		cmd.Env = []string{"PATH=" + fallbackDir}
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("launcher: %v", err)
-		}
-		return string(out)
-	}
-	if got := run(); got != "recorded" {
-		t.Fatalf("recorded entry output = %q", got)
-	}
+	run("/usr/bin:/bin", "/usr/bin:/bin:"+installDir, installed, installed)
+	run("/usr/bin:"+installDir+":/bin", "/usr/bin:"+installDir+":/bin", installed, installed)
+	run("", installDir, installed, installed)
+	run(fallbackDir, fallbackDir+":"+installDir, installed, installed)
 	if err := os.Chmod(installed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(); got != "fallback" {
-		t.Fatalf("non-executable recorded entry output = %q, want fallback", got)
-	}
+	run(fallbackDir, fallbackDir, fallback, "")
 	if err := os.Remove(installed); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(); got != "fallback" {
-		t.Fatalf("missing recorded entry output = %q, want fallback", got)
-	}
+	run(fallbackDir, fallbackDir, fallback, "")
 }
 
 func TestInstalledExecutableSelection(t *testing.T) {
