@@ -182,8 +182,8 @@ var hostTotalMemoryBytes = detectHostTotalMemoryBytes
 
 type dockerDiskProbe func(context.Context) (int64, error)
 
-func detectDockerHostArchitecture(ctx context.Context) (string, error) {
-	output, err := runBenchmarkDockerCommand(ctx, "version", "--format", "{{.Server.Arch}}")
+func detectDockerHostArchitecture(ctx context.Context, runDocker func(context.Context, ...string) ([]byte, error)) (string, error) {
+	output, err := runDocker(ctx, "version", "--format", "{{.Server.Arch}}")
 	if err != nil {
 		return "", fmt.Errorf("determine Docker host architecture: %w: %s", err, string(bytes.TrimSpace(output)))
 	}

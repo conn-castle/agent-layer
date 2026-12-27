@@ -46,7 +46,7 @@ func terminalVerifierTimeoutFixture(t *testing.T) (ExecutionRequest, string) {
 		t.Fatal(err)
 	}
 	request := ExecutionRequest{
-		RepoRoot: repoRoot, EvidenceDir: t.TempDir(), EventID: "terminal-timeout-event",
+		RepoRoot: repoRoot, EvidenceDir: filepath.Join(t.TempDir(), "arm"), EventID: "terminal-timeout-event",
 		Attempt: 1, Task: "example-task", Model: model, Effort: effort, Arm: ArmBaseline,
 		TaskChecksum: checksum, EnvironmentIdentity: strings.Repeat("e", 64), executionCheckpointed: true,
 	}
@@ -285,12 +285,11 @@ func TestFinalizeRetainsUnverifiedSubmission(t *testing.T) {
 
 func TestRetainedTerminalVerifierTestTimeoutCanonicalizesWithoutReplay(t *testing.T) {
 	request, stage := terminalVerifierTimeoutFixture(t)
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
 	checkpoint, found, err := matchingPierExecutionCheckpoint(request)
 	if err != nil || !found {
 		t.Fatalf("checkpoint = %#v found=%t err=%v", checkpoint, found, err)
 	}
-	result, err := (PierExecutor{}).replayVerifier(context.Background(), request, checkpoint)
+	result, err := PierExecutor{runDocker: noDockerResources}.replayVerifier(context.Background(), request, checkpoint)
 	if err != nil || result.VerifierOutcome != verifierOutcomeTestTimeout {
 		t.Fatalf("canonicalized timeout = %#v err=%v", result, err)
 	}
@@ -355,12 +354,11 @@ func TestVerifierReplayTerminalTestTimeoutFinalizesInsteadOfCheckpointingAgain(t
 
 func TestCanonicalizedTerminalTimeoutIsSkippedAndNextCellRuns(t *testing.T) {
 	request, _ := terminalVerifierTimeoutFixture(t)
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
 	checkpoint, found, err := matchingPierExecutionCheckpoint(request)
 	if err != nil || !found {
 		t.Fatalf("checkpoint = %#v found=%t err=%v", checkpoint, found, err)
 	}
-	result, err := (PierExecutor{}).replayVerifier(context.Background(), request, checkpoint)
+	result, err := PierExecutor{runDocker: noDockerResources}.replayVerifier(context.Background(), request, checkpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +383,6 @@ func TestCanonicalizedTerminalTimeoutIsSkippedAndNextCellRuns(t *testing.T) {
 
 func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *testing.T) {
 	request, stage := terminalVerifierTimeoutFixture(t)
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
 	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}}
 	arm := matrixArmFixture(filepath.Dir(request.EvidenceDir), "recovery", request.Arm, request.Model, request.Effort, tasks)
 	arm.StateDir = request.EvidenceDir
@@ -400,7 +397,8 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 		t.Fatal(err)
 	}
 	datasets.preparedDeepSWE = checkout
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil, datasets)
+	checks := studyChecks{datasets: datasets, replayVerifier: PierExecutor{runDocker: noDockerResources}.replayVerifier}
+	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil)
 	if err != nil || recovered != 1 {
 		t.Fatalf("recovery-only result = %d, %v", recovered, err)
 	}
@@ -435,7 +433,7 @@ func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
 		checksums:    map[string]string{request.Task: request.TaskChecksum},
 		environments: map[string]string{request.Task: request.EnvironmentIdentity},
 	}
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil, defaultPinnedDatasets())
+	recovered, err := studyChecks{}.recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil)
 	if err != nil || recovered != 0 {
 		t.Fatalf("unclassified recovery = %d, %v", recovered, err)
 	}
@@ -449,8 +447,7 @@ func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
 	recoveryRequest := request
 	recoveryRequest.EventID = checkpoint.EventID
 	recoveryRequest.recoveryOnly = true
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
-	if _, err := (PierExecutor{}).replayVerifier(context.Background(), recoveryRequest, checkpoint); err == nil || !strings.Contains(err.Error(), "recovery-only mode refuses verifier replay") {
+	if _, err := (PierExecutor{runDocker: noDockerResources}).replayVerifier(context.Background(), recoveryRequest, checkpoint); err == nil || !strings.Contains(err.Error(), "recovery-only mode refuses verifier replay") {
 		t.Fatalf("recovery-only replay guard = %v", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(request.RepoRoot, projectpaths.Working))
@@ -570,7 +567,6 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 	if err := markPierProviderCompleted(request, time.Now().UTC().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
 
 	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}}
 	selection := matrixSelectionFixture()
@@ -632,7 +628,8 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 		len(loaded.arms[0].Bundle.Manifest.Files) != 1 {
 		t.Fatalf("loaded recovery lost pinned treatment provenance: %#v", loaded.arms[0].Bundle)
 	}
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, loaded, nil, defaultPinnedDatasets())
+	checks := studyChecks{datasets: defaultPinnedDatasets(), replayVerifier: PierExecutor{runDocker: noDockerResources}.replayVerifier}
+	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, loaded, nil)
 	if err != nil || recovered != 1 {
 		t.Fatalf("treatment recovery = %d, %v", recovered, err)
 	}

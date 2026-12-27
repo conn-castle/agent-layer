@@ -69,7 +69,7 @@ func TestCompletedPierExecutionIsRecoveredWithoutProviderRetry(t *testing.T) {
 
 	retry := request
 	retry.EventID = "would-have-called-provider"
-	result, found, err := recoverCompletedPierExecution(retry)
+	result, found, err := (PierExecutor{}).recoverCompletedPierExecution(retry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestCompletedPierExecutionIsRecoveredWithoutProviderRetry(t *testing.T) {
 	}
 
 	retry.EnvironmentIdentity = "changed-environment"
-	if _, found, err := recoverCompletedPierExecution(retry); err != nil || found {
+	if _, found, err := (PierExecutor{}).recoverCompletedPierExecution(retry); err != nil || found {
 		t.Fatalf("changed environment recovered old cell: found=%t err=%v", found, err)
 	}
 }
@@ -92,9 +92,6 @@ func TestRecoveredCleanupProducesAcceptedStudyResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalOS := benchmarkHostOS
-	benchmarkHostOS = platformDarwin
-	t.Cleanup(func() { benchmarkHostOS = originalOS })
 	evidence := t.TempDir()
 	request := ExecutionRequest{
 		RepoRoot: t.TempDir(), EvidenceDir: evidence, EventID: "first-event",
@@ -115,10 +112,10 @@ func TestRecoveredCleanupProducesAcceptedStudyResult(t *testing.T) {
 	retry := request
 	retry.EventID = "would-have-called-provider"
 
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
+	failing := PierExecutor{runDocker: func(context.Context, ...string) ([]byte, error) {
 		return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
-	})
-	if _, _, err := recoverCompletedPierExecution(retry); err == nil || !strings.Contains(err.Error(), "without a provider retry") {
+	}}
+	if _, _, err := failing.recoverCompletedPierExecution(retry); err == nil || !strings.Contains(err.Error(), "without a provider retry") {
 		t.Fatalf("failed cleanup retry error = %v", err)
 	}
 	var unchanged pierExecutionReceipt
@@ -129,8 +126,7 @@ func TestRecoveredCleanupProducesAcceptedStudyResult(t *testing.T) {
 		t.Fatalf("failed cleanup retry rewrote receipt: %#v", unchanged)
 	}
 
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) { return nil, nil })
-	result, found, err := recoverCompletedPierExecution(retry)
+	result, found, err := PierExecutor{runDocker: noDockerResources}.recoverCompletedPierExecution(retry)
 	if err != nil || !found || result.EventID != "first-event" {
 		t.Fatalf("recovered result = %#v, found = %t, err = %v", result, found, err)
 	}
@@ -158,11 +154,8 @@ func TestRecoveredCleanupProducesAcceptedStudyResult(t *testing.T) {
 func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 1)
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"}
-	original := runBenchmarkDockerCommand
-	originalOS := benchmarkHostOS
-	benchmarkHostOS = platformDarwin
 	var calls []string
-	runBenchmarkDockerCommand = func(_ context.Context, arguments ...string) ([]byte, error) {
+	executor := PierExecutor{hostOS: platformDarwin, runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 		call := strings.Join(arguments, " ")
 		calls = append(calls, call)
 		switch call {
@@ -186,13 +179,9 @@ func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 		default:
 			return nil, fmt.Errorf("unexpected Docker command %q", call)
 		}
-	}
-	t.Cleanup(func() {
-		runBenchmarkDockerCommand = original
-		benchmarkHostOS = originalOS
-	})
+	}}
 
-	if err := cleanupPierDockerResources(stage, request); err != nil {
+	if err := executor.cleanupPierDockerResources(stage, request); err != nil {
 		t.Fatal(err)
 	}
 	expected := []string{
@@ -221,11 +210,8 @@ func TestCleanupPierDockerResourcesUsesExactComposeProject(t *testing.T) {
 func TestLinuxCleanupRepairsLogOwnershipBeforeContainerRemoval(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 1)
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"}
-	originalOS := benchmarkHostOS
-	benchmarkHostOS = platformLinux
-	t.Cleanup(func() { benchmarkHostOS = originalOS })
 	var calls []string
-	installDockerCleanupStub(t, func(_ context.Context, arguments ...string) ([]byte, error) {
+	executor := PierExecutor{hostOS: platformLinux, runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 		call := strings.Join(arguments, " ")
 		calls = append(calls, call)
 		switch arguments[0] {
@@ -238,8 +224,8 @@ func TestLinuxCleanupRepairsLogOwnershipBeforeContainerRemoval(t *testing.T) {
 		default:
 			return nil, nil
 		}
-	})
-	if err := cleanupPierDockerResources(stage, request); err != nil {
+	}}
+	if err := executor.cleanupPierDockerResources(stage, request); err != nil {
 		t.Fatal(err)
 	}
 	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
@@ -265,12 +251,9 @@ func TestLinuxCleanupRepairsLogOwnershipBeforeContainerRemoval(t *testing.T) {
 func TestLinuxCleanupRepairsStoppedContainerThroughItsPinnedImage(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 1)
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"}
-	originalOS := benchmarkHostOS
-	benchmarkHostOS = platformLinux
-	t.Cleanup(func() { benchmarkHostOS = originalOS })
 	image := "sha256:" + strings.Repeat("a", 64)
 	var calls []string
-	installDockerCleanupStub(t, func(_ context.Context, arguments ...string) ([]byte, error) {
+	executor := PierExecutor{hostOS: platformLinux, runDocker: func(_ context.Context, arguments ...string) ([]byte, error) {
 		call := strings.Join(arguments, " ")
 		calls = append(calls, call)
 		switch arguments[0] {
@@ -281,8 +264,8 @@ func TestLinuxCleanupRepairsStoppedContainerThroughItsPinnedImage(t *testing.T) 
 		default:
 			return nil, nil
 		}
-	})
-	if err := cleanupPierDockerResources(stage, request); err != nil {
+	}}
+	if err := executor.cleanupPierDockerResources(stage, request); err != nil {
 		t.Fatal(err)
 	}
 	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
@@ -313,7 +296,7 @@ func TestCleanupPierDockerResourcesRejectsUnrelatedProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = cleanupPierDockerResources(stage, ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"})
+	err = (PierExecutor{}).cleanupPierDockerResources(stage, ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum"})
 	if err == nil || !strings.Contains(err.Error(), "does not match benchmark task") {
 		t.Fatalf("unrelated cleanup error = %v", err)
 	}

@@ -33,7 +33,7 @@ type providerCheckpoint struct {
 	} `json:"agent_result"`
 }
 
-func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest, checkpoint pierExecutionCheckpoint) (AttemptResult, error) {
+func (executor PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest, checkpoint pierExecutionCheckpoint) (AttemptResult, error) {
 	request.executionCheckpointed = true
 	request.requireSubmissionDigest = checkpoint.RequireSubmissionDigest
 	request.expectedPierTaskChecksum = checkpoint.PierTaskChecksum
@@ -66,7 +66,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 	if !checkpoint.ArtifactsSanitizedAt.IsZero() && filepath.Dir(patch) != filepath.Join(checkpoint.StagePath, replayInputDir) {
 		return AttemptResult{}, fmt.Errorf("retained Pier stage %s was sanitized without preserving the exact provider patch; refusing both replay and a paid retry", checkpoint.StagePath)
 	}
-	if err := cleanupPierDockerResources(checkpoint.StagePath, request); err != nil {
+	if err := executor.cleanupPierDockerResources(checkpoint.StagePath, request); err != nil {
 		return AttemptResult{}, fmt.Errorf("clean retained Pier execution before verifier replay: %w", err)
 	}
 	if terminalResult, terminal, terminalErr := normalizeTerminalVerifierTestTimeout(checkpoint.StagePath, request); terminalErr != nil {
@@ -192,7 +192,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 	command.Stdout, command.Stderr = &output, &output
 	commandErr := command.Run()
 	finishCancellation()
-	cleanupErr := cleanupPierDockerResources(replayStage, request)
+	cleanupErr := executor.cleanupPierDockerResources(replayStage, request)
 	removeConfigErr := os.RemoveAll(dockerConfig)
 	_ = os.WriteFile(filepath.Join(replayStage, "pier-command.log"), output.Bytes(), 0o600)
 	replayTerminal := false

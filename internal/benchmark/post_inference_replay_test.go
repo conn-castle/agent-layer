@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ func (executor *postInferenceReplayExecutor) Execute(_ context.Context, request 
 	if executor.rejectCalls {
 		return AttemptResult{}, errors.New("cached replay reached the provider boundary")
 	}
-	result, found, err := recoverCompletedPierExecution(request)
+	result, found, err := (PierExecutor{}).recoverCompletedPierExecution(request)
 	if err != nil {
 		return AttemptResult{}, err
 	}
@@ -68,6 +69,12 @@ func (executor *postInferenceReplayExecutor) callCount() int {
 
 func rewriteReplayProvider(t *testing.T, stage, provider string) {
 	t.Helper()
+	rewriteTrial(t, stage, map[string]any{"agent_info": map[string]any{"model_info": map[string]any{"provider": provider}}})
+}
+
+// rewriteTrial replaces top-level fields of the staged trial's result.
+func rewriteTrial(t *testing.T, stage string, fields map[string]any) {
+	t.Helper()
 	path := filepath.Join(stage, "jobs", "one", "result.json")
 	data, err := os.ReadFile(path) // #nosec G304 -- fixed path beneath a test-owned stage.
 	if err != nil {
@@ -77,7 +84,7 @@ func rewriteReplayProvider(t *testing.T, stage, provider string) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
-	result["agent_info"] = map[string]any{"model_info": map[string]any{"provider": provider}}
+	maps.Copy(result, fields)
 	if err := writeJSON(path, result); err != nil {
 		t.Fatal(err)
 	}

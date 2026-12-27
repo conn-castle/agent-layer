@@ -278,6 +278,7 @@ type studyChecks struct {
 	stageBundles           func(string, *preparedStudy) ([]*TreatmentBundle, error)
 	prepareTasks           func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error)
 	preflightRuntime       func(context.Context, ExecutionRequest) error
+	replayVerifier         func(context.Context, ExecutionRequest, pierExecutionCheckpoint) (AttemptResult, error)
 	loadTaskReadiness      func(source, checkout, task string) (loadedTaskReadiness, error)
 	reclaimImages          func(context.Context, loadedTaskReadiness) error
 }
@@ -286,17 +287,20 @@ type studyChecks struct {
 // is authorization unless DryRun or RecoveryOnly selects a no-inference path.
 func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
 	readiness := defaultReadiness()
-	executor := PierExecutor{}
+	executor := defaultPierExecutor()
 	checks := studyChecks{
-		datasets:               readiness.datasets,
-		diskCapacity:           readiness.diskCapacity,
-		hostArchitecture:       detectDockerHostArchitecture,
+		datasets:     readiness.datasets,
+		diskCapacity: readiness.diskCapacity,
+		hostArchitecture: func(ctx context.Context) (string, error) {
+			return detectDockerHostArchitecture(ctx, runDockerCommand)
+		},
 		preflight:              preflight,
 		verifyPier:             verifyPinnedPier,
 		validateAuthentication: validateAuthentication,
 		stageBundles:           stageStudyExperimentBundles,
 		prepareTasks:           readiness.prepareBenchmarkTasks,
 		preflightRuntime:       executor.Preflight,
+		replayVerifier:         executor.replayVerifier,
 		loadTaskReadiness:      readiness.load,
 		reclaimImages:          readiness.removeImages,
 	}
@@ -347,7 +351,7 @@ func (checks studyChecks) runStudy(ctx context.Context, options StudyOptions, ex
 		}
 	}
 	if options.RecoveryOnly {
-		recovered, err := recoverTerminalVerifierTimeoutCells(ctx, options.RepoRoot, preparation, options.Tasks, checks.datasets)
+		recovered, err := checks.recoverTerminalVerifierTimeoutCells(ctx, options.RepoRoot, preparation, options.Tasks)
 		if err != nil {
 			return StudyOutcome{}, err
 		}
@@ -461,7 +465,7 @@ func refreshStudyProgress(outcome *StudyOutcome, preparation matrixPreparation) 
 	return nil
 }
 
-func recoverTerminalVerifierTimeoutCells(ctx context.Context, repoRoot string, preparation matrixPreparation, tasks []string, datasets pinnedDatasets) (recovered int, returnErr error) {
+func (checks studyChecks) recoverTerminalVerifierTimeoutCells(ctx context.Context, repoRoot string, preparation matrixPreparation, tasks []string) (recovered int, returnErr error) {
 	lock, err := acquireStudyExecutionLock(preparation.arms)
 	if err != nil {
 		return 0, err
@@ -476,8 +480,8 @@ func recoverTerminalVerifierTimeoutCells(ctx context.Context, repoRoot string, p
 		request.ResumeFailedInfrastructure = true
 		request.executionCheckpointed = true
 		request.recoveryOnly = true
-		request.datasets = &datasets
-		result, err := (PierExecutor{}).replayVerifier(ctx, request, checkpoint)
+		request.datasets = &checks.datasets
+		result, err := checks.replayVerifier(ctx, request, checkpoint)
 		if err != nil {
 			return fmt.Errorf("recover terminal verifier timeout for %s repetition %d: %w", request.Task, request.Attempt, err)
 		}

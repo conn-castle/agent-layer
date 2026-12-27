@@ -605,9 +605,6 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 }
 
 func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
-		return nil, nil
-	})
 	repoRoot := t.TempDir()
 	// Recovery only needs the cached task matching the retained checksum.
 	datasets := pinnedDatasets{release: harborReleaseSpec{taskCount: 1, releaseDigest: strings.Repeat("d", 64)}}
@@ -665,10 +662,11 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 		}
 	}
 
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), repoRoot, matrixPreparation{
+	checks := studyChecks{datasets: datasets, replayVerifier: PierExecutor{runDocker: noDockerResources}.replayVerifier}
+	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), repoRoot, matrixPreparation{
 		tasks: planTasks, checksums: map[string]string{"Org__Repo-10": harborChecksum},
 		environments: map[string]string{"Org__Repo-10": envHash}, arms: []matrixArm{arm},
-	}, nil, datasets)
+	}, nil)
 	if err != nil || recovered != 1 {
 		t.Fatalf("SWE-rebench terminal timeout recovery = (%d, %v), want (1, nil)", recovered, err)
 	}

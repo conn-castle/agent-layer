@@ -509,12 +509,12 @@ func TestRetainedPierErrorOmitsStaleSubmissionDiagnostic(t *testing.T) {
 func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 	root := t.TempDir()
 	var cleanupErr error
-	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
+	executor := PierExecutor{runDocker: func(context.Context, ...string) ([]byte, error) {
 		if cleanupErr != nil {
 			return []byte("raw-docker launch-secret"), cleanupErr
 		}
 		return nil, nil
-	})
+	}}
 	t.Setenv("AL_REMOVED_TOKEN", "")
 	writeReadinessTaskFixture(t, root, testReadinessTask, embeddedReadinessImage, "#!/bin/bash\ntrue\n")
 	t.Setenv("DOCKER_CONFIG", root)
@@ -573,7 +573,7 @@ if [ `+tc.exit+` != 0 ]; then
     chmod 500 "$DOCKER_CONFIG/locked"
 fi
 exit `+tc.exit)
-		err := (PierExecutor{}).Preflight(t.Context(), trialRequest)
+		err := executor.Preflight(t.Context(), trialRequest)
 		if cleanupErr != nil && os.Geteuid() != 0 { // root can delete files in read-only directories
 			require.NoError(t, os.Chmod(readStubFile(t, root, "locked-dir"), 0o700)) // #nosec G302 -- restore test directory for cleanup.
 			require.ErrorContains(t, err, "remove transient benchmark Docker configuration")
@@ -608,7 +608,7 @@ touch "$trial/artifacts/model.patch"
 echo `+digestBytes(nil)+` > "$trial/agent/submission.sha256"
 echo '{"task_checksum":"checksum","trial_name":"`+testReadinessTask+`__Abc1234"}' > "$trial/result.json"
 `)
-	require.NoError(t, (PierExecutor{}).Preflight(t.Context(), request))
+	require.NoError(t, executor.Preflight(t.Context(), request))
 }
 
 func TestPreflightPierSubmissionErrorShowsOnlySanitizedDiagnostic(t *testing.T) {
