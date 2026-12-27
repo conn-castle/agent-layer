@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -20,6 +21,30 @@ const (
 )
 
 var privateDirFchmod = unix.Fchmod
+
+// EnsureOwnedPrivateDir applies EnsurePrivateDir, then requires the result to be
+// a real directory with mode exactly 0700 that the current user owns.
+func EnsureOwnedPrivateDir(path string) error {
+	if err := EnsurePrivateDir(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf(messages.FsutilPrivateDirNotDirectoryFmt, path)
+	}
+	if info.Mode().Perm() != privateDirPerm {
+		return fmt.Errorf("private directory %q has mode %o, want 0700", path, info.Mode().Perm())
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	uid := os.Getuid()
+	if !ok || uid < 0 || uint64(stat.Uid) != uint64(uid) {
+		return fmt.Errorf("private directory %q is not owned by current user", path)
+	}
+	return nil
+}
 
 func ensurePrivateDir(path, parent, name string) error {
 	parentFD, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)

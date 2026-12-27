@@ -15,19 +15,18 @@ const regularOpenFlags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOCTTY | unix.O
 // ReadRegularFileAt reads one child without following links or waiting on a FIFO.
 // Check the opened descriptor because the directory entry may have changed.
 func ReadRegularFileAt(parent *os.File, name string) ([]byte, error) {
-	file, err := openChild(parent, name, regularOpenFlags|unix.O_NOFOLLOW)
+	file, err := checkedRegularFile(openChild(parent, name, regularOpenFlags|unix.O_NOFOLLOW))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if err := RequireRegularFile(info, file.Name()); err != nil {
-		return nil, err
-	}
 	return io.ReadAll(file)
+}
+
+// OpenRegularFileNoFollow opens a regular file for streaming without following
+// a final symlink or waiting for a FIFO writer.
+func OpenRegularFileNoFollow(path string) (*os.File, error) {
+	return checkedRegularFile(os.OpenFile(path, regularOpenFlags|unix.O_NOFOLLOW, 0)) // #nosec G304 -- caller selects the path. Refuse final symlinks and verify the descriptor before reading.
 }
 
 func openRegularFile(path string) (*os.File, error) {

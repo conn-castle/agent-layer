@@ -25,13 +25,17 @@ func RequireRegularFile(info fs.FileInfo, path string) error {
 
 // OpenRegularFile follows symlinks and refuses non-regular targets before reading.
 func OpenRegularFile(path string) (*os.File, error) {
-	file, err := openRegularFile(path)
+	return checkedRegularFile(openRegularFile(path))
+}
+
+// checkedRegularFile validates the opened descriptor and closes it on failure.
+func checkedRegularFile(file *os.File, err error) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
 	if err == nil {
-		err = RequireRegularFile(info, path)
+		err = RequireRegularFile(info, file.Name())
 	}
 	if err != nil {
 		_ = file.Close()

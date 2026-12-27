@@ -2,10 +2,45 @@ package fsutil
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
+
+// CanonicalTempDir returns /tmp with symlinks resolved. It ignores TMPDIR so
+// that processes with different environments agree on the same directory.
+func CanonicalTempDir() string {
+	if resolved, err := filepath.EvalSymlinks("/tmp"); err == nil && resolved != "" {
+		return resolved
+	}
+	return "/tmp"
+}
+
+// ResolveThroughExistingAncestors makes path absolute and resolves existing
+// components, preserving any missing suffix and rejecting dangling links.
+func ResolveThroughExistingAncestors(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	cur := abs
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(resolved, strings.TrimPrefix(abs, cur)), nil
+		}
+		parent := filepath.Dir(cur)
+		if !errors.Is(err, fs.ErrNotExist) || parent == cur {
+			return "", err
+		}
+		if info, err := os.Lstat(cur); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink %q", cur)
+		}
+		cur = parent
+	}
+}
 
 // ResolvePaddedPath returns path verbatim when an entry with that exact name
 // exists, and otherwise returns it with surrounding whitespace trimmed. POSIX

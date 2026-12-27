@@ -13,9 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -59,72 +56,15 @@ type stagedSessionMCP struct {
 	Nonce      string
 }
 
-// ensureOwnedPrivateDir ensures dir exists as a real (non-symlink) directory
-// with 0700 permissions owned by the current effective user ID.
-func ensureOwnedPrivateDir(dir string) error {
-	if err := fsutil.EnsurePrivateDir(dir); err != nil {
-		return err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("private directory %q must not be a symlink", dir)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("private path %q is not a directory", dir)
-	}
-	if info.Mode().Perm() != 0o700 {
-		return fmt.Errorf("private directory %q has mode %o, want 0700", dir, info.Mode().Perm())
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	uid := os.Getuid()
-	if !ok || uid < 0 || uint64(stat.Uid) != uint64(uid) {
-		return fmt.Errorf("private directory %q is not owned by current user", dir)
-	}
-	return nil
-}
-
-func resolvePathThroughExistingAncestors(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	cur := filepath.Clean(abs)
-	var missing []string
-	for {
-		resolved, evalErr := filepath.EvalSymlinks(cur)
-		if evalErr == nil {
-			for i := len(missing) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, missing[i])
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if !errors.Is(evalErr, fs.ErrNotExist) {
-			return "", evalErr
-		}
-		if info, lerr := os.Lstat(cur); lerr == nil && info.Mode()&os.ModeSymlink != 0 { // #nosec G703 -- checking ancestor symlink status for workspace containment.
-			return "", fmt.Errorf("dangling symlink %q", cur)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", evalErr
-		}
-		missing = append(missing, filepath.Base(cur))
-		cur = parent
-	}
-}
-
 func pathWithinDir(candidate string, root string) bool {
 	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(root) == "" {
 		return true
 	}
-	resolvedCand, err := resolvePathThroughExistingAncestors(candidate)
+	resolvedCand, err := fsutil.ResolveThroughExistingAncestors(candidate)
 	if err != nil {
 		return true
 	}
-	resolvedRoot, err := resolvePathThroughExistingAncestors(root)
+	resolvedRoot, err := fsutil.ResolveThroughExistingAncestors(root)
 	if err != nil {
 		return true
 	}
@@ -133,13 +73,6 @@ func pathWithinDir(candidate string, root string) bool {
 		return true
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
-}
-
-func canonicalTempDir() string {
-	if resolved, err := filepath.EvalSymlinks("/tmp"); err == nil && resolved != "" {
-		return filepath.Clean(resolved)
-	}
-	return "/tmp"
 }
 
 // sessionMCPDurableStoreDir returns an out-of-workspace, owner-verified
@@ -154,12 +87,12 @@ func sessionMCPDurableStoreDir(root string) (string, error) {
 		}
 	}
 	if base == "" {
-		base = filepath.Join(canonicalTempDir(), fmt.Sprintf("agent-layer-session-mcp-%d", os.Getuid()))
+		base = filepath.Join(fsutil.CanonicalTempDir(), fmt.Sprintf("agent-layer-session-mcp-%d", os.Getuid()))
 	}
 	if pathWithinDir(base, root) {
 		return "", exitError(ExitConfig, "private session MCP store resolves inside repository workspace")
 	}
-	if err := ensureOwnedPrivateDir(base); err != nil {
+	if err := fsutil.EnsureOwnedPrivateDir(base); err != nil {
 		return "", wrapExitError(ExitConfig, "prepare private session MCP store", err)
 	}
 	if pathWithinDir(base, root) {
@@ -186,13 +119,13 @@ func sessionMCPRuntimeRoot() string {
 }
 
 func defaultSessionMCPRuntimeRoot() string {
-	return filepath.Join(canonicalTempDir(), fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid()))
+	return filepath.Join(fsutil.CanonicalTempDir(), fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid()))
 }
 
 // sessionMCPRuntimeDirPath computes the private per-run directory path without
 // creating any directories.
 func sessionMCPRuntimeDirPath(runDir string) (string, error) {
-	canonicalRunDir, err := resolvePathThroughExistingAncestors(runDir)
+	canonicalRunDir, err := fsutil.ResolveThroughExistingAncestors(runDir)
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "resolve dispatch run directory", err)
 	}
@@ -212,7 +145,7 @@ func ensureSessionMCPRuntimeDir(runDir string) (string, error) {
 	rtRoot := sessionMCPRuntimeRoot()
 	runsDir := filepath.Join(rtRoot, "runs")
 	for _, dir := range []string{rtRoot, runsDir, rtDir} {
-		if err := ensureOwnedPrivateDir(dir); err != nil {
+		if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
 			return "", wrapExitError(ExitConfig, "prepare private session MCP runtime dir", err)
 		}
 	}
@@ -244,7 +177,7 @@ func privateSessionSpecPath(root string, sessionMCPID string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(base, "sessions")
-	if err := ensureOwnedPrivateDir(dir); err != nil {
+	if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
 		return "", wrapExitError(ExitConfig, "prepare private session MCP session dir", err)
 	}
 	return filepath.Join(dir, sessionMCPID+".json"), nil
@@ -255,29 +188,11 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func openNoFollowRegularFile(path string) (*os.File, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	file := os.NewFile(uintptr(fd), path)
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	if err := fsutil.RequireRegularFile(info, path); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
 func readPrivateVerifiedJSON(path string, expectedDigest string, dst any) error {
 	if strings.TrimSpace(expectedDigest) == "" {
 		return exitError(ExitConfig, "missing session MCP integrity digest")
 	}
-	file, err := openNoFollowRegularFile(path)
+	file, err := fsutil.OpenRegularFileNoFollow(path)
 	if err != nil {
 		return err
 	}

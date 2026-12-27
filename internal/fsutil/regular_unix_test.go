@@ -4,6 +4,7 @@ package fsutil
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -84,15 +85,26 @@ func TestReadRegularFileAtRejectsReplacedMarker(t *testing.T) {
 	defer func() { _ = dir.Close() }()
 	path := filepath.Join(dir.Name(), "SKILL.md")
 	require.NoError(t, os.WriteFile(path, []byte("original"), 0o600))
+	file, err := OpenRegularFileNoFollow(path)
+	require.NoError(t, err)
+	data, err := io.ReadAll(file)
+	require.NoError(t, file.Close())
+	require.NoError(t, err)
+	require.Equal(t, "original", string(data))
+
 	entries, err := dir.ReadDir(-1)
 	require.NoError(t, err)
 	read := func() error {
 		_, err := ReadRegularFileAt(dir, entries[0].Name())
 		return err
 	}
+	open := func() error { _, err := OpenRegularFileNoFollow(path); return err }
 	require.NoError(t, os.Rename(path, path+".old"))
 	require.NoError(t, os.Symlink("SKILL.md.old", path))
 	require.ErrorIs(t, read(), unix.ELOOP)
+	require.ErrorIs(t, open(), unix.ELOOP)
 	require.NoError(t, os.Remove(path))
-	require.ErrorIs(t, testutil.BoundedFIFO(t, testutil.MakeFIFO(t, path, false), read), ErrNotRegularFile)
+	fifo := testutil.MakeFIFO(t, path, false)
+	require.ErrorIs(t, testutil.BoundedFIFO(t, fifo, read), ErrNotRegularFile)
+	require.ErrorIs(t, testutil.BoundedFIFO(t, fifo, open), ErrNotRegularFile)
 }

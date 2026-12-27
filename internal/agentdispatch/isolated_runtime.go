@@ -340,7 +340,7 @@ func prepareIsolatedMount(dir, name string) (string, error) {
 	if err := chownForRootLinuxContainer(dir); err != nil {
 		return "", wrapExitError(ExitConfig, "prepare isolated "+name+" ownership", err)
 	}
-	resolved, err := resolvePathThroughExistingAncestors(dir)
+	resolved, err := fsutil.ResolveThroughExistingAncestors(dir)
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "resolve isolated "+name+" directory", err)
 	}
