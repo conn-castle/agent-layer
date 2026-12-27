@@ -794,11 +794,10 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 
 func registerTestSessionMCPProcess(t *testing.T, rtDir, server string, pid int, startIdentity string) {
 	t.Helper()
-	if err := mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+	mustNoErr(t, mcpprocs.Activate(rtDir))
+	mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
 		return mcpprocs.Process{Server: server, PID: pid, ProcessGroupID: pid, ProcessStartIdentity: startIdentity}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
@@ -812,21 +811,32 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		mustNoErr(t, mcpprocs.Activate(rtDir))
 		return runDir, rtDir
 	}
+	const danglingLink = "link"
 	// The literal file name and JSON are shared with other al versions.
 	for _, tc := range []struct {
 		name, list string
 		want       bool
 	}{
 		{"no registrations", "", true},
+		{"empty with unknown field", `{"processes":[],"future":1}`, true},
 		{"dead group", `{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999,"process_start_identity":"dead"}]}`, true},
 		{"missing identity", `{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999}]}`, false},
 		{"truncated", `{"processes":[`, false},
 		{"trailing value", `{"processes":[]}{}`, false},
+		{"null document", `null`, false},
+		{"missing processes", `{}`, false},
+		{"null processes", `{"processes":null}`, false},
+		{"dangling link", danglingLink, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runDir, rtDir := activate(t)
-			if tc.list != "" {
-				writeTestFile(t, filepath.Join(rtDir, "session-mcp-procs.json"), tc.list, 0o600)
+			path := filepath.Join(rtDir, "session-mcp-procs.json")
+			switch tc.list {
+			case "":
+			case danglingLink:
+				mustNoErr(t, os.Symlink("missing", path))
+			default:
+				writeTestFile(t, path, tc.list, 0o600)
 			}
 			if got, _, _ := observeTerminationInDir(runDir, stoppedProvider); got != tc.want {
 				t.Fatalf("termination confirmed = %t, want %t", got, tc.want)
@@ -863,13 +873,24 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		mustNoErr(t, <-closed)
 		require.Equal(t, []mcpprocs.Process{dead}, procs)
 	})
-	t.Run("runtime dir removed while waiting", func(t *testing.T) {
-		_, rtDir := activate(t)
-		// Confirmed termination deletes the fence along with the directory.
-		require.Error(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
-			return dead, os.RemoveAll(rtDir)
+	t.Run("runtime dir replaced while waiting", func(t *testing.T) {
+		runDir, rtDir := activate(t)
+		late := make(chan error, 1)
+		// The outer registration holds the lock while the late one waits.
+		mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+			go func() {
+				late <- mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+					t.Error("claimed a process after the runtime dir was removed")
+					return dead, nil
+				})
+			}()
+			time.Sleep(50 * time.Millisecond)
+			// Removal deletes the fence; another late wrapper recreates the dir.
+			mustNoErr(t, removeSessionMCPRuntimeDir(runDir))
+			_, err := ensureSessionMCPRuntimeDir(runDir)
+			return dead, err
 		}))
-		require.NoDirExists(t, rtDir)
+		require.Error(t, <-late)
 	})
 }
 

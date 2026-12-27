@@ -26,7 +26,8 @@ const (
 )
 
 var (
-	// ErrClosed reports that the close fence refused a registration.
+	// ErrClosed reports a registration refused because dir is fenced or is not
+	// active.
 	ErrClosed = errors.New("session MCP process list is closed")
 	// ErrBusy reports that another process holds the lock, so a nonblocking
 	// snapshot has no evidence to return.
@@ -51,6 +52,15 @@ func Activate(dir string) error {
 	return fsutil.WriteFileAtomic(filepath.Join(dir, activeFile), []byte("active\n"), 0o600)
 }
 
+// Deactivate refuses later registrations without relying on the fence. Call it
+// before deleting dir, which deletes the fence too.
+func Deactivate(dir string) error {
+	if err := os.Remove(filepath.Join(dir, activeFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove session MCP active marker: %w", err)
+	}
+	return nil
+}
+
 // Register appends the process returned by claim, or returns ErrClosed. claim
 // runs under the lock after the fence check, so it can detach the process from
 // its parent's group knowing that Close will wait for the record. Errors from
@@ -63,6 +73,14 @@ func Register(dir string, claim func() (Process, error)) error {
 		}
 		if closed {
 			return ErrClosed
+		}
+		// A missing fence proves nothing once dir has been deleted, even if dir
+		// was recreated since. Deactivate precedes that deletion, so checking the
+		// marker after the fence catches every such case.
+		if _, err := os.Lstat(filepath.Join(dir, activeFile)); errors.Is(err, fs.ErrNotExist) {
+			return ErrClosed
+		} else if err != nil {
+			return fmt.Errorf("check session MCP active marker: %w", err)
 		}
 		process, err := claim()
 		if err != nil {
@@ -84,15 +102,21 @@ func Register(dir string, claim func() (Process, error)) error {
 }
 
 // Snapshot returns the processes registered so far. It needs no lock because
-// the list is replaced atomically, but a registration may be in progress.
+// the list is replaced atomically, but a registration may be in progress. Only
+// an absent list is empty; one that names no processes array is an error.
 func Snapshot(dir string) ([]Process, error) {
-	var doc document
-	data, err := fsutil.ReadRegularFile(filepath.Join(dir, listFile))
-	if errors.Is(err, fs.ErrNotExist) {
+	path := filepath.Join(dir, listFile)
+	// Reading follows links, so its not-found error could mean a dangling one.
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	var doc document
+	data, err := fsutil.ReadRegularFile(path)
 	if err == nil {
 		err = json.Unmarshal(data, &doc)
+	}
+	if err == nil && doc.Processes == nil {
+		err = errors.New("missing processes array")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session MCP process list: %w", err)

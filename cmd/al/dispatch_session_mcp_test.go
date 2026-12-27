@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -91,6 +92,21 @@ func sessionMCPRuntimeDirForTest(t *testing.T, runDir string) string {
 	t.Helper()
 	rtDir, err := sessionMCPRuntimeDirPathForTest(runDir)
 	if err != nil {
+		t.Fatal(err)
+	}
+	return rtDir
+}
+
+// activateSessionMCPRuntimeDirForTest prepares runDir's private runtime directory
+// as dispatch staging does before it launches a wrapper.
+func activateSessionMCPRuntimeDirForTest(t *testing.T, runDir string) string {
+	t.Helper()
+	rtDir := sessionMCPRuntimeDirForTest(t, runDir)
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
+	if err := os.MkdirAll(rtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcpprocs.Activate(rtDir); err != nil {
 		t.Fatal(err)
 	}
 	return rtDir
@@ -390,8 +406,7 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	specSum := sha256.Sum256(specBytes)
 	specDigest := hex.EncodeToString(specSum[:])
 
-	runRTDir := sessionMCPRuntimeDirForTest(t, runDir)
-	t.Cleanup(func() { _ = os.RemoveAll(runRTDir) })
+	activateSessionMCPRuntimeDirForTest(t, runDir)
 
 	run := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", runDir, "--server", "wf", "--spec", specPath, "--digest", specDigest)
 	run.Dir = tmp
@@ -521,8 +536,7 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	hsDigest := hex.EncodeToString(hsSum[:])
 
 	// Compute the canonical private runtime directory under /tmp (independent of TMPDIR).
-	hsRTDir := sessionMCPRuntimeDirForTest(t, hsRunDir)
-	t.Cleanup(func() { _ = os.RemoveAll(hsRTDir) })
+	hsRTDir := activateSessionMCPRuntimeDirForTest(t, hsRunDir)
 
 	hsTmp := filepath.Join(tmp, "hs-tmp")
 	if err := os.MkdirAll(hsTmp, 0o700); err != nil {
