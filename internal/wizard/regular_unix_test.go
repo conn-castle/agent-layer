@@ -10,15 +10,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/projectlock"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestWizardInputReadersRefuseFIFO(t *testing.T) {
-	for _, reader := range []string{"profile", "profile-current-config", "answers", "answers-current-config"} {
+	for _, reader := range []string{"profile", "profile-current-config", "answers", "answers-current-config", "legacy-statusline"} {
 		for _, linked := range []bool{false, true} {
 			name := reader + "/direct"
 			if linked {
@@ -48,11 +51,30 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 					read = func() error {
 						return RunWithWriter(context.Background(), root, &ScriptedUI{used: map[string]struct{}{}}, nil, "", io.Discard)
 					}
+				case "legacy-statusline":
+					require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
+					path = filepath.Join(root, ".agent-layer", "statusline.sh")
+					choices := NewChoices()
+					choices.EnabledAgents[AgentClaude] = true
+					choices.EnabledAgentsTouched = true
+					choices.Statusline = true
+					choices.StatuslineTouched = true
+					read = func() error {
+						return applyChanges(context.Background(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
+							return nil, errors.New("sync must not run after legacy statusline read fails")
+						}, io.Discard)
+					}
 				}
 				fifo := testutil.MakeFIFO(t, path, linked)
 				err := testutil.BoundedFIFO(t, fifo, read)
 				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
+				}
+				if reader == "legacy-statusline" {
+					require.NoFileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					require.NoError(t, projectlock.WithContext(ctx, projectlock.RealSystem{}, root, func() error { return nil }))
 				}
 			})
 		}

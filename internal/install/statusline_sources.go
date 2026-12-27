@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -238,7 +239,7 @@ func (inst *installer) statuslineSourceSeedBytes(source StatuslineSourceTemplate
 // Callers outside the install package (e.g. the wizard) use this to share the
 // canonical seed logic rather than reading TemplatePath directly.
 func StatuslineSourceSeedBytes(root string, source StatuslineSourceTemplate) ([]byte, error) {
-	data, _, err := statuslineSeedBytes(root, os.ReadFile, source)
+	data, _, err := statuslineSeedBytes(root, fsutil.ReadRegularFile, source)
 	return data, err
 }
 
