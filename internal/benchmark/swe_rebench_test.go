@@ -48,29 +48,25 @@ func writeSWERebenchTaskFixture(t *testing.T, tasksDir, taskID, imageDigest stri
 	}
 }
 
-func stubHarborTwoTaskRelease(t *testing.T, taskA, taskB string) *int {
+func stubHarborRelease(t *testing.T, tasks ...string) (pinnedDatasets, *int) {
 	t.Helper()
-	origDownload, origSpec := runHarborDownloadCommand, sweRebenchReleaseSpec
-	t.Cleanup(func() { runHarborDownloadCommand, sweRebenchReleaseSpec = origDownload, origSpec })
-	digestA, digestB := strings.Repeat("1", 64), strings.Repeat("2", 64)
 	refDir := filepath.Join(t.TempDir(), "tasks")
-	writeSWERebenchTaskFixture(t, refDir, taskA, digestA)
-	writeSWERebenchTaskFixture(t, refDir, taskB, digestB)
+	mustWriteFile(t, filepath.Join(refDir, "README.md"), []byte("# dataset\n"), 0o600)
+	for i, task := range tasks {
+		writeSWERebenchTaskFixture(t, refDir, task, fmt.Sprintf("%064x", i+1))
+	}
 	refChecksums, err := computeHarborTaskChecksums(refDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sweRebenchReleaseSpec = harborReleaseSpec{taskCount: 2, releaseDigest: computeHarborReleaseDigest(refChecksums)}
+	datasets := defaultPinnedDatasets()
+	datasets.release = harborReleaseSpec{taskCount: len(tasks), digest: computeHarborReleaseDigest(refChecksums)}
 	downloads := 0
-	runHarborDownloadCommand = func(_ context.Context, _, outputDir string) ([]byte, error) {
+	datasets.download = func(_ context.Context, _, outputDir string) ([]byte, error) {
 		downloads++
-		exportRoot := filepath.Join(outputDir, SWERebenchV2DatasetName)
-		mustWriteFile(t, filepath.Join(exportRoot, "README.md"), []byte("# dataset\n"), 0o600)
-		writeSWERebenchTaskFixture(t, exportRoot, taskA, digestA)
-		writeSWERebenchTaskFixture(t, exportRoot, taskB, digestB)
-		return []byte("ok"), nil
+		return nil, os.CopyFS(filepath.Join(outputDir, SWERebenchV2DatasetName), os.DirFS(refDir))
 	}
-	return &downloads
+	return datasets, &downloads
 }
 
 func makeSWERebenchSelection(model, reasoning, costSource, configID, pubModel, pubReasoning string, reps int) matrixSelection {
@@ -328,37 +324,47 @@ change("minimumHeadroom", 20, "input");
 }
 
 func TestEnsurePinnedHarborDatasetEnforcesReleaseDigestAndDetectsTampering(t *testing.T) {
-	downloads := stubHarborTwoTaskRelease(t, "Org__Repo-10", "alpha__beta-2")
-
-	savedDownload := runHarborDownloadCommand
-	runHarborDownloadCommand = func(_ context.Context, _, outputDir string) ([]byte, error) {
-		writeSWERebenchTaskFixture(t, filepath.Join(outputDir, SWERebenchV2DatasetName), "Org__Repo-10", strings.Repeat("1", 64))
-		return []byte("partial"), nil
+	repo := t.TempDir()
+	for _, tasks := range [][]string{{"Org__Repo-10", "alpha__beta-2"}, {"Org__Repo-10", "other__repo-3", "other__repo-4"}} {
+		t.Run(tasks[1], func(t *testing.T) {
+			checkHarborRelease(t, repo, tasks)
+		})
 	}
+	badDockerfile := filepath.Join(t.TempDir(), "Dockerfile")
+	mustWriteFile(t, badDockerfile, []byte("FROM docker.io/swerebenchv2/foo:latest\n"), 0o600)
+	if _, _, err := parseSWERebenchTaskImage(badDockerfile); err == nil {
+		t.Fatal("expected unpinned Dockerfile image to fail")
+	}
+}
+
+func checkHarborRelease(t *testing.T, repo string, want []string) {
+	datasets, downloads := stubHarborRelease(t, want...)
+	t.Parallel()
+
+	incomplete, _ := stubHarborRelease(t, want[0])
+	incomplete.release = datasets.release
 	incompleteRepo := t.TempDir()
-	if _, err := ensurePinnedHarborDataset(context.Background(), incompleteRepo, SWERebenchV2Dataset); err == nil {
+	if _, err := incomplete.ensurePinnedTaskRoot(t.Context(), incompleteRepo, BenchmarkSourceSWERebenchV2, ""); err == nil {
 		t.Fatal("expected incomplete Harbor export to be rejected")
 	}
-	if _, statErr := os.Stat(harborDatasetCacheDir(incompleteRepo, SWERebenchV2Dataset)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(datasets.cachedTaskRootPath(incompleteRepo, BenchmarkSourceSWERebenchV2, "")); !os.IsNotExist(statErr) {
 		t.Fatalf("rejected Harbor export must not occupy cache dir: %v", statErr)
 	}
-	runHarborDownloadCommand = savedDownload
 
-	repo := t.TempDir()
-	root1, err := ensurePinnedHarborDataset(context.Background(), repo, SWERebenchV2Dataset)
+	root1, err := datasets.ensurePinnedTaskRoot(t.Context(), repo, BenchmarkSourceSWERebenchV2, "")
 	if err != nil {
 		t.Fatalf("initial Harbor download failed: %v", err)
 	}
-	root2, err := ensurePinnedHarborDataset(context.Background(), repo, SWERebenchV2Dataset)
+	root2, err := datasets.ensurePinnedTaskRoot(t.Context(), repo, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
 	if err != nil || root1 != root2 || *downloads != 1 {
 		t.Fatalf("expected cache reuse: root1=%q root2=%q downloads=%d err=%v", root1, root2, *downloads, err)
 	}
-	tasks, err := listPinnedHarborTasks(root1, SWERebenchV2Dataset)
-	if err != nil || len(tasks) != 2 || tasks[0].ID != "Org__Repo-10" || tasks[1].ID != "alpha__beta-2" {
+	tasks, err := datasets.release.listTasks(root1, SWERebenchV2Dataset)
+	if err != nil || !slices.EqualFunc(tasks, want, func(task benchmarkPlanTask, id string) bool { return task.ID == id }) {
 		t.Fatalf("unexpected Harbor task list: %+v err=%v", tasks, err)
 	}
 	readiness, err := loadSWERebenchTaskReadiness(root1, "Org__Repo-10")
-	wantImage := "docker.io/swerebenchv2/org__repo-10:latest@sha256:" + strings.Repeat("1", 64)
+	wantImage := "docker.io/swerebenchv2/org__repo-10:latest@sha256:" + strings.Repeat("0", 63) + "1"
 	if err != nil || readiness.pinnedImage != wantImage || readiness.agentImage != wantImage {
 		t.Fatalf("unexpected readiness: %+v err=%v", readiness, err)
 	}
@@ -372,13 +378,8 @@ func TestEnsurePinnedHarborDatasetEnforcesReleaseDigestAndDetectsTampering(t *te
 	}
 
 	mustWriteFile(t, filepath.Join(root1, "tasks", "Org__Repo-10", "tests", "test.sh"), []byte("#!/bin/bash\nexit 0\n"), 0o600)
-	if _, err := ensurePinnedHarborDataset(context.Background(), repo, SWERebenchV2Dataset); err == nil {
-		t.Fatal("expected tampered cached Harbor dataset to fail verification")
-	}
-	badDockerfile := filepath.Join(t.TempDir(), "Dockerfile")
-	mustWriteFile(t, badDockerfile, []byte("FROM docker.io/swerebenchv2/foo:latest\n"), 0o600)
-	if _, _, err := parseSWERebenchTaskImage(badDockerfile); err == nil {
-		t.Fatal("expected unpinned Dockerfile image to fail")
+	if _, err := datasets.ensurePinnedTaskRoot(t.Context(), repo, BenchmarkSourceSWERebenchV2, ""); err == nil || !strings.Contains(err.Error(), "release digest") || *downloads != 1 {
+		t.Fatalf("expected cached digest mismatch without redownload: downloads=%d err=%v", *downloads, err)
 	}
 }
 
@@ -548,7 +549,7 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	}
 
 	repo := t.TempDir()
-	datasetRoot := cachedTaskRootPath(repo, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
+	datasetRoot := defaultPinnedDatasets().cachedTaskRootPath(repo, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
 	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("5", 64))
 	checksum, err := TaskTreeChecksum(filepath.Join(datasetRoot, "tasks", "Org__Repo-10"))
 	if err != nil {
@@ -608,7 +609,9 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 		return nil, nil
 	})
 	repoRoot := t.TempDir()
-	datasetRoot := cachedTaskRootPath(repoRoot, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
+	// Recovery only needs the cached task matching the retained checksum.
+	datasets := pinnedDatasets{release: harborReleaseSpec{taskCount: 1, digest: strings.Repeat("d", 64)}}
+	datasetRoot := datasets.cachedTaskRootPath(repoRoot, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
 	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("b", 64))
 	harborChecksum, err := TaskTreeChecksum(filepath.Join(datasetRoot, "tasks", "Org__Repo-10"))
 	if err != nil {
@@ -665,7 +668,7 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), repoRoot, matrixPreparation{
 		tasks: planTasks, checksums: map[string]string{"Org__Repo-10": harborChecksum},
 		environments: map[string]string{"Org__Repo-10": envHash}, arms: []matrixArm{arm},
-	}, nil)
+	}, nil, datasets)
 	if err != nil || recovered != 1 {
 		t.Fatalf("SWE-rebench terminal timeout recovery = (%d, %v), want (1, nil)", recovered, err)
 	}
@@ -693,10 +696,10 @@ func (executor *sweRebenchStudyExecutor) Execute(_ context.Context, request Exec
 }
 
 func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.T) {
-	stubHarborTwoTaskRelease(t, "org__repo-1", "org__repo-2")
 	origWrapper, origEnvAdapter := sweRebenchPatchVerifierWrapper, slices.Clone(pierTaskEnvironment)
 	t.Cleanup(func() { sweRebenchPatchVerifierWrapper, pierTaskEnvironment = origWrapper, origEnvAdapter })
 	r := defaultReadiness()
+	r.datasets, _ = stubHarborRelease(t, "org__repo-1", "org__repo-2")
 	r.runDocker = func(_ context.Context, args ...string) ([]byte, error) {
 		if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
 			return []byte("linux/amd64\n"), nil
@@ -707,6 +710,7 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 	root := t.TempDir()
 	checks, _ := stubStudyInfrastructure(t, root)
 	checks.validateAuthentication = validateAuthentication
+	checks.datasets = r.datasets
 	checks.prepareTasks = r.prepareBenchmarkTasks
 	studyPath := writeSWERebenchStudyFiles(t, root, makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourceEstimatedFromTokens, "codex", "gpt-5.6-sol", "medium", 1))
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"fixture"}`))

@@ -508,9 +508,6 @@ func TestRetainedPierErrorOmitsStaleSubmissionDiagnostic(t *testing.T) {
 
 func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 	root := t.TempDir()
-	originalCheckout := ensurePinnedBenchmarkCheckout
-	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return root, nil }
-	t.Cleanup(func() { ensurePinnedBenchmarkCheckout = originalCheckout })
 	var cleanupErr error
 	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
 		if cleanupErr != nil {
@@ -527,6 +524,7 @@ func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 		Attempt: 1, EventID: "trial", Model: Model{Adapter: adapterCodex}, Arm: ArmTreatment, AgentTimeoutMultiplier: 1,
 		Bundle: &TreatmentBundle{AdapterPath: root, CredentialNames: []string{"AL_TEST_TOKEN", "AL_REMOVED_TOKEN"}},
 	}
+	request.datasets = &pinnedDatasets{checkout: func(context.Context, string) (string, error) { return root, nil }}
 	for _, tc := range []struct{ adapter, kind, message, exit, want string }{
 		{adapterCodex, "$AL_TEST_TOKEN", "raw-message", "7", "pier treatment runtime preflight failed: exit status 7"},
 		{adapterCodex, "$AL_TEST_TOKEN", "raw-message", "0", "runtime preflight failed: Pier recorded a trial exception"},

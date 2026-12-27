@@ -33,18 +33,18 @@ const (
 var embeddedReadinessContracts embed.FS
 
 type taskReadiness struct {
-	contracts      fs.FS
-	diskCapacity   dockerDiskProbe
-	runDocker      func(context.Context, ...string) ([]byte, error)
-	ensureTaskRoot func(context.Context, string, string, string) (string, error)
+	contracts    fs.FS
+	diskCapacity dockerDiskProbe
+	runDocker    func(context.Context, ...string) ([]byte, error)
+	datasets     pinnedDatasets
 }
 
 func defaultReadiness() taskReadiness {
 	return taskReadiness{
-		contracts:      embeddedReadinessContracts,
-		diskCapacity:   detectDockerDiskAvailable,
-		runDocker:      runDockerCommand,
-		ensureTaskRoot: ensurePinnedTaskRoot,
+		contracts:    embeddedReadinessContracts,
+		diskCapacity: detectDockerDiskAvailable,
+		runDocker:    runDockerCommand,
+		datasets:     defaultPinnedDatasets(),
 	}
 }
 

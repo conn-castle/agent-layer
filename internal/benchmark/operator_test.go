@@ -414,17 +414,15 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"control\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"control-instructions\"\n[[experiments]]\nname = \"treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"treatment-instructions\"\n")
 	checks, _ := stubStudyInfrastructure(t, root)
 	originalBundles := stageBenchmarkExperimentBundles
-	originalCheckout := ensurePinnedBenchmarkCheckout
 	t.Cleanup(func() {
 		stageBenchmarkExperimentBundles = originalBundles
-		ensurePinnedBenchmarkCheckout = originalCheckout
 	})
 	controlBundle, treatmentBundle := fakeStudyTreatmentBundle(), fakeStudyTreatmentBundle()
 	controlBundle.ManifestHash, treatmentBundle.ManifestHash = "control", "treatment"
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 		return []*TreatmentBundle{controlBundle, treatmentBundle}, nil
 	}
-	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return "checkout", nil }
+	checks.datasets.checkout = func(context.Context, string) (string, error) { return "checkout", nil }
 	var preflights, reclaimed []string
 	checks.preflightRuntime = func(_ context.Context, request ExecutionRequest) error {
 		preflights = append(preflights, request.Bundle.ManifestHash+":"+request.Task)

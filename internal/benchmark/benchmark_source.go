@@ -76,27 +76,39 @@ type harborDatasetManifest struct {
 }
 
 type harborReleaseSpec struct {
-	taskCount     int
-	releaseDigest string
+	taskCount int
+	digest    string
 }
 
-var (
-	sweRebenchReleaseSpec = harborReleaseSpec{
-		taskCount:     SWERebenchV2TaskCount,
-		releaseDigest: SWERebenchV2ReleaseDigest,
+// pinnedDatasets keeps acquisition and cache validation on the same release
+// for the lifetime of a study or readiness audit.
+type pinnedDatasets struct {
+	checkout func(context.Context, string) (string, error)
+	download func(context.Context, string, string) ([]byte, error)
+	release  harborReleaseSpec
+}
+
+func defaultPinnedDatasets() pinnedDatasets {
+	return pinnedDatasets{
+		checkout: ensurePinnedCheckout,
+		download: runHarborDownloadCommand,
+		release: harborReleaseSpec{
+			taskCount: SWERebenchV2TaskCount,
+			digest:    SWERebenchV2ReleaseDigest,
+		},
 	}
-	ensurePinnedHarborDatasetFunc = ensurePinnedHarborDataset
-	runHarborDownloadCommand      = func(ctx context.Context, dataset, outputDir string) ([]byte, error) {
-		command := exec.CommandContext(
-			ctx,
-			commandUVX,
-			"--from", "harbor=="+HarborVersion,
-			"harbor", "download", dataset,
-			"--export", "--output-dir", outputDir,
-		) // #nosec G204 -- Harbor version and dataset reference are pinned benchmark inputs.
-		return command.CombinedOutput()
-	}
-)
+}
+
+func runHarborDownloadCommand(ctx context.Context, dataset, outputDir string) ([]byte, error) {
+	command := exec.CommandContext(
+		ctx,
+		commandUVX,
+		"--from", "harbor=="+HarborVersion,
+		"harbor", "download", dataset,
+		"--export", "--output-dir", outputDir,
+	) // #nosec G204 -- Harbor version and dataset reference are pinned benchmark inputs.
+	return command.CombinedOutput()
+}
 
 // NormalizeBenchmarkSource trims and validates a benchmark source identifier,
 // defaulting an empty value to DeepSWE.
@@ -157,50 +169,50 @@ func computeHarborReleaseDigest(checksums map[string]string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func validateHarborReleaseChecksums(dataset string, checksums map[string]string) (string, error) {
-	if len(checksums) != sweRebenchReleaseSpec.taskCount {
-		return "", fmt.Errorf("pinned Harbor dataset %s requires %d tasks, found %d", dataset, sweRebenchReleaseSpec.taskCount, len(checksums))
+func (release harborReleaseSpec) validateChecksums(dataset string, checksums map[string]string) (string, error) {
+	if len(checksums) != release.taskCount {
+		return "", fmt.Errorf("pinned Harbor dataset %s requires %d tasks, found %d", dataset, release.taskCount, len(checksums))
 	}
 	releaseDigest := computeHarborReleaseDigest(checksums)
-	if releaseDigest != sweRebenchReleaseSpec.releaseDigest {
-		return "", fmt.Errorf("pinned Harbor dataset %s release digest %s does not match pinned release %s", dataset, releaseDigest, sweRebenchReleaseSpec.releaseDigest)
+	if releaseDigest != release.digest {
+		return "", fmt.Errorf("pinned Harbor dataset %s release digest %s does not match pinned release %s", dataset, releaseDigest, release.digest)
 	}
 	return releaseDigest, nil
 }
 
-func harborDatasetCacheDir(repoRoot, dataset string) string {
-	sum := sha256.Sum256([]byte(HarborVersion + "\x00" + dataset + "\x00" + sweRebenchReleaseSpec.releaseDigest))
+func (release harborReleaseSpec) cacheDir(repoRoot, dataset string) string {
+	sum := sha256.Sum256([]byte(HarborVersion + "\x00" + dataset + "\x00" + release.digest))
 	slug := sanitizeCachedImageTaskSlug(dataset)
 	return filepath.Join(benchmarkStateRoot(repoRoot, BenchmarkSourceSWERebenchV2), "datasets", slug+"-"+hex.EncodeToString(sum[:8]))
 }
 
-func cachedTaskRootPath(repoRoot, source, dataset string) string {
+func (d pinnedDatasets) cachedTaskRootPath(repoRoot, source, dataset string) string {
 	if isSWERebenchSource(source) {
 		if dataset == "" {
 			dataset = SWERebenchV2Dataset
 		}
-		return harborDatasetCacheDir(repoRoot, dataset)
+		return d.release.cacheDir(repoRoot, dataset)
 	}
-	return filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit)
+	return deepSWECheckoutPath(repoRoot)
 }
 
-func ensurePinnedTaskRoot(ctx context.Context, repoRoot, source, dataset string) (string, error) {
+func (d pinnedDatasets) ensurePinnedTaskRoot(ctx context.Context, repoRoot, source, dataset string) (string, error) {
 	if isSWERebenchSource(source) {
 		if dataset == "" {
 			dataset = SWERebenchV2Dataset
 		}
-		return ensurePinnedHarborDatasetFunc(ctx, repoRoot, dataset)
+		return d.ensurePinnedHarborDataset(ctx, repoRoot, dataset)
 	}
-	return ensurePinnedBenchmarkCheckout(ctx, repoRoot)
+	return d.checkout(ctx, repoRoot)
 }
 
-func ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (string, error) {
+func (d pinnedDatasets) ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (string, error) {
 	shortName, err := harborDatasetShortName(dataset)
 	if err != nil {
 		return "", err
 	}
-	datasetRoot := harborDatasetCacheDir(repoRoot, dataset)
-	if valid, err := validateExistingHarborDataset(datasetRoot, dataset); err != nil {
+	datasetRoot := d.release.cacheDir(repoRoot, dataset)
+	if valid, err := d.release.validateExistingDataset(datasetRoot, dataset); err != nil {
 		return "", err
 	} else if valid {
 		return datasetRoot, nil
@@ -219,7 +231,7 @@ func ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (s
 	if err := os.MkdirAll(rawOutput, 0o700); err != nil {
 		return "", fmt.Errorf("create SWE-rebench raw download directory: %w", err)
 	}
-	output, err := runHarborDownloadCommand(ctx, dataset, rawOutput)
+	output, err := d.download(ctx, dataset, rawOutput)
 	if err != nil {
 		return "", fmt.Errorf("download pinned Harbor dataset %s via harbor==%s: %w: %s", dataset, HarborVersion, err, strings.TrimSpace(string(output)))
 	}
@@ -240,7 +252,7 @@ func ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (s
 	if err != nil {
 		return "", fmt.Errorf("validate downloaded Harbor dataset %s: %w", dataset, err)
 	}
-	releaseDigest, err := validateHarborReleaseChecksums(dataset, checksums)
+	releaseDigest, err := d.release.validateChecksums(dataset, checksums)
 	if err != nil {
 		return "", err
 	}
@@ -256,7 +268,7 @@ func ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (s
 		return "", fmt.Errorf("write SWE-rebench dataset manifest: %w", err)
 	}
 	if err := os.Rename(staged, datasetRoot); err != nil {
-		if valid, validationErr := validateExistingHarborDataset(datasetRoot, dataset); validationErr != nil {
+		if valid, validationErr := d.release.validateExistingDataset(datasetRoot, dataset); validationErr != nil {
 			return "", validationErr
 		} else if valid {
 			return datasetRoot, nil
@@ -266,7 +278,7 @@ func ensurePinnedHarborDataset(ctx context.Context, repoRoot, dataset string) (s
 	return datasetRoot, nil
 }
 
-func validateExistingHarborDataset(datasetRoot, dataset string) (bool, error) {
+func (release harborReleaseSpec) validateExistingDataset(datasetRoot, dataset string) (bool, error) {
 	info, err := os.Stat(datasetRoot)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -284,8 +296,8 @@ func validateExistingHarborDataset(datasetRoot, dataset string) (bool, error) {
 	if manifest.Schema != harborDatasetManifestSchema ||
 		manifest.HarborVersion != HarborVersion ||
 		manifest.Dataset != dataset ||
-		manifest.ReleaseDigest != sweRebenchReleaseSpec.releaseDigest ||
-		manifest.TaskCount != sweRebenchReleaseSpec.taskCount ||
+		manifest.ReleaseDigest != release.digest ||
+		manifest.TaskCount != release.taskCount ||
 		manifest.TaskCount != len(manifest.TaskChecksums) {
 		return false, fmt.Errorf("cached Harbor dataset manifest for %s is invalid or mismatched", dataset)
 	}
@@ -294,7 +306,7 @@ func validateExistingHarborDataset(datasetRoot, dataset string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("verify cached Harbor dataset %s: %w", dataset, err)
 	}
-	if _, err := validateHarborReleaseChecksums(dataset, actualChecksums); err != nil {
+	if _, err := release.validateChecksums(dataset, actualChecksums); err != nil {
 		return false, fmt.Errorf("verify cached Harbor dataset %s: %w", dataset, err)
 	}
 	for task, expected := range manifest.TaskChecksums {
@@ -334,8 +346,8 @@ func computeHarborTaskChecksums(tasksDir string) (map[string]string, error) {
 	return checksums, nil
 }
 
-func listPinnedHarborTasks(datasetRoot, dataset string) ([]benchmarkPlanTask, error) {
-	valid, err := validateExistingHarborDataset(datasetRoot, dataset)
+func (release harborReleaseSpec) listTasks(datasetRoot, dataset string) ([]benchmarkPlanTask, error) {
+	valid, err := release.validateExistingDataset(datasetRoot, dataset)
 	if err != nil {
 		return nil, err
 	}

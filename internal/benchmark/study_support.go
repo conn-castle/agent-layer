@@ -139,7 +139,7 @@ func betaFraction(a, b, x float64) float64 {
 }
 
 func (r taskReadiness) prepareBenchmarkTasks(ctx context.Context, repoRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-	checkout, err := r.ensureTaskRoot(ctx, repoRoot, target.source, target.dataset)
+	checkout, err := r.datasets.ensurePinnedTaskRoot(ctx, repoRoot, target.source, target.dataset)
 	if err != nil {
 		return nil, nil, err
 	}

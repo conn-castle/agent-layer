@@ -394,7 +394,7 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 		checksums:    map[string]string{request.Task: request.TaskChecksum},
 		environments: map[string]string{request.Task: request.EnvironmentIdentity},
 	}
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil)
+	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil, defaultPinnedDatasets())
 	if err != nil || recovered != 1 {
 		t.Fatalf("recovery-only result = %d, %v", recovered, err)
 	}
@@ -429,7 +429,7 @@ func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
 		checksums:    map[string]string{request.Task: request.TaskChecksum},
 		environments: map[string]string{request.Task: request.EnvironmentIdentity},
 	}
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil)
+	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, preparation, nil, defaultPinnedDatasets())
 	if err != nil || recovered != 0 {
 		t.Fatalf("unclassified recovery = %d, %v", recovered, err)
 	}
@@ -626,7 +626,7 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 		len(loaded.arms[0].Bundle.Manifest.Files) != 1 {
 		t.Fatalf("loaded recovery lost pinned treatment provenance: %#v", loaded.arms[0].Bundle)
 	}
-	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, loaded, nil)
+	recovered, err := recoverTerminalVerifierTimeoutCells(context.Background(), request.RepoRoot, loaded, nil, defaultPinnedDatasets())
 	if err != nil || recovered != 1 {
 		t.Fatalf("treatment recovery = %d, %v", recovered, err)
 	}

@@ -124,7 +124,7 @@ func (PierExecutor) replayVerifier(ctx context.Context, request ExecutionRequest
 		return AttemptResult{}, fmt.Errorf("retained execution does not prove a clean provider completion followed by a verifier-phase failure; refusing both replay and a paid retry; staging directory: %s", checkpoint.StagePath)
 	}
 
-	checkout, err := ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
+	checkout, err := request.pinnedDatasets().ensurePinnedTaskRoot(ctx, request.RepoRoot, request.BenchmarkSource, request.Dataset)
 	if err != nil {
 		return AttemptResult{}, err
 	}
