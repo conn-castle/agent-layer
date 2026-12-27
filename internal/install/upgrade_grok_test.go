@@ -24,6 +24,8 @@ func TestGrokUpgradePreservesRepoLocalHome(t *testing.T) {
 		{"dotted", "1.13.1", "agents.grok.enabled = true # keep\n|[other]\n", "agents.grok." + setting + "\n", true},
 		{"inline", "1.13.1", "agents = { grok = { |enabled=true, model='custom' } } # keep\n", setting + ", ", true},
 		{"empty inline", "1.13.1", "[agents]\ngrok = {|} # keep\n", setting, true},
+		{"CRLF inline", "1.13.1", "agents = { grok = { |enabled = true } }\r\n", setting + ", ", true},
+		{"CRLF inline comment", "1.13.1", "[agents]\r\ngrok = {|} # keep\r\n", setting, true},
 		{"explicit choice is preserved", "1.13.1", section + "enabled = true\nlocal_config_dir=false # keep", "", false},
 		{"new repo keeps shared default", "1.14.0", section + "enabled = true\n", "", nil},
 	} {

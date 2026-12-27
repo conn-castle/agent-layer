@@ -150,7 +150,8 @@ func (e *Editor) InsertPathValue(path []string, value any) error {
 	lines := e.Lines[target.Start : target.End+1]
 	source := strings.Join(lines, "\n")
 	var parser unstable.Parser
-	parser.Reset([]byte(source))
+	// Restore the line terminator for parsing so CRLF never ends in a bare CR.
+	parser.Reset([]byte(source + "\n"))
 	if !parser.NextExpression() {
 		return fmt.Errorf("parse inline assignment: %w", parser.Error())
 	}
