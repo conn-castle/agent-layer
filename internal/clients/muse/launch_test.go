@@ -85,7 +85,7 @@ func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
 		{&off, true, foreign, foreign, true, ""},
 		{&on, true, foreign, foreign, true, "MUSE_SESSIONS_DIR is set to"},
 		{&on, true, wtLocal, local, true, "redirecting worktree"},
-		{&on, true, aliasLocal, aliasLocal, true, ""},
+		{&on, true, aliasLocal, local, true, ""},
 		{&on, false, "", local, true, ""},
 		{&on, true, "", local, true, ""},
 	} {
@@ -112,6 +112,22 @@ func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 	require.NoDirExists(t, filepath.Join(root, ".muse-config"))
+
+	// A direct symlink to the managed sessions leaf must still export the
+	// canonical managed path (so the adjacent index stays under .muse-data)
+	// when enabled, and be cleared as stale when disabled.
+	require.NoError(t, os.MkdirAll(local, 0o700))
+	leafAlias := filepath.Join(t.TempDir(), "sessions")
+	require.NoError(t, os.Symlink(local, leafAlias))
+	var leafWarn bytes.Buffer
+	gotLeafOn, err := ConfigureEnvironment(&config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}, []string{"MUSE_SESSIONS_DIR=" + leafAlias}, &leafWarn)
+	require.NoError(t, err)
+	require.Equal(t, []string{"MUSE_SESSIONS_DIR=" + local}, gotLeafOn)
+	require.Empty(t, leafWarn.String())
+	gotLeafOff, err := ConfigureEnvironment(&config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &off}}}}, []string{"MUSE_SESSIONS_DIR=" + leafAlias}, &leafWarn)
+	require.NoError(t, err)
+	require.Empty(t, gotLeafOff)
+	require.Empty(t, leafWarn.String())
 
 	// Foreign override with local_config_dir enabled does not create .muse-data.
 	freshRoot := t.TempDir()

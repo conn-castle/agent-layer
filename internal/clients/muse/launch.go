@@ -62,8 +62,8 @@ func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning i
 		}
 		return clients.UnsetEnv(env, EnvSessionsDir), nil
 	}
+	expected := filepath.Join(configRoot, filepath.FromSlash(sessionsDirName))
 	if warning != nil {
-		expected := filepath.Join(configRoot, filepath.FromSlash(sessionsDirName))
 		switch {
 		case selection.WorktreeRedirect:
 			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvSessionsDir, current, expected)
@@ -76,6 +76,9 @@ func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning i
 		if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
 			return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)
 		}
+		// Export the managed path rather than an alias spelling so Muse keeps
+		// its adjacent session index inside private .muse-data.
+		return clients.SetUniqueEnv(env, EnvSessionsDir, expected), nil
 	}
 	return clients.SetUniqueEnv(env, EnvSessionsDir, selection.Home), nil
 }
