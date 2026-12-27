@@ -138,8 +138,8 @@ func betaFraction(a, b, x float64) float64 {
 	return result
 }
 
-func prepareBenchmarkTasks(ctx context.Context, repoRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-	checkout, err := ensurePinnedTaskRoot(ctx, repoRoot, target.source, target.dataset)
+func (r taskReadiness) prepareBenchmarkTasks(ctx context.Context, repoRoot string, target benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
+	checkout, err := r.ensureTaskRoot(ctx, repoRoot, target.source, target.dataset)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -153,13 +153,13 @@ func prepareBenchmarkTasks(ctx context.Context, repoRoot string, target benchmar
 		}
 		checksums[task.ID] = checksum
 	}
-	if err := preflightTaskStartups(target.source, checkout, tasks); err != nil {
+	if err := r.validatePlanTaskStartups(target.source, checkout, tasks); err != nil {
 		validationErrors = append(validationErrors, err)
 	}
 	if len(validationErrors) > 0 {
 		return nil, nil, fmt.Errorf("selected benchmark tasks failed static validation:\n%w", errors.Join(validationErrors...))
 	}
-	environments, err := certifyBenchmarkTaskEnvironments(ctx, repoRoot, target, checkout, tasks, checksums)
+	environments, err := r.certifyPlan(ctx, repoRoot, target, checkout, tasks, checksums)
 	if err != nil {
 		return nil, nil, err
 	}

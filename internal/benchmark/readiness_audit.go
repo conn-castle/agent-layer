@@ -88,6 +88,10 @@ type ReadinessAuditOutcome struct {
 // CheckAllTaskReadiness validates and certifies every task in the pinned
 // benchmark catalog without invoking a provider model or Pier.
 func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (ReadinessAuditOutcome, error) {
+	return defaultReadiness().checkAllTaskReadiness(ctx, options)
+}
+
+func (r taskReadiness) checkAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (ReadinessAuditOutcome, error) {
 	source, err := normalizeBenchmarkSource(options.BenchmarkSource)
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
@@ -128,7 +132,7 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
-	checkout, err := ensurePinnedTaskRoot(ctx, options.RepoRoot, source, dataset)
+	checkout, err := r.ensureTaskRoot(ctx, options.RepoRoot, source, dataset)
 	if err != nil {
 		return ReadinessAuditOutcome{}, err
 	}
@@ -152,7 +156,7 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 	checksums := make([]string, len(tasks))
 	for index, task := range tasks {
 		results[index] = ReadinessAuditTask{Task: task.ID, Status: readinessStatusFailed}
-		checksum, err := prepareTaskReadiness(options.RepoRoot, source, checkout, task.ID)
+		checksum, err := r.prepareTaskReadiness(options.RepoRoot, source, checkout, task.ID)
 		if err != nil {
 			results[index].Error = err.Error()
 			continue
@@ -167,7 +171,7 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 		emit("resources", "Checking Docker disk capacity before image pulls")
 		pending := make([]benchmarkPlanTask, 0, len(tasks))
 		for index, task := range tasks {
-			certified, err := taskReadinessAlreadyCertified(options.RepoRoot, target, checkout, task.ID, checksums[index])
+			certified, err := r.alreadyCertified(options.RepoRoot, target, checkout, task.ID, checksums[index])
 			if err != nil {
 				return ReadinessAuditOutcome{}, err
 			}
@@ -180,7 +184,7 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 		}
 	}
 	if options.RemoveTaskImages {
-		return checkTaskReadinessWithBoundedDisk(ctx, options, checkout, tasks, checksums, results)
+		return r.checkWithBoundedDisk(ctx, options, checkout, tasks, checksums, results)
 	}
 
 	jobs := make(chan int)
@@ -210,7 +214,7 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 				task := tasks[index].ID
 				results[index] = ReadinessAuditTask{Task: task, Status: readinessStatusFailed}
 				emitProgress(ReadinessAuditProgress{Task: task, Status: readinessStatusChecking, Completed: int(completed.Load()), Required: len(tasks)})
-				if err := auditTaskReadinessWithTimeout(auditContext, options, checkout, task, checksums[index]); err != nil {
+				if err := r.auditTaskReadinessWithTimeout(auditContext, options, checkout, task, checksums[index]); err != nil {
 					results[index].Error = err.Error()
 					if isReadinessInfrastructureFailure(err) {
 						results[index].Status = readinessStatusBlocked
@@ -237,10 +241,10 @@ func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (
 	return summarizeReadinessAudit(target, results), nil
 }
 
-func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAuditOptions, checkout string, tasks []benchmarkPlanTask, checksums []string, results []ReadinessAuditTask) (ReadinessAuditOutcome, error) {
+func (r taskReadiness) checkWithBoundedDisk(ctx context.Context, options ReadinessAuditOptions, checkout string, tasks []benchmarkPlanTask, checksums []string, results []ReadinessAuditTask) (ReadinessAuditOutcome, error) {
 	target := benchmarkTarget{source: options.BenchmarkSource, dataset: options.Dataset}
 	for index, task := range tasks {
-		readiness, err := loadTaskReadiness(options.BenchmarkSource, checkout, task.ID)
+		readiness, err := r.load(options.BenchmarkSource, checkout, task.ID)
 		if err != nil {
 			return summarizeReadinessAudit(target, results), err
 		}
@@ -248,7 +252,7 @@ func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAud
 		if options.OnTaskProgress != nil {
 			options.OnTaskProgress(ReadinessAuditProgress{Task: task.ID, Status: readinessStatusChecking, Completed: index, Required: len(tasks)})
 		}
-		auditErr := auditTaskReadinessWithTimeout(ctx, options, checkout, task.ID, checksums[index])
+		auditErr := r.auditTaskReadinessWithTimeout(ctx, options, checkout, task.ID, checksums[index])
 		if auditErr == nil {
 			results[index].Status = readinessStatusCertified
 		} else {
@@ -267,7 +271,7 @@ func checkTaskReadinessWithBoundedDisk(ctx context.Context, options ReadinessAud
 		if options.OnTaskProgress != nil {
 			options.OnTaskProgress(ReadinessAuditProgress{Task: task.ID, Status: results[index].Status, Completed: index + 1, Required: len(tasks)})
 		}
-		if cleanupErr := removeTaskReadinessImages(ctx, readiness); cleanupErr != nil {
+		if cleanupErr := r.removeImages(ctx, readiness); cleanupErr != nil {
 			return summarizeReadinessAudit(target, results), errors.Join(auditErr, fmt.Errorf("reclaim benchmark readiness Docker images: %w", cleanupErr))
 		}
 		if results[index].Status == readinessStatusBlocked {
@@ -311,14 +315,14 @@ func cachedTaskImageTagPrefix(repo, task string) string {
 // listCachedTaskImages finds task-scoped al-benchmark-main and
 // al-benchmark-verifier tags for one task. The shared al-benchmark-egress-proxy
 // image is intentionally excluded so concurrent runs can reuse it safely.
-func listCachedTaskImages(ctx context.Context, task string) ([]string, error) {
+func (r taskReadiness) listCachedTaskImages(ctx context.Context, task string) ([]string, error) {
 	if task == "" {
 		return nil, nil
 	}
 	var refs []string
 	for _, repo := range []string{cachedMainImageRepository, cachedVerifierImageRepository} {
 		prefix := cachedTaskImageTagPrefix(repo, task)
-		output, err := runTaskReadinessCommand(
+		output, err := r.runDocker(
 			ctx, dockerImageResource, "ls",
 			"--filter", "reference="+prefix+"*",
 			dockerFormatFlag, "{{.Repository}}:{{.Tag}}",
@@ -344,8 +348,8 @@ func listCachedTaskImages(ctx context.Context, task string) ([]string, error) {
 	return refs, nil
 }
 
-func removeTaskReadinessImages(ctx context.Context, readiness loadedTaskReadiness) error {
-	cached, err := listCachedTaskImages(ctx, readiness.contract.Task)
+func (r taskReadiness) removeImages(ctx context.Context, readiness loadedTaskReadiness) error {
+	cached, err := r.listCachedTaskImages(ctx, readiness.contract.Task)
 	if err != nil {
 		return err
 	}
@@ -362,7 +366,7 @@ func removeTaskReadinessImages(ctx context.Context, readiness loadedTaskReadines
 	}
 	var errs []error
 	for _, image := range images {
-		output, err := runTaskReadinessCommand(ctx, dockerImageResource, "rm", dockerForceFlag, image)
+		output, err := r.runDocker(ctx, dockerImageResource, "rm", dockerForceFlag, image)
 		if err != nil && !strings.Contains(strings.ToLower(string(output)), "no such image") {
 			errs = append(errs, fmt.Errorf("remove exact task images (%s): %w: %s", image, err, strings.TrimSpace(string(output))))
 		}
@@ -521,7 +525,7 @@ func listPinnedBenchmarkTasks(checkout string) ([]benchmarkPlanTask, error) {
 	return tasks, nil
 }
 
-func prepareTaskReadiness(repoRoot, source, checkout, task string) (string, error) {
+func (r taskReadiness) prepareTaskReadiness(repoRoot, source, checkout, task string) (string, error) {
 	checksum, err := validateBenchmarkTaskTree(source, checkout, task)
 	if err != nil {
 		return "", fmt.Errorf("validate task tree: %w", err)
@@ -535,27 +539,21 @@ func prepareTaskReadiness(repoRoot, source, checkout, task string) (string, erro
 		return "", fmt.Errorf("create readiness audit staging directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
-	if _, _, _, err := prepareTaskExecution(source, checkout, task, checksum, stage); err != nil {
+	if _, _, _, err := r.prepareTaskExecution(source, checkout, task, checksum, stage); err != nil {
 		return "", fmt.Errorf("prepare task startup: %w", err)
 	}
 	return checksum, nil
 }
 
-func auditTaskReadiness(ctx context.Context, repoRoot string, target benchmarkTarget, checkout, task, checksum string) error {
-	if _, err := certifyTaskEnvironment(ctx, repoRoot, target, checkout, task, checksum); err != nil {
-		return err
-	}
-	return nil
-}
-
-func auditTaskReadinessWithTimeout(ctx context.Context, options ReadinessAuditOptions, checkout, task, checksum string) error {
+func (r taskReadiness) auditTaskReadinessWithTimeout(ctx context.Context, options ReadinessAuditOptions, checkout, task, checksum string) error {
 	target := benchmarkTarget{source: options.BenchmarkSource, dataset: options.Dataset}
 	if options.TaskTimeout == 0 {
-		return auditTaskReadiness(ctx, options.RepoRoot, target, checkout, task, checksum)
+		_, err := r.certify(ctx, options.RepoRoot, target, checkout, task, checksum)
+		return err
 	}
 	taskContext, cancel := context.WithTimeout(ctx, options.TaskTimeout)
 	defer cancel()
-	err := auditTaskReadiness(taskContext, options.RepoRoot, target, checkout, task, checksum)
+	_, err := r.certify(taskContext, options.RepoRoot, target, checkout, task, checksum)
 	if errors.Is(taskContext.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("benchmark task %s readiness timed out after %s: %w", task, options.TaskTimeout, context.DeadlineExceeded)
 	}

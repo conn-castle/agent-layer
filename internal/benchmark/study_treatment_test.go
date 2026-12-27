@@ -963,9 +963,8 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 	writeParsedBareStudy(t, root, "luna:low")
 	tasks := []string{"first-task", "second-task"}
 	writeAuditCatalogFixture(t, checkout, tasks...)
-	installAuditCheckout(t, checkout)
 	overlayBuildSequence := 1
-	installReadinessTestBoundaries(t, studyOverlayContractsFixture(tasks...), func(_ context.Context, arguments ...string) ([]byte, error) {
+	r := readinessForCheckout(checkout, studyOverlayContractsFixture(tasks...), func(_ context.Context, arguments ...string) ([]byte, error) {
 		switch arguments[0] {
 		case "build":
 			for index, argument := range arguments {
@@ -985,7 +984,8 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 
 	originalPreflight, originalVerify := preflightBenchmark, verifyBenchmarkPier
 	originalAuth, originalRuntime := validateBenchmarkAuthentication, preflightTreatmentRuntime
-	originalArchitecture := dockerHostArchitecture
+	originalArchitecture, originalPrepare := dockerHostArchitecture, prepareBenchmarkTaskSet
+	prepareBenchmarkTaskSet = r.prepareBenchmarkTasks
 	preflightBenchmark = func([]parsedSelection) error { return nil }
 	verifyBenchmarkPier = func(context.Context) error { return nil }
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
@@ -996,7 +996,7 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 	t.Cleanup(func() {
 		preflightBenchmark, verifyBenchmarkPier = originalPreflight, originalVerify
 		validateBenchmarkAuthentication, preflightTreatmentRuntime = originalAuth, originalRuntime
-		dockerHostArchitecture = originalArchitecture
+		dockerHostArchitecture, prepareBenchmarkTaskSet = originalArchitecture, originalPrepare
 	})
 
 	first, err := RunStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true})

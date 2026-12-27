@@ -549,8 +549,8 @@ type runtimePreflightReceipt struct {
 }
 
 var (
-	loadStudyTaskReadiness = loadTaskReadiness
-	reclaimStudyTaskImages = removeTaskReadinessImages
+	loadStudyTaskReadiness = defaultReadiness().load
+	reclaimStudyTaskImages = defaultReadiness().removeImages
 )
 
 // serialTaskReclaimingExecutor retains a task image across all of that task's

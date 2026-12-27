@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -33,7 +32,19 @@ const (
 //go:embed readiness/*/*/*
 var embeddedReadinessContracts embed.FS
 
-var readinessContracts fs.FS = embeddedReadinessContracts
+type taskReadiness struct {
+	contracts      fs.FS
+	runDocker      func(context.Context, ...string) ([]byte, error)
+	ensureTaskRoot func(context.Context, string, string, string) (string, error)
+}
+
+func defaultReadiness() taskReadiness {
+	return taskReadiness{
+		contracts:      embeddedReadinessContracts,
+		runDocker:      runDockerCommand,
+		ensureTaskRoot: ensurePinnedTaskRoot,
+	}
+}
 
 type taskReadinessContract struct {
 	Schema            string `json:"schema"`
@@ -66,12 +77,7 @@ type loadedTaskReadiness struct {
 	agentCheck    []byte
 }
 
-var runTaskReadinessCommand = func(ctx context.Context, arguments ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, commandDocker, arguments...) // #nosec G204 -- inputs come from validated embedded contracts.
-	return command.CombinedOutput()
-}
-
-func loadTaskReadiness(source, checkout, task string) (loadedTaskReadiness, error) {
+func (r taskReadiness) load(source, checkout, task string) (loadedTaskReadiness, error) {
 	if isSWERebenchSource(source) {
 		return loadSWERebenchTaskReadiness(checkout, task)
 	}
@@ -79,7 +85,7 @@ func loadTaskReadiness(source, checkout, task string) (loadedTaskReadiness, erro
 		return loadedTaskReadiness{}, fmt.Errorf("invalid benchmark task %q", task)
 	}
 	root := filepath.ToSlash(filepath.Join("readiness", DeepSWECommit, task))
-	contractData, err := fs.ReadFile(readinessContracts, root+"/contract.json")
+	contractData, err := fs.ReadFile(r.contracts, root+"/contract.json")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return loadedTaskReadiness{}, fmt.Errorf("benchmark task %s has no mandatory environment readiness contract for DeepSWE %s", task, DeepSWECommit)
@@ -104,7 +110,7 @@ func loadTaskReadiness(source, checkout, task string) (loadedTaskReadiness, erro
 	if _, err := hex.DecodeString(strings.TrimPrefix(contract.ImageDigest, "sha256:")); err != nil {
 		return loadedTaskReadiness{}, fmt.Errorf("benchmark task %s has an invalid image digest: %w", task, err)
 	}
-	check, err := fs.ReadFile(readinessContracts, root+"/"+contract.Check)
+	check, err := fs.ReadFile(r.contracts, root+"/"+contract.Check)
 	if err != nil || len(bytes.TrimSpace(check)) == 0 {
 		return loadedTaskReadiness{}, fmt.Errorf("read benchmark task %s readiness program: %w", task, err)
 	}
@@ -117,14 +123,14 @@ func loadTaskReadiness(source, checkout, task string) (loadedTaskReadiness, erro
 	}
 	var overlay []byte
 	if contract.AgentImageOverlay != "" {
-		overlay, err = fs.ReadFile(readinessContracts, root+"/"+contract.AgentImageOverlay)
+		overlay, err = fs.ReadFile(r.contracts, root+"/"+contract.AgentImageOverlay)
 		if err != nil || len(bytes.TrimSpace(overlay)) == 0 {
 			return loadedTaskReadiness{}, fmt.Errorf("read benchmark task %s agent image overlay: %w", task, err)
 		}
 	}
 	var agentCheck []byte
 	if contract.AgentCheck != "" {
-		agentCheck, err = fs.ReadFile(readinessContracts, root+"/"+contract.AgentCheck)
+		agentCheck, err = fs.ReadFile(r.contracts, root+"/"+contract.AgentCheck)
 		if err != nil || len(bytes.TrimSpace(agentCheck)) == 0 {
 			return loadedTaskReadiness{}, fmt.Errorf("read benchmark task %s agent readiness program: %w", task, err)
 		}
@@ -208,9 +214,9 @@ func taskCertificationRetention(ctx context.Context) taskCertificationRetentionP
 	return policy
 }
 
-// certifyPlanTaskEnvironmentsWithCleanup retains durable receipts and removes
+// certifyPlan retains durable receipts and removes
 // task images after each certification when reclamation is enabled for that task.
-func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot string, target benchmarkTarget, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
+func (r taskReadiness) certifyPlan(ctx context.Context, repoRoot string, target benchmarkTarget, checkout string, tasks []benchmarkPlanTask, checksums map[string]string) (map[string]string, error) {
 	identities := make(map[string]string, len(tasks))
 	policy := taskCertificationRetention(ctx)
 	retainedBases := map[string]bool{}
@@ -219,33 +225,33 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot string
 			if !policy.selectedTasks[task.ID] {
 				continue
 			}
-			if readiness, err := loadTaskReadiness(target.source, checkout, task.ID); err == nil && readiness.pinnedImage != "" {
+			if readiness, err := r.load(target.source, checkout, task.ID); err == nil && readiness.pinnedImage != "" {
 				retainedBases[canonicalPinnedImageRef(readiness.pinnedImage)] = true
 			}
 		}
 	}
 	var failures []error
 	for _, task := range tasks {
-		readiness, loadErr := loadTaskReadiness(target.source, checkout, task.ID)
+		readiness, loadErr := r.load(target.source, checkout, task.ID)
 		if loadErr != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, loadErr))
 			continue
 		}
-		identity, fromCache, certifyErr := certifyTaskEnvironmentStatus(ctx, repoRoot, target, checkout, task.ID, checksums[task.ID])
+		identity, fromCache, certifyErr := r.certifyStatus(ctx, repoRoot, target, checkout, task.ID, checksums[task.ID])
 		var cleanupErr error
 		unselected := len(policy.selectedTasks) > 0 && !policy.selectedTasks[task.ID]
 		if policy.reclaimAll {
 			// When a --task filter is active, do not reach outside scope to wipe
 			// previously cached images for an unselected task that hit its receipt.
 			if !unselected || certifyErr != nil || !fromCache {
-				cleanupErr = removeTaskReadinessImages(ctx, readiness)
+				cleanupErr = r.removeImages(ctx, readiness)
 			}
 		} else if unselected && (certifyErr != nil || !fromCache) {
 			reclaimReadiness := readiness
 			if retainedBases[canonicalPinnedImageRef(reclaimReadiness.pinnedImage)] {
 				reclaimReadiness.pinnedImage = ""
 			}
-			cleanupErr = removeTaskReadinessImages(ctx, reclaimReadiness)
+			cleanupErr = r.removeImages(ctx, reclaimReadiness)
 		}
 		if err := errors.Join(certifyErr, cleanupErr); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task.ID, err))
@@ -259,20 +265,20 @@ func certifyPlanTaskEnvironmentsWithCleanup(ctx context.Context, repoRoot string
 	return identities, nil
 }
 
-func certifyTaskEnvironment(ctx context.Context, repoRoot string, target benchmarkTarget, checkout, task, taskChecksum string) (string, error) {
-	identity, _, err := certifyTaskEnvironmentStatus(ctx, repoRoot, target, checkout, task, taskChecksum)
+func (r taskReadiness) certify(ctx context.Context, repoRoot string, target benchmarkTarget, checkout, task, taskChecksum string) (string, error) {
+	identity, _, err := r.certifyStatus(ctx, repoRoot, target, checkout, task, taskChecksum)
 	return identity, err
 }
 
-func certifyTaskEnvironmentStatus(ctx context.Context, repoRoot string, target benchmarkTarget, checkout, task, taskChecksum string) (string, bool, error) {
+func (r taskReadiness) certifyStatus(ctx context.Context, repoRoot string, target benchmarkTarget, checkout, task, taskChecksum string) (string, bool, error) {
 	if len(taskChecksum) != 64 {
 		return "", false, fmt.Errorf("benchmark task %s has no valid task checksum for environment certification", task)
 	}
-	readiness, err := loadTaskReadiness(target.source, checkout, task)
+	readiness, err := r.load(target.source, checkout, task)
 	if err != nil {
 		return "", false, err
 	}
-	agentImage, err := ensureTaskAgentImage(ctx, repoRoot, task, readiness)
+	agentImage, err := r.ensureAgentImage(ctx, repoRoot, task, readiness)
 	if err != nil {
 		return "", false, err
 	}
@@ -308,7 +314,7 @@ func certifyTaskEnvironmentStatus(ctx context.Context, repoRoot string, target b
 	if err := os.WriteFile(checkPath, certificationCheck, 0o600); err != nil {
 		return "", false, fmt.Errorf("materialize benchmark task %s readiness program: %w", task, err)
 	}
-	output, runErr := runTaskReadinessCommand(ctx,
+	output, runErr := r.runDocker(ctx,
 		commandRun, "--rm", "--network", "none",
 		"--mount", "type=bind,source="+checkPath+",target=/opt/agent-layer/readiness.sh,readonly",
 		"--entrypoint", "/bin/bash", agentImage, "/opt/agent-layer/readiness.sh",
@@ -322,7 +328,7 @@ func certifyTaskEnvironmentStatus(ctx context.Context, repoRoot string, target b
 	return identity, false, nil
 }
 
-func ensureTaskAgentImage(ctx context.Context, repoRoot, task string, readiness loadedTaskReadiness) (string, error) {
+func (r taskReadiness) ensureAgentImage(ctx context.Context, repoRoot, task string, readiness loadedTaskReadiness) (string, error) {
 	if len(readiness.overlay) == 0 {
 		return readiness.agentImage, nil
 	}
@@ -340,7 +346,7 @@ func ensureTaskAgentImage(ctx context.Context, repoRoot, task string, readiness 
 		return "", fmt.Errorf("write benchmark task %s agent image overlay: %w", task, err)
 	}
 	imageIDPath := filepath.Join(stage, "image-id")
-	output, err := runTaskReadinessCommand(
+	output, err := r.runDocker(
 		ctx, "build", "--platform", benchmarkTaskContainerPlatform, "--iidfile", imageIDPath, "--tag", readiness.agentImage,
 		"--file", dockerfile, stage,
 	)

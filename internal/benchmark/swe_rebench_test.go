@@ -697,18 +697,20 @@ func (executor *sweRebenchStudyExecutor) Execute(_ context.Context, request Exec
 
 func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.T) {
 	stubHarborTwoTaskRelease(t, "org__repo-1", "org__repo-2")
-	origReadinessCmd, origWrapper, origEnvAdapter := runTaskReadinessCommand, sweRebenchPatchVerifierWrapper, slices.Clone(pierTaskEnvironment)
+	origPrepare, origWrapper, origEnvAdapter := prepareBenchmarkTaskSet, sweRebenchPatchVerifierWrapper, slices.Clone(pierTaskEnvironment)
 	origPreflight, origVerify, origArch, origRuntime := preflightBenchmark, verifyBenchmarkPier, dockerHostArchitecture, preflightTreatmentRuntime
 	t.Cleanup(func() {
-		runTaskReadinessCommand, sweRebenchPatchVerifierWrapper, pierTaskEnvironment = origReadinessCmd, origWrapper, origEnvAdapter
+		prepareBenchmarkTaskSet, sweRebenchPatchVerifierWrapper, pierTaskEnvironment = origPrepare, origWrapper, origEnvAdapter
 		preflightBenchmark, verifyBenchmarkPier, dockerHostArchitecture, preflightTreatmentRuntime = origPreflight, origVerify, origArch, origRuntime
 	})
-	runTaskReadinessCommand = func(_ context.Context, args ...string) ([]byte, error) {
+	r := defaultReadiness()
+	r.runDocker = func(_ context.Context, args ...string) ([]byte, error) {
 		if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
 			return []byte("linux/amd64\n"), nil
 		}
 		return []byte("ready\n"), nil
 	}
+	prepareBenchmarkTaskSet = r.prepareBenchmarkTasks
 	preflightBenchmark = func([]parsedSelection) error { return nil }
 	verifyBenchmarkPier = func(context.Context) error { return nil }
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }

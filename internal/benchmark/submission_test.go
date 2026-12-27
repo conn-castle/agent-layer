@@ -508,8 +508,9 @@ func TestRetainedPierErrorOmitsStaleSubmissionDiagnostic(t *testing.T) {
 
 func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 	root := t.TempDir()
-	installAuditCheckout(t, root)
-	installReadinessTestBoundaries(t, readinessTestFS("#!/bin/bash\ntrue\n"), nil)
+	originalCheckout := ensurePinnedBenchmarkCheckout
+	ensurePinnedBenchmarkCheckout = func(context.Context, string) (string, error) { return root, nil }
+	t.Cleanup(func() { ensurePinnedBenchmarkCheckout = originalCheckout })
 	var cleanupErr error
 	installDockerCleanupStub(t, func(context.Context, ...string) ([]byte, error) {
 		if cleanupErr != nil {
@@ -518,7 +519,7 @@ func TestPierPreflightKeepsDiagnosticsPrivate(t *testing.T) {
 		return nil, nil
 	})
 	t.Setenv("AL_REMOVED_TOKEN", "")
-	writeReadinessTaskFixture(t, root, testReadinessTask, testReadinessImage, "#!/bin/bash\ntrue\n")
+	writeReadinessTaskFixture(t, root, testReadinessTask, embeddedReadinessImage, "#!/bin/bash\ntrue\n")
 	t.Setenv("DOCKER_CONFIG", root)
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	request := ExecutionRequest{
