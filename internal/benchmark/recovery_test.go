@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -771,6 +772,36 @@ func TestPierCleanupSurfacesDockerFailures(t *testing.T) {
 	})
 }
 
+// uncleanReceiptFixture records a successful paid execution whose cleanup failed.
+func uncleanReceiptFixture(t *testing.T) ExecutionRequest {
+	t.Helper()
+	request := recoveryRequestFixture(t)
+	var err error
+	request.Model, request.Effort, err = ParseModelSelection("fable:high")
+	require.NoError(t, err)
+	require.NoError(t, promoteSanitizedPierArtifacts(request, writePierStage(t, request.TaskChecksum, .5, 1.25)))
+	require.NoError(t, writePierExecutionReceipt(request, nil, errors.New("docker daemon unavailable")))
+	return request
+}
+
+func TestZeroValuePierExecutorCleansUpWithHostDefaults(t *testing.T) {
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, commandDocker), "#!/bin/sh\nprintf '%s ' \"$1\" >> "+shellQuote(filepath.Join(bin, "log"))+`
+case "$1" in
+ps) printf '0123456789ab\texample-task__abc1234\n' ;;
+inspect) printf 'true\tsha256:`+strings.Repeat("a", 64)+`\n' ;;
+esac
+`)
+	t.Setenv("PATH", bin)
+	_, err := (PierExecutor{}).Execute(t.Context(), uncleanReceiptFixture(t))
+	require.NoError(t, err)
+	repair := ""
+	if runtime.GOOS == platformLinux {
+		repair = "inspect exec "
+	}
+	require.Equal(t, "ps "+repair+"rm network volume image image image image ", readStubFile(t, bin, "log"))
+}
+
 // Two invocations overlap on every cleanup route. One succeeds as a Linux host.
 // The other runs as macOS and fails its last container removal.
 func TestOverlappingInvocationsCleanUpWithTheirOwnExecutor(t *testing.T) {
@@ -812,13 +843,7 @@ func TestOverlappingInvocationsCleanUpWithTheirOwnExecutor(t *testing.T) {
 			return executor.Preflight(ctx, request)
 		}},
 		{"execution", 1, 1, launchable, execute},
-		{"completed receipt", 0, 1, func(t *testing.T) ExecutionRequest {
-			request := recoveryRequestFixture(t)
-			request.Model, request.Effort = model, effort
-			require.NoError(t, promoteSanitizedPierArtifacts(request, writePierStage(t, request.TaskChecksum, .5, 1.25)))
-			require.NoError(t, writePierExecutionReceipt(request, nil, errors.New("docker daemon unavailable")))
-			return request
-		}, execute},
+		{"completed receipt", 0, 1, uncleanReceiptFixture, execute},
 		{"retained stage", 0, 1, retainedTimeout, execute},
 		{"verifier replay", 1, 2, func(t *testing.T) ExecutionRequest {
 			request := launchable(t)

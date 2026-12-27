@@ -319,14 +319,11 @@ func (request ExecutionRequest) pinnedDatasets() pinnedDatasets {
 }
 
 // PierExecutor invokes the pinned official Pier adapter once. Its fields are the
-// host settings that every cleanup of that invocation's Docker resources uses.
+// settings that every cleanup of that invocation's Docker resources uses. An unset
+// field selects the current host OS or the real Docker command.
 type PierExecutor struct {
 	hostOS    string
 	runDocker func(context.Context, ...string) ([]byte, error)
-}
-
-func defaultPierExecutor() PierExecutor {
-	return PierExecutor{hostOS: runtime.GOOS, runDocker: runDockerCommand}
 }
 
 // Preflight executes the real Pier container and treatment setup without
@@ -885,6 +882,12 @@ func runDockerCommand(ctx context.Context, arguments ...string) ([]byte, error) 
 // exact Pier trial that just exited. Pier 0.3.1 can abandon its shielded
 // teardown when cancellation closes the Python event loop.
 func (executor PierExecutor) cleanupPierDockerResources(stage string, request ExecutionRequest) error {
+	if executor.hostOS == "" {
+		executor.hostOS = runtime.GOOS
+	}
+	if executor.runDocker == nil {
+		executor.runDocker = runDockerCommand
+	}
 	project, err := identifyPierComposeProject(stage, request)
 	if err != nil {
 		if request.PreflightOnly {

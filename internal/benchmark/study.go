@@ -287,7 +287,7 @@ type studyChecks struct {
 // is authorization unless DryRun or RecoveryOnly selects a no-inference path.
 func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
 	readiness := defaultReadiness()
-	executor := defaultPierExecutor()
+	executor := PierExecutor{}
 	checks := studyChecks{
 		datasets:     readiness.datasets,
 		diskCapacity: readiness.diskCapacity,
