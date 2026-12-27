@@ -329,7 +329,7 @@ func TestHerdRHooksLeaveSymlinkedHookFilesUntouched(t *testing.T) {
 }
 
 func TestHerdRJSONCleanup(t *testing.T) {
-	const user = `{"type":"command","command":"echo keep-user > agent-layer-herdr-observer.log"}`
+	const user = `{"id":9007199254740993,"type":"command","command":"echo keep-user > agent-layer-herdr-observer.log"}`
 	const managed = `{"type":"command","command":"al hook # agent-layer-herdr"},`
 	const mixed = `{"hooks":{"SessionStart":[{"hooks":[]},{"hooks":[` + managed + user + `]}],"Stop":[]}}`
 	const agy = `"agent-layer-herdr":{},`
@@ -357,6 +357,9 @@ func TestHerdRJSONCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			cleaned := readTestFile(t, path)
+			if !strings.Contains(cleaned, "9007199254740993") {
+				t.Fatalf("cleanup changed user ID: %s", cleaned)
+			}
 			var got, want any
 			if json.Unmarshal([]byte(cleaned), &got) != nil ||
 				json.Unmarshal([]byte(strings.Replace(tc.input, tc.owned, "", 1)), &want) != nil || !reflect.DeepEqual(got, want) {
@@ -366,7 +369,7 @@ func TestHerdRJSONCleanup(t *testing.T) {
 				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
 				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
 			}
-			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid"}
+			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid", tc.input + " {}": "invalid"}
 			if path == providerHerdRHookPath(root, herdrGrokProvider) {
 				diagnostics[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
 			}

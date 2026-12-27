@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,6 +151,21 @@ func removeManagedHandlers(value any) ([]any, bool, error) {
 	return filterHookGroupHandlers(entries, isHerdRHandler, nil)
 }
 
+// Keep user numbers exact when rewriting a file to remove managed hooks.
+func decodeHerdRCleanupDocument(data []byte) (map[string]any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var document map[string]any
+	if err := decoder.Decode(&document); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("trailing data after JSON value")
+	}
+	return document, nil
+}
+
 // Preserve diagnostics for malformed files bearing the literal marker. Only
 // decoded handlers or keys establish ownership for cleanup.
 func herdrCleanupDiagnostic(data []byte, err error) error {
@@ -169,8 +185,8 @@ func cleanClaudeHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	var settings map[string]any
-	if err := json.Unmarshal(data, &settings); err != nil {
+	settings, err := decodeHerdRCleanupDocument(data)
+	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Claude settings %s: %w", path, err))
 	}
 	hooks, ok := settings[hooksKey].(map[string]any)
@@ -251,8 +267,8 @@ func cleanAgyHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil {
+	document, err := decodeHerdRCleanupDocument(data)
+	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Antigravity hooks %s: %w", path, err))
 	}
 	if _, ok := document[agentLayerHerdRMarker]; !ok {
@@ -320,8 +336,8 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 	if err != nil {
 		return err
 	}
-	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil || document == nil {
+	document, err := decodeHerdRCleanupDocument(data)
+	if err != nil || document == nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid %s HerdR hooks %s", provider, path))
 	}
 	hooks, ok := document[hooksKey].(map[string]any)
