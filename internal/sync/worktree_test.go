@@ -590,9 +590,13 @@ func TestSyncConfinesCodexOutputs(t *testing.T) {
 	outside, rules := t.TempDir(), t.TempDir()
 	writeExistingCodexConfig(t, outside, "native = true\n")
 	foreignHome := filepath.Join(outside, ".codex")
+	foreignConfig := filepath.Join(outside, projection.CodexConfigPath)
 	for _, tc := range []struct{ workspace, link, target string }{
 		{wt, filepath.Join(wtHome, "rules"), rules},
 		{wt, filepath.Join(mainHome, "rules"), rules},
+		{wt, filepath.Join(wt, projection.CodexConfigPath), foreignConfig},
+		{wt, filepath.Join(main, projection.CodexConfigPath), foreignConfig},
+		{main, filepath.Join(main, projection.CodexConfigPath), foreignConfig},
 		{wt, wtHome, mainHome},
 		{wt, mainHome, foreignHome},
 		{main, mainHome, foreignHome},
@@ -603,6 +607,9 @@ func TestSyncConfinesCodexOutputs(t *testing.T) {
 		require.NoError(t, os.Symlink(tc.target, tc.link))
 		_, err := RunForWorkspaceContext(t.Context(), main, tc.workspace)
 		require.ErrorContains(t, err, "outside checkout", tc.link)
+		target, err := os.Readlink(tc.link)
+		require.NoError(t, err)
+		require.Equal(t, tc.target, target)
 		require.Equal(t, "unchanged", readTestFile(t, instructions))
 		require.NoError(t, os.Remove(tc.link))
 	}

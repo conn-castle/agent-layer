@@ -109,7 +109,10 @@ func (p Policy) writeCodexConfigAtTarget(
 		return nil, err
 	}
 
-	path := filepath.Join(targetRoot, projection.CodexConfigPath)
+	path, err := checkedCodexConfigPath(sys, targetRoot)
+	if err != nil {
+		return nil, err
+	}
 	existing, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -129,7 +132,10 @@ func (p Policy) writeCodexConfigAtTarget(
 // so both an explicit Agent Layer opt-out and a native Codex opt-out use the
 // same warning pipeline and launch rendering. It never reads CODEX_HOME.
 func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning, error) {
-	path := filepath.Join(root, projection.CodexConfigPath)
+	path, err := checkedCodexConfigPath(sys, root)
+	if err != nil {
+		return nil, err
+	}
 	content, err := readExistingCodexConfig(sys, path)
 	if err != nil {
 		return nil, err
@@ -170,9 +176,9 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 	return nil
 }
 
-// Check existing directories before sync changes any output. Only a missing
-// entry can be created later, so use Lstat to distinguish dangling links.
-func preflightCodexDirs(sys System, root string, rules bool) error {
+// Check required destinations before sync changes any output. Use Lstat to
+// distinguish missing entries from dangling links.
+func preflightCodexOutputs(sys System, root string, rules bool) error {
 	home := filepath.Join(root, ".codex")
 	dirs := []string{home}
 	if rules {
@@ -180,7 +186,7 @@ func preflightCodexDirs(sys System, root string, rules bool) error {
 	}
 	for _, dir := range dirs {
 		if _, err := sys.Lstat(dir); os.IsNotExist(err) {
-			return nil
+			break
 		} else if err != nil {
 			return fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
 		}
@@ -188,7 +194,20 @@ func preflightCodexDirs(sys System, root string, rules bool) error {
 			return err
 		}
 	}
-	return nil
+	_, err := checkedCodexConfigPath(sys, root)
+	return err
+}
+
+// A merge reads through a file link before atomically replacing it. Validate
+// the target but keep the original path for publication.
+func checkedCodexConfigPath(sys System, root string) (string, error) {
+	path := filepath.Join(root, projection.CodexConfigPath)
+	if _, err := sys.Lstat(path); os.IsNotExist(err) {
+		return path, nil
+	} else if err != nil {
+		return "", fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+	}
+	return path, requireCodexPathInRoot(root, path)
 }
 
 // ensureCodexDir creates dir and refuses one that resolves outside root, so a
@@ -258,29 +277,33 @@ func checkCodexDir(sys System, root, dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("expected a Codex directory at %s", dir)
 	}
-	realRoot, err := resolveCodexDir(root)
+	return requireCodexPathInRoot(root, dir)
+}
+
+func requireCodexPathInRoot(root, path string) error {
+	realRoot, err := resolveCodexPath(root)
 	if err != nil {
 		return err
 	}
-	resolved, err := resolveCodexDir(dir)
+	resolved, err := resolveCodexPath(path)
 	if err != nil {
 		return err
 	}
 	rel, err := filepath.Rel(realRoot, resolved)
 	if err != nil || !filepath.IsLocal(rel) {
-		return fmt.Errorf("refusing Codex directory %s: it resolves outside checkout %s. Replace the link with a directory inside this checkout and rerun al sync", dir, root)
+		return fmt.Errorf("refusing Codex path %s: it resolves outside checkout %s. Move the link aside and rerun al sync", path, root)
 	}
 	return nil
 }
 
-func resolveCodexDir(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
+func resolveCodexPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("locate Codex directory %s: %w", dir, err)
+		return "", fmt.Errorf("locate Codex path %s: %w", path, err)
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", fmt.Errorf("resolve Codex directory %s: %w", dir, err)
+		return "", fmt.Errorf("resolve Codex path %s: %w", path, err)
 	}
 	return resolved, nil
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
@@ -1312,12 +1313,13 @@ func TestWriteCodexConfig_ReadErrorDoesNotWrite(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	writeExistingCodexConfig(t, root, "")
+	path := filepath.Join(root, ".codex", "config.toml")
 	readErr := errors.New("read denied")
 	wrote := false
 	sys := &MockSystem{
 		Fallback: RealSystem{},
 		ReadFileFunc: func(name string) ([]byte, error) {
-			if name == filepath.Join(root, ".codex", "config.toml") {
+			if name == path {
 				return nil, readErr
 			}
 			return RealSystem{}.ReadFile(name)
@@ -1328,13 +1330,16 @@ func TestWriteCodexConfig_ReadErrorDoesNotWrite(t *testing.T) {
 		},
 	}
 
-	err := writeCodexConfig(sys, root, &config.ProjectConfig{Env: map[string]string{}})
-	if err == nil || !strings.Contains(err.Error(), "read denied") {
-		t.Fatalf("expected read error, got %v", err)
-	}
-	if wrote {
-		t.Fatal("expected read error to abort before write")
-	}
+	project := &config.ProjectConfig{Env: map[string]string{}}
+	require.ErrorIs(t, writeCodexConfig(sys, root, project), readErr)
+	require.False(t, wrote)
+
+	// The writer must reject the link before reaching the blocked read.
+	outside := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.Rename(path, outside))
+	require.NoError(t, os.Symlink(outside, path))
+	require.ErrorContains(t, writeCodexConfig(sys, root, project), "outside checkout")
+	require.False(t, wrote)
 }
 
 func TestWriteCodexConfig_MalformedAgentSpecificProjectsFails(t *testing.T) {
