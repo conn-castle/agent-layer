@@ -227,7 +227,11 @@ func buildInstructionShimWithHeader(header string, instructions []config.Instruc
 // repo-local .codex, .codex/AGENTS.md is loaded as home-level instructions and
 // duplicates the project document.
 func cleanCodexInstructions(sys System, root string) error {
-	return removeGeneratedInstructionShim(sys, filepath.Join(root, ".codex", "AGENTS.md"))
+	codexDir := filepath.Join(root, ".codex")
+	if checkCodexDir(sys, root, codexDir) == nil {
+		return removeGeneratedInstructionShim(sys, filepath.Join(codexDir, "AGENTS.md"))
+	}
+	return nil
 }
 
 // cleanClaudeRootInstructions removes a generated root CLAUDE.md. Claude Code

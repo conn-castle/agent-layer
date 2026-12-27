@@ -397,7 +397,8 @@ var errHerdRHookPathConflict = errors.New("HerdR hook path conflict")
 func ensureHerdRHookPathContained(sys System, root, path string) error {
 	root = filepath.Clean(root)
 	path = filepath.Clean(path)
-	if !strings.HasPrefix(path, root+string(os.PathSeparator)) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return fmt.Errorf("HerdR hook path is outside the project: %s", path)
 	}
 	for directory := filepath.Dir(path); directory != root; directory = filepath.Dir(directory) {

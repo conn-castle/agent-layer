@@ -343,6 +343,22 @@ func TestRunWithoutCommandsAllowInYOLOMode(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestRunCodexFromCurrentDirectory(t *testing.T) {
+	root, _ := loadSyncFixtureProject(t)
+	t.Chdir(root)
+	require.NoError(t, os.Mkdir(".codex", 0o700))
+	require.NoError(t, os.WriteFile(".codex/AGENTS.md", []byte(instructionHeader+"obsolete"), 0o600))
+	_, err := Run(".")
+	require.NoError(t, err)
+	require.FileExists(t, ".codex/config.toml")
+	require.FileExists(t, ".codex/rules/default.rules")
+	require.NoFileExists(t, ".codex/AGENTS.md")
+}
+
+func TestCodexDirectoryUnderFilesystemRoot(t *testing.T) {
+	require.NoError(t, checkCodexDir(RealSystem{}, "/", t.TempDir()))
+}
+
 func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -351,6 +367,8 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 	outsideCodex := t.TempDir()
 	claudeSettings := filepath.Join(outsideClaude, "settings.json")
 	codexConfig := filepath.Join(outsideCodex, "config.toml")
+	legacy := filepath.Join(outsideCodex, "AGENTS.md")
+	require.NoError(t, os.WriteFile(legacy, []byte(instructionHeader+"keep"), 0o600))
 	if err := os.WriteFile(claudeSettings, []byte(`{"model":"opus"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +391,7 @@ func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) 
 
 	result, err := Run(root)
 	require.NoError(t, err)
+	require.Equal(t, instructionHeader+"keep", readFileForTest(t, legacy))
 	for _, parent := range []string{".codex", ".gemini"} {
 		skills := filepath.Join(root, parent, "skills")
 		require.Equal(t, "manual", readFileForTest(t, filepath.Join(skills, "keep")))

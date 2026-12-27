@@ -548,7 +548,7 @@ func TestWriteCodexConfigPrunesMonorepoTrustButKeepsUserProjectSettings(t *testi
 	t.Setenv("CODEX_HOME", "")
 	project := &config.ProjectConfig{Root: configRoot, WorkspaceRoot: workspaceRoot}
 	project.Config.Agents.Codex.LocalConfigDir = testutil.BoolPtr(true)
-	warning, err := writeCodexConfigForWorkspace(RealSystem{}, configRoot, workspaceRoot, project, true, false)
+	warning, err := writeCodexConfigForWorkspace(RealSystem{}, configRoot, workspaceRoot, project, true, true)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	configPath := filepath.Join(configRoot, ".codex", "config.toml")
@@ -576,6 +576,46 @@ func readCodexTestProjects(t *testing.T, path string) map[string]map[string]any 
 	}
 	require.NoError(t, toml.Unmarshal([]byte(readTestFile(t, path)), &cfg))
 	return cfg.Projects
+}
+
+func TestSyncConfinesCodexOutputs(t *testing.T) {
+	main, _, wt := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	mainHome, wtHome := filepath.Join(main, ".codex"), filepath.Join(wt, ".codex")
+	require.NoError(t, os.Mkdir(filepath.Join(wt, "home"), 0o700))
+	require.NoError(t, os.Symlink("home", wtHome))
+	_, err := RunForWorkspaceContext(t.Context(), main, wt)
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(wt, "home", "rules", "default.rules"))
+
+	outside, rules := t.TempDir(), t.TempDir()
+	writeExistingCodexConfig(t, outside, "native = true\n")
+	foreignHome := filepath.Join(outside, ".codex")
+	foreignConfig := filepath.Join(outside, projection.CodexConfigPath)
+	for _, tc := range []struct{ workspace, link, target string }{
+		{wt, filepath.Join(wtHome, "rules"), rules},
+		{wt, filepath.Join(mainHome, "rules"), rules},
+		{wt, filepath.Join(wt, projection.CodexConfigPath), foreignConfig},
+		{wt, filepath.Join(main, projection.CodexConfigPath), foreignConfig},
+		{main, filepath.Join(main, projection.CodexConfigPath), foreignConfig},
+		{wt, wtHome, mainHome},
+		{wt, mainHome, foreignHome},
+		{main, mainHome, foreignHome},
+	} {
+		instructions := filepath.Join(tc.workspace, "AGENTS.md")
+		require.NoError(t, os.WriteFile(instructions, []byte("unchanged"), 0o600))
+		require.NoError(t, os.RemoveAll(tc.link))
+		require.NoError(t, os.Symlink(tc.target, tc.link))
+		_, err := RunForWorkspaceContext(t.Context(), main, tc.workspace)
+		require.ErrorContains(t, err, "outside checkout", tc.link)
+		target, err := os.Readlink(tc.link)
+		require.NoError(t, err)
+		require.Equal(t, tc.target, target)
+		require.Equal(t, "unchanged", readTestFile(t, instructions))
+		require.NoError(t, os.Remove(tc.link))
+	}
+	require.Equal(t, "native = true\n", readCodexConfig(t, outside))
+	require.NoDirExists(t, filepath.Join(foreignHome, "rules"))
+	require.NoFileExists(t, filepath.Join(rules, "default.rules"))
 }
 
 // A linked-worktree sync refreshes everything it owns in main's shared provider
