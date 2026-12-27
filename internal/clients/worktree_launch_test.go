@@ -60,6 +60,18 @@ func TestBuildEnvAndHomeSelectionInLinkedWorktree(t *testing.T) {
 			t.Fatalf("stale CODEX_HOME not cleared: %q", got)
 		}
 	}
+	mainClaude, wtClaude := filepath.Join(mainDir, ".claude-config"), filepath.Join(wtDir, ".claude-config")
+	for _, tc := range []struct{ raw, warning string }{
+		{"", ""}, {".claude-config", ""},
+		{wtClaude, "Warning: redirecting worktree CLAUDE_CONFIG_DIR=" + wtClaude + " to main checkout " + mainClaude + "\n"},
+	} {
+		var warning bytes.Buffer
+		env := claude.ConfigureEnvironmentForWorkspace(mainDir, wtDir, []string{"CLAUDE_CONFIG_DIR=" + tc.raw}, config.ClaudeConfig{LocalConfigDir: testutil.BoolPtr(true)}, &warning)
+		got, _ := clients.GetEnv(env, "CLAUDE_CONFIG_DIR")
+		if got != mainClaude || warning.String() != tc.warning {
+			t.Fatalf("CLAUDE_CONFIG_DIR(%q) = %q, warning %q", tc.raw, got, warning.String())
+		}
+	}
 	if _, ok := clients.GetEnv(claude.ConfigureEnvironmentForWorkspace(mainDir, wtDir, []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(wtDir, ".claude-config")}, config.ClaudeConfig{LocalConfigDir: testutil.BoolPtr(false)}, nil), "CLAUDE_CONFIG_DIR"); ok {
 		t.Fatal("stale CLAUDE_CONFIG_DIR not cleared")
 	}
@@ -137,6 +149,9 @@ func TestAllSevenLaunchersInLinkedWorktree(t *testing.T) {
 	if !strings.Contains(stderr.String(), "Linked Git worktree:") || !strings.Contains(stderr.String(), mainDir) {
 		t.Fatalf("missing notice: %q", stderr.String())
 	}
+	t.Setenv("CODEX_HOME", filepath.Join(wtDir, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(wtDir, ".claude-config"))
+	t.Setenv("GROK_HOME", filepath.Join(wtDir, ".grok-config"))
 	stderr.Reset()
 	if err := clients.RunNoSyncForWorkspaceWithStderr(roots, "vscode", func(c *config.Config) *bool { return c.Agents.VSCode.Enabled }, vscode.Launch, true, nil, &stderr); err != nil || strings.Contains(stderr.String(), "Linked Git worktree:") {
 		t.Fatalf("quiet vscode launch: err=%v stderr=%q", err, stderr.String())

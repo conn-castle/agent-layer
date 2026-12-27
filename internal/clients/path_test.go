@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -44,6 +47,8 @@ func TestSamePathMissingLeafRootAlias(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
 	}
+	require.Empty(t, providerhome.Canonical(""))
+	require.Equal(t, filepath.Join(testutil.PhysicalPath(t, root), ".codex"), providerhome.Canonical(filepath.Join(alias, ".codex")))
 	if !SamePath(filepath.Join(root, ".codex"), filepath.Join(alias, ".codex")) {
 		t.Fatal("missing leaf under alias did not match")
 	}
@@ -90,17 +95,24 @@ func TestRelativeProjectHomeUsesRootSpelling(t *testing.T) {
 					}
 				}
 				for _, value := range []string{name, "./" + name, name + "/."} {
-					if got, want := ResolveRelativeHome(alias, value, name), filepath.Join(alias, name); got != want {
+					if got, want := providerhome.Select(alias, "", value, name, true, true).Home, filepath.Join(alias, name); got != want {
 						t.Fatalf("home %q became %q, want project spelling %q", value, got, want)
 					}
 				}
 			}
+			main := t.TempDir()
+			override := filepath.Join(alias, ".codex")
+			require.Equal(t, providerhome.Selection{}, providerhome.SelectCodex(main, root, "", false, false))
+			require.Equal(t, providerhome.Selection{Export: true}, providerhome.SelectCodex(main, root, "", true, false))
+			redirect := providerhome.Selection{Home: filepath.Join(main, ".codex"), Export: true, WorktreeRedirect: true}
+			require.Equal(t, redirect, providerhome.SelectCodex(main, root, override, true, true))
+			require.Equal(t, providerhome.Selection{}, providerhome.SelectCodex(main, root, override, true, false))
 			physicalRoot := testutil.PhysicalPath(t, root)
-			if got, want := ResolveRelativeHome(alias, "elsewhere", ".codex"), filepath.Join(physicalRoot, "elsewhere"); got != want {
+			if got, want := providerhome.Select(alias, "", "elsewhere", ".codex", true, true).Home, filepath.Join(physicalRoot, "elsewhere"); got != want {
 				t.Fatalf("foreign home=%q, want physical %q", got, want)
 			}
 			absolute := filepath.Join(root, ".codex") + "/."
-			if got := ResolveRelativeHome(alias, absolute, ".codex"); got != absolute {
+			if got := providerhome.Select(alias, "", absolute, ".codex", true, true).Home; got != absolute {
 				t.Fatalf("absolute override spelling changed: %q", got)
 			}
 		})
@@ -168,7 +180,7 @@ func TestRelativeHomeFallbackDoesNotCleanParentTraversal(t *testing.T) {
 	for _, name := range []string{".codex", ".claude-config"} {
 		value := "missing/../" + name
 		want := physicalCaller + "/" + value
-		if got := ResolveRelativeHome(root, value, name); got != want {
+		if got := providerhome.Select(root, "", value, name, true, true).Home; got != want {
 			t.Fatalf("%q resolved to %q, want unresolved %q", value, got, want)
 		}
 	}
@@ -182,15 +194,23 @@ func TestClearStaleHomeShorthandAndDuplicates(t *testing.T) {
 	}
 	t.Chdir(caller)
 	physicalCaller := testutil.PhysicalPath(t, caller)
-	for _, home := range []struct{ key, name string }{{"CODEX_HOME", ".codex"}, {"CLAUDE_CONFIG_DIR", ".claude-config"}, {"GROK_HOME", ".grok-config"}} {
-		for _, value := range []string{home.name, home.name + "/", "./" + home.name + "/", ".//" + home.name, home.name + "/."} {
-			env := ClearStaleHome(root, []string{home.key + "=" + value, home.key + "=" + t.TempDir()}, home.key, home.name)
+	wt := t.TempDir()
+	for _, home := range []struct{ key, name string }{
+		{"CODEX_HOME", ".codex"}, {"CLAUDE_CONFIG_DIR", ".claude-config"},
+		{"GROK_HOME", ".grok-config"}, {"MUSE_SESSIONS_DIR", ".muse-data/muse/sessions"},
+	} {
+		require.Nil(t, ClearStaleHomeForWorkspace(root, wt, nil, home.key, home.name))
+		for _, value := range []string{
+			filepath.Join(root, home.name), filepath.Join(wt, home.name),
+			home.name, home.name + "/", "./" + home.name + "/", ".//" + home.name, home.name + "/.",
+		} {
+			env := ClearStaleHomeForWorkspace(root, wt, []string{home.key + "=" + value, home.key + "=" + t.TempDir()}, home.key, home.name)
 			if value, present := GetEnv(env, home.key); present {
 				t.Fatalf("%s stale shorthand retained as %q", home.key, value)
 			}
 		}
 		for _, value := range []string{t.TempDir(), "other-home", ""} {
-			env := ClearStaleHome(root, []string{home.key + "=" + value, home.key + "=" + t.TempDir()}, home.key, home.name)
+			env := ClearStaleHomeForWorkspace(root, wt, []string{home.key + "=" + value, home.key + "=" + t.TempDir()}, home.key, home.name)
 			count := 0
 			for _, entry := range env {
 				if strings.HasPrefix(entry, home.key+"=") {

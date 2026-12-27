@@ -12,6 +12,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -30,6 +31,15 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 		{"GROK_HOME", ".grok-config", []bool{true, false}, func(root string, env []string, enabled bool, warning io.Writer) []string {
 			return grok.ConfigureEnvironment(root, env, config.GrokConfig{LocalConfigDir: &enabled}, warning)
 		}},
+		{muse.EnvSessionsDir, ".muse-data/muse/sessions", []bool{true, false}, func(root string, env []string, enabled bool, warning io.Writer) []string {
+			project := &config.ProjectConfig{Root: root}
+			project.Config.Agents.Muse.LocalConfigDir = &enabled
+			out, err := muse.ConfigureEnvironment(project, env, warning)
+			if err != nil {
+				t.Error(err)
+			}
+			return out
+		}},
 	} {
 		for _, enabled := range provider.enabled {
 			for _, spelling := range []struct{ value, suffix string }{
@@ -44,7 +54,7 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/enabled=%t/%s", provider.key, enabled, value), func(t *testing.T) {
 					root := t.TempDir()
 					caller := filepath.Join(root, "caller")
-					if err := os.Mkdir(caller, 0o700); err != nil {
+					if err := os.MkdirAll(filepath.Join(caller, filepath.Dir(provider.name)), 0o700); err != nil {
 						t.Fatal(err)
 					}
 					target := filepath.Join(root, "missing-home")
@@ -82,7 +92,8 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 					if link, err := os.Readlink(entry); err != nil || link != target {
 						t.Fatalf("caller home symlink changed: target=%q err=%v", link, err)
 					}
-					for _, path := range []string{target, filepath.Join(root, provider.name)} {
+					topDir, _, _ := strings.Cut(provider.name, "/")
+					for _, path := range []string{target, filepath.Join(root, topDir)} {
 						if _, err := os.Lstat(path); !os.IsNotExist(err) {
 							t.Fatalf("unselected home %q was created: %v", path, err)
 						}

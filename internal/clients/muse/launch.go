@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -56,21 +57,19 @@ func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning i
 	if enabled == nil || !*enabled {
 		return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName), nil
 	}
+	current, ok := clients.GetEnv(env, EnvSessionsDir)
+	selection := providerhome.Select(configRoot, workspaceRoot, current, sessionsDirName, ok, true)
 	expected := filepath.Join(configRoot, sessionsDirName)
-	if current, ok := clients.GetEnv(env, EnvSessionsDir); ok && current != "" {
-		selected := clients.ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, sessionsDirName)
-		worktreeSessions := filepath.Join(workspaceRoot, sessionsDirName)
-		if workspaceRoot != "" && !clients.SamePath(configRoot, workspaceRoot) && clients.SamePath(selected, worktreeSessions) {
-			if warning != nil && !clients.IsHomeShorthand(current, sessionsDirName) {
-				_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvSessionsDir, current, expected)
-			}
-		} else if !clients.SamePath(selected, expected) {
-			if warning != nil {
-				_, _ = fmt.Fprintf(warning, messages.ClientsMuseSessionsDirWarningFmt, current, expected)
-			}
-			return clients.SetUniqueEnv(env, EnvSessionsDir, selected), nil
+	if selection.Foreign {
+		if warning != nil {
+			_, _ = fmt.Fprintf(warning, messages.ClientsMuseSessionsDirWarningFmt, current, expected)
 		}
+		return clients.SetUniqueEnv(env, EnvSessionsDir, selection.Home), nil
 	}
+	if selection.WorktreeRedirect && warning != nil {
+		_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvSessionsDir, current, expected)
+	}
+	// Pin managed aliases so the adjacent session index stays inside .muse-data.
 	dataDir := filepath.Join(configRoot, dataDirName)
 	if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
 		return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)

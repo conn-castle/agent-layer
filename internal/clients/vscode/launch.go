@@ -29,23 +29,17 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		return err
 	}
 
-	if config.IsAgentEnabled(cfg.Config.Agents.VSCode.Enabled) && config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex) {
-		codexHome := filepath.Join(cfg.Root, codex.HomeDirName)
-		env = clients.SetUniqueEnv(env, "CODEX_HOME", codexHome)
-		if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
-			return err
-		}
-	} else if !config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex) {
+	codexLocal := config.CodexLocalConfigDirEnabled(cfg.Config.Agents.Codex)
+	if config.IsAgentEnabled(cfg.Config.Agents.VSCode.Enabled) && codexLocal {
+		env = clients.SetUniqueEnv(env, codex.EnvHome, filepath.Join(cfg.Root, codex.HomeDirName))
+	} else if current, ok := clients.GetEnv(env, codex.EnvHome); !codexLocal || current != "" {
 		env = codex.ConfigureEnvironmentForWorkspace(cfg.Root, workspaceRoot, env, cfg.Config.Agents.Codex, nil)
-	} else if current, ok := clients.GetEnv(env, "CODEX_HOME"); ok {
-		selected := clients.ResolveRelativeHomeForWorkspace(cfg.Root, workspaceRoot, current, codex.HomeDirName)
-		if workspaceRoot != "" && !clients.SamePath(cfg.Root, workspaceRoot) && clients.SamePath(selected, filepath.Join(workspaceRoot, codex.HomeDirName)) {
-			selected = filepath.Join(cfg.Root, codex.HomeDirName)
-		}
-		env = clients.SetUniqueEnv(env, "CODEX_HOME", selected)
-		if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
-			return err
-		}
+	} else if ok {
+		// Disabled VS Code preserves an explicit empty override without opting into a home.
+		env = clients.SetUniqueEnv(env, codex.EnvHome, "")
+	}
+	if err := codex.EnsureSelectedHome(cfg.Root, env, cfg.Config.Agents.Codex); err != nil {
+		return err
 	}
 
 	if config.IsAgentEnabled(cfg.Config.Agents.Grok.Enabled) {
@@ -62,8 +56,8 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 
 	localConfigDir := cfg.Config.Agents.Claude.LocalConfigDir != nil && *cfg.Config.Agents.Claude.LocalConfigDir
 	if config.IsAgentEnabled(cfg.Config.Agents.ClaudeVSCode.Enabled) && localConfigDir {
-		claudeConfigDir := filepath.Join(cfg.Root, ".claude-config")
-		env = clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", claudeConfigDir)
+		claudeConfigDir := filepath.Join(cfg.Root, claude.HomeDirName)
+		env = clients.SetUniqueEnv(env, claude.EnvConfigDir, claudeConfigDir)
 	} else {
 		env = claude.ClearStaleConfigDirForWorkspace(cfg.Root, workspaceRoot, env)
 	}

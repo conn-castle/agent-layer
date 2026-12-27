@@ -88,55 +88,23 @@ func ResolveHome(current string) string {
 	return ResolvePath(current)
 }
 
-// ResolveRelativeHome preserves the project-home shorthand from subfolders:
-// the home name with only dot or empty path components selects the project
-// home when the caller-relative entry is absent. Other relative values retain
-// physical symlink-before-.. semantics; they are never lexically cleaned.
-func ResolveRelativeHome(root, current, name string) string {
-	return ResolveRelativeHomeForWorkspace(root, root, current, name)
-}
-
-// ResolveRelativeHomeForWorkspace is ResolveRelativeHome for dual-root linked
-// worktrees: bare shorthand (e.g. ".codex") at the worktree root resolves to
-// configRoot/<name> even when a disposable <workspaceRoot>/<name> directory
-// exists, while preserving caller-local subdirectory homes and explicit
-// non-shorthand relative overrides.
-func ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name string) string {
-	selected := ResolveHome(current)
-	if current == "" || filepath.IsAbs(current) {
-		return selected
-	}
-	nativeName := filepath.FromSlash(name)
-	if homeShorthand(current, name) {
-		if workspaceRoot != "" && SamePath(selected, filepath.Join(workspaceRoot, nativeName)) {
-			return filepath.Join(configRoot, nativeName)
-		}
-		// Inspect the bare caller-relative entry without following it. Trailing
-		// dot components would traverse a dangling symlink and report it absent.
-		if _, err := os.Lstat(nativeName); os.IsNotExist(err) {
-			return filepath.Join(configRoot, nativeName)
-		}
-	}
-	if expected := filepath.Join(configRoot, nativeName); SamePath(selected, expected) {
-		return expected
-	}
-	return selected
-}
-
-// IsHomeShorthand reports whether current is a bare home-directory shorthand
-// spelling for name (such as ".codex", "./.codex", or ".codex/").
-func IsHomeShorthand(current, name string) bool {
-	return current != "" && !filepath.IsAbs(current) && homeShorthand(current, name)
-}
-
-// homeShorthand recognizes spelling variations without cleaning .. or other
-// components, whose meaning may depend on the filesystem.
-func homeShorthand(current, name string) bool {
-	want := shorthandParts(name)
-	if len(want) == 0 {
+// projectShorthand recognizes bare home names at the workspace root or in
+// subdirectories without a caller-local home. Never clean away .. components.
+func projectShorthand(current, name string, atWorkspace bool) bool {
+	if filepath.IsAbs(current) {
 		return false
 	}
-	return slices.Equal(shorthandParts(current), want)
+	want := shorthandParts(name)
+	if len(want) == 0 || !slices.Equal(shorthandParts(current), want) {
+		return false
+	}
+	if atWorkspace {
+		return true
+	}
+	// Inspect the bare entry without following it. A trailing dot would
+	// traverse a dangling symlink and report it absent.
+	_, err := os.Lstat(filepath.FromSlash(name))
+	return os.IsNotExist(err)
 }
 
 func shorthandParts(path string) []string {

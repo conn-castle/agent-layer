@@ -29,6 +29,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 		callerHomes      bool
 		relativeHomes    bool
 		rootAlias        bool
+		workspaceRoot    string
 	}{
 		{
 			name:          "enabled providers receive repository homes",
@@ -160,6 +161,27 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			absent:     []string{"CODEX_HOME"},
 		},
 		{
+			name:       "disabled VS Code preserves empty CODEX_HOME",
+			codexLocal: true,
+			inherited:  func(string) map[string]string { return map[string]string{"CODEX_HOME": ""} },
+			want:       func(string) map[string]string { return map[string]string{"CODEX_HOME": ""} },
+		},
+		{
+			name:          "disabled extensions redirect Codex and clear stale worktree homes",
+			workspaceRoot: t.TempDir(), codexLocal: true, wantCodexHome: true,
+			inherited: func(wt string) map[string]string {
+				return map[string]string{
+					"CODEX_HOME":        filepath.Join(wt, ".codex"),
+					"CLAUDE_CONFIG_DIR": filepath.Join(wt, ".claude-config"),
+					"GROK_HOME":         filepath.Join(wt, ".grok-config"),
+				}
+			},
+			want: func(root string) map[string]string {
+				return map[string]string{"CODEX_HOME": filepath.Join(root, ".codex")}
+			},
+			absent: []string{"CLAUDE_CONFIG_DIR", "GROK_HOME"},
+		},
+		{
 			name:        "enabled Grok with local_config_dir false clears stale repo home",
 			grokEnabled: true,
 			inherited: func(root string) map[string]string {
@@ -207,7 +229,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			}
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-			cfg := &config.ProjectConfig{Root: root}
+			cfg := &config.ProjectConfig{Root: root, WorkspaceRoot: test.workspaceRoot}
 			cfg.Config.Agents.VSCode.Enabled = &test.vscodeEnabled
 			cfg.Config.Agents.Codex.LocalConfigDir = &test.codexLocal
 			cfg.Config.Agents.ClaudeVSCode.Enabled = &test.claudeEnabled
@@ -216,7 +238,7 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 			cfg.Config.Agents.Grok.LocalConfigDir = &test.grokLocal
 
 			env := []string{"PATH=" + os.Getenv("PATH"), "AL_TEST_ENV_FILE=" + envPath}
-			for key, value := range test.inherited(root) {
+			for key, value := range test.inherited(cfg.EffectiveWorkspaceRoot()) {
 				env = clients.SetEnv(env, key, value)
 			}
 			if err := Launch(cfg, &run.Info{ID: "test", Dir: root}, env, nil); err != nil {
@@ -232,8 +254,13 @@ func TestLaunchAppliesOnlyProviderOwnedEnvironmentChanges(t *testing.T) {
 				wantRoot = testutil.PhysicalPath(t, root)
 			}
 			for key, value := range test.want(wantRoot) {
-				if launched[key] != value {
-					t.Fatalf("%s = %q, want %q", key, launched[key], value)
+				if got, ok := launched[key]; !ok || got != value {
+					t.Fatalf("%s = (%q, %t), want (%q, true)", key, got, ok, value)
+				}
+			}
+			if test.workspaceRoot != "" {
+				if entries, err := os.ReadDir(test.workspaceRoot); err != nil || len(entries) != 0 {
+					t.Fatalf("expected untouched worktree, got %v, %v", entries, err)
 				}
 			}
 			for _, key := range test.absent {

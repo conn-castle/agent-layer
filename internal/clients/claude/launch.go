@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -134,44 +135,25 @@ func ConfigureEnvironment(root string, env []string, cfg config.ClaudeConfig, wa
 // repo-local homes anchored to configRoot (main checkout) while resolving
 // relative shorthand and stale home guards against workspaceRoot.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
+	if cfg.LocalConfigDir == nil || !*cfg.LocalConfigDir {
+		return ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot, env)
 	}
-	if cfg.LocalConfigDir != nil && *cfg.LocalConfigDir {
-		return ensureClaudeConfigDirWithWarningForWorkspace(configRoot, workspaceRoot, env, warning)
+	current, ok := clients.GetEnv(env, EnvConfigDir)
+	selection := providerhome.Select(configRoot, workspaceRoot, current, HomeDirName, ok, true)
+	if warning != nil {
+		expected := filepath.Join(configRoot, HomeDirName)
+		switch {
+		case selection.WorktreeRedirect:
+			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvConfigDir, current, expected)
+		case selection.Foreign:
+			_, _ = fmt.Fprintf(warning, messages.ClientsClaudeConfigDirWarningFmt, current, expected)
+		}
 	}
-	return ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot, env)
+	return clients.SetUniqueEnv(env, EnvConfigDir, selection.Home)
 }
 
 // ClearStaleConfigDirForWorkspace removes inherited CLAUDE_CONFIG_DIR matching
 // either configRoot or workspaceRoot.
 func ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot string, env []string) []string {
-	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, "CLAUDE_CONFIG_DIR", configDirName)
-}
-
-func ensureClaudeConfigDirWithWarningForWorkspace(configRoot, workspaceRoot string, env []string, warning io.Writer) []string {
-	expected := filepath.Join(configRoot, configDirName)
-	current, ok := clients.GetEnv(env, "CLAUDE_CONFIG_DIR")
-	if !ok || current == "" {
-		return clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", expected)
-	}
-
-	selected := clients.ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, configDirName)
-	worktreeHome := filepath.Join(workspaceRoot, configDirName)
-	if workspaceRoot != "" && !clients.SamePath(configRoot, workspaceRoot) && clients.SamePath(selected, worktreeHome) {
-		if warning != nil && !clients.IsHomeShorthand(current, configDirName) {
-			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, "CLAUDE_CONFIG_DIR", current, expected)
-		}
-		return clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", expected)
-	}
-	env = clients.SetUniqueEnv(env, "CLAUDE_CONFIG_DIR", selected)
-	if !clients.SamePath(selected, expected) {
-		// Best-effort warning; a stderr write failure does not change the returned
-		// env (the user's CLAUDE_CONFIG_DIR is kept, made absolute if relative).
-		if warning != nil {
-			_, _ = fmt.Fprintf(warning, messages.ClientsClaudeConfigDirWarningFmt, current, expected)
-		}
-	}
-
-	return env
+	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName)
 }
