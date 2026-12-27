@@ -88,19 +88,14 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	writeBareStudy(t, root, modelGrok45, "minimal")
 	checks, _ := stubStudyInfrastructure(t, root)
 
-	originalRuntimePreflight := preflightTreatmentRuntime
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{adapterGrok: {
 			Provider: adapterGrok, Check: authCheckJSONFilePresence,
 			AuthenticationMethod: authMethodJSONFile, VerifiedAt: time.Now().UTC(),
 		}}, nil
 	}
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() {
-		preflightTreatmentRuntime = originalRuntimePreflight
-	})
 
-	dry, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
+	dry, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1, DryRun: true,
 	}, &postInferenceReplayExecutor{rejectCalls: true})
 	if err != nil {
@@ -128,7 +123,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	}
 
 	executor := &postInferenceReplayExecutor{}
-	outcome, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
+	outcome, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 	}, executor)
 	if err != nil {
@@ -185,14 +180,9 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 		t.Fatalf("fixture replay retained streams=%#v err=%v", streams, err)
 	}
 
-	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return nil, errors.New("cached replay reached authentication")
-	}
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
-		return errors.New("cached replay reached runtime preflight")
-	}
+	checks = blockStudyPreparation(t)
 	cachedExecutor := &postInferenceReplayExecutor{rejectCalls: true}
-	cached, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
+	cached, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), TaskConcurrency: 1,
 	}, cachedExecutor)
 	if err != nil {

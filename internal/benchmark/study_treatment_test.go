@@ -916,24 +916,19 @@ func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, _ := stubStudyInfrastructure(t, root)
 
-	originalRuntimePreflight := preflightTreatmentRuntime
 	runtimePreflights := 0
-	checks.validateAuthentication = acceptStudyAuthentication
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
 		runtimePreflights++
 		return nil
 	}
-	t.Cleanup(func() {
-		preflightTreatmentRuntime = originalRuntimePreflight
-	})
 
-	first, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
+	first, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true,
 	}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{
+	second, err := checks.runStudy(context.Background(), StudyOptions{
 		RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, TaskConcurrency: 4,
 	}, PierExecutor{})
 	if err != nil {
@@ -980,13 +975,12 @@ func TestStudyIdentityIgnoresVolatileOverlayBuildMetadata(t *testing.T) {
 
 	checks, _ := stubStudyInfrastructure(t, root)
 	checks.prepareTasks = r.prepareBenchmarkTasks
-	checks.validateAuthentication = acceptStudyAuthentication
 
-	first, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
+	first, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
+	second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, PierExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}

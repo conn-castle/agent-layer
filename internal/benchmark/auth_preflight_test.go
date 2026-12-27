@@ -204,6 +204,7 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 	t.Run("missing codex credentials", func(t *testing.T) {
 		root := t.TempDir()
 		checks, preparedCalls := stubStudyInfrastructure(t, root)
+		checks.validateAuthentication = validateAuthentication
 		writeParsedBareStudy(t, root, "luna:low")
 		installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 		_, err := runTestStudy(t, checks, root)
@@ -217,6 +218,7 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 	t.Run("unauthenticated codex", func(t *testing.T) {
 		root := t.TempDir()
 		checks, preparedCalls := stubStudyInfrastructure(t, root)
+		checks.validateAuthentication = validateAuthentication
 		writeParsedBareStudy(t, root, "luna:low")
 		writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 		installAuthCommandStubs(t, "printf 'Not logged in "+authPreflightSecret+"\\n' >&2\nexit 1\n", "")
@@ -234,6 +236,7 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 	t.Run("claude fail closed", func(t *testing.T) {
 		root := t.TempDir()
 		checks, preparedCalls := stubStudyInfrastructure(t, root)
+		checks.validateAuthentication = validateAuthentication
 		writeParsedBareStudy(t, root, "opus:high")
 		writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 		logDir := installAuthCommandStubs(t, successfulCodexStatusScript(), "echo invoked\nexit 0\n")
@@ -251,26 +254,26 @@ func TestRunStudyRejectsAuthenticationFailuresBeforeTaskSetup(t *testing.T) {
 }
 
 func TestRunStudyRecordsAuthenticationPreflightWithoutChangingIdentity(t *testing.T) {
-	writeStudy := func(t *testing.T) (string, studyChecks) {
+	writeStudy := func(t *testing.T) string {
 		t.Helper()
 		root := t.TempDir()
 		writeParsedBareStudy(t, root, "luna:low")
 		writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
-		checks, _ := stubStudyInfrastructure(t, root)
-		return root, checks
+		return root
 	}
 
-	baselineRoot, baselineChecks := writeStudy(t)
-	baselineChecks.validateAuthentication = acceptStudyAuthentication
-	baseline, err := baselineChecks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: baselineRoot, StudyPath: filepath.Join(baselineRoot, "study.toml"), DryRun: true}, &studyWorkflowExecutor{})
+	baselineRoot := writeStudy(t)
+	baselineChecks, _ := stubStudyInfrastructure(t, baselineRoot)
+	baseline, err := baselineChecks.runStudy(context.Background(), StudyOptions{RepoRoot: baselineRoot, StudyPath: filepath.Join(baselineRoot, "study.toml"), DryRun: true}, &studyWorkflowExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	root, checks := writeStudy(t)
+	root := writeStudy(t)
+	checks, _ := stubStudyInfrastructure(t, root)
+	checks.validateAuthentication = validateAuthentication
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-	executor := &studyWorkflowExecutor{}
-	outcome, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	outcome, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,10 +323,9 @@ func TestRunStudyRegeneratesCompleteCachedStudiesWithoutAuthentication(t *testin
 			writeBareStudy(t, root, model.Name, effort)
 			checks, preparedCalls := stubStudyInfrastructure(t, root)
 			if model.Adapter == adapterCodex {
+				checks.validateAuthentication = validateAuthentication
 				writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 				installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-			} else {
-				checks.validateAuthentication = acceptStudyAuthentication
 			}
 			first, err := runTestStudy(t, checks, root)
 			if err != nil {
@@ -336,21 +338,7 @@ func TestRunStudyRegeneratesCompleteCachedStudiesWithoutAuthentication(t *testin
 				t.Fatalf("seeded task preparation calls=%d", *preparedCalls)
 			}
 
-			checks.validateAuthentication = validateAuthentication
-			checks.preflight = func([]parsedSelection) error {
-				return fmt.Errorf("cached regeneration reached prerequisite discovery")
-			}
-			checks.verifyPier = func(context.Context) error {
-				return fmt.Errorf("cached regeneration reached Pier verification")
-			}
-			checks.prepareTasks = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-				return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
-			}
-			originalTreatment := preflightTreatmentRuntime
-			preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
-				return fmt.Errorf("cached regeneration reached treatment runtime preflight")
-			}
-			t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
+			checks = blockStudyPreparation(t)
 			switch model.Adapter {
 			case adapterCodex:
 				if err := os.Remove(filepath.Join(root, ".codex", "auth.json")); err != nil {
@@ -403,7 +391,6 @@ func TestRunStudyRejectsCorruptCachedEvidenceWithoutTaskSetup(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -417,11 +404,7 @@ func TestRunStudyRejectsCorruptCachedEvidenceWithoutTaskSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	checks.validateAuthentication = validateAuthentication
-	checks.prepareTasks = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-		return nil, nil, fmt.Errorf("corrupt cached evidence reached task preparation")
-	}
-	if _, err := runTestStudy(t, checks, root); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
+	if _, err := runTestStudy(t, blockStudyPreparation(t), root); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
 		t.Fatalf("corrupt cached error=%v", err)
 	}
 	if *preparedCalls != 1 {
@@ -464,7 +447,6 @@ func TestRunStudyRejectsMissingAndConflictingCachedArmManifests(t *testing.T) {
 			root := t.TempDir()
 			writeParsedBareStudy(t, root, "luna:low")
 			checks, preparedCalls := stubStudyInfrastructure(t, root)
-			checks.validateAuthentication = acceptStudyAuthentication
 			first, err := runTestStudy(t, checks, root)
 			if err != nil {
 				t.Fatal(err)
@@ -490,13 +472,7 @@ func TestRunStudyRejectsMissingAndConflictingCachedArmManifests(t *testing.T) {
 			test.mutate(t, manifestPath)
 			_, statErr := os.Stat(manifestPath)
 
-			checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-				return nil, fmt.Errorf("cached regeneration reached authentication")
-			}
-			checks.prepareTasks = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-				return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
-			}
-			if _, err := runTestStudy(t, checks, root); err == nil || !strings.Contains(err.Error(), test.want) {
+			if _, err := runTestStudy(t, blockStudyPreparation(t), root); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error=%v", err)
 			}
 			if *preparedCalls != 1 {
@@ -513,7 +489,6 @@ func TestRunStudyIgnoresUnrelatedMalformedReportsDuringCheapNarrowing(t *testing
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -529,13 +504,7 @@ func TestRunStudyIgnoresUnrelatedMalformedReportsDuringCheapNarrowing(t *testing
 		t.Fatal(err)
 	}
 
-	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return nil, fmt.Errorf("cached regeneration reached authentication")
-	}
-	checks.prepareTasks = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
-	}
-	second, err := runTestStudy(t, checks, root)
+	second, err := runTestStudy(t, blockStudyPreparation(t), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,6 +545,7 @@ func TestRunStudyAuthenticatesBeforeTreatmentBundleStagingWhenNoCachedCandidate(
 	root := t.TempDir()
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
+	checks.validateAuthentication = validateAuthentication
 	originalStage := stageBenchmarkExperimentBundles
 	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
@@ -600,9 +570,7 @@ func TestRunStudyStagesTreatmentBundlesAfterAuthenticationForMissingWork(t *test
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	order := []string{}
 	originalStage := stageBenchmarkExperimentBundles
-	t.Cleanup(func() {
-		stageBenchmarkExperimentBundles = originalStage
-	})
+	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		order = append(order, "auth")
 		return map[string]AuthenticationPreflight{
@@ -630,10 +598,6 @@ func TestRunStudyRegeneratesCompleteTreatmentStudyWithoutAuthentication(t *testi
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	stubFakeStudyTreatmentBundles(t)
-	originalTreatment := preflightTreatmentRuntime
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -653,19 +617,7 @@ func TestRunStudyRegeneratesCompleteTreatmentStudyWithoutAuthentication(t *testi
 		return []*TreatmentBundle{bundle}, nil
 	}
 	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return nil, fmt.Errorf("cached regeneration reached authentication")
-	}
-	checks.preflight = func([]parsedSelection) error {
-		return fmt.Errorf("cached regeneration reached prerequisite discovery")
-	}
-	checks.verifyPier = func(context.Context) error {
-		return fmt.Errorf("cached regeneration reached Pier verification")
-	}
-	checks.prepareTasks = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-		return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
-	}
-	second, err := runTestStudy(t, checks, root)
+	second, err := runTestStudy(t, blockStudyPreparation(t), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,10 +694,9 @@ func TestRunStudyRegeneratesCompletedStudyWithoutReportOrAuthentication(t *testi
 			writeBareStudy(t, root, model.Name, effort)
 			checks, preparedCalls := stubStudyInfrastructure(t, root)
 			if model.Adapter == adapterCodex {
+				checks.validateAuthentication = validateAuthentication
 				writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 				installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-			} else {
-				checks.validateAuthentication = acceptStudyAuthentication
 			}
 			first, err := runTestStudy(t, checks, root)
 			if err != nil {
@@ -756,7 +707,7 @@ func TestRunStudyRegeneratesCompletedStudyWithoutReportOrAuthentication(t *testi
 			}
 			removeStudyReport(t, root, first.StudyID)
 
-			checks = blockCachedStudySidecars(t)
+			checks = blockStudyPreparation(t)
 			switch model.Adapter {
 			case adapterCodex:
 				if err := os.Remove(filepath.Join(root, ".codex", "auth.json")); err != nil {
@@ -766,7 +717,7 @@ func TestRunStudyRegeneratesCompletedStudyWithoutReportOrAuthentication(t *testi
 				writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 			}
 			executor := &studyWorkflowExecutor{}
-			second, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+			second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -804,6 +755,7 @@ func TestRunStudyRetainsAuthenticationProvenanceFromIncompletePriorReport(t *tes
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
+	checks.validateAuthentication = validateAuthentication
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 	first, err := runTestStudy(t, checks, root)
@@ -825,8 +777,7 @@ func TestRunStudyRetainsAuthenticationProvenanceFromIncompletePriorReport(t *tes
 		t.Fatal(err)
 	}
 
-	checks = blockCachedStudySidecars(t)
-	second, err := runTestStudy(t, checks, root)
+	second, err := runTestStudy(t, blockStudyPreparation(t), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,6 +798,7 @@ func TestRunStudyRejectsAuthenticationProvenanceFromUnrelatedPriorReport(t *test
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, _ := stubStudyInfrastructure(t, root)
+	checks.validateAuthentication = validateAuthentication
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 	first, err := runTestStudy(t, checks, root)
@@ -866,8 +818,7 @@ func TestRunStudyRejectsAuthenticationProvenanceFromUnrelatedPriorReport(t *test
 		t.Fatal(err)
 	}
 
-	checks = blockCachedStudySidecars(t)
-	_, err = runTestStudy(t, checks, root)
+	_, err = runTestStudy(t, blockStudyPreparation(t), root)
 	if err == nil || !strings.Contains(err.Error(), "report declaration does not match its immutable study") {
 		t.Fatalf("error=%v", err)
 	}
@@ -884,10 +835,6 @@ func TestRunStudyRegeneratesCompletedTreatmentStudyWithoutReport(t *testing.T) {
 		return []*TreatmentBundle{bundle}, nil
 	}
 	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	originalTreatment := preflightTreatmentRuntime
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -902,9 +849,8 @@ func TestRunStudyRegeneratesCompletedTreatmentStudyWithoutReport(t *testing.T) {
 		stageCalls++
 		return []*TreatmentBundle{bundle}, nil
 	}
-	checks = blockCachedStudySidecars(t)
 	executor := &studyWorkflowExecutor{}
-	second, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	second, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -939,10 +885,6 @@ func TestRunStudySkipsDeclarationCompatibleSiblingWithDifferentIdentity(t *testi
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	stubFakeStudyTreatmentBundles(t)
-	originalTreatment := preflightTreatmentRuntime
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -980,10 +922,6 @@ func TestRunStudyFallsThroughWhenCurrentTreatmentPinsDoNotMatch(t *testing.T) {
 		return []*TreatmentBundle{bundle}, nil
 	}
 	t.Cleanup(func() { stageBenchmarkExperimentBundles = originalStage })
-	originalTreatment := preflightTreatmentRuntime
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1015,11 +953,7 @@ func TestRunStudyAuthenticatesBeforeStagingIncompleteTreatmentWithoutReport(t *t
 	writeParsedTreatmentStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	stubFakeStudyTreatmentBundles(t)
-	originalTreatment := preflightTreatmentRuntime
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
-	checks.validateAuthentication = acceptStudyAuthentication
-	if _, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, &studyWorkflowExecutor{}); err != nil {
+	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, &studyWorkflowExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1050,7 +984,6 @@ func TestRunStudyRejectsCorruptManifestOnlyEvidenceWithoutTaskSetup(t *testing.T
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1065,8 +998,7 @@ func TestRunStudyRejectsCorruptManifestOnlyEvidenceWithoutTaskSetup(t *testing.T
 	}
 	removeStudyReport(t, root, first.StudyID)
 
-	checks = blockCachedStudySidecars(t)
-	if _, err := runTestStudy(t, checks, root); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
+	if _, err := runTestStudy(t, blockStudyPreparation(t), root); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
 		t.Fatalf("corrupt cached error=%v", err)
 	}
 	if *preparedCalls != 1 {
@@ -1078,7 +1010,6 @@ func TestRunStudyAuthenticatesWhenManifestOnlyCellsAreMissing(t *testing.T) {
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1117,7 +1048,6 @@ func TestManifestOnlyCachedStudyCompleteDoesNotMutateCallerStudyID(t *testing.T)
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, _ := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1156,7 +1086,7 @@ func TestRecoveryOnlyRegeneratesCompletedHistoricalTreatmentReportWithoutRestagi
 	removeStudyReport(t, fixture.root, fixture.first.StudyID)
 	blockHistoricalTreatmentRestaging(t)
 
-	recovered, err := fixture.checks.runStudyWithExecutor(context.Background(), StudyOptions{
+	recovered, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
 	}, PierExecutor{})
 	if err != nil {
@@ -1266,7 +1196,6 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 		}
 		return checksums, environments, nil
 	}
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1290,8 +1219,7 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 	removeStudyReport(t, root, first.StudyID)
 	removeStudyReport(t, root, second.StudyID)
 
-	checks = blockCachedStudySidecars(t)
-	if _, err := runTestStudy(t, checks, root); err == nil || !strings.Contains(err.Error(), "matches more than one historical state directory") {
+	if _, err := runTestStudy(t, blockStudyPreparation(t), root); err == nil || !strings.Contains(err.Error(), "matches more than one historical state directory") {
 		t.Fatalf("error=%v", err)
 	}
 	if *preparedCalls != 2 {
@@ -1303,7 +1231,6 @@ func TestListPlausibleCompletedCachedStudiesDeduplicatesReportAndManifest(t *tes
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, _ := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1321,9 +1248,8 @@ func TestListPlausibleCompletedCachedStudiesDeduplicatesReportAndManifest(t *tes
 		t.Fatalf("report+manifest candidates=%#v", candidates)
 	}
 
-	checks = blockCachedStudySidecars(t)
 	executor := &studyWorkflowExecutor{}
-	second, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+	second, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1345,7 +1271,6 @@ func TestRunStudyIgnoresUnrelatedMalformedStateDuringManifestOnlyRecovery(t *tes
 	root := t.TempDir()
 	writeParsedBareStudy(t, root, "luna:low")
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
 	first, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatal(err)
@@ -1362,8 +1287,7 @@ func TestRunStudyIgnoresUnrelatedMalformedStateDuringManifestOnlyRecovery(t *tes
 		t.Fatal(err)
 	}
 
-	checks = blockCachedStudySidecars(t)
-	second, err := runTestStudy(t, checks, root)
+	second, err := runTestStudy(t, blockStudyPreparation(t), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1501,7 +1425,6 @@ func fakeStudyTreatmentBundle() *TreatmentBundle {
 
 type completedHistoricalTreatmentRecoveryFixture struct {
 	root           string
-	checks         studyChecks
 	first          StudyOutcome
 	originalReport StudyReport
 	bundle         *TreatmentBundle
@@ -1528,10 +1451,6 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 	}
 
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
-	checks.validateAuthentication = acceptStudyAuthentication
-	originalRuntime := preflightTreatmentRuntime
-	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
-	t.Cleanup(func() { preflightTreatmentRuntime = originalRuntime })
 	originalBundles := stageBenchmarkExperimentBundles
 	stageCalls := 0
 	manifest := TreatmentManifest{
@@ -1573,7 +1492,7 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 		t.Fatal(err)
 	}
 	return completedHistoricalTreatmentRecoveryFixture{
-		root: root, checks: checks, first: first, originalReport: originalReport, bundle: bundle,
+		root: root, first: first, originalReport: originalReport, bundle: bundle,
 		stageCalls: &stageCalls, preparedCalls: preparedCalls,
 	}
 }
@@ -1594,27 +1513,21 @@ func removeStudyReport(t *testing.T, root, studyID string) {
 	}
 }
 
-// blockCachedStudySidecars returns checks that all fail, for studies that must
-// be served from retained evidence alone.
-func blockCachedStudySidecars(t *testing.T) studyChecks {
+func blockStudyPreparation(t *testing.T) studyChecks {
 	t.Helper()
 	originalTreatment := preflightTreatmentRuntime
 	t.Cleanup(func() { preflightTreatmentRuntime = originalTreatment })
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error {
-		return fmt.Errorf("cached regeneration reached treatment runtime preflight")
+		return fmt.Errorf("unexpected treatment runtime preflight")
 	}
 	return studyChecks{
-		preflight: func([]parsedSelection) error {
-			return fmt.Errorf("cached regeneration reached prerequisite discovery")
-		},
-		verifyPier: func(context.Context) error {
-			return fmt.Errorf("cached regeneration reached Pier verification")
-		},
+		preflight:  func([]parsedSelection) error { return fmt.Errorf("unexpected prerequisite discovery") },
+		verifyPier: func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
 		validateAuthentication: func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-			return nil, fmt.Errorf("cached regeneration reached authentication")
+			return nil, fmt.Errorf("unexpected authentication")
 		},
 		prepareTasks: func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-			return nil, nil, fmt.Errorf("cached regeneration reached task preparation")
+			return nil, nil, fmt.Errorf("unexpected task preparation")
 		},
 	}
 }
@@ -1662,10 +1575,6 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 	writeBareStudy(t, root, modelGrok45, "minimal")
 	checks, _ := stubStudyInfrastructure(t, root)
 
-	originalRuntimePreflight := preflightTreatmentRuntime
-	t.Cleanup(func() {
-		preflightTreatmentRuntime = originalRuntimePreflight
-	})
 	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
 		return map[string]AuthenticationPreflight{adapterGrok: {
 			Provider: adapterGrok, Check: authCheckJSONFilePresence, AuthenticationMethod: authMethodJSONFile, VerifiedAt: time.Now().UTC(),
@@ -1678,7 +1587,7 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 	}
 
 	dryExecutor := &studyWorkflowExecutor{}
-	dry, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, dryExecutor)
+	dry, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true}, dryExecutor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1727,22 +1636,19 @@ func TestBareCustomProviderDryRunPreflightsAndRecordsAdapter(t *testing.T) {
 	}
 }
 
-// stubStudyInfrastructure returns checks owned by one study rooted at root.
-// Authentication stays real until a test replaces it.
 func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 	t.Helper()
 	originalArchitecture := dockerHostArchitecture
 	originalRuntime := preflightTreatmentRuntime
-	t.Cleanup(func() {
-		dockerHostArchitecture = originalArchitecture
-		preflightTreatmentRuntime = originalRuntime
-	})
 	dockerHostArchitecture = func(context.Context) (string, error) { return "amd64", nil }
 	preflightTreatmentRuntime = func(context.Context, ExecutionRequest) error { return nil }
 	preparedCalls := 0
-	checks := defaultStudyChecks()
+	var checks studyChecks
 	checks.preflight = func([]parsedSelection) error { return nil }
 	checks.verifyPier = func(context.Context) error { return nil }
+	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
+		return map[string]AuthenticationPreflight{}, nil
+	}
 	checks.prepareTasks = func(_ context.Context, gotRoot string, _ benchmarkTarget, tasks []benchmarkPlanTask) (map[string]string, map[string]string, error) {
 		preparedCalls++
 		if gotRoot != root {
@@ -1756,11 +1662,11 @@ func stubStudyInfrastructure(t *testing.T, root string) (studyChecks, *int) {
 		}
 		return checksums, environments, nil
 	}
+	t.Cleanup(func() {
+		dockerHostArchitecture = originalArchitecture
+		preflightTreatmentRuntime = originalRuntime
+	})
 	return checks, &preparedCalls
-}
-
-func acceptStudyAuthentication(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-	return map[string]AuthenticationPreflight{}, nil
 }
 
 func writeJSONCredential(t *testing.T, path string, contents []byte) string {

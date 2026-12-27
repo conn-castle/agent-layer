@@ -268,8 +268,6 @@ func studyManifestHasTemplateProvenance(manifest immutableStudyManifest) bool {
 	return false
 }
 
-// studyChecks holds the prerequisite checks one study runs, in field order,
-// before it can bind new work or reach paid execution.
 type studyChecks struct {
 	preflight              func([]parsedSelection) error
 	verifyPier             func(context.Context) error
@@ -277,22 +275,19 @@ type studyChecks struct {
 	prepareTasks           func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error)
 }
 
-func defaultStudyChecks() studyChecks {
-	return studyChecks{
+// RunStudy is intentionally the only paid public entry point. The command itself
+// is authorization unless DryRun or RecoveryOnly selects a no-inference path.
+func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
+	checks := studyChecks{
 		preflight:              preflight,
 		verifyPier:             verifyPinnedPier,
 		validateAuthentication: validateAuthentication,
 		prepareTasks:           defaultReadiness().prepareBenchmarkTasks,
 	}
+	return checks.runStudy(ctx, options, PierExecutor{})
 }
 
-// RunStudy is intentionally the only paid public entry point. The command itself
-// is authorization unless DryRun or RecoveryOnly selects a no-inference path.
-func RunStudy(ctx context.Context, options StudyOptions) (StudyOutcome, error) {
-	return defaultStudyChecks().runStudyWithExecutor(ctx, options, PierExecutor{})
-}
-
-func (checks studyChecks) runStudyWithExecutor(ctx context.Context, options StudyOptions, executor taskExecutor) (outcome StudyOutcome, returnErr error) {
+func (checks studyChecks) runStudy(ctx context.Context, options StudyOptions, executor taskExecutor) (outcome StudyOutcome, returnErr error) {
 	if options.DryRun && options.RecoveryOnly {
 		return StudyOutcome{}, fmt.Errorf("benchmark study cannot combine dry-run and recovery-only modes")
 	}

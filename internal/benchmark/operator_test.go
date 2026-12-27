@@ -415,7 +415,6 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 	t.Cleanup(func() {
 		readinessDiskCapacity = originalDiskCapacity
 	})
-	checks.validateAuthentication = acceptStudyAuthentication
 	readinessDiskCapacity = func(context.Context) (int64, error) { return 9 << 30, nil }
 	var progress []StudyProgress
 	prepareTasks := checks.prepareTasks
@@ -425,7 +424,7 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 		}
 		return prepareTasks(ctx, gotRoot, target, tasks)
 	}
-	if _, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ResourcePreflight: true, OnProgress: func(event StudyProgress) {
+	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ResourcePreflight: true, OnProgress: func(event StudyProgress) {
 		progress = append(progress, event)
 	}}, PierExecutor{}); err != nil {
 		t.Fatal(err)
@@ -456,17 +455,14 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 	checks, _ := stubStudyInfrastructure(t, root)
 	originalBundles := stageBenchmarkExperimentBundles
 	originalCheckout := ensurePinnedBenchmarkCheckout
-	originalPreflight := preflightTreatmentRuntime
 	originalLoad := loadStudyTaskReadiness
 	originalCleanup := reclaimStudyTaskImages
 	t.Cleanup(func() {
 		stageBenchmarkExperimentBundles = originalBundles
 		ensurePinnedBenchmarkCheckout = originalCheckout
-		preflightTreatmentRuntime = originalPreflight
 		loadStudyTaskReadiness = originalLoad
 		reclaimStudyTaskImages = originalCleanup
 	})
-	checks.validateAuthentication = acceptStudyAuthentication
 	controlBundle, treatmentBundle := fakeStudyTreatmentBundle(), fakeStudyTreatmentBundle()
 	controlBundle.ManifestHash, treatmentBundle.ManifestHash = "control", "treatment"
 	stageBenchmarkExperimentBundles = func(string, *preparedStudy) ([]*TreatmentBundle, error) {
@@ -485,7 +481,7 @@ func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) 
 		reclaimed = append(reclaimed, readiness.pinnedImage)
 		return nil
 	}
-	if _, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ReclaimTaskImages: true}, PierExecutor{}); err != nil {
+	if _, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml"), DryRun: true, ReclaimTaskImages: true}, PierExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := strings.Join(preflights, ","), "control:first-task,treatment:first-task,control:second-task,treatment:second-task"; got != want {

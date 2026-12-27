@@ -150,8 +150,9 @@ func TestDeepSWEStudyCacheReuseAndManifestContract(t *testing.T) {
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"fixture"}`))
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 	checks, _ := stubStudyInfrastructure(t, root)
+	checks.validateAuthentication = validateAuthentication
 
-	seeded, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, &studyWorkflowExecutor{})
+	seeded, err := runTestStudy(t, checks, root)
 	if err != nil {
 		t.Fatalf("seed DeepSWE study: %v", err)
 	}
@@ -163,16 +164,12 @@ func TestDeepSWEStudyCacheReuseAndManifestContract(t *testing.T) {
 		t.Fatalf("manifest recorded adapter=%+v verifier=%q, want %s and empty verifier contract", manifest.Arms, manifest.VerifierContract, wantAdapter)
 	}
 
-	checks.preflight = func([]parsedSelection) error { return fmt.Errorf("unexpected preflight") }
-	checks.verifyPier = func(context.Context) error { return fmt.Errorf("unexpected pier verification") }
-	checks.prepareTasks = func(context.Context, string, benchmarkTarget, []benchmarkPlanTask) (map[string]string, map[string]string, error) {
-		return nil, nil, fmt.Errorf("unexpected task preparation")
-	}
+	checks = blockStudyPreparation(t)
 	if err := os.Remove(filepath.Join(root, ".codex", "auth.json")); err != nil {
 		t.Fatal(err)
 	}
 	reuseExec := &studyWorkflowExecutor{}
-	reused, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, reuseExec)
+	reused, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, reuseExec)
 	if err != nil || len(reuseExec.calls) != 0 || reused.StudyID != seeded.StudyID || reused.Completed != 2 || reused.Missing != 0 {
 		t.Fatalf("cached DeepSWE study reuse failed: calls=%d outcome=%+v err=%v", len(reuseExec.calls), reused, err)
 	}
@@ -699,8 +696,6 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 	stubHarborTwoTaskRelease(t, "org__repo-1", "org__repo-2")
 	origWrapper, origEnvAdapter := sweRebenchPatchVerifierWrapper, slices.Clone(pierTaskEnvironment)
 	t.Cleanup(func() { sweRebenchPatchVerifierWrapper, pierTaskEnvironment = origWrapper, origEnvAdapter })
-	root := t.TempDir()
-	checks, _ := stubStudyInfrastructure(t, root)
 	r := defaultReadiness()
 	r.runDocker = func(_ context.Context, args ...string) ([]byte, error) {
 		if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
@@ -708,14 +703,17 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 		}
 		return []byte("ready\n"), nil
 	}
-	checks.prepareTasks = r.prepareBenchmarkTasks
 
+	root := t.TempDir()
+	checks, _ := stubStudyInfrastructure(t, root)
+	checks.validateAuthentication = validateAuthentication
+	checks.prepareTasks = r.prepareBenchmarkTasks
 	studyPath := writeSWERebenchStudyFiles(t, root, makeSWERebenchSelection("codex/gpt-5.6-sol", "medium", sweRebenchCostSourceEstimatedFromTokens, "codex", "gpt-5.6-sol", "medium", 1))
 	writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"fixture"}`))
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 
 	exec1 := &sweRebenchStudyExecutor{}
-	seeded, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec1)
+	seeded, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec1)
 	if err != nil || len(exec1.calls) != 2 || seeded.Completed != 2 || seeded.Missing != 0 {
 		t.Fatalf("seed SWE-rebench study failed: calls=%d outcome=%+v err=%v", len(exec1.calls), seeded, err)
 	}
@@ -733,7 +731,7 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 	reuseChecks.preflight = func([]parsedSelection) error { return fmt.Errorf("unexpected preflight") }
 	reuseChecks.verifyPier = func(context.Context) error { return fmt.Errorf("unexpected pier verify") }
 	reuseExec := &sweRebenchStudyExecutor{}
-	reused, err := reuseChecks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, reuseExec)
+	reused, err := reuseChecks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, reuseExec)
 	if err != nil || len(reuseExec.calls) != 0 || reused.StudyID != seeded.StudyID {
 		t.Fatalf("expected fast-path reuse of %s: study=%s calls=%d err=%v", seeded.StudyID, reused.StudyID, len(reuseExec.calls), err)
 	}
@@ -741,7 +739,7 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 	// Mutating sweRebenchPatchVerifierWrapper invalidates the fast path and changes study ID.
 	sweRebenchPatchVerifierWrapper = origWrapper + "# wrapper v2\n"
 	exec2 := &sweRebenchStudyExecutor{}
-	rerunWrapper, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec2)
+	rerunWrapper, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec2)
 	if err != nil || len(exec2.calls) != 2 || rerunWrapper.StudyID == seeded.StudyID {
 		t.Fatalf("wrapper change must invalidate cached study %s: got study=%s calls=%d err=%v", seeded.StudyID, rerunWrapper.StudyID, len(exec2.calls), err)
 	}
@@ -749,7 +747,7 @@ func TestSWERebenchCompletedStudyFastPathInvalidatesOnVerifierChange(t *testing.
 	// Mutating pierTaskEnvironment also invalidates the fast path and changes study ID.
 	pierTaskEnvironment = append(slices.Clone(origEnvAdapter), []byte("\n# env adapter v2\n")...)
 	exec3 := &sweRebenchStudyExecutor{}
-	rerunEnv, err := checks.runStudyWithExecutor(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec3)
+	rerunEnv, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: studyPath}, exec3)
 	if err != nil || len(exec3.calls) != 2 || rerunEnv.StudyID == seeded.StudyID || rerunEnv.StudyID == rerunWrapper.StudyID {
 		t.Fatalf("environment adapter change must invalidate cached studies: got study=%s calls=%d err=%v", rerunEnv.StudyID, len(exec3.calls), err)
 	}
