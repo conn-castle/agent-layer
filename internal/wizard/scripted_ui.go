@@ -52,6 +52,22 @@ func NewScriptedUIFromFile(path string) (*ScriptedUI, error) {
 	return &ScriptedUI{answers: answers, used: make(map[string]struct{})}, nil
 }
 
+// Script exposes the fixed-answer behavior of the JSON UI.
+func (ui *ScriptedUI) Script() Script { return ui }
+
+// SetOutput directs informational notes to the wizard's output stream.
+func (ui *ScriptedUI) SetOutput(out io.Writer) { ui.out = out }
+
+// ModelOptions offers the explicit model without consuming it. Select handles
+// missing answers and records usage through the normal prompt path.
+func (ui *ScriptedUI) ModelOptions(title string) []string {
+	answer, _, found := lookupScriptedAnswer(ui.answers.Select, title)
+	if !found {
+		return nil
+	}
+	return []string{answer}
+}
+
 // AssertComplete returns an error when the answer file contains unused prompts.
 func (ui *ScriptedUI) AssertComplete() error {
 	var unused []string

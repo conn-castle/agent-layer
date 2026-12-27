@@ -20,13 +20,14 @@ import (
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
-type syncer func(ctx context.Context, root string) (*sync.Result, error)
+// SyncFunc synchronizes the project after wizard or profile changes.
+type SyncFunc func(ctx context.Context, root string) (*sync.Result, error)
 
 var writeFileAtomic = fsutil.WriteFileAtomic
 
 // applyChanges writes config/env updates and runs sync.
 // root/configPath/envPath identify files; c holds wizard selections; runSync is the sync function to call; returns an error on failure.
-func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync syncer, out io.Writer) error {
+func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync SyncFunc, out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
 	}

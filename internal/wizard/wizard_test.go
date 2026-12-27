@@ -92,6 +92,8 @@ func TestApprovalModeLabelForValue_NotFound(t *testing.T) {
 // errUI is a minimal UI that returns an error for every prompt.
 type errUI struct{ err error }
 
+func (*errUI) Script() Script { return nil }
+
 func (u *errUI) Select(string, []string, *string) error        { return u.err }
 func (u *errUI) MultiSelect(string, []string, *[]string) error { return u.err }
 func (u *errUI) Confirm(string, *bool) error                   { return u.err }

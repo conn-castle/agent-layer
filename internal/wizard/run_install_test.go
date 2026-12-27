@@ -182,7 +182,7 @@ func TestRun_ScriptedUnusedAnswersDoNotWrite(t *testing.T) {
 				ui.answers.Confirm[messages.WizardInstallPrompt] = true
 			}
 			var out bytes.Buffer
-			err := RunWithWriter(context.Background(), root, ui, func(context.Context, string) (*alsync.Result, error) {
+			err := RunWithWriter(context.Background(), root, struct{ UI }{ui}, func(context.Context, string) (*alsync.Result, error) {
 				t.Fatal("sync ran before answer validation")
 				return nil, nil
 			}, "0.0.0", &out)

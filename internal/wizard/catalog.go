@@ -65,16 +65,10 @@ func ApprovalModeFieldOptions() []config.FieldOption {
 }
 
 func selectModel(ui UI, title string, value *string) error {
-	// Scripted answers are explicit configuration, not a request for suggestions.
-	if scripted, ok := ui.(*ScriptedUI); ok {
-		answer, _, found := lookupScriptedAnswer(scripted.answers.Select, title)
-		if !found {
-			return missingScriptedAnswer("select", title)
-		}
-		return selectOptionalValue(ui, title, []string{answer}, value)
-	}
 	var options []string
-	if *value != "" {
+	if script := ui.Script(); script != nil {
+		options = script.ModelOptions(title)
+	} else if *value != "" {
 		options = []string{*value}
 	}
 	return selectOptionalValue(ui, title, options, value)
