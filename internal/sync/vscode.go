@@ -18,12 +18,11 @@ import (
 func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig) error {
 	settings := buildVSCodeSettings(project)
 
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := sys.MkdirAll(vscodeDir, 0o755); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, vscodeDir, err)
+	path := filepath.Join(root, projection.VSCodeSettingsPath)
+	if _, err := ensureRealDirectory(sys, filepath.Dir(path)); err != nil {
+		return fmt.Errorf("prepare VS Code settings directory: %w", err)
 	}
 
-	path := filepath.Join(root, projection.VSCodeSettingsPath)
 	existing, err := readRegularFile(sys, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)

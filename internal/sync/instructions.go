@@ -68,15 +68,11 @@ func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot str
 		return err
 	}
 
-	githubDir := filepath.Join(workspaceRoot, ".github")
-	if err := sys.MkdirAll(githubDir, 0o755); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, githubDir, err)
+	path := filepath.Join(workspaceRoot, copilotInstructionsPath)
+	if _, err := ensureRealDirectory(sys, filepath.Dir(path)); err != nil {
+		return fmt.Errorf("prepare Copilot instruction directory: %w", err)
 	}
-	if err := writeInstructionFileWithHeader(sys, filepath.Join(workspaceRoot, copilotInstructionsPath), header, instructions); err != nil {
-		return err
-	}
-
-	return nil
+	return writeInstructionFileWithHeader(sys, path, header, instructions)
 }
 
 // writeClaudeInstructionsWithHeader shares the canonical file with Claude.

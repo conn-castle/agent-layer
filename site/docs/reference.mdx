@@ -999,6 +999,10 @@ Common outputs include:
 - `AGENTS.md`, `.claude/CLAUDE.md`
 - repo-local VS Code launchers under `.agent-layer/` when VS Code is enabled (for example `open-vscode.command`, `open-vscode.sh`, and `open-vscode.app/`)
 
+Before changing workspace outputs, `al sync` checks `.github` because it always generates Copilot instructions. It also checks `.vscode` when either VS Code integration is enabled. A symlink or file in place of a required directory stops sync before it updates instructions, skills, or settings. Sync creates missing directories when writing the files.
+
+If `.vscode/settings.json` itself links to a regular file, sync reads the linked settings and replaces the link with the merged file, leaving the target unchanged.
+
 Generated outputs are safe to delete, and `al sync` will recreate them — except the shared-state files it patches in place, `.codex/config.toml`, `.agy/antigravity-cli/settings.json`, and `.muse/hooks.json`. Retain `.muse/agent-layer-policy.json` until disabling Muse and syncing so native grants can be retired. Preserve historical Muse settings and sessions under `.muse-config/` and `.muse-data/` as well. Keep these gitignored but do not treat them as disposable: native values in the settings files and Muse sessions in the data root may not be reproducible. Managed MCP output remains safe to regenerate.
 
 Agent Layer owns `.agents/skills/` and `.claude/skills/` completely. Each enabled root is replaced from the locked source snapshot on sync, and each disabled root is removed. Do not edit or independently install content there: direct changes and extra entries are discarded. Skill manifests, including unknown or provider-specific frontmatter, are projected byte-for-byte with no generated header.

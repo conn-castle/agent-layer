@@ -29,11 +29,6 @@ func (p Policy) writeVSCodeMCPConfig(sys System, root string, project *config.Pr
 		return err
 	}
 
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := sys.MkdirAll(vscodeDir, 0o755); err != nil {
-		return fmt.Errorf(messages.SyncCreateDirFailedFmt, vscodeDir, err)
-	}
-
 	data, err := sys.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalVSCodeMCPConfigFailedFmt, err)
@@ -41,6 +36,9 @@ func (p Policy) writeVSCodeMCPConfig(sys System, root string, project *config.Pr
 	data = append(data, '\n')
 
 	path := filepath.Join(root, projection.VSCodeMCPConfigPath)
+	if _, err := ensureRealDirectory(sys, filepath.Dir(path)); err != nil {
+		return fmt.Errorf("prepare VS Code MCP directory: %w", err)
+	}
 	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
