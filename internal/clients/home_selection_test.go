@@ -12,7 +12,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 func TestDanglingCallerHomeShorthand(t *testing.T) {
@@ -29,6 +31,16 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 		}},
 		{"GROK_HOME", ".grok-config", []bool{true, false}, func(root string, env []string, enabled bool, warning io.Writer) []string {
 			return grok.ConfigureEnvironment(root, env, config.GrokConfig{LocalConfigDir: &enabled}, warning)
+		}},
+		{muse.EnvSessionsDir, providerhome.MuseSessionsDirName, []bool{true, false}, func(root string, env []string, enabled bool, warning io.Writer) []string {
+			out, err := muse.ConfigureEnvironment(&config.ProjectConfig{
+				Root:   root,
+				Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &enabled}}},
+			}, env, warning)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
 		}},
 	} {
 		for _, enabled := range provider.enabled {
@@ -48,7 +60,10 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 						t.Fatal(err)
 					}
 					target := filepath.Join(root, "missing-home")
-					entry := filepath.Join(caller, provider.name)
+					entry := filepath.Join(caller, filepath.FromSlash(provider.name))
+					if err := os.MkdirAll(filepath.Dir(entry), 0o700); err != nil {
+						t.Fatal(err)
+					}
 					if err := os.Symlink(target, entry); err != nil {
 						t.Fatal(err)
 					}
@@ -82,7 +97,11 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 					if link, err := os.Readlink(entry); err != nil || link != target {
 						t.Fatalf("caller home symlink changed: target=%q err=%v", link, err)
 					}
-					for _, path := range []string{target, filepath.Join(root, provider.name)} {
+					repoHome := filepath.Join(root, filepath.FromSlash(provider.name))
+					if provider.key == muse.EnvSessionsDir {
+						repoHome = filepath.Join(root, providerhome.MuseDataDirName)
+					}
+					for _, path := range []string{target, repoHome} {
 						if _, err := os.Lstat(path); !os.IsNotExist(err) {
 							t.Fatalf("unselected home %q was created: %v", path, err)
 						}

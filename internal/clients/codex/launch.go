@@ -26,6 +26,8 @@ var execFunc = clients.ExecHandoff
 const HomeDirName = providerhome.CodexDirName
 
 const (
+	// EnvHome is Codex's home directory environment variable.
+	EnvHome = "CODEX_HOME"
 	// EnvAPIKey is Codex's non-interactive API-key environment variable (codex exec).
 	EnvAPIKey = "CODEX_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 	// EnvOpenAIAPIKey is the OpenAI API-key variable consumed by the interactive
@@ -104,27 +106,27 @@ func ConfigureEnvironment(root string, env []string, cfg config.CodexConfig, war
 // bare shorthand and redirecting worktree CODEX_HOME overrides away from
 // workspaceRoot/.codex.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	current, ok := clients.GetEnv(env, "CODEX_HOME")
+	current, ok := clients.GetEnv(env, EnvHome)
 	localConfigDir := config.CodexLocalConfigDirEnabled(cfg)
-	if !ok && !localConfigDir {
-		return env
-	}
 	// providerhome.SelectCodex is shared with the linked-worktree trust check so
 	// both always agree on the home native Codex loads.
 	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, ok, localConfigDir)
 	if !selection.Export {
-		return clients.UnsetEnv(env, "CODEX_HOME")
+		if !ok {
+			return env
+		}
+		return clients.UnsetEnv(env, EnvHome)
 	}
 	if warning != nil {
 		expected := filepath.Join(configRoot, HomeDirName)
 		switch {
-		case selection.WorktreeRedirect && !clients.IsHomeShorthand(current, HomeDirName):
-			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, "CODEX_HOME", current, expected)
+		case selection.WorktreeRedirect:
+			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
 		case selection.Foreign:
 			_, _ = fmt.Fprintf(warning, messages.ClientsCodexHomeWarningFmt, current, expected)
 		}
 	}
-	return clients.SetUniqueEnv(env, "CODEX_HOME", selection.Home)
+	return clients.SetUniqueEnv(env, EnvHome, selection.Home)
 }
 
 // EnsureSelectedHome creates the repo-local CODEX_HOME when local config is
@@ -134,7 +136,7 @@ func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []st
 // environment ConfigureEnvironment returned.
 func EnsureSelectedHome(root string, env []string, cfg config.CodexConfig) error {
 	home := filepath.Join(root, HomeDirName)
-	current, ok := clients.GetEnv(env, "CODEX_HOME")
+	current, ok := clients.GetEnv(env, EnvHome)
 	if !config.CodexLocalConfigDirEnabled(cfg) || !ok || !clients.SamePath(current, home) {
 		return nil
 	}

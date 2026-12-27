@@ -65,38 +65,60 @@ func TestLaunchPreservesNativeEnvironment(t *testing.T) {
 
 func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
 	root, wt, foreign := t.TempDir(), t.TempDir(), t.TempDir()
+	rootAlias := filepath.Join(t.TempDir(), "root-alias")
+	require.NoError(t, os.Symlink(root, rootAlias))
 	local, wtLocal := filepath.Join(root, ".muse-data", "muse", "sessions"), filepath.Join(wt, ".muse-data", "muse", "sessions")
+	aliasLocal := filepath.Join(rootAlias, ".muse-data", "muse", "sessions")
 	on, off := true, false
 	for _, tc := range []struct {
 		setting          *bool
+		set              bool
 		inherit, wantDir string
+		wantSet          bool
 		wantWarn         string
 	}{
-		{nil, local, "", ""},
-		{nil, wtLocal, "", ""},
-		{&off, foreign, foreign, ""},
-		{&on, foreign, foreign, "MUSE_SESSIONS_DIR is set to"},
-		{&on, wtLocal, local, "redirecting worktree"},
-		{&on, "", local, ""},
+		{nil, false, "", "", false, ""},
+		{&off, true, "", "", true, ""},
+		{nil, true, local, "", false, ""},
+		{nil, true, wtLocal, "", false, ""},
+		{&off, true, aliasLocal, "", false, ""},
+		{&off, true, foreign, foreign, true, ""},
+		{&on, true, foreign, foreign, true, "MUSE_SESSIONS_DIR is set to"},
+		{&on, true, wtLocal, local, true, "redirecting worktree"},
+		{&on, true, aliasLocal, aliasLocal, true, ""},
+		{&on, false, "", local, true, ""},
+		{&on, true, "", local, true, ""},
 	} {
 		project := &config.ProjectConfig{Root: root, WorkspaceRoot: wt, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: tc.setting}}}}
-		env := []string{"HOME=/native/home"}
-		if tc.inherit != "" {
+		env := []string{"HOME=/native/home", "XDG_CONFIG_HOME=/native/config", "XDG_DATA_HOME=/native/data"}
+		if tc.set {
 			env = append(env, "MUSE_SESSIONS_DIR="+tc.inherit)
 		}
 		var warn bytes.Buffer
 		got, err := ConfigureEnvironment(project, env, &warn)
 		require.NoError(t, err)
-		want := []string{"HOME=/native/home"}
-		if tc.wantDir != "" {
+		want := []string{"HOME=/native/home", "XDG_CONFIG_HOME=/native/config", "XDG_DATA_HOME=/native/data"}
+		if tc.wantSet {
 			want = append(want, "MUSE_SESSIONS_DIR="+tc.wantDir)
 		}
 		require.ElementsMatch(t, want, got)
-		require.Contains(t, warn.String(), tc.wantWarn)
+		if tc.wantWarn == "" {
+			require.Empty(t, warn.String())
+		} else {
+			require.Contains(t, warn.String(), tc.wantWarn)
+		}
 	}
 	info, err := os.Stat(filepath.Join(root, ".muse-data"))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	require.NoDirExists(t, filepath.Join(root, ".muse-config"))
+
+	// Foreign override with local_config_dir enabled does not create .muse-data.
+	freshRoot := t.TempDir()
+	var foreignWarn bytes.Buffer
+	_, err = ConfigureEnvironment(&config.ProjectConfig{Root: freshRoot, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{LocalConfigDir: &on}}}}, []string{"MUSE_SESSIONS_DIR=" + foreign}, &foreignWarn)
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(freshRoot, ".muse-data"))
 
 	// Multi-segment shorthand and explicit relative override from subfolder and linked worktree.
 	sub := filepath.Join(root, "sub")

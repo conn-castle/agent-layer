@@ -1,7 +1,7 @@
-// Package providerhome resolves provider home directories (CODEX_HOME and
-// similar) the same way for launchers and for read-only checks that must agree
-// with them. It has no Agent Layer dependencies, so both the client launchers
-// and sync can import it.
+// Package providerhome resolves provider home directories (CODEX_HOME,
+// CLAUDE_CONFIG_DIR, GROK_HOME, MUSE_SESSIONS_DIR, and similar) the same way
+// for launchers and for read-only checks that must agree with them. It has no
+// Agent Layer dependencies, so both the client launchers and sync can import it.
 package providerhome
 
 import (
@@ -88,20 +88,13 @@ func ResolveHome(current string) string {
 	return ResolvePath(current)
 }
 
-// ResolveRelativeHome preserves the project-home shorthand from subfolders:
-// the home name with only dot or empty path components selects the project
-// home when the caller-relative entry is absent. Other relative values retain
-// physical symlink-before-.. semantics; they are never lexically cleaned.
-func ResolveRelativeHome(root, current, name string) string {
-	return ResolveRelativeHomeForWorkspace(root, root, current, name)
-}
-
-// ResolveRelativeHomeForWorkspace is ResolveRelativeHome for dual-root linked
-// worktrees: bare shorthand (e.g. ".codex") at the worktree root resolves to
-// configRoot/<name> even when a disposable <workspaceRoot>/<name> directory
-// exists, while preserving caller-local subdirectory homes and explicit
-// non-shorthand relative overrides.
-func ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name string) string {
+// resolveRelativeHomeForWorkspace preserves project-home shorthand from
+// subfolders and dual-root linked worktrees: bare shorthand (e.g. ".codex" or
+// ".muse-data/muse/sessions") at the worktree root resolves to configRoot/<name>
+// even when a disposable <workspaceRoot>/<name> directory exists, while
+// preserving caller-local subdirectory homes and explicit non-shorthand
+// relative overrides (retaining physical symlink-before-.. semantics).
+func resolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name string) string {
 	selected := ResolveHome(current)
 	if current == "" || filepath.IsAbs(current) {
 		return selected
@@ -123,9 +116,9 @@ func ResolveRelativeHomeForWorkspace(configRoot, workspaceRoot, current, name st
 	return selected
 }
 
-// IsHomeShorthand reports whether current is a bare home-directory shorthand
+// isHomeShorthand reports whether current is a bare home-directory shorthand
 // spelling for name (such as ".codex", "./.codex", or ".codex/").
-func IsHomeShorthand(current, name string) bool {
+func isHomeShorthand(current, name string) bool {
 	return current != "" && !filepath.IsAbs(current) && homeShorthand(current, name)
 }
 

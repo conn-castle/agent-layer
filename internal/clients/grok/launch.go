@@ -197,27 +197,24 @@ func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warn
 // local_config_dir is true, while redirecting worktree overrides and clearing
 // stale repo-local homes when local_config_dir is false.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
 	current, ok := clients.GetEnv(env, EnvHome)
 	localConfigDir := config.GrokLocalConfigDirEnabled(cfg)
-	if ok || localConfigDir {
-		selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, ok, localConfigDir)
-		if !selection.Export {
+	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, ok, localConfigDir)
+	if !selection.Export {
+		if ok {
 			env = clients.UnsetEnv(env, EnvHome)
-		} else {
-			if warning != nil {
-				expected := HomeDir(configRoot)
-				switch {
-				case selection.WorktreeRedirect && !clients.IsHomeShorthand(current, HomeDirName):
-					_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
-				case selection.Foreign:
-					_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
-				}
-			}
-			env = clients.SetUniqueEnv(env, EnvHome, selection.Home)
 		}
+	} else {
+		if warning != nil {
+			expected := HomeDir(configRoot)
+			switch {
+			case selection.WorktreeRedirect:
+				_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
+			case selection.Foreign:
+				_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
+			}
+		}
+		env = clients.SetUniqueEnv(env, EnvHome, selection.Home)
 	}
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
 	if config.GrokDisableMemory(cfg) {
