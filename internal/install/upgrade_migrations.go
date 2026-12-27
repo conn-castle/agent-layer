@@ -625,9 +625,7 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 			return nil, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
 		}
 		editor := tomlpatch.NewEditor(string(data))
-		if err := editor.InsertPathValue(parts, value); err != nil {
-			return nil, fmt.Errorf("insert config default %s: %w", keyPath, err)
-		}
+		editor.SetPathValue(parts, value)
 		output := []byte(editor.String())
 		var patched map[string]any
 		if err := tomlv2.Unmarshal(output, &patched); err != nil {
@@ -640,7 +638,8 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 	})
 }
 
-// Rename and delete migrations re-encode the mutated map.
+// mutateMigrationConfig re-encodes the mutated map for rename and delete
+// migrations, which drops user comments and key ordering.
 func (inst *installer) mutateMigrationConfig(mutate func(cfg map[string]any) (bool, error)) (bool, error) {
 	return inst.editMigrationConfig(func(_ []byte, cfg map[string]any) ([]byte, error) {
 		changed, err := mutate(cfg)

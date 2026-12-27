@@ -903,6 +903,8 @@ func TestEditorSetPathValue(t *testing.T) {
 			"  features = { apps = false, custom = true } # keep\n"},
 		{"nested inline", "[compat]\nclaude = { agents = true, skills = true } # note", []string{"compat", "claude", "agents"}, false,
 			"[compat]\nclaude = { agents = false, skills = true } # note\n"},
+		{"CRLF inline", "[compat]\r\nclaude = { agents = true } # note\r\n", []string{"compat", "claude", "skills"}, true,
+			"[compat]\r\nclaude = { agents = true, skills = true } # note\n"},
 		{"nested inline preserves float and datetime", "[features]\ncode_mode = { ratio = 1.0, created = 1979-05-27T07:32:00Z, enabled = true }",
 			[]string{"features", "code_mode", "direct_only_tool_namespaces"}, []string{"mcp__agent_layer"},
 			"[features]\ncode_mode = { created = 1979-05-27T07:32:00Z, direct_only_tool_namespaces = [\"mcp__agent_layer\"], enabled = true, ratio = 1.0 }\n"},

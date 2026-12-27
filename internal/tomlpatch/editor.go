@@ -2,14 +2,12 @@ package tomlpatch
 
 import (
 	"cmp"
-	"fmt"
 	"iter"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
-	"github.com/pelletier/go-toml/v2/unstable"
 )
 
 // Editor performs comment- and formatting-preserving path, table, and line
@@ -124,85 +122,15 @@ func (e *Editor) SetPathValue(path []string, value any) {
 		}
 		return
 	}
-	if block := e.insertOrBuildBlock(path, literal); block != nil {
-		e.AppendBlock(block)
-	}
-}
-
-// InsertPathValue inserts a known missing key in a validated document.
-// Keep inline siblings verbatim, including their order and multiline literals.
-func (e *Editor) InsertPathValue(path []string, value any) error {
-	if len(path) == 0 {
-		return fmt.Errorf("empty TOML path")
-	}
-	literal := FormatValue(value)
-	target := e.ancestorAssignment(path)
-	if len(target.FullPath) == 0 {
-		if block := e.insertOrBuildBlock(path, literal); block != nil {
-			// Preserve trailing whitespace when adding a new section.
-			if n := len(e.Lines); n > 0 && e.Lines[n-1] == "" {
-				e.Lines = e.Lines[:n-1]
-			}
-			AppendBlock(&e.Lines, block)
-		}
-		return nil
-	}
-	lines := e.Lines[target.Start : target.End+1]
-	source := strings.Join(lines, "\n")
-	var parser unstable.Parser
-	// Restore the line terminator for parsing so CRLF never ends in a bare CR.
-	parser.Reset([]byte(source + "\n"))
-	if !parser.NextExpression() {
-		return fmt.Errorf("parse inline assignment: %w", parser.Error())
-	}
-	parent := parser.Expression().Value()
-	if parent.Kind != unstable.InlineTable {
-		return fmt.Errorf("expected inline table at %s", FormatDottedKeyPath(target.FullPath))
-	}
-	table, rest := inlineParent(parent, path[len(target.FullPath):])
-	// Insert before the first key, or just inside the opening brace if empty.
-	pos := int(table.Raw.Offset) + 1
-	insert := FormatDottedKeyPath(rest) + " = " + literal
-	if first := table.Child(); first != nil {
-		key := first.Key()
-		key.Next()
-		pos = int(key.Node().Raw.Offset)
-		insert += ", "
-	}
-	copy(lines, strings.Split(source[:pos]+insert+source[pos:], "\n"))
-	return nil
-}
-
-// Descend through explicit inline tables. Any remaining path can be dotted.
-func inlineParent(table *unstable.Node, path []string) (*unstable.Node, []string) {
-	for entries := table.Children(); entries.Next(); {
-		entry := entries.Node()
-		if entry.Value().Kind != unstable.InlineTable {
-			continue
-		}
-		var prefix []string
-		for key := entry.Key(); key.Next(); {
-			prefix = append(prefix, string(key.Node().Data))
-		}
-		if PathHasPrefix(path, prefix) {
-			return inlineParent(entry.Value(), path[len(prefix):])
-		}
-	}
-	return table, path
-}
-
-// insertOrBuildBlock inserts into the existing context or returns a new
-// section for the caller to append with its own whitespace policy.
-func (e *Editor) insertOrBuildBlock(path []string, literal string) []string {
 	line := FormatKey(path[len(path)-1]) + " = " + literal
 	if len(path) == 1 {
 		e.insertRootLine(line)
-		return nil
+		return
 	}
 	tablePath := path[:len(path)-1]
 	if table, ok := e.FindTable(tablePath); ok {
 		e.Lines = slices.Insert(e.Lines, table.Start+1, line)
-		return nil
+		return
 	}
 	// A header would redeclare a table already defined by dotted keys.
 	if sibling, ok := e.dottedAncestorAssignment(tablePath); ok {
@@ -210,9 +138,9 @@ func (e *Editor) insertOrBuildBlock(path []string, literal string) []string {
 		indent := startLine[:len(startLine)-len(strings.TrimLeft(startLine, " \t"))]
 		line = indent + FormatDottedKeyPath(path[len(sibling.TablePath):]) + " = " + literal
 		e.Lines = slices.Insert(e.Lines, sibling.End+1, line)
-		return nil
+		return
 	}
-	return []string{"[" + FormatDottedKeyPath(tablePath) + "]", line}
+	e.AppendBlock([]string{"[" + FormatDottedKeyPath(tablePath) + "]", line})
 }
 
 // SetSectionKey updates or inserts an unescaped key segment inside an existing
@@ -485,17 +413,6 @@ func (e *Editor) rangesForNamespace(path []string) []LineRange {
 	return ranges
 }
 
-func (e *Editor) ancestorAssignment(path []string) AssignmentInfo {
-	var target AssignmentInfo
-	for info := range Assignments(e.Lines) {
-		if info.StandardContext && len(info.FullPath) > len(target.FullPath) &&
-			len(info.FullPath) < len(path) && PathHasPrefix(path, info.FullPath) {
-			target = info
-		}
-	}
-	return target
-}
-
 // mutateInlineTablePrefix locates the deepest standard-context inline table
 // assignment whose full path is a proper prefix of path, invokes mutate on the
 // parsed inline table, and rewrites or removes the assignment when modified.
@@ -503,13 +420,20 @@ func (e *Editor) mutateInlineTablePrefix(path []string, mutate func(table map[st
 	if len(path) < 2 {
 		return false
 	}
-	target := e.ancestorAssignment(path)
+	var target AssignmentInfo
+	for info := range Assignments(e.Lines) {
+		if info.StandardContext && len(info.FullPath) > len(target.FullPath) &&
+			len(info.FullPath) < len(path) && PathHasPrefix(path, info.FullPath) {
+			target = info
+		}
+	}
 	if len(target.FullPath) == 0 {
 		return false
 	}
 	assignment := strings.Join(e.Lines[target.Start:target.End+1], "\n")
 	var parsed map[string]any
-	if err := toml.Unmarshal([]byte(assignment), &parsed); err != nil {
+	// Restore the line terminator so a CRLF document does not end in a bare CR.
+	if err := toml.Unmarshal([]byte(assignment+"\n"), &parsed); err != nil {
 		return false
 	}
 	value, _ := ValueAtPath(parsed, target.KeyPath)
