@@ -210,31 +210,35 @@ func TestWorktreeCLI_RefusalsAllowedNoticesAndDoctor(t *testing.T) {
 
 func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	mainDir, wtDir := setupWorktreeCLIRepo(t)
-	_, _, err := runCLICmd(t, wtDir, "sync")
-	require.NoError(t, err)
-	launch := func(client string) error {
-		_, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", client, "--server", "repo-fs")
-		return err
+	if _, _, err := runCLICmd(t, wtDir, "sync"); err != nil {
+		t.Fatalf("sync worktree: %v", err)
 	}
 
-	t.Setenv(config.BuiltinRepoRootEnvVar, "stale-root")
-	t.Setenv("AL_SECRET_TOKEN", "")
 	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
 	t.Setenv(config.EnvWorkspaceRoot, wtDir)
+	// Built-ins beat the process environment; an empty process value does not beat .env.
+	t.Setenv(config.BuiltinRepoRootEnvVar, "stale-root")
+	t.Setenv("AL_SECRET_TOKEN", "")
 	t.Setenv("AL_CLAUDE_API_KEY", "fixture-al-claude-secret")
 	t.Setenv("AL_ANTIGRAVITY_API_KEY", "fixture-al-agy-secret")
 	t.Setenv("OPENAI_API_KEY", "fixture-native-openai")
 	t.Setenv("GEMINI_API_KEY", "fixture-native-gemini")
 
 	// Default subscription mode strips AL_*_API_KEY vars while preserving provider-native keys.
-	require.NoError(t, launch("antigravity"))
-	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
-	for _, want := range []string{"TOKEN=cli-secret", "OPENAI_API_KEY=fixture-native-openai", "GEMINI_API_KEY=fixture-native-gemini"} {
-		require.True(t, slices.Contains(call.Env, want), "missing %s", want)
+	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
+		t.Fatalf("__mcp-exec subscription mode failed: %v", err)
 	}
+	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
 	subEnv := strings.Join(call.Env, "\n")
+	for _, want := range []string{"TOKEN=cli-secret", "OPENAI_API_KEY=fixture-native-openai", "GEMINI_API_KEY=fixture-native-gemini"} {
+		if !slices.Contains(call.Env, want) {
+			t.Fatalf("__mcp-exec subscription env missing %s", want)
+		}
+	}
 	for _, forbidden := range []string{"fixture-al-claude-secret", "fixture-al-agy-secret", "AL_CLAUDE_API_KEY=", "AL_ANTIGRAVITY_API_KEY="} {
-		require.False(t, strings.Contains(subEnv, forbidden), "leaked %s", forbidden)
+		if strings.Contains(subEnv, forbidden) {
+			t.Fatalf("__mcp-exec subscription env leaked agent API key (%s)", forbidden)
+		}
 	}
 
 	// Switching the launching client to auth_method = "api_key" strips provider-native keys too.
@@ -252,22 +256,30 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	}
 	t.Setenv("AL_SECRET_TOKEN", "process-secret")
 	apiCall := testutil.CaptureExec(t, &mcpExecSyscall, nil)
-	require.NoError(t, launch("antigravity"))
-	require.True(t, slices.Contains(apiCall.Env, "TOKEN=process-secret"))
+	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
+		t.Fatalf("__mcp-exec api_key mode failed: %v", err)
+	}
 	apiEnv := strings.Join(apiCall.Env, "\n")
+	if !slices.Contains(apiCall.Env, "TOKEN=process-secret") {
+		t.Fatalf("__mcp-exec api_key env missing process-precedence TOKEN=process-secret")
+	}
 	for _, forbidden := range []string{
 		"fixture-al-claude-secret", "fixture-al-agy-secret",
 		"fixture-native-openai", "fixture-native-gemini",
 		"AL_CLAUDE_API_KEY=", "AL_ANTIGRAVITY_API_KEY=",
 		"OPENAI_API_KEY=", "GEMINI_API_KEY=",
 	} {
-		require.False(t, strings.Contains(apiEnv, forbidden), "leaked %s", forbidden)
+		if strings.Contains(apiEnv, forbidden) {
+			t.Fatalf("__mcp-exec api_key env leaked key (%s)", forbidden)
+		}
 	}
 
 	testutil.CaptureExec(t, &mcpExecSyscall, errors.New("exec failed: fixture-al-agy-secret"))
-	require.EqualError(t, launch("antigravity"), "exec failed: [REDACTED]")
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+	require.EqualError(t, err, "exec failed: [REDACTED]")
 	testutil.ForbidExec(t, &mcpExecSyscall)
-	require.ErrorContains(t, launch("codex"), "not enabled for client")
+	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "codex", "--server", "repo-fs")
+	require.ErrorContains(t, err, "not enabled for client")
 }
 
 func TestWorktreeCLI_MCPExecSources(t *testing.T) {

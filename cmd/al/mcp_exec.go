@@ -60,7 +60,7 @@ func runMCPExec(client, serverID string) error {
 	if err != nil {
 		return err
 	}
-	// A stdio launch needs no instructions, skills, or command approvals.
+	// A stdio launch needs only config.toml and .env, not instructions, skills, or command approvals.
 	fsys := os.DirFS(roots.ConfigRoot)
 	paths := config.DefaultPaths(roots.ConfigRoot)
 	cfg, err := config.LoadConfigFS(fsys, roots.ConfigRoot, paths.ConfigPath)
@@ -71,8 +71,8 @@ func runMCPExec(client, serverID string) error {
 	if err != nil {
 		return err
 	}
-	projectEnv = config.WithBuiltInEnv(projectEnv, workspaceRoot)
-	server, found, err := projection.ResolveSingleClientServer(*cfg, client, serverID, config.PlaceholderEnv(projectEnv), nil)
+	project := &config.ProjectConfig{Config: *cfg, Env: config.WithBuiltInEnv(projectEnv, workspaceRoot), Root: roots.ConfigRoot, WorkspaceRoot: workspaceRoot}
+	server, found, err := projection.ResolveSingleClientServer(project.Config, client, serverID, project.PlaceholderEnv(), nil)
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func runMCPExec(client, serverID string) error {
 	}
 
 	parentEnv := os.Environ()
-	env := clients.BuildEnv(parentEnv, projectEnv, nil)
+	env := clients.BuildEnv(parentEnv, project.Env, nil)
 	if active, ok := clients.GetEnv(parentEnv, clients.EnvDispatchActive); ok {
 		env = clients.SetUniqueEnv(env, clients.EnvDispatchActive, active)
 	}
@@ -93,7 +93,7 @@ func runMCPExec(client, serverID string) error {
 	}
 	env = clients.UnsetEnv(env, dispatchMCPWorkingDirEnv)
 	env = clients.UnsetEnv(env, dispatchMCPSharedHomeEnv)
-	if config.UsesAPIKeyAuth(*cfg, client) {
+	if config.UsesAPIKeyAuth(project.Config, client) {
 		env = config.WithoutAPIKeyEnvVars(env)
 	} else {
 		env = config.WithoutAgentAPIKeyEnvVars(env)
@@ -110,7 +110,7 @@ func runMCPExec(client, serverID string) error {
 	if err := os.Chdir(workDir); err != nil {
 		return fmt.Errorf("change directory to %s: %w", workDir, err)
 	}
-	secrets := config.CollectAPIKeySecrets(parentEnv, projectEnv)
+	secrets := config.CollectAPIKeySecrets(parentEnv, project.Env)
 	execPath, err := resolveMCPExecPath(server.Command, env)
 	if err != nil {
 		return fmt.Errorf("resolve MCP server %q command %q: %s", serverID, config.RedactSecrets(server.Command, secrets...), config.RedactSecrets(err.Error(), secrets...))
