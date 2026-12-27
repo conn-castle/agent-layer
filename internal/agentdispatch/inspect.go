@@ -57,7 +57,7 @@ func Inspect(request InspectRequest) error {
 	if err != nil {
 		return err
 	}
-	return writeJSONResult(writerOrDiscard(request.Stdout), *result)
+	return writeJSONResult(request.Stdout, result)
 }
 
 func inspectInvocation(request InspectRequest) (*inspectResult, error) {
@@ -96,11 +96,10 @@ func inspectInvocation(request InspectRequest) (*inspectResult, error) {
 			return nil, releaseErr
 		}
 	}
-	result := inspectResultFromRecord(request.Root, record)
-	return &result, nil
+	return inspectResultFromRecord(request.Root, record), nil
 }
 
-func inspectResultFromRecord(root string, record RunRecord) inspectResult {
+func inspectResultFromRecord(root string, record RunRecord) *inspectResult {
 	state := record.State
 	if state == dispatchStateInterrupted {
 		state = dispatchStateFailed
@@ -127,7 +126,7 @@ func inspectResultFromRecord(root string, record RunRecord) inspectResult {
 	if record.State == dispatchStateReserved {
 		result.ReservationExpiresAt = record.ReservationExpiresAt
 	}
-	return result
+	return &result
 }
 
 // Output returns bounded text for a completed final answer or the captured
@@ -137,7 +136,7 @@ func Output(request OutputRequest) error {
 	if err != nil {
 		return err
 	}
-	return writeJSONResult(writerOrDiscard(request.Stdout), *result)
+	return writeJSONResult(request.Stdout, result)
 }
 
 func outputInvocation(request OutputRequest) (*outputResult, error) {
@@ -168,11 +167,11 @@ func outputInvocation(request OutputRequest) (*outputResult, error) {
 	if err != nil {
 		return nil, wrapExitError(ExitConfig, "read dispatch output", err)
 	}
-	return &outputResult{
-		Handle: record.Name, InvocationID: record.ID, Artifact: artifact,
-		Content: page.Content, Truncated: page.Truncated, Offset: page.Offset, NextOffset: page.NextOffset, SizeBytes: page.SizeBytes,
-		State: inspectResultFromRecord(request.Root, record).State, FailureKind: record.FailureKind, TerminationConfirmed: record.TerminationConfirmed,
-	}, nil
+	page.Handle, page.InvocationID, page.Artifact = record.Name, record.ID, artifact
+	page.State = inspectResultFromRecord(request.Root, record).State
+	page.FailureKind = record.FailureKind
+	page.TerminationConfirmed = record.TerminationConfirmed
+	return &page, nil
 }
 
 // Pages are byte slices of captured text; JSONL records may span pages. The
@@ -294,7 +293,7 @@ func ownedRunPath(runDir string, path string) bool {
 }
 
 func writeJSONResult(stdout io.Writer, value any) error {
-	if err := json.NewEncoder(stdout).Encode(value); err != nil {
+	if err := json.NewEncoder(writerOrDiscard(stdout)).Encode(value); err != nil {
 		return wrapExitError(ExitTargetFailure, "write dispatch response", err)
 	}
 	return nil

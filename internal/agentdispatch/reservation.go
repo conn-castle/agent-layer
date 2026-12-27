@@ -53,7 +53,7 @@ func Reserve(opts ReserveOptions) error {
 	}
 	result := publicResult(opts.Root, run.Record)
 	result.Handle = session.Name
-	return writeJSONResult(writerOrDiscard(opts.Stdout), result)
+	return writeJSONResult(opts.Stdout, result)
 }
 
 func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) error {
@@ -149,79 +149,79 @@ func reserveContinuation(opts ReserveOptions, depthState dispatchDepthState) err
 	if err != nil {
 		return err
 	}
-	return writeJSONResult(writerOrDiscard(opts.Stdout), publicResult(opts.Root, reserved))
+	return writeJSONResult(opts.Stdout, publicResult(opts.Root, reserved))
 }
 
 // continueReservation launches a continuation reservation at most once. Every
 // later continue of that reservation fails without launching.
-func continueReservation(opts ContinueOptions, onPublish publishHook) (*Result, error) {
+func continueReservation(opts ContinueOptions, publish publishResult) error {
 	stderr, env, depthState, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := checkDispatchStateAllowed(opts.Root, depthState); err != nil {
-		return nil, err
+		return err
 	}
 	record, err := resolveContinuationReservation(opts.Root, *opts.Reservation, opts.Handle)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if initialSession, loadErr := loadSession(opts.Root, record.Name); loadErr == nil {
 		if err := checkDispatchStateAllowed(opts.Root, depthState, initialSession.MaxDepth); err != nil {
-			return nil, err
+			return err
 		}
 	} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-		return nil, loadErr
+		return loadErr
 	}
 	// Settle expiry and reject retired/started reservations before reading the
 	// prompt or preparing the target so replays with a deleted --prompt-file or
 	// missing provider still report the exact reservation exit code.
 	record, err = retireExpiredReservation(opts.Root, record.ID, time.Now().UTC())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if record.State != dispatchStateReserved {
-		return nil, reportClaimedContinuationReservation(record)
+		return reportClaimedContinuationReservation(record)
 	}
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
 	if err != nil {
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	session, err := loadSession(opts.Root, record.Name)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := checkDispatchStateAllowed(opts.Root, depthState, session.MaxDepth); err != nil {
-		return nil, err
+		return err
 	}
 	if session.ContinuationReservationID != record.ID {
 		// Another process may have just claimed or retired this reservation.
 		// Otherwise this reserved record is an unpublished orphan whose ID was
 		// never bound to the conversation.
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s is not active for conversation %q", record.ID, session.Name)))
+		return reportReservationChangeOrErr(opts.Root, record.ID, exitError(ExitUnavailable, fmt.Sprintf("dispatch continuation reservation %s is not active for conversation %q", record.ID, session.Name)))
 	}
 	if err := validateSandboxAssertion(opts.Sandbox, session, "continued"); err != nil {
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	current, err := currentSessionRun(opts.Root, session)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	target, err := checkContinuationEligible(opts.Root, session, current)
 	if err != nil {
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
 	if err != nil {
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	if opts.beforeProvider != nil {
 		release, err := opts.beforeProvider(opts.Context, target.Name)
 		if err != nil {
-			return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+			return reportReservationChangeOrErr(opts.Root, record.ID, err)
 		}
 		defer release()
 	}
@@ -232,14 +232,14 @@ func continueReservation(opts ContinueOptions, onPublish publishHook) (*Result, 
 		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, stderr, depthState.Depth, explicitCap)
 	if err != nil {
-		return nil, reportReservationChangeOrErr(opts.Root, record.ID, err)
+		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
 	if err := pruneDispatchEvidence(opts.Root, time.Now(), config.DispatchSessionRetention(project.Config)); err != nil {
-		return nil, err
+		return err
 	}
 	claudeLineage, err := providerLineageSupported(target.Name, version)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
 	record, session, claimed, err := claimContinuationReservationWithMaxDepth(opts.Root, record.Name, record.ID, depthState.Depth, depthState.MaxDepth, func(current *RunRecord, s Session, prev RunRecord) {
@@ -257,15 +257,15 @@ func continueReservation(opts ContinueOptions, onPublish publishHook) (*Result, 
 		}
 	}, writeJSONAtomic)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !claimed {
-		return nil, reportClaimedContinuationReservation(record)
+		return reportClaimedContinuationReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
 	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, record.ID, session, prompt, depthState.Depth, workerCap, env)
-	return publishInvocation(opts.Context, opts.Root, run, session, request, onPublish, opts.launchWorker)
+	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
 }
 
 func reportReservationChangeOrErr(root string, id string, fallback error) error {
@@ -278,36 +278,36 @@ func reportReservationChangeOrErr(root string, id string, fallback error) error 
 
 // startReservation launches a reservation at most once. Every later start
 // fails without launching.
-func startReservation(opts StartOptions, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int, onPublish publishHook) (*Result, error) {
+func startReservation(opts StartOptions, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depthState dispatchDepthState, requestedMaxDepth int, publish publishResult) error {
 	record, err := resolveReservation(opts.Root, *opts.Reservation)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	reservedCap := 0
 	if reservedSession, loadErr := loadSession(opts.Root, record.Name); loadErr == nil {
 		reservedCap = reservedSession.MaxDepth
 		if err := checkDispatchStateAllowed(opts.Root, depthState, reservedCap, requestedMaxDepth); err != nil {
-			return nil, err
+			return err
 		}
 	} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-		return nil, loadErr
+		return loadErr
 	}
 	// Settle expiry before preparing so a repeated start never depends on the
 	// target still being available.
 	record, err = retireExpiredReservation(opts.Root, record.ID, time.Now().UTC())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if record.State != dispatchStateReserved {
-		return nil, reportClaimedReservation(record)
+		return reportClaimedReservation(record)
 	}
 	sessionMCP, err := resolveSessionMCPServers(opts.MCPConfigs, opts.SessionMCPServers)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	workspaceRoot, workDir, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	explicitCap := minPositive(depthState.MaxDepth, reservedCap, requestedMaxDepth)
 	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
@@ -316,18 +316,18 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	runOpts.Env = env
 	project, target, version, prompt, err := prepareStart(runOpts, requested, stderr, depthState.Depth, explicitCap)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := pruneDispatchEvidence(opts.Root, time.Now(), config.DispatchSessionRetention(project.Config)); err != nil {
-		return nil, err
+		return err
 	}
 	claudeLineage, err := providerLineageSupported(target.Name, version)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	parent, _ := clients.GetEnv(env, "AL_RUN_ID")
 	record, claimed, err := claimReservation(opts.Root, record.ID, func(current *RunRecord) {
@@ -343,15 +343,15 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		}
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !claimed {
-		return nil, reportClaimedReservation(record)
+		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
 	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir)
 	if err != nil {
-		return nil, finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
+		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
 	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
 	request := workerRequest{
@@ -360,7 +360,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
 		UserConfigEnv: workerUserConfigEnv(env),
 	}
-	return publishInvocation(opts.Context, opts.Root, run, session, request, onPublish, opts.launchWorker)
+	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
 }
 
 // resolveReservation follows a conversation's invocation history to find the

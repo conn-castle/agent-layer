@@ -10,37 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
-
-func writeCLIDispatchRun(t *testing.T, root, id, handle string, fields map[string]any) (string, string) {
-	t.Helper()
-	dir := filepath.Join(root, projectpaths.Runs, id)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	answer, events := filepath.Join(dir, "result.md"), filepath.Join(dir, "provider.events")
-	record := map[string]any{
-		"id": id, "name": handle, "agent": "codex", "provider_version": "0.144.1",
-		"mode": "fresh", "state": "pending", "recovery_state": "retry_safe", "revision": 1,
-		"started_at": now, "updated_at": now, "answer_path": answer,
-		"stdout_path": filepath.Join(dir, "provider.stdout"), "stderr_path": filepath.Join(dir, "provider.stderr"),
-		"events_path": events, "launch_protocol": "intent-before-start", "termination_confirmed": false,
-	}
-	for k, v := range fields {
-		record[k] = v
-	}
-	encoded, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "dispatch.json"), append(encoded, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return answer, events
-}
 
 func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 	root := t.TempDir()
@@ -48,8 +19,39 @@ func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	_, events := writeCLIDispatchRun(t, root, id, "tiny-round-capacitor", map[string]any{"provider_launch_intent": true})
+	dir := filepath.Join(root, projectpaths.Runs, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	events := filepath.Join(dir, "provider.events")
 	if err := os.WriteFile(events, []byte("cli-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := map[string]any{
+		"id":                     id,
+		"name":                   "tiny-round-capacitor",
+		"agent":                  "codex",
+		"provider_version":       "0.144.1",
+		"mode":                   "fresh",
+		"state":                  "pending",
+		"recovery_state":         "retry_safe",
+		"revision":               1,
+		"started_at":             now,
+		"updated_at":             now,
+		"answer_path":            filepath.Join(dir, "result.md"),
+		"stdout_path":            filepath.Join(dir, "provider.stdout"),
+		"stderr_path":            filepath.Join(dir, "provider.stderr"),
+		"events_path":            events,
+		"launch_protocol":        "intent-before-start",
+		"provider_launch_intent": true,
+		"termination_confirmed":  false,
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dispatch.json"), append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
@@ -128,63 +130,5 @@ func TestDispatchOutputRequiresArtifactFlag(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `required flag(s) "artifact" not set`) {
 		t.Fatalf("output missing artifact error = %v", err)
-	}
-}
-
-func TestDispatchWaitAndCancelCLIJSONAndExitCodes(t *testing.T) {
-	root := newReservationTestRepo(t, "")
-	t.Setenv("AL_DISPATCH_ACTIVE", "0")
-	t.Setenv("AL_DISPATCH_MAX_DEPTH", "")
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-
-	completedID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-	completedAnswer, _ := writeCLIDispatchRun(t, root, completedID, "small-round-diode", map[string]any{
-		"state": "completed", "recovery_state": "resume_required", "completed_at": now,
-		"launch_fenced": true, "termination_confirmed": true, "termination_confirmed_at": now,
-	})
-	if err := os.WriteFile(completedAnswer, []byte("done"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	failedID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-	writeCLIDispatchRun(t, root, failedID, "tall-flat-coil", map[string]any{
-		"state": "failed", "recovery_state": "acceptance_unknown", "completed_at": now,
-		"terminal_reason": "auth expired", "terminal_exit_code": agentdispatch.ExitUnavailable,
-		"launch_fenced": true, "termination_confirmed": true, "termination_confirmed_at": now,
-	})
-
-	for _, tc := range []struct {
-		name       string
-		args       []string
-		wantCode   int
-		wantState  string
-		wantErr    string
-		wantPath   string
-		wantMet    bool
-		wantStderr string
-	}{
-		{"wait completed", []string{"wait", completedID}, 0, "completed", "", completedAnswer, true, ""},
-		{"wait failed terminal", []string{"wait", failedID}, agentdispatch.ExitUnavailable, "failed", "auth expired", "", true, "auth expired"},
-		{"wait termination_confirmed failed", []string{"wait", failedID, "--condition", "termination_confirmed"}, 0, "failed", "auth expired", "", true, ""},
-		{"cancel completed refused", []string{"cancel", completedID}, agentdispatch.ExitUnavailable, "", "", "", false, "already completed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, stderr, code := runDispatchCLI(t, tc.args...)
-			if code != tc.wantCode {
-				t.Fatalf("exit = %d, want %d (stderr=%q)", code, tc.wantCode, stderr)
-			}
-			if tc.wantStderr != "" && !strings.Contains(stderr, tc.wantStderr) {
-				t.Fatalf("stderr = %q, want %q", stderr, tc.wantStderr)
-			}
-			if tc.wantState == "" {
-				if got.State != "" {
-					t.Fatalf("unexpected stdout JSON: %+v", got)
-				}
-				return
-			}
-			if got.State != tc.wantState || got.Error != tc.wantErr || got.ResultPath != tc.wantPath ||
-				got.ConditionMet == nil || *got.ConditionMet != tc.wantMet {
-				t.Fatalf("CLI JSON = %+v", got)
-			}
-		})
 	}
 }

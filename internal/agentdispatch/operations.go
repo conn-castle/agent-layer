@@ -205,12 +205,13 @@ const (
 // Cancel terminates only the exact Agent Layer-owned process group.
 func Cancel(request CancelRequest) error {
 	result, err := cancelInvocation(request)
-	if result != nil {
-		if writeErr := writeJSONResult(writerOrDiscard(request.Stdout), *result); writeErr != nil && err == nil {
-			return writeErr
+	if err != nil {
+		if result != nil {
+			_ = writeJSONResult(request.Stdout, result)
 		}
+		return err
 	}
-	return err
+	return writeJSONResult(request.Stdout, result)
 }
 
 func cancelInvocation(request CancelRequest) (*Result, error) {

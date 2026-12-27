@@ -32,7 +32,7 @@ func Wait(request WaitRequest) error {
 	if err != nil {
 		return err
 	}
-	if err := writeJSONResult(writerOrDiscard(request.Stdout), outcome.result); err != nil {
+	if err := writeJSONResult(request.Stdout, outcome.result); err != nil {
 		return err
 	}
 	return outcome.terminalErr
@@ -115,44 +115,33 @@ func resolveWaitOutcome(root string, record RunRecord, condition string) (waitOu
 	result.ConditionMet = boolPtr(true)
 	switch record.State {
 	case dispatchStateCompleted:
-		if condition == waitConditionTerminal {
-			path, err := completedResultPath(root, record)
-			if err != nil {
-				return waitOutcome{}, err
-			}
-			result.ResultPath = path
-			result.Error = ""
-			return waitOutcome{result: result}, nil
+		path, err := completedResultPath(root, record)
+		if err != nil && condition == waitConditionTerminal {
+			return waitOutcome{}, err
 		}
-		if path, err := completedResultPath(root, record); err == nil {
+		if err == nil {
 			result.ResultPath = path
 			result.Error = ""
 		}
-		return waitOutcome{result: result}, nil
 	case dispatchStateFailed, dispatchStateInterrupted:
-		reason := strings.TrimSpace(record.TerminalReason)
-		if reason == "" {
-			reason = "dispatch invocation failed without a recorded reason"
+		if result.Error == "" {
+			result.Error = "dispatch invocation failed without a recorded reason"
 		}
-		result.State = dispatchStateFailed
-		result.Error = reason
-		if condition == waitConditionTerminationConfirmed {
-			return waitOutcome{result: result}, nil
+		if condition == waitConditionTerminal {
+			code := record.TerminalExitCode
+			if code == 0 {
+				code = ExitTargetFailure
+			}
+			return waitOutcome{result: result, terminalErr: exitError(code, result.Error)}, nil
 		}
-		code := record.TerminalExitCode
-		if code == 0 {
-			code = ExitTargetFailure
-		}
-		return waitOutcome{result: result, terminalErr: exitError(code, reason)}, nil
 	case dispatchStateCancelled:
 		result.Error = ""
-		return waitOutcome{result: result}, nil
 	default:
-		if condition == waitConditionTerminationConfirmed && record.TerminationConfirmed {
-			return waitOutcome{result: result}, nil
+		if condition != waitConditionTerminationConfirmed || !record.TerminationConfirmed {
+			return waitOutcome{}, exitError(ExitConfig, fmt.Sprintf("dispatch invocation %s has unsupported terminal state %q", record.ID, record.State))
 		}
-		return waitOutcome{}, exitError(ExitConfig, fmt.Sprintf("dispatch invocation %s has unsupported terminal state %q", record.ID, record.State))
 	}
+	return waitOutcome{result: result}, nil
 }
 
 func completedResultPath(root string, record RunRecord) (string, error) {

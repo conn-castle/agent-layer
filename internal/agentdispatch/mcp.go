@@ -133,9 +133,7 @@ type outputInput struct {
 }
 
 // RunMCPServer serves the Agent Dispatch tools over stdio until the client
-// disconnects or ctx is cancelled. Nothing but the SDK ever writes to stdout:
-// MCP tool handlers consume typed dispatch outcomes directly rather than
-// rendering CLI output.
+// disconnects or ctx is cancelled. Only the SDK writes to stdout.
 func RunMCPServer(ctx context.Context, opts MCPServerOptions) error {
 	stop := suppressMCPSIGPIPE()
 	defer stop()
@@ -330,11 +328,19 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 	return nil, options, nil
 }
 
+// Capture the acknowledgement in memory. The handler returns it only after
+// the worker has been authorized.
+func (r *Result) capture(result Result) error {
+	*r = result
+	return nil
+}
+
 func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolRequest, input startInput) (*mcp.CallToolResult, *Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	result, err := startConversation(StartOptions{
+	var result Result
+	err := startConversation(StartOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
 		WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
 		Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
@@ -343,11 +349,11 @@ func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolReq
 		Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,
 		launchWorker:   s.launchWorker,
-	}, nil, nil)
+	}, nil, result.capture)
 	if err != nil {
 		return nil, nil, err
 	}
-	return nil, result, nil
+	return nil, &result, nil
 }
 
 func (s *dispatchToolServer) handleWait(ctx context.Context, request *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, *Result, error) {
@@ -368,33 +374,35 @@ func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequ
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	result, err := forkConversation(ForkOptions{
+	var result Result
+	err := forkConversation(ForkOptions{
 		Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID,
 		Prompt: input.Prompt, PromptFile: input.PromptFile, Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider, launchWorker: s.launchWorker,
-	}, nil)
+	}, result.capture)
 	if err != nil {
 		return nil, nil, err
 	}
-	return nil, result, nil
+	return nil, &result, nil
 }
 
 func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallToolRequest, input continueInput) (*mcp.CallToolResult, *Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	result, err := continueConversation(ContinueOptions{
+	var result Result
+	err := continueConversation(ContinueOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
 		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stderr: io.Discard, Env: s.env,
 		beforeProvider: s.acquireProvider,
 		launchWorker:   s.launchWorker,
-	}, nil)
+	}, result.capture)
 	if err != nil {
 		return nil, nil, err
 	}
-	return nil, result, nil
+	return nil, &result, nil
 }
 
 func (s *dispatchToolServer) acquireProvider(ctx context.Context, agent string) (func(), error) {
@@ -447,10 +455,7 @@ func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolReq
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID),
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, result, nil
+	return nil, result, err
 }
 
 func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input outputInput) (*mcp.CallToolResult, *outputResult, error) {
@@ -459,10 +464,7 @@ func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequ
 		InvocationID: strings.TrimSpace(input.InvocationID), Artifact: strings.TrimSpace(input.Artifact),
 		Offset: input.Offset, Tail: input.Tail,
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, result, nil
+	return nil, result, err
 }
 
 // relayProgress emits standards-based progress notifications while a long wait

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
@@ -136,33 +135,23 @@ func TestMissingStartedCaptureIsRetrievalFailure(t *testing.T) {
 }
 
 func TestMCPCancellationFailureIsNotATerminalSuccess(t *testing.T) {
-	binDir := t.TempDir()
-	writeExecutable(t, filepath.Join(binDir, "docker"), "#!/bin/sh\nif [ \"$1\" = \"ps\" ]; then printf 'cid-1\\n'; exit 0; fi\nif [ \"$1\" = \"rm\" ]; then echo 'remove failed' >&2; exit 1; fi\nexit 0\n")
-	t.Setenv("PATH", testPath(binDir))
-	env := []string{"PATH=" + testPath(binDir)}
+	// A missing Docker executable leaves the isolated worker unconfirmed.
+	t.Setenv("PATH", t.TempDir())
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	session := newMCPTestSession(t, newMCPTestTools(root))
 	now := time.Now().UTC()
-
 	for _, state := range []string{dispatchStateCancelled, dispatchStateFailed} {
-		t.Run(state, func(t *testing.T) {
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			run, _ := newWaitTestRun(t, root)
-			run.Record.Sandbox, run.Record.IsolatedContainerID, run.Record.IsolatedCreateIntent = SandboxIsolated, "cid-1", true
-			run.Record.State, run.Record.CompletedAt, run.Record.TerminationConfirmed = state, &now, false
-			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+		run, _ := newWaitTestRun(t, root)
+		run.Record.Sandbox, run.Record.IsolatedCreateIntent = SandboxIsolated, true
+		run.Record.State, run.Record.CompletedAt = state, &now
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
-			var out bytes.Buffer
-			requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out, Env: env}), ExitTargetFailure)
-			var cliResult Result
-			mustNoErr(t, json.Unmarshal(out.Bytes(), &cliResult))
-			if cliResult.State != state || cliResult.TerminationConfirmed {
-				t.Fatalf("CLI cancel result = %+v, want unconfirmed %s", cliResult, state)
-			}
-
-			call := callMCPTool(t, newMCPTestSession(t, newMCPTestTools(root, env...)), ToolCancel, selectorInput{InvocationID: run.Record.ID})
-			if !call.IsError || toolErrorExitCode(t, call) != ExitTargetFailure {
-				t.Fatalf("MCP cancel = (isError=%t, exit=%d, content=%#v), want tool error %d", call.IsError, toolErrorExitCode(t, call), call.StructuredContent, ExitTargetFailure)
-			}
-		})
+		var out bytes.Buffer
+		requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}), ExitTargetFailure)
+		if got := decodeResultJSON(t, out.Bytes()); got.State != state || got.TerminationConfirmed {
+			t.Fatalf("CLI cancel result = %+v, want unconfirmed %s", got, state)
+		}
+		requireToolError(t, callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: run.Record.ID}), ExitTargetFailure)
 	}
 }
 

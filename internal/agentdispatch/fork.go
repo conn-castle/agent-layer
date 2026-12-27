@@ -56,24 +56,23 @@ type forkCheckpoint struct {
 // Fork pins the source under its mapping lock. The worker needs only the
 // resolved native boundary, even if the source advances or expires.
 func Fork(opts ForkOptions) error {
-	_, err := forkConversation(opts, writeResultHook(opts.Stdout))
-	return err
+	return forkConversation(opts, cliPublisher(opts.Stdout))
 }
 
-func forkConversation(opts ForkOptions, onPublish publishHook) (*Result, error) {
+func forkConversation(opts ForkOptions, publish publishResult) error {
 	_, env, depth, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := checkDispatchStateAllowed(opts.Root, depth); err != nil {
-		return nil, err
+		return err
 	}
 	handle := strings.TrimSpace(opts.Handle)
 	if !validDispatchName(handle) {
-		return nil, exitError(ExitUsage, "dispatch fork requires a valid conversation handle")
+		return exitError(ExitUsage, "dispatch fork requires a valid conversation handle")
 	}
 	if _, err := normalizeSandbox(opts.Sandbox); err != nil {
-		return nil, err
+		return err
 	}
 	var parent Session
 	var record RunRecord
@@ -110,7 +109,7 @@ func forkConversation(opts ForkOptions, onPublish publishHook) (*Result, error) 
 		return hydrateSessionMCPServers(opts.Root, &parent)
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	start := StartOptions{
 		Context: opts.Context, Root: opts.Root, WorkspaceRoot: parent.OriginWorkspaceRoot, WorkDir: cut.WorkDir,
@@ -125,7 +124,7 @@ func forkConversation(opts ForkOptions, onPublish publishHook) (*Result, error) 
 	return startConversation(start, &forkSource{
 		ForkOrigin: ForkOrigin{Handle: handle, InvocationID: record.ID},
 		SessionID:  record.ProviderSessionID, Checkpoint: cut.Boundary,
-	}, onPublish)
+	}, publish)
 }
 
 func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) {
