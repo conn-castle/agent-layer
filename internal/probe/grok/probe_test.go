@@ -299,6 +299,7 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 		fixtureKey  = "fixture+grok=secret-token-99"
 		validStream = "echo '{\"type\":\"text\",\"data\":\"ok\"}'\necho '{\"type\":\"end\",\"stopReason\":\"end_turn\",\"sessionId\":\"probe\"}'\n"
 		emit256KiB  = `s="0123456789abcdef"; i=0; while [ "$i" -lt 14 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "$s"`
+		emit65520   = `s="0123456789abcdef"; i=0; while [ "$i" -lt 12 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "${s#0123456789abcdef}"`
 	)
 	marker := probe.TruncationMarker("Grok")
 	prefixLimit := outputLimit - len(marker)
@@ -308,20 +309,21 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 	}
 
 	cases := []struct {
-		name         string
-		versionBody  string
-		runBody      string
-		useAuthHome  bool
-		timeout      time.Duration
-		wantVersion  string
-		wantExit     int
-		wantTimedOut bool
-		wantStreamOK bool
-		wantErrSubs  []string
-		wantOverflow string
-		markOut      bool
-		markErr      bool
-		wantOutRed   bool
+		name           string
+		versionBody    string
+		runBody        string
+		useAuthHome    bool
+		waitForTimeout bool
+		wantVersion    string
+		wantExit       int
+		wantTimedOut   bool
+		wantStreamOK   bool
+		wantErrSubs    []string
+		wantOverflow   string
+		markOut        bool
+		markErr        bool
+		wantOutRed     bool
+		wantOutNo      string
 	}{
 		{
 			name:         "normal output",
@@ -337,6 +339,15 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stdout",
 			markOut:      true,
 			wantOutRed:   true,
+		},
+		{
+			name:         "raw overflow before redaction rejects version and truncates run",
+			versionBody:  emit65520 + "; printf '%s' '" + fixtureKey + "'; exit 0",
+			runBody:      "printf '" + strings.Repeat("a", prefixLimit-12) + "%sPAST_CUTOFF%s' \"$XAI_API_KEY\" \"$XAI_API_KEY\"\n",
+			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stdout",
+			markOut:      true,
+			wantOutRed:   true,
+			wantOutNo:    "PAST_CUTOFF",
 		},
 		{
 			name:         "stderr overflow preserves exit and redacts cutoff secret",
@@ -363,17 +374,17 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			wantStreamOK: true,
 		},
 		{
-			name:         "timeout after overflow preserves deadline and cleans auth",
-			runBody:      "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$XAI_API_KEY\"\n" + emit256KiB + "\nexec /bin/sleep 30\n",
-			useAuthHome:  true,
-			timeout:      300 * time.Millisecond,
-			wantVersion:  "grok 1.0.25",
-			wantExit:     124,
-			wantTimedOut: true,
-			wantErrSubs:  []string{"deadline exceeded"},
-			wantOverflow: "grok probe output exceeded the 256-byte retention limit: stdout",
-			markOut:      true,
-			wantOutRed:   true,
+			name:           "timeout after overflow preserves deadline and cleans auth",
+			runBody:        "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$XAI_API_KEY\"\n" + emit256KiB + "\n: > \"$READY_FILE\"\nexec /bin/sleep 30\n",
+			useAuthHome:    true,
+			waitForTimeout: true,
+			wantVersion:    "grok 1.0.25",
+			wantExit:       124,
+			wantTimedOut:   true,
+			wantErrSubs:    []string{"deadline exceeded"},
+			wantOverflow:   "grok probe output exceeded the 256-byte retention limit: stdout",
+			markOut:        true,
+			wantOutRed:     true,
 		},
 	}
 
@@ -397,10 +408,12 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 				auth = probe.Auth{}
 			}
 			ctx := t.Context()
-			if tc.timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
-				defer cancel()
+			if tc.waitForTimeout {
+				readyFile := filepath.Join(t.TempDir(), "ready")
+				t.Setenv("READY_FILE", readyFile)
+				var stop func()
+				ctx, stop = testutil.DeadlineOnFile(ctx, readyFile)
+				defer stop()
 			}
 			result, err := probeWithOutputLimit(ctx, t.TempDir(), authHome, outputLimit, auth)
 			require.NoError(t, err)
@@ -425,7 +438,8 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 			for _, f := range []struct {
 				name            string
 				wantMark, wantR bool
-			}{{"stdout.txt", tc.markOut, tc.wantOutRed}, {"stderr.txt", tc.markErr, false}} {
+				wantNo          string
+			}{{"stdout.txt", tc.markOut, tc.wantOutRed, tc.wantOutNo}, {"stderr.txt", tc.markErr, false, ""}} {
 				data, readErr := os.ReadFile(filepath.Join(result.ProbeDir, f.name)) // #nosec G304 -- result path is probe-owned.
 				require.NoError(t, readErr)
 				text := string(data)
@@ -433,6 +447,9 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 				require.Equal(t, f.wantMark, strings.Contains(text, marker))
 				if f.wantR {
 					require.Contains(t, text, "[REDACTED]")
+				}
+				if f.wantNo != "" {
+					require.NotContains(t, text, f.wantNo)
 				}
 				for _, leak := range []string{fixtureKey, fixtureKey[:12], fixtureKey[:5], fixtureKey[12:]} {
 					require.NotContains(t, text, leak)

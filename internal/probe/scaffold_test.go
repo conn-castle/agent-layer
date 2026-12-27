@@ -154,6 +154,34 @@ func TestBoundedOutput(t *testing.T) {
 			chunks:    []string{"hi secret", "-extended", " and secret"},
 			wantExact: "hi [REDACTED] and [REDACTED]",
 		},
+		{
+			name:      "multi-chunk output between prefix limit and limit is not truncated",
+			limit:     limit,
+			marker:    marker,
+			secrets:   []string{rawKey},
+			chunks:    []string{strings.Repeat("a", prefixLimit+10), rawKey[:10], rawKey[10:]},
+			wantExact: strings.Repeat("a", prefixLimit+10) + "[REDACTED]",
+		},
+		{
+			name:      "raw overflow shrinking below limit still truncates at raw cutoff",
+			limit:     limit,
+			marker:    marker,
+			secrets:   []string{rawKey},
+			chunks:    []string{strings.Repeat("a", prefixLimit-12) + rawKey + "PAST_CUTOFF" + rawKey, "xxx"},
+			wantTrunc: true,
+			wantHas:   []string{"[REDACTED]", marker},
+			wantNo:    []string{rawKey, rawKey[:12], rawKey[12:], "PAST_CUTOFF"},
+		},
+		{
+			name:      "short secret expanding past limit stays within bound",
+			limit:     64,
+			marker:    marker,
+			secrets:   []string{"xy"},
+			chunks:    []string{strings.Repeat("a", 56) + "xy"},
+			wantTrunc: true,
+			wantHas:   []string{marker},
+			wantNo:    []string{"xy"},
+		},
 	}
 
 	for _, tc := range cases {

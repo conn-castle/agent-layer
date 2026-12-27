@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -315,6 +314,7 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 		outputLimit = 256
 		fixtureKey  = "fixture+agy=secret-token-99"
 		emit256KiB  = `s="0123456789abcdef"; i=0; while [ "$i" -lt 14 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "$s"`
+		emit65520   = `s="0123456789abcdef"; i=0; while [ "$i" -lt 12 ]; do s="$s$s"; i=$((i + 1)); done; printf '%s' "${s#0123456789abcdef}"`
 		seedLog     = `mkdir -p "$log_dir"; printf 'I0101 00:00:00.000000 1 cli_setting_manager.go:42] CLI settings initialized: permissions=allow[command(echo PROBEALLOWMARKER)]\n' > "$log_dir/cli.log"` + "\n"
 	)
 	marker := probe.TruncationMarker("Antigravity")
@@ -325,18 +325,19 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 	}
 
 	cases := []struct {
-		name         string
-		versionBody  string
-		runBody      string
-		timeout      time.Duration
-		wantVersion  string
-		wantExit     int
-		wantTimedOut bool
-		wantErrSubs  []string
-		wantOverflow string
-		markOut      bool
-		markErr      bool
-		wantOutRed   bool
+		name           string
+		versionBody    string
+		runBody        string
+		waitForTimeout bool
+		wantVersion    string
+		wantExit       int
+		wantTimedOut   bool
+		wantErrSubs    []string
+		wantOverflow   string
+		markOut        bool
+		markErr        bool
+		wantOutRed     bool
+		wantOutNo      string
 	}{
 		{
 			name:        "normal output",
@@ -351,6 +352,15 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stdout",
 			markOut:      true,
 			wantOutRed:   true,
+		},
+		{
+			name:         "raw overflow before redaction rejects version and truncates run",
+			versionBody:  emit65520 + "; printf '%s' '" + fixtureKey + "'\nexit 0\n",
+			runBody:      seedLog + "printf '" + strings.Repeat("a", prefixLimit-12) + "%sPAST_CUTOFF%s' \"$GEMINI_API_KEY\" \"$GEMINI_API_KEY\"\n",
+			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stdout",
+			markOut:      true,
+			wantOutRed:   true,
+			wantOutNo:    "PAST_CUTOFF",
 		},
 		{
 			name:         "stderr overflow preserves exit and redacts cutoff secret",
@@ -375,16 +385,16 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 			runBody:     seedLog + "echo 'INSTRUCTIONMARKER88'\n",
 		},
 		{
-			name:         "timeout after overflow preserves deadline and cleanup",
-			runBody:      seedLog + "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$GEMINI_API_KEY\"\n" + emit256KiB + "\nexec /bin/sleep 30\n",
-			timeout:      300 * time.Millisecond,
-			wantVersion:  "agy 1.2.3-fake",
-			wantExit:     124,
-			wantTimedOut: true,
-			wantErrSubs:  []string{"deadline exceeded"},
-			wantOverflow: "antigravity probe output exceeded the 256-byte retention limit: stdout",
-			markOut:      true,
-			wantOutRed:   true,
+			name:           "timeout after overflow preserves deadline and cleanup",
+			runBody:        seedLog + "printf '" + strings.Repeat("a", prefixLimit-12) + "%s' \"$GEMINI_API_KEY\"\n" + emit256KiB + "\n: > \"$READY_FILE\"\nexec /bin/sleep 30\n",
+			waitForTimeout: true,
+			wantVersion:    "agy 1.2.3-fake",
+			wantExit:       124,
+			wantTimedOut:   true,
+			wantErrSubs:    []string{"deadline exceeded"},
+			wantOverflow:   "antigravity probe output exceeded the 256-byte retention limit: stdout",
+			markOut:        true,
+			wantOutRed:     true,
 		},
 	}
 
@@ -392,10 +402,12 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			argsFile := installFakeAgyWithVersion(t, tc.versionBody, tc.runBody)
 			ctx := t.Context()
-			if tc.timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
-				defer cancel()
+			if tc.waitForTimeout {
+				readyFile := filepath.Join(t.TempDir(), "ready")
+				t.Setenv("READY_FILE", readyFile)
+				var stop func()
+				ctx, stop = testutil.DeadlineOnFile(ctx, readyFile)
+				defer stop()
 			}
 			result, err := probeWithOutputLimit(ctx, t.TempDir(), outputLimit, probe.Auth{APIKey: fixtureKey})
 			require.NoError(t, err)
@@ -420,7 +432,8 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 			for _, f := range []struct {
 				name            string
 				wantMark, wantR bool
-			}{{"stdout.txt", tc.markOut, tc.wantOutRed}, {"stderr.txt", tc.markErr, false}} {
+				wantNo          string
+			}{{"stdout.txt", tc.markOut, tc.wantOutRed, tc.wantOutNo}, {"stderr.txt", tc.markErr, false, ""}} {
 				data, readErr := os.ReadFile(filepath.Join(result.ProbeDir, f.name)) // #nosec G304 -- probe-owned artifact path.
 				require.NoError(t, readErr)
 				text := string(data)
@@ -428,6 +441,9 @@ func TestProbeBoundedOutputAndLifecycle(t *testing.T) {
 				require.Equal(t, f.wantMark, strings.Contains(text, marker))
 				if f.wantR {
 					require.Contains(t, text, "[REDACTED]")
+				}
+				if f.wantNo != "" {
+					require.NotContains(t, text, f.wantNo)
 				}
 				for _, leak := range []string{fixtureKey, fixtureKey[:12], fixtureKey[:5], fixtureKey[12:]} {
 					require.NotContains(t, text, leak)

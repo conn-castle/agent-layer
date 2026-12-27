@@ -214,15 +214,19 @@ func OverflowError(provider string, limit int, stdoutTruncated, stderrTruncated 
 // Call Bytes and Truncated after writes complete; both flush any pending
 // secret-redaction tail.
 type BoundedOutput struct {
-	mu           sync.Mutex
-	buffer       bytes.Buffer
-	limit        int
-	marker       string
-	truncated    bool
-	secrets      [][]byte
-	secretStarts [256]bool
-	maxSecretLen int
-	pending      []byte
+	mu              sync.Mutex
+	buffer          bytes.Buffer
+	limit           int
+	marker          string
+	truncated       bool
+	rawBytes        int
+	rawConsumed     int
+	prefixBufLen    int
+	hasPrefixBufLen bool
+	secrets         [][]byte
+	secretStarts    [256]bool
+	maxSecretLen    int
+	pending         []byte
 }
 
 // NewBoundedOutput creates a BoundedOutput retaining at most limit bytes.
@@ -284,7 +288,8 @@ func collectRedactionForms(secrets []string) [][]byte {
 }
 
 // Write implements io.Writer, redacting configured secrets and retaining at
-// most limit bytes while draining all input.
+// most limit bytes while draining all input. Overflow is triggered when either
+// raw input bytes or redacted retained bytes exceed limit.
 func (w *BoundedOutput) Write(data []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -298,8 +303,13 @@ func (w *BoundedOutput) Write(data []byte) (int, error) {
 	}
 	for len(data) > 0 && !w.truncated {
 		n := min(len(data), redactChunkBytes)
-		w.redactChunkLocked(data[:n], false)
+		chunk := data[:n]
 		data = data[n:]
+		w.rawBytes += n
+		w.redactChunkLocked(chunk, false)
+		if w.rawBytes > w.limit {
+			w.truncateLocked()
+		}
 	}
 	return written, nil
 }
@@ -328,14 +338,34 @@ func (w *BoundedOutput) redactChunkLocked(chunk []byte, flush bool) {
 			return
 		}
 	}
+	prefixLimit := w.limit - len(w.marker)
+	stopEnd := safeEnd
+	if w.rawBytes > w.limit {
+		if limitEnd := prefixLimit - w.rawConsumed; limitEnd < stopEnd {
+			stopEnd = max(limitEnd, 0)
+		}
+	}
 
 	i := 0
-	for i < safeEnd && !w.truncated {
+	for i < stopEnd && !w.truncated {
+		rawStart := w.rawConsumed + i
+		if !w.hasPrefixBufLen && rawStart >= prefixLimit {
+			w.prefixBufLen = w.buffer.Len()
+			w.hasPrefixBufLen = true
+		}
 		if !w.secretStarts[buf[i]] {
 			start := i
 			i++
-			for i < safeEnd && !w.secretStarts[buf[i]] {
+			for i < stopEnd && !w.secretStarts[buf[i]] {
 				i++
+			}
+			if !w.hasPrefixBufLen && w.rawConsumed+i > prefixLimit {
+				split := prefixLimit - w.rawConsumed
+				w.appendBoundedLocked(buf[start:split])
+				w.prefixBufLen = w.buffer.Len()
+				w.hasPrefixBufLen = true
+				w.appendBoundedLocked(buf[split:i])
+				continue
 			}
 			w.appendBoundedLocked(buf[start:i])
 			continue
@@ -350,17 +380,38 @@ func (w *BoundedOutput) redactChunkLocked(chunk []byte, flush bool) {
 		if matched > 0 {
 			w.appendBoundedLocked([]byte(redactedPlaceholder))
 			i += matched
+			if !w.hasPrefixBufLen && w.rawConsumed+i >= prefixLimit {
+				w.prefixBufLen = w.buffer.Len()
+				w.hasPrefixBufLen = true
+			}
 			continue
 		}
 		w.appendBoundedLocked(buf[i : i+1])
 		i++
 	}
+	w.rawConsumed += i
 
 	if w.truncated || flush || i >= len(buf) {
 		w.pending = nil
 		return
 	}
 	w.setPendingLocked(buf[i:])
+}
+
+func (w *BoundedOutput) truncateLocked() {
+	if w.truncated {
+		return
+	}
+	cut := w.limit - len(w.marker)
+	if w.hasPrefixBufLen && w.prefixBufLen < cut {
+		cut = w.prefixBufLen
+	}
+	if w.buffer.Len() > cut {
+		w.buffer.Truncate(cut)
+	}
+	_, _ = w.buffer.WriteString(w.marker)
+	w.truncated = true
+	w.pending = nil
 }
 
 func (w *BoundedOutput) setPendingLocked(tail []byte) {
@@ -383,19 +434,20 @@ func (w *BoundedOutput) appendBoundedLocked(data []byte) {
 		return
 	}
 
+	if w.hasPrefixBufLen {
+		w.truncateLocked()
+		return
+	}
 	prefixLimit := w.limit - len(w.marker)
 	if w.buffer.Len() > prefixLimit {
 		w.buffer.Truncate(prefixLimit)
 	}
-	remaining := prefixLimit - w.buffer.Len()
-	if remaining > len(data) {
-		remaining = len(data)
-	}
-	if remaining > 0 {
+	if remaining := min(prefixLimit-w.buffer.Len(), len(data)); remaining > 0 {
 		_, _ = w.buffer.Write(data[:remaining])
 	}
 	_, _ = w.buffer.WriteString(w.marker)
 	w.truncated = true
+	w.pending = nil
 }
 
 func (w *BoundedOutput) flushLocked() {

@@ -1,12 +1,16 @@
 package testutil
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // PhysicalPath resolves an existing fixture path for exact path assertions.
@@ -190,4 +194,57 @@ func WithWorkingDir(t *testing.T, dir string, fn func()) {
 		}
 	}()
 	fn()
+}
+
+type fileDeadlineContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+	err  atomic.Value
+}
+
+func (c *fileDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *fileDeadlineContext) Err() error {
+	if err, ok := c.err.Load().(error); ok {
+		return err
+	}
+	return c.Context.Err()
+}
+
+func (c *fileDeadlineContext) finish(err error) {
+	c.once.Do(func() {
+		if err != nil {
+			c.err.Store(err)
+		}
+		close(c.done)
+	})
+}
+
+// DeadlineOnFile returns a context derived from parent whose Err becomes
+// context.DeadlineExceeded once readyPath appears on disk, along with a stop
+// function that terminates the watcher goroutine.
+func DeadlineOnFile(parent context.Context, readyPath string) (context.Context, func()) {
+	ctx := &fileDeadlineContext{Context: parent, done: make(chan struct{})}
+	stop := make(chan struct{})
+	var stopOnce sync.Once
+	go func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if _, err := os.Stat(readyPath); err == nil {
+				ctx.finish(context.DeadlineExceeded)
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case <-parent.Done():
+				ctx.finish(parent.Err())
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return ctx, func() { stopOnce.Do(func() { close(stop) }) }
 }
