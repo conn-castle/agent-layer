@@ -353,7 +353,8 @@ func TestDetectDisabledAgentArtifacts_FlagsManagedMuseSettings(t *testing.T) {
 		`["agent-layer"]`:      true,
 		`["agent-layer",42]`:   false,
 		`["agent-layer",null]`: false,
-		`[" "]`:                false,
+		`["agent-layer",""]`:   false,
+		`[" ","agent-layer"]`:  true,
 		`[]`:                   false,
 	} {
 		data := `{"schema_version":1,"agentLayerManagedMcpServers":` + marker + `,"mcpServers":{"agent-layer":{"type":"stdio"}}}`

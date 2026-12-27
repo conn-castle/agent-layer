@@ -94,7 +94,8 @@ func hasMuseApprovalHook(data []byte) bool {
 }
 
 // MuseManagedMCPNames returns the exact server names from a decoded legacy
-// marker. A single invalid entry invalidates the entire ownership record.
+// marker. Legacy sync copied project keys verbatim, including whitespace.
+// A single invalid entry invalidates the entire ownership record.
 func MuseManagedMCPNames(marker any) []string {
 	entries, ok := marker.([]any)
 	if !ok || len(entries) == 0 {
@@ -103,7 +104,7 @@ func MuseManagedMCPNames(marker any) []string {
 	names := make([]string, len(entries))
 	for i, entry := range entries {
 		name, ok := entry.(string)
-		if !ok || strings.TrimSpace(name) == "" {
+		if !ok || name == "" {
 			return nil
 		}
 		names[i] = name
