@@ -624,9 +624,20 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 		if promptErr != nil {
 			return nil, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
 		}
-		editor := tomlpatch.NewEditor(string(data))
-		editor.SetPathValue(parts, value)
-		output := []byte(editor.String())
+		source := string(data)
+		crlf := strings.Contains(source, "\r\n") && strings.Count(source, "\n") == strings.Count(source, "\r\n")
+		if crlf {
+			source = strings.ReplaceAll(source, "\r\n", "\n")
+		}
+		editor := tomlpatch.NewEditor(source)
+		if err := editor.InsertPathValue(parts, value); err != nil {
+			return nil, fmt.Errorf("insert config default %s: %w", keyPath, err)
+		}
+		result := editor.String()
+		if crlf {
+			result = strings.ReplaceAll(result, "\n", "\r\n")
+		}
+		output := []byte(result)
 		var patched map[string]any
 		if err := tomlv2.Unmarshal(output, &patched); err != nil {
 			return nil, fmt.Errorf("validate config default %s: %w", keyPath, err)
