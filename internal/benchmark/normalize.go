@@ -1414,6 +1414,37 @@ func dispatchRecordsProveCallerCancellation(records []dispatchcontract.RunEviden
 	return true
 }
 
+// interruptedCodexResponseItem recognizes a truncated object only when its
+// top-level type is unambiguous. Skip entire values so nested types cannot
+// identify the record, and keep checking for conflicting keys until EOF.
+func interruptedCodexResponseItem(line []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	response := false
+	key, err := dec.Token()
+	for ; err == nil; key, err = dec.Token() {
+		name, ok := key.(string)
+		if !ok {
+			return false
+		}
+		if strings.EqualFold(name, "type") {
+			var kind string
+			if response || name != "type" || dec.Decode(&kind) != nil || kind != "response_item" {
+				return false
+			}
+			response = true
+			continue
+		}
+		var value json.RawMessage
+		if err = dec.Decode(&value); err != nil {
+			break
+		}
+	}
+	return response && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+}
+
 func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage, error) {
 	file, err := os.Open(path) // #nosec G304 -- path was discovered below the restricted attempt stage.
 	if err != nil {
@@ -1431,7 +1462,7 @@ func parseCodexSessionCost(path string, table pricing.Table) (codexSessionUsage,
 			// the complete replacement event. Response items never carry billing
 			// identity or token usage, so their malformed copies are irrelevant to
 			// cost reconstruction. Billing-bearing event types remain strict.
-			if bytes.Contains(scanner.Bytes(), []byte(`"type":"response_item"`)) {
+			if interruptedCodexResponseItem(scanner.Bytes()) {
 				continue
 			}
 			return codexSessionUsage{}, fmt.Errorf("decode codex session %s: %w", filepath.Base(path), err)
