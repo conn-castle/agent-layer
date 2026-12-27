@@ -29,11 +29,8 @@ var errProviderCapacity = errors.New("provider model is at capacity")
 const providerCapacityMessage = "Selected model is at capacity. Please try a different model."
 
 var (
-	runBenchmarkDockerCommand       = runDockerCommand
-	readAntigravitySystemCredential = readSystemAntigravityOAuthCredential
-	antigravityKeyringCommand       = exec.CommandContext
-	authenticationPreflightTimeout  = 15 * time.Second
-	benchmarkHostOS                 = runtime.GOOS
+	runBenchmarkDockerCommand = runDockerCommand
+	benchmarkHostOS           = runtime.GOOS
 )
 
 const (
@@ -146,7 +143,27 @@ func verifyPinnedPier(ctx context.Context) error {
 	return nil
 }
 
+// benchmarkAuthentication holds the host settings for one credential lookup or
+// authentication preflight, so changing them cannot affect another run.
+type benchmarkAuthentication struct {
+	hostOS         string
+	keyringCommand func(context.Context, string, ...string) *exec.Cmd
+	timeout        time.Duration // Bounds each keyring lookup and Codex login check.
+}
+
+func defaultBenchmarkAuthentication() benchmarkAuthentication {
+	return benchmarkAuthentication{
+		hostOS:         runtime.GOOS,
+		keyringCommand: exec.CommandContext,
+		timeout:        15 * time.Second,
+	}
+}
+
 func validateAuthentication(ctx context.Context, repoRoot string, selections []parsedSelection) (map[string]AuthenticationPreflight, error) {
+	return defaultBenchmarkAuthentication().validate(ctx, repoRoot, selections)
+}
+
+func (authentication benchmarkAuthentication) validate(ctx context.Context, repoRoot string, selections []parsedSelection) (map[string]AuthenticationPreflight, error) {
 	validated := make(map[string]bool)
 	evidence := make(map[string]AuthenticationPreflight)
 	for _, selection := range selections {
@@ -155,7 +172,7 @@ func validateAuthentication(ctx context.Context, repoRoot string, selections []p
 			continue
 		}
 		validated[adapter] = true
-		item, err := validateProviderAuthentication(ctx, repoRoot, adapter)
+		item, err := authentication.validateProvider(ctx, repoRoot, adapter)
 		if err != nil {
 			return nil, err
 		}
@@ -164,13 +181,13 @@ func validateAuthentication(ctx context.Context, repoRoot string, selections []p
 	return evidence, nil
 }
 
-func validateProviderAuthentication(ctx context.Context, repoRoot, adapter string) (AuthenticationPreflight, error) {
+func (authentication benchmarkAuthentication) validateProvider(ctx context.Context, repoRoot, adapter string) (AuthenticationPreflight, error) {
 	provider, err := benchmarkProvider(adapter)
 	if err != nil {
 		return AuthenticationPreflight{}, err
 	}
 	if adapter == adapterAntigravity {
-		if _, err := benchmarkAntigravityOAuthCredential(ctx, repoRoot); err != nil {
+		if _, err := authentication.antigravityOAuthCredential(ctx, repoRoot); err != nil {
 			return AuthenticationPreflight{}, err
 		}
 		return AuthenticationPreflight{Provider: adapterAntigravity, Check: authCheckOAuthProfilePresence, AuthenticationMethod: authMethodGoogleOAuth, VerifiedAt: time.Now().UTC()}, nil
@@ -187,7 +204,7 @@ func validateProviderAuthentication(ctx context.Context, repoRoot, adapter strin
 		// runtime infrastructure evidence rather than a reason to guess.
 		return AuthenticationPreflight{Provider: adapterGrok, Check: authCheckJSONFilePresence, AuthenticationMethod: authMethodJSONFile, VerifiedAt: time.Now().UTC()}, nil
 	}
-	return validateCodexLoginStatus(ctx, repoRoot)
+	return authentication.validateCodexLoginStatus(ctx, repoRoot)
 }
 
 func requireJSONCredentialFile(path, provider string) error {
@@ -205,8 +222,8 @@ func requireJSONCredentialFile(path, provider string) error {
 	return nil
 }
 
-func validateCodexLoginStatus(ctx context.Context, repoRoot string) (AuthenticationPreflight, error) {
-	ctx, cancel := context.WithTimeout(ctx, authenticationPreflightTimeout)
+func (authentication benchmarkAuthentication) validateCodexLoginStatus(ctx context.Context, repoRoot string) (AuthenticationPreflight, error) {
+	ctx, cancel := context.WithTimeout(ctx, authentication.timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, adapterCodex, "login", "status") // #nosec G204 -- provider binary name and arguments are fixed.
 	finishCancellation := configureBenchmarkCommandCancellation(command)
@@ -379,7 +396,7 @@ func (PierExecutor) Execute(ctx context.Context, request ExecutionRequest) (resu
 		}
 	}()
 	if request.Model.Adapter == adapterAntigravity {
-		credential, credentialErr := benchmarkAntigravityOAuthCredential(ctx, request.RepoRoot)
+		credential, credentialErr := defaultBenchmarkAuthentication().antigravityOAuthCredential(ctx, request.RepoRoot)
 		if credentialErr != nil {
 			return AttemptResult{}, credentialErr
 		}
@@ -1222,7 +1239,7 @@ func antigravityOAuthPath(repoRoot string) string {
 	return unified
 }
 
-func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) ([]byte, error) {
+func (authentication benchmarkAuthentication) antigravityOAuthCredential(ctx context.Context, repoRoot string) ([]byte, error) {
 	if repoRoot != "" {
 		path := antigravityOAuthPath(repoRoot)
 		data, err := fsutil.ReadRegularFile(path)
@@ -1233,19 +1250,19 @@ func benchmarkAntigravityOAuthCredential(ctx context.Context, repoRoot string) (
 			return nil, fmt.Errorf("read Antigravity OAuth profile at %s: %w", path, err)
 		}
 	}
-	raw, err := readAntigravitySystemCredential(ctx)
+	raw, err := authentication.readSystemAntigravityOAuthCredential(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return normalizeAntigravityOAuthCredential(raw)
 }
 
-func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
-	lookupCtx, cancel := context.WithTimeout(ctx, authenticationPreflightTimeout)
+func (authentication benchmarkAuthentication) readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
+	lookupCtx, cancel := context.WithTimeout(ctx, authentication.timeout)
 	defer cancel()
 	// Absolute OS utility paths keep a PATH entry from supplying the credential.
 	lookup := func(path string, args ...string) ([]byte, error) {
-		command := antigravityKeyringCommand(lookupCtx, path, args...)
+		command := authentication.keyringCommand(lookupCtx, path, args...)
 		// A prompt helper that inherits stdout must not outlast the deadline.
 		command.WaitDelay = 100 * time.Millisecond
 		return command.Output()
@@ -1253,7 +1270,7 @@ func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 	var output []byte
 	var err error
 	var status *exec.ExitError
-	switch benchmarkHostOS {
+	switch authentication.hostOS {
 	case platformDarwin:
 		output, err = lookup("/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w")
 		// Only errSecItemNotFound permits trying the legacy account.
@@ -1263,7 +1280,7 @@ func readSystemAntigravityOAuthCredential(ctx context.Context) ([]byte, error) {
 	case platformLinux:
 		output, err = lookup("/usr/bin/secret-tool", "lookup", "service", "gemini", "username", "antigravity")
 	default:
-		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", benchmarkHostOS, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
+		return nil, fmt.Errorf("antigravity OAuth benchmark authentication is not supported on %s; provide %s or %s", authentication.hostOS, antigravityUnifiedOAuthPath, antigravityOAuthRelativePath)
 	}
 	switch {
 	case err == nil:
