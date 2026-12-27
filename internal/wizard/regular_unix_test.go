@@ -17,11 +17,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestWizardInputReadersRefuseFIFO(t *testing.T) {
-	for _, reader := range []string{"profile", "profile-current-config", "answers", "answers-current-config", "legacy-statusline"} {
+	for _, reader := range []string{"profile", "profile-current-config", "answers", "answers-current-config", "legacy-statusline", "catalog-skill-ownership"} {
 		for _, linked := range []bool{false, true} {
 			name := reader + "/direct"
 			if linked {
@@ -51,26 +52,41 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 					read = func() error {
 						return RunWithWriter(context.Background(), root, &ScriptedUI{used: map[string]struct{}{}}, nil, "", io.Discard)
 					}
-				case "legacy-statusline":
+				case "legacy-statusline", "catalog-skill-ownership":
 					require.NoError(t, os.WriteFile(configPath, []byte(basicAgentConfig()), 0o600))
-					path = filepath.Join(root, ".agent-layer", "statusline.sh")
 					choices := NewChoices()
 					choices.EnabledAgents[AgentClaude] = true
 					choices.EnabledAgentsTouched = true
 					choices.Statusline = true
 					choices.StatuslineTouched = true
+					if reader == "legacy-statusline" {
+						path = filepath.Join(root, ".agent-layer", "statusline.sh")
+					} else {
+						skillDir := filepath.Join(root, ".agent-layer", "skills", "skill-sync")
+						require.NoError(t, os.MkdirAll(skillDir, 0o750))
+						path = filepath.Join(skillDir, "SKILL.md")
+						catalog, catErr := templates.LoadCLISkillCatalog()
+						require.NoError(t, catErr)
+						choices.CLISkillsCatalog = catalog
+						choices.EnabledCLISkills["skill-sync"] = true
+					}
 					read = func() error {
 						return applyChanges(context.Background(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
-							return nil, errors.New("sync must not run after legacy statusline read fails")
+							return nil, errors.New("sync must not run after FIFO rejection")
 						}, io.Discard)
 					}
 				}
 				fifo := testutil.MakeFIFO(t, path, linked)
 				err := testutil.BoundedFIFO(t, fifo, read)
-				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
+				if reader == "catalog-skill-ownership" {
+					require.ErrorContains(t, err, "already exists and is not catalog-managed")
+					info, statErr := os.Stat(path)
+					require.NoError(t, statErr)
+					require.NotZero(t, info.Mode()&os.ModeNamedPipe, "skill FIFO must remain intact")
+				} else if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
 				}
-				if reader == "legacy-statusline" {
+				if reader == "legacy-statusline" || reader == "catalog-skill-ownership" {
 					require.NoFileExists(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"))
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 					defer cancel()

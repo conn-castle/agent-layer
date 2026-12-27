@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -35,7 +36,7 @@ func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEnt
 	if entry.OwnershipMarker == "" {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(root, ".agent-layer", "skills", entry.ID, "SKILL.md")) // #nosec G304 -- root is the project root and entry.ID is a validated catalog id.
+	data, err := fsutil.ReadRegularFile(filepath.Join(root, ".agent-layer", "skills", entry.ID, "SKILL.md"))
 	if err != nil {
 		return false
 	}
