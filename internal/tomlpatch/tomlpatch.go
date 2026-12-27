@@ -621,21 +621,16 @@ func ParseDocument(content string) Document {
 	var current *Block
 
 	state := StateNone
+	arrayDepth := 0
 	for _, line := range lines {
-		// A header-looking line inside a multiline string body (e.g. a
-		// "[mcp_servers.x]" line embedded in a triple-quoted value) must be treated
-		// as string content, not a real table header, so it stays in its block.
-		if StateInMultiline(state) {
-			if current == nil {
-				preamble = append(preamble, line)
-			} else {
-				current.Lines = append(current.Lines, line)
-			}
-			_, state = ScanLineForComment(line, state)
-			continue
-		}
-		name, isArray, ok := ParseHeader(line)
-		if ok {
+		// A nested array such as ["user_config"] can look like a header.
+		// Check the context at the start of the line, before counting brackets.
+		inValue := StateInMultiline(state) || arrayDepth > 0
+		_, delta, next := scanLine(line, state, '#', '[', ']')
+		arrayDepth += delta
+		state = next
+
+		if name, isArray, ok := ParseHeader(line); !inValue && ok {
 			current = &Block{Name: name, Lines: []string{line}}
 			key, path := documentKey(name)
 			if parent := owningArrayElement(latestArrayElements, path); parent != nil {
@@ -649,15 +644,11 @@ func ParseDocument(content string) Document {
 				sections[key] = current
 				order = append(order, key)
 			}
-			_, state = ScanLineForComment(line, state)
-			continue
-		}
-		if current == nil {
+		} else if current == nil {
 			preamble = append(preamble, line)
 		} else {
 			current.Lines = append(current.Lines, line)
 		}
-		_, state = ScanLineForComment(line, state)
 	}
 
 	return Document{

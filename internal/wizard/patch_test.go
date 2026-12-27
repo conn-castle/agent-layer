@@ -793,6 +793,23 @@ id = "item1"
 	assert.Equal(t, 2, count, "both custom.items blocks should be preserved")
 }
 
+func TestPatchConfig_NestedArrayIsNotATable(t *testing.T) {
+	const array = `["agents".claude.agent_specific]
+example = [ # ]
+  ["user_config"]
+]`
+	const settings = `[user_config]
+exclude_instructions = ["local.md"]`
+	choices := NewChoices()
+	first, err := PatchConfig(array+"\n\n"+settings, choices)
+	require.NoError(t, err)
+	assert.Contains(t, first, array)
+	assert.Contains(t, first, settings)
+	second, err := PatchConfig(first, choices)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+}
+
 func TestPatchConfig_HeaderWithInlineComment(t *testing.T) {
 	choices := NewChoices()
 	choices.ApprovalModeTouched, choices.ApprovalMode = true, "all"
