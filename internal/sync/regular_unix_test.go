@@ -65,6 +65,41 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 	}
 }
 
+func TestCodexTrustChecksReportForeignFIFO(t *testing.T) {
+	enabled := true
+	agents := config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled, LocalConfigDir: &enabled}}
+	for _, linked := range []bool{false, true} {
+		home, root := testutil.PhysicalPath(t, t.TempDir()), testutil.PhysicalPath(t, t.TempDir())
+		workspace, path := filepath.Join(root, "wt"), filepath.Join(home, "config.toml")
+		env := []string{"CODEX_HOME=" + home}
+		fifo := testutil.MakeFIFO(t, path, linked)
+		var got []*CodexTrustPrerequisite
+		_ = testutil.BoundedFIFO(t, fifo, func() error {
+			got = append(CheckLinkedWorktreeCodexTrustForAgents(root, workspace, env, nil, agents),
+				CheckLinkedWorktreeCodexTrust(root, workspace, env, nil, agents.Codex))
+			return nil
+		})
+		if len(got) != 2 {
+			t.Fatalf("linked=%v: prerequisites = %+v, want one from each check", linked, got)
+		}
+		for _, prereq := range got {
+			if prereq == nil || prereq.ConfigPath != path || prereq.Untrusted || prereq.ManagedMainHome {
+				t.Fatalf("linked=%v: prerequisite = %+v, want missing trust in %s", linked, prereq, path)
+			}
+		}
+		if !linked {
+			continue
+		}
+		// A link to a regular file still supplies trust inherited from the main root.
+		if err := errors.Join(os.Remove(fifo), os.WriteFile(fifo, []byte("[projects.\""+root+"\"]\ntrust_level = \"trusted\"\n"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if prereq := CheckLinkedWorktreeCodexTrust(root, workspace, env, nil, agents.Codex); prereq != nil {
+			t.Fatalf("inherited trust through a linked config was rejected: %+v", prereq)
+		}
+	}
+}
+
 func TestLoadSourcesForInspectRefusesSkillLockFIFO(t *testing.T) {
 	for _, linked := range []bool{false, true} {
 		root := newSourcesTestRoot(t)
