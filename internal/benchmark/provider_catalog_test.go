@@ -155,6 +155,11 @@ func TestAuthenticationPreflightEqualityIncludesEveryRecordedField(t *testing.T)
 	}
 }
 
+// keyringOutput stands in for a keyring utility using only the shell's built-in printf.
+func keyringOutput(ctx context.Context, output string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", output) // #nosec G204 -- fixed script printing a test-owned value.
+}
+
 func TestProviderAuthenticationPreflightUsesMinimalProviderBoundariesOnce(t *testing.T) {
 	t.Parallel()
 	repository := t.TempDir()
@@ -165,7 +170,7 @@ func TestProviderAuthenticationPreflightUsesMinimalProviderBoundariesOnce(t *tes
 	checks.keyringCommand = func(ctx context.Context, name string, _ ...string) *exec.Cmd {
 		require.Equal(t, "/usr/bin/security", name)
 		reads++
-		return exec.CommandContext(ctx, "/bin/echo", `{"auth_method":"oauth","token":{"access_token":"test-access","refresh_token":"test-refresh"}}`)
+		return keyringOutput(ctx, `{"auth_method":"oauth","token":{"access_token":"test-access","refresh_token":"test-refresh"}}`)
 	}
 	evidence, err := checks.validate(t.Context(), repository, []parsedSelection{
 		{model: Model{Adapter: adapterAntigravity}},
@@ -195,7 +200,7 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 	checks.keyringCommand = func(ctx context.Context, name string, _ ...string) *exec.Cmd {
 		require.Equal(t, "/usr/bin/secret-tool", name)
 		require.NotEmpty(t, output, "system keyring read despite repo-local OAuth profile")
-		return exec.CommandContext(ctx, "/bin/echo", output)
+		return keyringOutput(ctx, output)
 	}
 	credential, err := checks.antigravityOAuthCredential(t.Context(), repository)
 	if err != nil || !strings.Contains(string(credential), "file-refresh") {
@@ -269,10 +274,12 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 	cancel()
 	check(canceled, keyring, `exec sleep 5`, "", "lookup interrupted: context canceled")
 	// The background child keeps stdout open after the utility is killed.
+	defaultTimeout := checks.timeout
 	checks.timeout = 200 * time.Millisecond
 	started := time.Now()
 	check(t.Context(), keyring, `sleep 5 & wait`, "", "credential store lookup timed out")
 	require.Less(t, time.Since(started), 4*time.Second)
+	checks.timeout = defaultTimeout
 	missing := filepath.Join(t.TempDir(), "secret-tool")
 	checks.keyringCommand = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, missing, args...) // #nosec G204 -- test-owned missing path.
