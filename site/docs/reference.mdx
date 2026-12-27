@@ -999,7 +999,7 @@ Common outputs include:
 - `AGENTS.md`, `.claude/CLAUDE.md`
 - repo-local VS Code launchers under `.agent-layer/` when VS Code is enabled (for example `open-vscode.command`, `open-vscode.sh`, and `open-vscode.app/`)
 
-Before changing workspace outputs, `al sync` checks `.github` because it always generates Copilot instructions. It also checks `.vscode` when either VS Code integration is enabled. A symlink or file in place of a required directory stops sync before it updates instructions, skills, or settings. Sync creates missing directories when writing the files.
+Before changing workspace outputs, `al sync` checks `.github` for Copilot instructions and `.agents` for shared skills. The same checks apply when a linked worktree refreshes User Config. Sync checks `.agents` even when all shared clients are disabled because it removes stale skills. It also checks `.vscode` when either VS Code integration is enabled. A symlink or file in place of a required directory stops sync before it updates instructions, skills, or settings. Sync creates missing directories when writing the files.
 
 If `.vscode/settings.json` itself links to a regular file, sync reads the linked settings and replaces the link with the merged file, leaving the target unchanged.
 

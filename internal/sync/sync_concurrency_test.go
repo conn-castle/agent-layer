@@ -35,8 +35,8 @@ func TestRunWithProjectSerializesConcurrentRuns(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{
 			Agents: config.AgentsConfig{
-				Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(true)},
-				Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(false)},
+				Antigravity:  config.AntigravityConfig{Enabled: testutil.BoolPtr(false)},
+				Claude:       config.ClaudeConfig{Enabled: testutil.BoolPtr(true)},
 				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
 				Codex:        config.CodexConfig{Enabled: testutil.BoolPtr(false)},
 				VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
@@ -50,7 +50,7 @@ func TestRunWithProjectSerializesConcurrentRuns(t *testing.T) {
 
 	// Projection stages each skill off-path before publishing it, so the
 	// contended generated write is the staged manifest.
-	target := filepath.Join(root, ".agents", "skills"+projectionStageSuffix, "alpha", "SKILL.md")
+	target := filepath.Join(root, ".claude", "skills"+projectionStageSuffix, "alpha", "SKILL.md")
 	sys := newOverlapDetectingSystem(target)
 	t.Cleanup(sys.releaseBlockedWrite)
 
