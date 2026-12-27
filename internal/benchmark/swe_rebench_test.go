@@ -60,7 +60,7 @@ func stubHarborRelease(t *testing.T, tasks ...string) (pinnedDatasets, *int) {
 		t.Fatal(err)
 	}
 	datasets := defaultPinnedDatasets()
-	datasets.release = harborReleaseSpec{taskCount: len(tasks), digest: computeHarborReleaseDigest(refChecksums)}
+	datasets.release = harborReleaseSpec{taskCount: len(tasks), releaseDigest: computeHarborReleaseDigest(refChecksums)}
 	downloads := 0
 	datasets.download = func(_ context.Context, _, outputDir string) ([]byte, error) {
 		downloads++
@@ -610,7 +610,7 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 	})
 	repoRoot := t.TempDir()
 	// Recovery only needs the cached task matching the retained checksum.
-	datasets := pinnedDatasets{release: harborReleaseSpec{taskCount: 1, digest: strings.Repeat("d", 64)}}
+	datasets := pinnedDatasets{release: harborReleaseSpec{taskCount: 1, releaseDigest: strings.Repeat("d", 64)}}
 	datasetRoot := datasets.cachedTaskRootPath(repoRoot, BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset)
 	writeSWERebenchTaskFixture(t, filepath.Join(datasetRoot, "tasks"), "Org__Repo-10", strings.Repeat("b", 64))
 	harborChecksum, err := TaskTreeChecksum(filepath.Join(datasetRoot, "tasks", "Org__Repo-10"))

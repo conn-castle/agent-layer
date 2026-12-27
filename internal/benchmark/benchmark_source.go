@@ -76,8 +76,8 @@ type harborDatasetManifest struct {
 }
 
 type harborReleaseSpec struct {
-	taskCount int
-	digest    string
+	taskCount     int
+	releaseDigest string
 }
 
 // pinnedDatasets keeps acquisition and cache validation on the same release
@@ -93,8 +93,8 @@ func defaultPinnedDatasets() pinnedDatasets {
 		checkout: ensurePinnedCheckout,
 		download: runHarborDownloadCommand,
 		release: harborReleaseSpec{
-			taskCount: SWERebenchV2TaskCount,
-			digest:    SWERebenchV2ReleaseDigest,
+			taskCount:     SWERebenchV2TaskCount,
+			releaseDigest: SWERebenchV2ReleaseDigest,
 		},
 	}
 }
@@ -174,14 +174,14 @@ func (release harborReleaseSpec) validateChecksums(dataset string, checksums map
 		return "", fmt.Errorf("pinned Harbor dataset %s requires %d tasks, found %d", dataset, release.taskCount, len(checksums))
 	}
 	releaseDigest := computeHarborReleaseDigest(checksums)
-	if releaseDigest != release.digest {
-		return "", fmt.Errorf("pinned Harbor dataset %s release digest %s does not match pinned release %s", dataset, releaseDigest, release.digest)
+	if releaseDigest != release.releaseDigest {
+		return "", fmt.Errorf("pinned Harbor dataset %s release digest %s does not match pinned release %s", dataset, releaseDigest, release.releaseDigest)
 	}
 	return releaseDigest, nil
 }
 
 func (release harborReleaseSpec) cacheDir(repoRoot, dataset string) string {
-	sum := sha256.Sum256([]byte(HarborVersion + "\x00" + dataset + "\x00" + release.digest))
+	sum := sha256.Sum256([]byte(HarborVersion + "\x00" + dataset + "\x00" + release.releaseDigest))
 	slug := sanitizeCachedImageTaskSlug(dataset)
 	return filepath.Join(benchmarkStateRoot(repoRoot, BenchmarkSourceSWERebenchV2), "datasets", slug+"-"+hex.EncodeToString(sum[:8]))
 }
@@ -193,7 +193,7 @@ func (d pinnedDatasets) cachedTaskRootPath(repoRoot, source, dataset string) str
 		}
 		return d.release.cacheDir(repoRoot, dataset)
 	}
-	return deepSWECheckoutPath(repoRoot)
+	return filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit)
 }
 
 func (d pinnedDatasets) ensurePinnedTaskRoot(ctx context.Context, repoRoot, source, dataset string) (string, error) {
@@ -296,7 +296,7 @@ func (release harborReleaseSpec) validateExistingDataset(datasetRoot, dataset st
 	if manifest.Schema != harborDatasetManifestSchema ||
 		manifest.HarborVersion != HarborVersion ||
 		manifest.Dataset != dataset ||
-		manifest.ReleaseDigest != release.digest ||
+		manifest.ReleaseDigest != release.releaseDigest ||
 		manifest.TaskCount != release.taskCount ||
 		manifest.TaskCount != len(manifest.TaskChecksums) {
 		return false, fmt.Errorf("cached Harbor dataset manifest for %s is invalid or mismatched", dataset)

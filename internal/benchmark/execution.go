@@ -1334,12 +1334,8 @@ func prepareBenchmarkDockerConfig(stage string) (string, error) {
 	return target, nil
 }
 
-func deepSWECheckoutPath(repoRoot string) string {
-	return filepath.Join(benchmarkStateRoot(repoRoot, BenchmarkSourceDeepSWE), "checkouts", DeepSWECommit)
-}
-
 func ensurePinnedCheckout(ctx context.Context, repoRoot string) (string, error) {
-	checkout := deepSWECheckoutPath(repoRoot)
+	checkout := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit)
 	if valid, err := validateExistingPinnedCheckout(ctx, checkout); err != nil {
 		return "", err
 	} else if valid {

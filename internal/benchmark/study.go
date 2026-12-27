@@ -368,7 +368,7 @@ func (checks studyChecks) runStudy(ctx context.Context, options StudyOptions, ex
 	if options.DryRun {
 		return outcome, nil
 	}
-	executor = &studyCellExecutor{delegate: executor, options: options, datasets: checks.datasets}
+	executor = &studyProgressExecutor{delegate: executor, options: options, datasets: checks.datasets}
 	priorCost, err := studyStoredCostChecked(preparation)
 	if err != nil {
 		return StudyOutcome{}, err
@@ -588,13 +588,13 @@ type serialTaskReclaimingExecutor struct {
 	activeTask string
 }
 
-type studyCellExecutor struct {
+type studyProgressExecutor struct {
 	datasets pinnedDatasets
 	delegate taskExecutor
 	options  StudyOptions
 }
 
-func (executor *studyCellExecutor) Execute(ctx context.Context, request ExecutionRequest) (AttemptResult, error) {
+func (executor *studyProgressExecutor) Execute(ctx context.Context, request ExecutionRequest) (AttemptResult, error) {
 	request.datasets = &executor.datasets
 	request.OnProgress = func(progress ExecutionProgress) {
 		message := map[string]string{
