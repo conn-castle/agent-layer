@@ -13,7 +13,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
@@ -87,19 +86,6 @@ func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error 
 		return nil
 	}
 	return EnsureHome(root)
-}
-
-// SandboxArgs maps approvals.mode onto Grok --sandbox flags. YOLO leaves
-// sandbox off (Grok's default). Command-approved modes use workspace so
-// implementation work can write; otherwise the sandbox is read-only.
-func SandboxArgs(cfg config.Config, commandsAllow []string) []string {
-	if cfg.Approvals.Mode == config.ApprovalModeYOLO {
-		return nil
-	}
-	if projection.BuildApprovals(cfg, commandsAllow).AllowCommands {
-		return []string{"--sandbox", SandboxWorkspace}
-	}
-	return []string{"--sandbox", SandboxReadOnly}
 }
 
 // EffectiveHomeDir returns the active Grok home directory for env: an explicit

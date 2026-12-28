@@ -61,7 +61,6 @@ const (
 	claudeSafetyCheckReason         = "safetyCheck"
 	textDeltaActivity               = "text_delta"
 	thoughtActivity                 = "thought"
-	grokToolUpdateType              = "tool_call_update"
 	jsonUsageKey                    = "usage"
 	jsonPayloadKey                  = "payload"
 	museModelsKey                   = "models"
