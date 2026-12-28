@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file.
 - `al wizard` once again suggests models from selected providers. It queries them in parallel and keeps the configured model, provider default and manual entry available if a lookup fails.
 - The wizard now lets you enable or disable User Config for the project before choosing skills. It preserves exclusions and earlier answers if User Config fails to load.
 - Agent Dispatch removes a new private MCP definition if it cannot save the session mapping. It reports cleanup failures alongside the original error and rejects late MCP process registrations during shutdown.
+
+### Changed
 - The DeltaSelect planners load smaller trial data files.
 
 ### Upgrade notes
