@@ -27,8 +27,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-// DiscoveryTimeout is the default bound on one live lookup.
-const DiscoveryTimeout = 10 * time.Second
+const discoveryTimeout = 10 * time.Second
 const maxDiscoveryBytes = 2 * 1024 * 1024
 const agentAntigravity = "antigravity"
 const antigravityBinary = "agy"
@@ -81,7 +80,7 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		req.Context = context.Background()
 	}
 	if req.Timeout <= 0 {
-		req.Timeout = DiscoveryTimeout
+		req.Timeout = discoveryTimeout
 	}
 	ctx, cancel := context.WithTimeout(req.Context, req.Timeout)
 	defer cancel()
@@ -304,7 +303,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
-		cmd = claude.ProbeCommand(req.Context, path)
+		cmd = claude.ProbeCommand(req.Context, path, claudeShutdownGrace)
 	} else {
 		//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
 		cmd = exec.Command(path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
@@ -427,7 +426,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 		*grokLogin = inspectGrokLogin(cmd)
 	}
 	if agent == agentClaude {
-		lookupErr, shutdownErr := claude.Probe(ctx, cmd, claudeShutdownGrace, func(catalog []string) error {
+		lookupErr, shutdownErr := claude.Probe(ctx, cmd, func(catalog []string) error {
 			models, err = normalizeModels(agentClaude, catalog)
 			if err == nil && observer != nil {
 				observer.ready(models)

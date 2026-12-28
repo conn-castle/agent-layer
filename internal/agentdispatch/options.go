@@ -216,26 +216,16 @@ func WriteOptions(req OptionsRequest) error {
 }
 
 func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryRequest, lookup func(string, string) (string, error)) []AgentOption {
-	if discovery.Context == nil {
-		discovery.Context = context.Background()
-	}
 	targets := targetRegistry()
 	result := make([]AgentOption, len(targets))
 	var workers sync.WaitGroup
 	for i, target := range targets {
 		workers.Go(func() {
-			fieldDiscovery := discovery
-			if target.Name == AgentClaude && discovery.Cleanup == nil {
-				// This caller also waits out Claude's shutdown grace, so its
-				// version check and lookup share one deadline to bound the total.
-				ctx, cancel := context.WithTimeout(discovery.Context, agentoptions.DiscoveryTimeout)
-				defer cancel()
-				fieldDiscovery.Context = ctx
-			}
 			resolvedPath, installed, available, reason := "", "", false, "disabled in config"
 			if targetEnabled(cfg, target.Name) {
-				resolvedPath, installed, available, reason = discoverTarget(fieldDiscovery.Context, target, discovery.LookPath, lookup)
+				resolvedPath, installed, available, reason = discoverTarget(discovery.Context, target, discovery.LookPath, lookup)
 			}
+			fieldDiscovery := discovery
 			if !available {
 				fieldDiscovery.Live = false
 			} else {
@@ -276,6 +266,9 @@ func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string
 		return "", "", false, fmt.Sprintf("`%s` not found on PATH", target.Binary)
 	}
 	if lookup == nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		lookup = func(path, agent string) (string, error) {
 			return providerVersionWithContext(ctx, path, agent)
 		}

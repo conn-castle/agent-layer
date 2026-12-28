@@ -190,8 +190,7 @@ Model suggestions are discovered from the installed Claude, Codex, Grok,
 Antigravity, Muse, and Copilot CLI harnesses, concurrently and without sync or an
 inference prompt.
 Discovery uses the same project environment and provider configuration helpers
-as launching an agent. Each lookup has a ten-second timeout. In CLI options,
-Claude's version check counts toward it. Claude discovery
+as launching an agent. Each lookup has a ten-second timeout. Claude discovery
 closes stdin and drains output through graceful shutdown after its reply, an
 error, or cancellation, allowing in-flight credential refresh to finish saving.
 MCP returns the catalog while retaining cleanup in the background. It waits before another discovery, Claude dispatch, continuation or shutdown.
@@ -203,8 +202,9 @@ Short-lived CLI calls and Doctor wait
 for shutdown before returning. Claude's timeout bounds receiving the catalog;
 a timely catalog remains valid if clean shutdown takes longer. A Claude process
 that is still running ten seconds after its lookup is cancelled or its timeout
-passes is killed with its process group, so a wedged client delays CLI options by
-at most about twenty seconds. The kill is reported
+passes is killed, so a wedged client holds discovery for at most about twenty
+seconds. Only the process Agent Layer started is killed, not children of a
+launcher script. The kill is reported
 as a discovery or shutdown error. Model fields report
 `source: "harness"` on success; when discovery fails, they report
 `source: "unavailable"`, `discovery_error`, and an empty suggestions list.
