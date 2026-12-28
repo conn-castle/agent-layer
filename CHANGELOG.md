@@ -1,6 +1,22 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## v1.14.2 - 2026-12-28
+
+### Fixed
+- `al wizard` once again suggests models from selected providers. It queries them in parallel and keeps the configured model, provider default and manual entry available if a lookup fails.
+- The wizard now lets you enable or disable User Config for the project before choosing skills. It preserves exclusions and earlier answers if User Config fails to load.
+- Agent Dispatch removes a new private MCP definition if it cannot save the session mapping. It reports cleanup failures alongside the original error and rejects late MCP process registrations during shutdown.
+
+### Changed
+- The DeltaSelect planners load smaller trial data files.
+
+### Upgrade notes
+- `safe auto` from v1.14.1 with no migration operations. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers.
+- `needs review` for offline use. Interactive model discovery can contact providers and initialize local provider directories before confirmation. Set `AL_NO_NETWORK=1` to skip discovery. Scripts and profiles skip it automatically.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.14.2` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow applicable earlier upgrade and downgrade notes.
+
 ## v1.14.1 - 2026-12-27
 
 ### Security
