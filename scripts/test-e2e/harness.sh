@@ -760,6 +760,34 @@ assert_generated_artifacts() {
   assert_dir_exists "$dir/.claude/skills" ".claude/skills directory exists"
 }
 
+# assert_full_profile_mcp <dir> [upgrade context] [JSON context]
+assert_full_profile_mcp() {
+  local dir="$1" context="${2:-}" json_context="${3:-${2:-wizard all}}"
+  local mcp="$dir/.mcp.json" settings="$dir/.claude/settings.json"
+  local server_label="server" permission_label="MCP permission" suffix=""
+  if [[ -n "$context" ]]; then
+    suffix=" after $context"
+    server_label="after $context"
+    permission_label="permission$suffix"
+  fi
+
+  assert_json_valid "$mcp" ".mcp.json is valid JSON after $json_context"
+  assert_json_valid "$settings" "settings.json is valid JSON after $json_context"
+
+  local server pattern description
+  while read -r server pattern description; do
+    assert_file_contains "$mcp" "\"$server\"" ".mcp.json has $server $server_label"
+    assert_file_contains "$mcp" "$pattern" ".mcp.json $server has $description$suffix"
+    assert_file_contains "$settings" "mcp__${server}__" "settings.json has $server $permission_label"
+  done <<'SERVERS'
+context7 context7-mcp correct package
+github https://api.githubcopilot.com/mcp/ HTTP URL
+tavily mcp.tavily.com HTTP URL
+fetch mcp-server-fetch==2025.4.7 expected package
+playwright @playwright/mcp@0.0.68 expected package
+SERVERS
+}
+
 # assert_claude_mock_called <log> — verify mock was invoked exactly once.
 assert_claude_mock_called() { _assert_mock_called "mock claude" "$@"; }
 

@@ -49,48 +49,11 @@ ENVEOF
   assert_claude_mock_env "$MOCK_CLAUDE_LOG" "CLAUDE_CONFIG_DIR" "$repo_dir/.claude-config"
 
   assert_generated_artifacts "$repo_dir"
-  assert_json_valid "$repo_dir/.mcp.json" ".mcp.json is valid JSON after wizard all"
-  assert_json_valid "$repo_dir/.claude/settings.json" "settings.json is valid JSON after wizard all"
+  assert_full_profile_mcp "$repo_dir"
 
   assert_file_not_exists "$repo_dir/.muse-config/muse/settings.json" "Wizard does not generate redirected Muse settings"
   assert_file_contains "$repo_dir/.mcp.json" '"streamable-http"' \
     "Muse receives HTTP server in all-enabled configuration"
-
-  # Verify ALL 5 MCP servers are in .mcp.json
-  assert_file_contains "$repo_dir/.mcp.json" '"context7"' \
-    ".mcp.json has context7 server"
-  assert_file_contains "$repo_dir/.mcp.json" '"github"' \
-    ".mcp.json has github server"
-  assert_file_contains "$repo_dir/.mcp.json" '"tavily"' \
-    ".mcp.json has tavily server"
-  assert_file_contains "$repo_dir/.mcp.json" '"fetch"' \
-    ".mcp.json has fetch server"
-  assert_file_contains "$repo_dir/.mcp.json" '"playwright"' \
-    ".mcp.json has playwright server"
-
-  # Verify settings.json has MCP permissions for ALL servers (5 total)
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__context7__" \
-    "settings.json has context7 MCP permission"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__fetch__" \
-    "settings.json has fetch MCP permission"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__github__" \
-    "settings.json has github MCP permission"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__playwright__" \
-    "settings.json has playwright MCP permission"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__tavily__" \
-    "settings.json has tavily MCP permission"
-
-  # Verify .mcp.json has actual server config content (not just names)
-  assert_file_contains "$repo_dir/.mcp.json" 'context7-mcp' \
-    ".mcp.json context7 has correct package"
-  assert_file_contains "$repo_dir/.mcp.json" 'https://api.githubcopilot.com/mcp/' \
-    ".mcp.json github has HTTP URL"
-  assert_file_contains "$repo_dir/.mcp.json" 'mcp.tavily.com' \
-    ".mcp.json tavily has HTTP URL"
-  assert_file_contains "$repo_dir/.mcp.json" 'mcp-server-fetch==2025.4.7' \
-    ".mcp.json fetch has expected package"
-  assert_file_contains "$repo_dir/.mcp.json" '@playwright/mcp@0.0.68' \
-    ".mcp.json playwright has expected package"
 
   cleanup_scenario_dir "$repo_dir"
 }

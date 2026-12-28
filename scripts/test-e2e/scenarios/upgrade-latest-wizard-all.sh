@@ -60,41 +60,7 @@ ENVEOF
   assert_output_contains "$wizard_output" "Wizard completed" \
     "wizard output says completed after latest release upgrade"
 
-  # Verify ALL MCP servers landed in .mcp.json (5 external)
-  assert_file_contains "$repo_dir/.mcp.json" '"context7"' \
-    ".mcp.json has context7 after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" '"github"' \
-    ".mcp.json has github after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" '"tavily"' \
-    ".mcp.json has tavily after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" '"fetch"' \
-    ".mcp.json has fetch after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" '"playwright"' \
-    ".mcp.json has playwright after latest upgrade+wizard"
-  assert_json_valid "$repo_dir/.mcp.json" ".mcp.json is valid JSON after latest upgrade+wizard"
-  assert_json_valid "$repo_dir/.claude/settings.json" "settings.json is valid JSON after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" 'context7-mcp' \
-    ".mcp.json context7 has correct package after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" 'https://api.githubcopilot.com/mcp/' \
-    ".mcp.json github has HTTP URL after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" 'mcp.tavily.com' \
-    ".mcp.json tavily has HTTP URL after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" 'mcp-server-fetch==2025.4.7' \
-    ".mcp.json fetch has expected package after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.mcp.json" '@playwright/mcp@0.0.68' \
-    ".mcp.json playwright has expected package after latest upgrade+wizard"
-
-  # Verify settings.json has MCP permissions for ALL servers (5 total)
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__context7__" \
-    "settings.json has context7 permission after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__fetch__" \
-    "settings.json has fetch permission after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__github__" \
-    "settings.json has github permission after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__playwright__" \
-    "settings.json has playwright permission after latest upgrade+wizard"
-  assert_file_contains "$repo_dir/.claude/settings.json" "mcp__tavily__" \
-    "settings.json has tavily permission after latest upgrade+wizard"
+  assert_full_profile_mcp "$repo_dir" "latest upgrade+wizard"
 
   install_mock_claude "$repo_dir"
 
