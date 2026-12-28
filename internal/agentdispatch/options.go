@@ -169,6 +169,11 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		return nil, err
 	}
 	versionLookup := req.VersionLookup
+	var isolated CapabilityOption
+	var sandboxProbe sync.WaitGroup
+	if !req.fromMCP {
+		sandboxProbe.Go(func() { isolated = probeIsolatedSandbox(ctx, env) })
+	}
 	var agents []AgentOption
 	if policy.active {
 		agents = policy.buildTargetOptions(ctx, project.Config, lookPath, versionLookup)
@@ -189,9 +194,10 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 		ApprovalsMode: project.Config.Approvals.Mode,
 		Agents:        agents,
 	}
+	sandboxProbe.Wait()
 	if !req.fromMCP {
 		options.Reservations = &ReservationOptions{Start: true, Continue: true}
-		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: probeIsolatedSandbox(ctx, env)}
+		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: isolated}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -210,6 +216,14 @@ func WriteOptions(req OptionsRequest) error {
 }
 
 func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryRequest, lookup func(string, string) (string, error)) []AgentOption {
+	if discovery.Context == nil {
+		discovery.Context = context.Background()
+	}
+	// Version checks and model lookups share one deadline, so a slow check
+	// cannot extend the response beyond Claude's shutdown grace.
+	ctx, cancel := context.WithTimeout(discovery.Context, agentoptions.DiscoveryTimeout)
+	defer cancel()
+	discovery.Context = ctx
 	targets := targetRegistry()
 	result := make([]AgentOption, len(targets))
 	var workers sync.WaitGroup
@@ -260,9 +274,6 @@ func discoverTarget(ctx context.Context, target targetMeta, lookPath func(string
 		return "", "", false, fmt.Sprintf("`%s` not found on PATH", target.Binary)
 	}
 	if lookup == nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
 		lookup = func(path, agent string) (string, error) {
 			return providerVersionWithContext(ctx, path, agent)
 		}

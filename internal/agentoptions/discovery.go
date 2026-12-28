@@ -27,7 +27,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-const discoveryTimeout = 10 * time.Second
+// DiscoveryTimeout is the default bound on one live lookup.
+const DiscoveryTimeout = 10 * time.Second
 const maxDiscoveryBytes = 2 * 1024 * 1024
 const agentAntigravity = "antigravity"
 const antigravityBinary = "agy"
@@ -80,7 +81,7 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		req.Context = context.Background()
 	}
 	if req.Timeout <= 0 {
-		req.Timeout = discoveryTimeout
+		req.Timeout = DiscoveryTimeout
 	}
 	ctx, cancel := context.WithTimeout(req.Context, req.Timeout)
 	defer cancel()

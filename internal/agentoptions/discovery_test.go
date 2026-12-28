@@ -1090,7 +1090,7 @@ func TestClaudeDiscoveryStopsProbeIgnoringEOF(t *testing.T) {
 		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
 			t.Parallel()
 			pidFile := filepath.Join(t.TempDir(), "child")
-			req := harnessRequest(t, "retained-child")
+			req := harnessRequest(t, "descendant-hang")
 			req.Env = append(req.Env, "AL_TEST_CHILD_PID_FILE="+pidFile)
 			var cleanup DiscoveryCleanup
 			if background {
@@ -1107,8 +1107,15 @@ func TestClaudeDiscoveryStopsProbeIgnoringEOF(t *testing.T) {
 			if elapsed := time.Since(start); elapsed > req.Timeout+5*time.Second {
 				t.Fatalf("wedged probe held discovery for %s", elapsed)
 			}
-			if pid, err := modelFixturePID(pidFile); err != nil || !modelFixtureStopped(pid) {
-				t.Fatalf("wedged probe %d still running (pid error=%v)", pid, err)
+			// The harness is a launcher; its child stands in for Claude.
+			pid, err := modelFixturePID(pidFile)
+			for deadline := time.Now().Add(3 * time.Second); err == nil && !modelFixtureStopped(pid); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("launched child %d still running", pid)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

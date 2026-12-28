@@ -8,25 +8,28 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
 // ProbeCommand prepares a non-interactive Claude initialization without a model
-// turn. shutdownGrace bounds how long Claude may keep running once ctx ends.
+// turn. shutdownGrace bounds how long Claude may keep running once ctx ends. It
+// runs in its own process group so Probe can also stop a launcher's children.
 func ProbeCommand(ctx context.Context, path string, shutdownGrace time.Duration) *exec.Cmd {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--settings", `{"disableAllHooks":true}`, "--tools", ""}
 	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- PATH-resolved harness; fixed print-protocol initialization arguments, no prompt.
 	cmd.WaitDelay = shutdownGrace
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
 }
 
 // Probe initializes Claude, closes stdin to allow credential persistence, and
-// waits for native exit, killing Claude if it outlives ctx by the shutdown
-// grace. cmd must be created by ProbeCommand. A caller may consume the catalog
-// before shutdown. Keep shutdown errors separate for callers that own
-// background cleanup.
+// waits for native exit, killing Claude's process group if it outlives ctx by
+// the shutdown grace. cmd must be created by ProbeCommand. A caller may consume
+// the catalog before shutdown. Keep shutdown errors separate for callers that
+// own background cleanup.
 func Probe(ctx context.Context, cmd *exec.Cmd, ready func([]string) error) (lookupErr, shutdownErr error) {
 	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
@@ -76,6 +79,15 @@ func waitForProbe(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func
 	exited := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
+		var exit *exec.ExitError
+		if ctx.Err() != nil && errors.As(err, &exit) && !exit.Exited() {
+			err = fmt.Errorf("claude did not finish shutting down (limit %s): %w", cmd.WaitDelay, err)
+			// WaitDelay killed only the leader. A launcher's surviving children
+			// keep the group ID reserved, so it still names the owned group.
+			if killErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); killErr != nil && !errors.Is(killErr, syscall.ESRCH) {
+				err = errors.Join(err, fmt.Errorf("stop claude process group: %w", killErr))
+			}
+		}
 		<-lookup.Done()
 		_ = stdout.Close()
 		exited <- err
@@ -90,10 +102,6 @@ func waitForProbe(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func
 		waitErr := <-exited
 		if ctx.Err() != nil && errors.Is(waitErr, ctx.Err()) {
 			waitErr = nil
-		}
-		var exit *exec.ExitError
-		if ctx.Err() != nil && errors.As(waitErr, &exit) && !exit.Exited() {
-			waitErr = fmt.Errorf("claude did not finish shutting down (limit %s): %w", cmd.WaitDelay, waitErr)
 		}
 		return errors.Join(drainErr, waitErr)
 	}
