@@ -58,6 +58,17 @@ func GroupStopped(pgid int) (bool, error) {
 	return confirmStopped(pgid, groupState)
 }
 
+// GroupLive reports whether an unreaped leader or its original group has a live
+// member. It is one observation, not GroupStopped's proof that no member forked
+// during the scan, so unrelated processes cannot affect it.
+func GroupLive(pgid int) (bool, error) {
+	if live, err := PIDLive(pgid); err != nil || live {
+		return live, err
+	}
+	leaderLive, groupLive, err := groupState(pgid, nil, false)
+	return leaderLive || groupLive, err
+}
+
 // A member can fork after the listing and exit before its state is read.
 // Once all listed members are dead, only those identities may appear again.
 func confirmStopped(pgid int, scan func(int, map[int]string, bool) (bool, bool, error)) (bool, error) {

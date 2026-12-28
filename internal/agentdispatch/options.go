@@ -219,21 +219,23 @@ func buildTargetOptions(cfg config.Config, discovery agentoptions.DiscoveryReque
 	if discovery.Context == nil {
 		discovery.Context = context.Background()
 	}
-	// Version checks and model lookups share one deadline, so a slow check
-	// cannot extend the response beyond Claude's shutdown grace.
-	ctx, cancel := context.WithTimeout(discovery.Context, agentoptions.DiscoveryTimeout)
-	defer cancel()
-	discovery.Context = ctx
 	targets := targetRegistry()
 	result := make([]AgentOption, len(targets))
 	var workers sync.WaitGroup
 	for i, target := range targets {
 		workers.Go(func() {
+			fieldDiscovery := discovery
+			if target.Name == AgentClaude && discovery.Cleanup == nil {
+				// This caller also waits out Claude's shutdown grace, so its
+				// version check and lookup share one deadline to bound the total.
+				ctx, cancel := context.WithTimeout(discovery.Context, agentoptions.DiscoveryTimeout)
+				defer cancel()
+				fieldDiscovery.Context = ctx
+			}
 			resolvedPath, installed, available, reason := "", "", false, "disabled in config"
 			if targetEnabled(cfg, target.Name) {
-				resolvedPath, installed, available, reason = discoverTarget(discovery.Context, target, discovery.LookPath, lookup)
+				resolvedPath, installed, available, reason = discoverTarget(fieldDiscovery.Context, target, discovery.LookPath, lookup)
 			}
-			fieldDiscovery := discovery
 			if !available {
 				fieldDiscovery.Live = false
 			} else {

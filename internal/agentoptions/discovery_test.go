@@ -97,6 +97,8 @@ func runModelHarness(mode string) {
 			}
 		}
 		switch mode {
+		case "descendant-exit":
+			return
 		case "descendant-hang":
 			time.Sleep(time.Minute)
 			return
@@ -1086,11 +1088,14 @@ func TestClaudeDiscoveryStopsProbeIgnoringEOF(t *testing.T) {
 	grace := claudeShutdownGrace
 	claudeShutdownGrace = 100 * time.Millisecond
 	t.Cleanup(func() { claudeShutdownGrace = grace })
-	for _, background := range []bool{false, true} {
-		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
+	// Each harness is a launcher whose child stands in for a wedged Claude. One
+	// waits for the child; the other exits normally ahead of it.
+	for i, mode := range []string{"descendant-hang", "descendant-hang", "descendant-exit", "descendant-exit"} {
+		background := i%2 == 1
+		t.Run(fmt.Sprintf("%s/background=%t", mode, background), func(t *testing.T) {
 			t.Parallel()
 			pidFile := filepath.Join(t.TempDir(), "child")
-			req := harnessRequest(t, "descendant-hang")
+			req := harnessRequest(t, mode)
 			req.Env = append(req.Env, "AL_TEST_CHILD_PID_FILE="+pidFile)
 			var cleanup DiscoveryCleanup
 			if background {
@@ -1107,7 +1112,6 @@ func TestClaudeDiscoveryStopsProbeIgnoringEOF(t *testing.T) {
 			if elapsed := time.Since(start); elapsed > req.Timeout+5*time.Second {
 				t.Fatalf("wedged probe held discovery for %s", elapsed)
 			}
-			// The harness is a launcher; its child stands in for Claude.
 			pid, err := modelFixturePID(pidFile)
 			for deadline := time.Now().Add(3 * time.Second); err == nil && !modelFixtureStopped(pid); time.Sleep(10 * time.Millisecond) {
 				if time.Now().After(deadline) {

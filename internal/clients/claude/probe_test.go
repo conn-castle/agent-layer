@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestProbeInheritedStdout(t *testing.T) {
 			require.NoError(t, cmd.Start())
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			wait := waitForProbe(ctx, cmd, reader)
+			wait := waitForProbe(ctx, cmd, reader, time.Second, new(atomic.Bool))
 			done := make(chan error, 1)
 			go func() {
 				if script == "exit 0" {
@@ -44,4 +45,16 @@ func TestProbeInheritedStdout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProbeLeavesLauncherHelperAfterReply(t *testing.T) {
+	const reply = `{"type":"control_response","response":{"request_id":"models","subtype":"success"}}`
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "sleep 4 & echo '"+reply+"'; cat >/dev/null")
+	start := time.Now()
+	lookupErr, shutdownErr := Probe(ctx, cmd, time.Second, nil)
+	require.NoError(t, lookupErr)
+	require.NoError(t, shutdownErr)
+	assert.Less(t, time.Since(start), 3*time.Second, "healthy probe waited for a background helper")
 }

@@ -301,7 +301,7 @@ configuration without sync or inference, runs concurrently across harnesses,
 and allows ten seconds per lookup. Discovery stops each harness and any child
 processes that remain in its process group before returning, including on interrupt;
 Claude receives end of input so it can save refreshed credentials, and is killed if it is still running
-ten seconds after the lookup ends. Copilot CLI uses its headless
+ten seconds after the lookup is cancelled or its timeout passes. Copilot CLI uses its headless
 SDK protocol to list models without creating a conversation. Doctor queries only
 enabled agents with configured model overrides and warns when discovery fails or
 a configured model is absent from the harness list; absence alone does not prove

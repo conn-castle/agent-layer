@@ -304,7 +304,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
-		cmd = claude.ProbeCommand(req.Context, path, claudeShutdownGrace)
+		cmd = claude.ProbeCommand(req.Context, path)
 	} else {
 		//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
 		cmd = exec.Command(path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
@@ -427,7 +427,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 		*grokLogin = inspectGrokLogin(cmd)
 	}
 	if agent == agentClaude {
-		lookupErr, shutdownErr := claude.Probe(ctx, cmd, func(catalog []string) error {
+		lookupErr, shutdownErr := claude.Probe(ctx, cmd, claudeShutdownGrace, func(catalog []string) error {
 			models, err = normalizeModels(agentClaude, catalog)
 			if err == nil && observer != nil {
 				observer.ready(models)
