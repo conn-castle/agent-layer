@@ -25,7 +25,6 @@ const (
 	// adapters. These versions contribute to benchmark arm identity.
 	AntigravityClientVersion          = "1.5.18"
 	GrokClientVersion                 = "1.0.25"
-	ReportSchemaVersion               = "benchmark-report-v5"
 	StorageSchemaVersion              = "benchmark-store-v1"
 	TreatmentSchemaVersion            = "benchmark-treatment-v2"
 	DeepSWETrialsSourceURL            = "https://deepswe.datacurve.ai/artifacts/v1.1/trials.json"
@@ -80,10 +79,6 @@ const (
 	requiredRoleCodeReviewer      = "code-reviewer"
 	requiredRoleImplementer       = "implementer"
 	requiredRolePlanReviewer      = "plan-reviewer"
-	verdictInconclusive           = "inconclusive"
-	verdictBetter                 = "better"
-	verdictWorse                  = "worse"
-	costAxisLogarithmic           = "logarithmic"
 	publishedFable                = "claude-fable-5"
 	publishedLuna                 = "gpt-5-6-luna"
 	modelGeminiFlashLow           = "gemini-3.5-flash-low"
