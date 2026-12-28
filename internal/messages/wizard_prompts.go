@@ -4,12 +4,14 @@ package messages
 const (
 	// WizardInstallPrompt prompts to install Agent Layer.
 	WizardInstallPrompt              = "Agent Layer isn't installed in this repository. Run `al init` now? (recommended)"
-	WizardExitWithoutChanges         = "No changes made."
+	WizardExitWithoutChanges         = "No wizard settings applied."
 	WizardFirstStepEscapeExitPrompt  = "Escape pressed on the first wizard step. Exit without saving changes?"
 	WizardInstallComplete            = "Installation complete. Continuing the wizard..."
 	WizardApprovalModeTitle          = "Approval Mode"
 	WizardEnableAgentsTitle          = "Enable Agents"
 	WizardUserConfigPrompt           = "Allow each contributor’s User Config (personal instructions and skills) in this project?"
+	WizardUserConfigLoadFailedTitle  = "Could not load User Config. Returning to its question."
+	WizardClaudeShutdownWait         = "Waiting for Claude to finish shutting down…\n"
 	WizardDiscoveringModelsFmt       = "Discovering %s options…\n"
 	WizardDiscoveryFailureFmt        = "Could not load %s options"
 	WizardDiscoveryFallbackFmt       = "%s\nKeep your current setting, use the client default or enter a custom model."

@@ -3,6 +3,7 @@ package wizard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,13 +33,21 @@ func TestRun_HappyPath(t *testing.T) {
 		}
 		assert.Equal(t, AgentAntigravity, agent)
 		assert.True(t, req.ConfigValues)
+		assert.NotNil(t, req.Cleanup)
 		return []string{"First Model", "Second Model"}, nil
 	}
 	initialConfig := strings.Replace(basicAgentConfig(), "[agents.antigravity]", "[agents.antigravity]\nmodel = \"private-alias\"", 1)
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
 
+	var failureNote string
 	ui := &MockUI{
+		NoteFunc: func(title, body string) error {
+			if title == fmt.Sprintf(messages.WizardDiscoveryFailureFmt, messages.WizardCopilotCLIModelTitle) {
+				failureNote = body
+			}
+			return nil
+		},
 		SelectFunc: func(title string, options []string, current *string) error {
 			switch title {
 			case messages.WizardAntigravityModelTitle:
@@ -88,6 +97,7 @@ func TestRun_HappyPath(t *testing.T) {
 	require.NotNil(t, parsed.Agents.Antigravity.Enabled, "antigravity enabled must be set")
 	assert.True(t, *parsed.Agents.Antigravity.Enabled, "antigravity must be enabled")
 	assert.Equal(t, "Second Model", parsed.Agents.Antigravity.Model)
+	assert.Contains(t, failureNote, "missing CLI")
 	assert.Nil(t, parsed.UserConfig.Enabled)
 }
 

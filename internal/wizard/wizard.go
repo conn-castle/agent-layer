@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/fatih/color"
@@ -430,10 +431,25 @@ const (
 // runPrompts drives the step-by-step prompt loop.
 func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
+	// Claude returns its catalog or times out before its credential-safe
+	// shutdown, which is joined here, before sync or exit, without a kill.
+	var cleanup agentoptions.DiscoveryCleanup
 	defer func() {
 		cancel()
 		for _, lookup := range choices.modelLookups {
 			<-lookup.done
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- cleanup.Close() }()
+		var err error
+		select {
+		case err = <-closed:
+		case <-time.After(time.Second):
+			_, _ = fmt.Fprint(out, messages.WizardClaudeShutdownWait)
+			err = <-closed
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(out, messages.WizardWarningFmt, err)
 		}
 	}()
 
@@ -454,7 +470,7 @@ func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choic
 			err = promptEnabledAgents(ui, choices)
 		case wizardFlowStepModels:
 			if ui.Script() == nil && !versiondispatch.NoNetwork() && strings.TrimSpace(project.Env[versiondispatch.EnvNoNetwork]) == "" {
-				prefetchModels(ctx, project, choices, out)
+				prefetchModels(ctx, project, choices, &cleanup, out)
 			}
 			err = promptModels(ui, choices)
 		case wizardFlowStepStatusline:
@@ -538,6 +554,12 @@ const cliSkillsStatusHeading = "\n\nCurrent status:"
 // renaming a label in the TOML does not corrupt the selection.
 func promptCLISkills(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices) error {
 	userSkills, err := effectiveUserSkills(ctx, project, choices.UserConfigEnabled)
+	if err != nil && ui.Script() == nil && ctx.Err() == nil {
+		// Show why, then revisit the User Config answer. Scripts and cancellation fail at once.
+		if err = ui.Note(messages.WizardUserConfigLoadFailedTitle, err.Error()); err == nil {
+			err = errWizardBack
+		}
+	}
 	if err != nil {
 		return err
 	}

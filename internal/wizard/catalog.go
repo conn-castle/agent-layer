@@ -82,7 +82,7 @@ type modelLookup struct {
 }
 
 // prefetchModels starts a lookup for each selected agent that has none yet.
-func prefetchModels(ctx context.Context, project *config.ProjectConfig, choices *Choices, out io.Writer) {
+func prefetchModels(ctx context.Context, project *config.ProjectConfig, choices *Choices, cleanup *agentoptions.DiscoveryCleanup, out io.Writer) {
 	if choices.modelLookups == nil {
 		choices.modelLookups = make(map[string]*modelLookup)
 	}
@@ -95,7 +95,7 @@ func prefetchModels(ctx context.Context, project *config.ProjectConfig, choices 
 		go func() {
 			defer close(lookup.done)
 			lookup.options, lookup.err = discoverModelsFunc(agent, agentoptions.DiscoveryRequest{
-				Context: ctx, Project: project, ConfigValues: true,
+				Context: ctx, Project: project, ConfigValues: true, Cleanup: cleanup,
 			})
 		}()
 	}

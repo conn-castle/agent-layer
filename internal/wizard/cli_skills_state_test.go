@@ -63,7 +63,7 @@ func TestWizardRecognizesUserConfigSkills(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)
 	path := filepath.Join(root, ".agent-layer", "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(basicAgentConfig()+"[user_config]\nexclude_skills = [\"other\"]\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("user_config = { exclude_skills = [\"other\"] }\n"+basicAgentConfig()), 0o600))
 	for _, enable := range []bool{false, true} {
 		ui := &MockUI{
 			ConfirmFunc: func(title string, value *bool) error {
@@ -87,4 +87,24 @@ func TestWizardRecognizesUserConfigSkills(t *testing.T) {
 		require.Equal(t, enable, config.UserConfigEnabled(*cfg))
 		assert.Equal(t, []string{"other"}, cfg.UserConfig.ExcludeSkills)
 	}
+
+	// A User Config that cannot load shows why and returns to the toggle.
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[unsupported]\n"), 0o600))
+	var reason string
+	ui := &MockUI{
+		NoteFunc: func(title, body string) error {
+			if title == messages.WizardUserConfigLoadFailedTitle {
+				reason = body
+			}
+			return nil
+		},
+		ConfirmFunc: func(title string, value *bool) error {
+			if title == messages.WizardUserConfigPrompt {
+				*value = reason == ""
+			}
+			return nil
+		},
+	}
+	require.NoError(t, Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, ""))
+	assert.Contains(t, reason, "unsupported")
 }

@@ -895,7 +895,7 @@ Local files remain under `.agent-layer/instructions/`; imports and their genuine
 
 Use it when you want to get to a safe, working configuration quickly, or when you would rather answer questions than hand-edit TOML.
 
-The interactive wizard queries the selected CLIs in parallel using the current project settings. Even if a lookup fails, you can keep your configured value, use the client default or enter a custom model. Set `AL_NO_NETWORK=1` to skip discovery. Scripted answers and profiles skip discovery.
+The interactive wizard queries the selected CLIs in parallel using the current project settings. Even if a lookup fails, you can keep your configured value, use the client default or enter a custom model. Set `AL_NO_NETWORK=1` to skip discovery. Scripted answers and profiles skip discovery. Lookups start at the model step, before you confirm, so discovery can create the client directories described under [Agents](#agents) even if you exit without applying.
 
 Before skill selection, choose whether this project allows each contributor’s [User Config](#user-config). The prompt defaults to the project setting (enabled when omitted). Changing it preserves exclusions and leaves machine files alone. Use `al init --user-config` to create personal settings separately. Answer files keep the project setting.
 
