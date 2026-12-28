@@ -167,69 +167,59 @@ sys.exit(0 if sup else 10)' "${provider}" "${step}" < "${work_dir}/options.json"
     done
   }
 
-  probe_provider() {
-    local provider="$1"
-    local pdir="${work_dir}/provider-${provider}"
+  probe_host() {
+    local provider="$1" pdir="$2" started handle continued
     mkdir -p "${pdir}"
 
-    local started handle status
     started="$(al dispatch start --agent "${provider}" --prompt 'Reply with exactly release-probe-fresh. Do not use tools or modify files.')" || return 20
     printf '%s\n' "${started}" > "${pdir}/start.json"
-
     handle="$(launched_handle "${pdir}/start.json")" || return 20
+    wait_for_termination "${handle}" "${pdir}/wait-fresh.json" || return "$?"
 
-    status=0
-    wait_for_termination "${handle}" "${pdir}/wait-fresh.json" || status=$?
-    if [[ "${status}" -ne 0 ]]; then
-      printf '%s\n' "${status}" > "${pdir}/status"
-      return "${status}"
-    fi
-
-    local continued
     continued="$(al dispatch continue "${handle}" --prompt 'Reply with exactly release-probe-continue. Do not use tools or modify files.')" || return 20
     printf '%s\n' "${continued}" > "${pdir}/continue.json"
-
-    status=0
-    wait_for_termination "${handle}" "${pdir}/wait-continue.json" || status=$?
-    if [[ "${status}" -eq 0 ]]; then
-      probe_isolated "${provider}" "${pdir}" || status=$?
-    fi
-    printf '%s\n' "${status}" > "${pdir}/status"
-    return "${status}"
+    wait_for_termination "${handle}" "${pdir}/wait-continue.json"
   }
 
-  echo "Probing ${#providers[@]} enabled providers in parallel (host, then isolated): ${providers[*]}"
-  pids=()
-  for provider in "${providers[@]}"; do
-    probe_provider "${provider}" > "${work_dir}/provider-${provider}.log" 2>&1 &
-    pids+=("$!")
-  done
-
+  # Isolated image staging can stall host session writes under a shared I/O limit.
+  # Finish every host shutdown before starting any isolated build.
   probe_failed=0
-  unsafe_failure=0
-  for i in "${!pids[@]}"; do
-    p_rc=0
-    wait "${pids[$i]}" || p_rc=$?
-    provider="${providers[$i]}"
-    case "${p_rc}" in
-      0)
-        echo "  [OK] ${provider}: host and isolated probes completed with termination confirmed"
-        ;;
-      10)
-        echo "  [FAILED] ${provider}: confirmed provider failure" >&2
-        probe_failed=1
-        ;;
-      *)
-        echo "  [UNSAFE] ${provider}: CLI/response/termination error (rc=${p_rc})" >&2
-        cat "${work_dir}/provider-${provider}.log" >&2 || true
-        unsafe_failure=1
-        ;;
-    esac
-  done
+  for phase in host isolated; do
+    echo "Probing ${phase} providers in parallel: ${providers[*]}"
+    pids=()
+    for provider in "${providers[@]}"; do
+      "probe_${phase}" "${provider}" "${work_dir}/provider-${provider}" >> "${work_dir}/provider-${provider}.log" 2>&1 &
+      pids+=("$!")
+    done
 
-  if [[ "${unsafe_failure}" -ne 0 ]]; then
-    exit 20
-  fi
+    passed=()
+    unsafe_failure=0
+    for i in "${!pids[@]}"; do
+      p_rc=0
+      wait "${pids[$i]}" || p_rc=$?
+      provider="${providers[$i]}"
+      case "${p_rc}" in
+        0)
+          echo "  [OK] ${provider}: ${phase} probes completed with termination confirmed"
+          passed+=("${provider}")
+          ;;
+        10)
+          echo "  [FAILED] ${provider}: confirmed ${phase} provider failure" >&2
+          probe_failed=1
+          ;;
+        *)
+          echo "  [UNSAFE] ${provider}: ${phase} CLI/response/termination error (rc=${p_rc})" >&2
+          cat "${work_dir}/provider-${provider}.log" >&2 || true
+          unsafe_failure=1
+          ;;
+      esac
+    done
+    if [[ "${unsafe_failure}" -ne 0 ]]; then
+      exit 20
+    fi
+    [[ "${#passed[@]}" -gt 0 ]] || break
+    providers=("${passed[@]}")
+  done
   exit "${probe_failed}"
 ) || probe_status=$?
 
