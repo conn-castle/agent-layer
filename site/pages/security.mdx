@@ -17,7 +17,7 @@ Agent Layer itself may make outbound network requests for:
 To disable update checks and pinned downloads, set `AL_NO_NETWORK=1` (see [/docs/reference#environment-variables](/docs/reference#environment-variables)). If the pinned version is not already cached, `al` will fail fast and explain why.
 
 :::note
-`AL_NO_NETWORK` only affects update checks and pinned-version downloads. It does not disable MCP server networking.
+`AL_NO_NETWORK` also skips live model queries by `al wizard`, `al doctor` and `al dispatch options`. It does not disable MCP server networking.
 :::
 
 If you enable MCP servers, additional network use is expected:

@@ -47,24 +47,22 @@ func TestHuhUI_EnsureInteractive_NilChecker(t *testing.T) {
 	assert.Contains(t, err.Error(), "interactive terminal")
 }
 
-func TestHuhUI_RunFormSuccess(t *testing.T) {
+func TestHuhUI_NotePreservesLiteralText(t *testing.T) {
+	const body = "AL_CLAUDE_API_KEY [user_config] * ` \\"
 	ui := &HuhUI{isTerminal: func() bool { return true }}
 	origRunForm := runFormFunc
 	t.Cleanup(func() {
 		runFormFunc = origRunForm
 	})
 
-	called := false
+	var view string
 	runFormFunc = func(form *huh.Form) error {
-		assert.NotNil(t, form)
-		called = true
+		_, _ = form.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		view = form.View()
 		return nil
 	}
-
-	var res string
-	err := ui.Input("Title", &res)
-	assert.NoError(t, err)
-	assert.True(t, called)
+	require.NoError(t, ui.Note("Title", body))
+	assert.Contains(t, view, body)
 }
 
 func TestHuhUI_RunFormMapsUserAbortToWizardBack(t *testing.T) {

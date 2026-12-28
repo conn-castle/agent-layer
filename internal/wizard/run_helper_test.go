@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"context"
+	"io"
 	"os"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -13,6 +14,9 @@ func Run(root string, ui UI, runSync SyncFunc, pinVersion string) error {
 	return RunWithWriter(context.Background(), root, ui, runSync, pinVersion, os.Stdout)
 }
 
-func initializeChoices(cfg *config.ProjectConfig) (*Choices, error) {
-	return initializeChoicesWithCatalog(context.Background(), cfg)
+func promptWizardFlow(root string, ui UI, choices *Choices) error {
+	return runPrompts(context.Background(), &config.ProjectConfig{Root: root}, ui, choices, io.Discard)
 }
+
+// Mock wizard runs must never launch installed providers.
+func init() { _ = os.Setenv("AL_NO_NETWORK", "1") }

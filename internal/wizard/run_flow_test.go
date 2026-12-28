@@ -3,6 +3,7 @@ package wizard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
@@ -22,32 +24,39 @@ func TestRun_HappyPath(t *testing.T) {
 	setupRepo(t, root)
 	configDir := filepath.Join(root, ".agent-layer")
 
-	initialConfig := `[approvals]
-mode = "none"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
+	t.Setenv("AL_NO_NETWORK", "")
+	original := discoverModelsFunc
+	t.Cleanup(func() { discoverModelsFunc = original })
+	discoverModelsFunc = func(agent string, req agentoptions.DiscoveryRequest) ([]string, error) {
+		if agent == AgentCopilotCLI {
+			return nil, errors.New("missing CLI")
+		}
+		assert.Equal(t, AgentAntigravity, agent)
+		assert.True(t, req.ConfigValues)
+		assert.NotNil(t, req.Cleanup)
+		return []string{"First Model", "Second Model"}, nil
+	}
+	initialConfig := strings.Replace(basicAgentConfig(), "[agents.antigravity]", "[agents.antigravity]\nmodel = \"private-alias\"", 1)
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
 
+	var failureNote string
 	ui := &MockUI{
 		NoteFunc: func(title, body string) error {
+			if title == fmt.Sprintf(messages.WizardDiscoveryFailureFmt, messages.WizardCopilotCLIModelTitle) {
+				failureNote = body
+			}
 			return nil
 		},
 		SelectFunc: func(title string, options []string, current *string) error {
-			if title == "Approval Mode" {
+			switch title {
+			case messages.WizardAntigravityModelTitle:
+				require.Equal(t, "private-alias", *current)
+				require.Equal(t, []string{messages.WizardLeaveBlankOption, "private-alias", "First Model", "Second Model", messages.WizardCustomOption}, options)
+				*current = "Second Model"
+			case messages.WizardCopilotCLIModelTitle:
+				require.Equal(t, []string{messages.WizardLeaveBlankOption, messages.WizardCustomOption}, options)
+			case messages.WizardApprovalModeTitle:
 				label, ok := approvalModeLabelForValue(config.ApprovalModeAll)
 				require.True(t, ok)
 				*current = label
@@ -56,19 +65,10 @@ enabled = false
 		},
 		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
 			if title == "Enable Agents" {
-				*selected = []string{"antigravity"}
+				*selected = []string{AgentAntigravity, AgentCopilotCLI}
 			}
 			if title == messages.WizardEnableDefaultMCPServersTitle {
 				*selected = []string{}
-			}
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
 			}
 			return nil
 		},
@@ -96,6 +96,9 @@ enabled = false
 	require.NoError(t, err)
 	require.NotNil(t, parsed.Agents.Antigravity.Enabled, "antigravity enabled must be set")
 	assert.True(t, *parsed.Agents.Antigravity.Enabled, "antigravity must be enabled")
+	assert.Equal(t, "Second Model", parsed.Agents.Antigravity.Model)
+	assert.Contains(t, failureNote, "missing CLI")
+	assert.Nil(t, parsed.UserConfig.Enabled)
 }
 
 func TestRun_SlimSeedDoesNotPromptToRestoreMissingCatalogDefaults(t *testing.T) {

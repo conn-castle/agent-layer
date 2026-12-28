@@ -1,14 +1,18 @@
 package wizard
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/messages"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -57,15 +61,50 @@ func TestWizardRecognizesUserConfigSkills(t *testing.T) {
 	t.Setenv(config.EnvNoUserConfig, "")
 
 	root := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
-	tplCfg, err := templates.Read("config.toml")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), tplCfg, 0o600))
-	cfg, err := config.LoadTemplateConfig()
-	require.NoError(t, err)
+	setupRepo(t, root)
+	path := filepath.Join(root, ".agent-layer", "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("user_config = { exclude_skills = [\"other\"] }\n"+basicAgentConfig()), 0o600))
+	for _, enable := range []bool{false, true} {
+		ui := &MockUI{
+			ConfirmFunc: func(title string, value *bool) error {
+				if title == messages.WizardUserConfigPrompt {
+					require.Equal(t, !enable, *value)
+					*value = enable
+				}
+				return nil
+			},
+			MultiSelectFunc: func(title string, _ []string, selected *[]string) error {
+				if strings.HasPrefix(title, messages.WizardEnableCLISkillsTitle) {
+					assert.Equal(t, enable, strings.Contains(title, "provided by User Config"))
+					assert.Empty(t, *selected)
+				}
+				return nil
+			},
+		}
+		require.NoError(t, Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, ""))
+		cfg, err := config.LoadConfigLenient(path)
+		require.NoError(t, err)
+		require.Equal(t, enable, config.UserConfigEnabled(*cfg))
+		assert.Equal(t, []string{"other"}, cfg.UserConfig.ExcludeSkills)
+	}
 
-	choices, err := initializeChoicesWithCatalog(t.Context(), &config.ProjectConfig{Config: *cfg, Root: root})
-	require.NoError(t, err)
-	assert.False(t, choices.EnabledCLISkills["dispatch-agent"])
-	assert.Contains(t, choices.CLISkillStatus, "provided by User Config")
+	// A User Config that cannot load shows why and returns to the toggle.
+	require.NoError(t, os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[unsupported]\n"), 0o600))
+	var reason string
+	ui := &MockUI{
+		NoteFunc: func(title, body string) error {
+			if title == messages.WizardUserConfigLoadFailedTitle {
+				reason = body
+			}
+			return nil
+		},
+		ConfirmFunc: func(title string, value *bool) error {
+			if title == messages.WizardUserConfigPrompt {
+				*value = reason == ""
+			}
+			return nil
+		},
+	}
+	require.NoError(t, Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, ""))
+	assert.Contains(t, reason, "unsupported")
 }

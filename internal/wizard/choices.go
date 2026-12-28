@@ -19,12 +19,12 @@ type AgentModelChoice struct {
 type Choices struct {
 	wizardInputs
 	wizardAnswers
+	modelLookups map[string]*modelLookup
 }
 
 // wizardInputs is loaded once before prompting and stays fixed across steps.
 type wizardInputs struct {
 	CLISkillsCatalog  []templates.CLISkillCatalogEntry
-	CLISkillStatus    string
 	DefaultMCPServers []DefaultMCPServer
 	CustomMCPServers  []string // non-catalog IDs in config order
 }
@@ -59,6 +59,9 @@ type wizardAnswers struct {
 
 	ClaudeDisableQuestionTool        bool // disable_question_tool flag; sync injects deny + PreToolUse hook
 	ClaudeDisableQuestionToolTouched bool
+
+	UserConfigEnabled bool
+	UserConfigChanged bool
 
 	Statusline        bool
 	StatuslineTouched bool

@@ -66,6 +66,12 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 		return "", err
 	}
 
+	if choices.UserConfigChanged {
+		// Edit by path so an inline or dotted user_config keeps its form and exclusions.
+		editor := tomlpatch.NewEditor(content)
+		editor.SetPathValue([]string{"user_config", enabledKey}, choices.UserConfigEnabled)
+		content = strings.Join(editor.Lines, "\n")
+	}
 	templateDoc := tomlpatch.ParseDocument(templateContent)
 	currentDoc := tomlpatch.ParseDocument(content)
 	if err := applyCodexAppsUpdate(&currentDoc, choices); err != nil {

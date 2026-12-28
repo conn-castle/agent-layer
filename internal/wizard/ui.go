@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -278,13 +279,16 @@ func (ui *HuhUI) SecretInput(title string, value *string) error {
 	))
 }
 
+// huh parses note descriptions as markup. Keep config diffs and errors literal.
+var noteEscaper = strings.NewReplacer("\\", "\\\\", "_", "\\_", "*", "\\*", "`", "\\`")
+
 // Note renders an informational note screen.
 func (ui *HuhUI) Note(title string, body string) error {
 	return ui.runForm(huh.NewForm(
 		huh.NewGroup(
 			newHintField(huh.NewNote().
 				Title(title).
-				Description(body)),
+				Description(noteEscaper.Replace(body))),
 		),
 	))
 }
