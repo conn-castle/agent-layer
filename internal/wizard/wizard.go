@@ -432,7 +432,7 @@ const (
 func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	// Claude returns its catalog or times out before its credential-safe
-	// shutdown, which is joined here, before sync or exit, without a kill.
+	// shutdown, which is joined here, before sync or exit.
 	var cleanup agentoptions.DiscoveryCleanup
 	defer func() {
 		cancel()

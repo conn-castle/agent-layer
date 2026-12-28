@@ -151,7 +151,8 @@ func isSharedProviderHomeDir(configRoot, dir string) bool {
 }
 
 func newDispatchOptionsCmd() *cobra.Command {
-	return &cobra.Command{
+	var noLiveModels bool
+	cmd := &cobra.Command{
 		Use:          messages.DispatchOptionsUse,
 		Short:        messages.DispatchOptionsShort,
 		Long:         messages.DispatchOptionsLong,
@@ -164,9 +165,12 @@ func newDispatchOptionsCmd() *cobra.Command {
 			}
 			return dispatchCommandError(cmd, agentdispatch.WriteOptions(agentdispatch.OptionsRequest{
 				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, Env: os.Environ(), Stdout: cmd.OutOrStdout(),
+				NoLiveModels: noLiveModels,
 			}))
 		},
 	}
+	cmd.Flags().BoolVar(&noLiveModels, "no-live-models", false, messages.DispatchNoLiveModelsFlag)
+	return cmd
 }
 
 func newDispatchReserveCmd() *cobra.Command {

@@ -8,20 +8,24 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 )
 
-// ProbeCommand prepares a non-interactive Claude initialization without a model turn.
-func ProbeCommand(ctx context.Context, path string) *exec.Cmd {
+// ProbeCommand prepares a non-interactive Claude initialization without a model
+// turn. shutdownGrace bounds how long Claude may keep running once ctx ends.
+func ProbeCommand(ctx context.Context, path string, shutdownGrace time.Duration) *exec.Cmd {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--no-session-persistence", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
 		"--settings", `{"disableAllHooks":true}`, "--tools", ""}
-	return exec.CommandContext(ctx, path, args...) // #nosec G204 -- PATH-resolved harness; fixed print-protocol initialization arguments, no prompt.
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- PATH-resolved harness; fixed print-protocol initialization arguments, no prompt.
+	cmd.WaitDelay = shutdownGrace
+	return cmd
 }
 
 // Probe initializes Claude, closes stdin to allow credential persistence, and
-// waits for native exit. cmd must be created by ProbeCommand or
-// exec.CommandContext because Probe sets cmd.Cancel. A caller may consume the
-// catalog before shutdown. Keep shutdown errors separate for callers that own
+// waits for native exit, killing Claude if it outlives ctx by the shutdown
+// grace. cmd must be created by ProbeCommand. A caller may consume the catalog
+// before shutdown. Keep shutdown errors separate for callers that own
 // background cleanup.
 func Probe(ctx context.Context, cmd *exec.Cmd, ready func([]string) error) (lookupErr, shutdownErr error) {
 	stdout, stdoutWriter, err := os.Pipe()
@@ -36,7 +40,8 @@ func Probe(ctx context.Context, cmd *exec.Cmd, ready func([]string) error) (look
 	}
 	// EOF enters Claude's graceful shutdown, which waits for a held OAuth
 	// refresh before exiting. SIGKILL can spend the refresh token before its
-	// replacement is saved. Use EOF on cancellation too, bounded only if the caller set WaitDelay.
+	// replacement is saved. Use EOF on cancellation too, leaving SIGKILL to
+	// WaitDelay for a Claude that is wedged and never reads EOF.
 	cmd.Cancel = func() error {
 		err := stdin.Close()
 		if errors.Is(err, os.ErrClosed) {
@@ -85,6 +90,10 @@ func waitForProbe(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func
 		waitErr := <-exited
 		if ctx.Err() != nil && errors.Is(waitErr, ctx.Err()) {
 			waitErr = nil
+		}
+		var exit *exec.ExitError
+		if ctx.Err() != nil && errors.As(waitErr, &exit) && !exit.Exited() {
+			waitErr = fmt.Errorf("claude did not finish shutting down (limit %s): %w", cmd.WaitDelay, waitErr)
 		}
 		return errors.Join(drainErr, waitErr)
 	}

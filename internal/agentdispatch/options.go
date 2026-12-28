@@ -175,7 +175,7 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	} else {
 		agents = buildTargetOptions(
 			project.Config,
-			agentoptions.DiscoveryRequest{Context: ctx, Project: project, Env: env, LookPath: lookPath, Live: true, Cleanup: req.Cleanup},
+			agentoptions.DiscoveryRequest{Context: ctx, Project: project, Env: env, LookPath: lookPath, Live: !req.NoLiveModels, Cleanup: req.Cleanup},
 			versionLookup,
 		)
 	}

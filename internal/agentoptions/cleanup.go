@@ -62,8 +62,9 @@ func (c *DiscoveryCleanup) Wait(ctx context.Context) error {
 	}
 }
 
-// Close prevents further probes and joins all pending cleanup without a kill
-// deadline. It is safe to call concurrently with discovery registration.
+// Close prevents further probes and joins all pending cleanup, which each
+// probe's shutdown grace bounds. It is safe to call concurrently with discovery
+// registration.
 func (c *DiscoveryCleanup) Close() error {
 	c.mu.Lock()
 	c.closed = true

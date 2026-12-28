@@ -39,6 +39,10 @@ const jsonRPCKey = "jsonrpc"
 const initializedMethod = "initialized"
 const clientNameKey = "name"
 
+// claudeShutdownGrace lets an in-flight credential refresh finish after the
+// lookup ends, then stops a Claude process that never exits.
+var claudeShutdownGrace = 10 * time.Second
+
 var startOwnedProcess = ownedprocess.Start
 
 var errGrokUnauthenticated = errors.New("harness is not authenticated; sign in using al grok")
@@ -299,7 +303,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
-		cmd = claude.ProbeCommand(req.Context, path)
+		cmd = claude.ProbeCommand(req.Context, path, claudeShutdownGrace)
 	} else {
 		//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
 		cmd = exec.Command(path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.
@@ -410,7 +414,7 @@ func (e *grokLoginError) Unwrap() error { return e.cause }
 
 func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeProbeObserver, grokLogin *grokLoginState) (models []string, resultErr error) {
 	// Long-lived protocol servers have their owned group stopped and joined after
-	// their reply. Claude uses EOF and waits for its credential-safe shutdown.
+	// their reply. Claude uses EOF and a bounded wait for credential-safe shutdown.
 	ctx, cancel := context.WithCancel(req.Context)
 	defer cancel()
 	req.Context = ctx

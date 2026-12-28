@@ -1081,6 +1081,39 @@ func TestDiscoveryOwnsDescendants(t *testing.T) {
 	}
 }
 
+// Not parallel with other tests: it shortens the package-wide shutdown grace.
+func TestClaudeDiscoveryStopsProbeIgnoringEOF(t *testing.T) {
+	grace := claudeShutdownGrace
+	claudeShutdownGrace = 100 * time.Millisecond
+	t.Cleanup(func() { claudeShutdownGrace = grace })
+	for _, background := range []bool{false, true} {
+		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
+			t.Parallel()
+			pidFile := filepath.Join(t.TempDir(), "child")
+			req := harnessRequest(t, "retained-child")
+			req.Env = append(req.Env, "AL_TEST_CHILD_PID_FILE="+pidFile)
+			var cleanup DiscoveryCleanup
+			if background {
+				req.Cleanup = &cleanup
+			}
+			start := time.Now()
+			_, err := DiscoverModels(agentClaude, req)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected deadline error, got %v", err)
+			}
+			if stopErr := errors.Join(err, cleanup.Close()); !strings.Contains(stopErr.Error(), "did not finish shutting down") {
+				t.Fatalf("forced stop was not reported: %v", stopErr)
+			}
+			if elapsed := time.Since(start); elapsed > req.Timeout+5*time.Second {
+				t.Fatalf("wedged probe held discovery for %s", elapsed)
+			}
+			if pid, err := modelFixturePID(pidFile); err != nil || !modelFixtureStopped(pid) {
+				t.Fatalf("wedged probe %d still running (pid error=%v)", pid, err)
+			}
+		})
+	}
+}
+
 func modelFixturePID(path string) (int, error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- test-owned PID path.
 	if err != nil {

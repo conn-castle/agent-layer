@@ -393,6 +393,8 @@ type OptionsRequest struct {
 	Stdout        io.Writer
 	LookPath      func(string) (string, error)
 	VersionLookup func(path string, agent string) (string, error)
+	// NoLiveModels skips live model discovery; availability is still checked.
+	NoLiveModels bool
 	// Cleanup permits prompt catalog responses in a long-lived owner, which
 	// must join cleanup before shutdown or another authenticated operation.
 	Cleanup *agentoptions.DiscoveryCleanup
