@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,11 +33,11 @@ var claudeCodexHomes = []homeProvider{
 }
 
 func TestDanglingCallerHomeShorthand(t *testing.T) {
-	providers := append(claudeCodexHomes,
-		homeProvider{"GROK_HOME", ".grok-config", func(root string, env []string, enabled bool, warning io.Writer) []string {
+	providers := slices.Concat(claudeCodexHomes, []homeProvider{
+		{"GROK_HOME", ".grok-config", func(root string, env []string, enabled bool, warning io.Writer) []string {
 			return grok.ConfigureEnvironment(root, env, config.GrokConfig{LocalConfigDir: &enabled}, warning)
 		}},
-		homeProvider{muse.EnvSessionsDir, ".muse-data/muse/sessions", func(root string, env []string, enabled bool, warning io.Writer) []string {
+		{muse.EnvSessionsDir, ".muse-data/muse/sessions", func(root string, env []string, enabled bool, warning io.Writer) []string {
 			project := &config.ProjectConfig{Root: root}
 			project.Config.Agents.Muse.LocalConfigDir = &enabled
 			out, err := muse.ConfigureEnvironment(project, env, warning)
@@ -45,7 +46,7 @@ func TestDanglingCallerHomeShorthand(t *testing.T) {
 			}
 			return out
 		}},
-	)
+	})
 	for _, provider := range providers {
 		for _, enabled := range []bool{true, false} {
 			for _, spelling := range []struct{ value, suffix string }{
