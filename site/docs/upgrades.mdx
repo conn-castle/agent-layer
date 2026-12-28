@@ -14,7 +14,7 @@ It covers:
 
 If guidance in other docs is shorter or summarized, this page is authoritative.
 
-**Updating scripted wizard answers.** Before running `al wizard --answers` with the offline wizard, update older JSON files. The wizard rejects unused prompts and unknown choices.
+**Updating scripted wizard answers.** Before running `al wizard --answers`, update older JSON files. The wizard rejects unused prompts and unknown choices.
 
 - Remove `Agent instructions` from `select` and the prompt beginning `Track the following Agent Layer folders in git?` from `multi_select`.
 - Under `multi_select`, use the first-line keys `Enable skills` and `Enable Default MCP Servers`. Remove the Development skills, Tavily, Playwright, and Context7 selections from `Enable skills`.

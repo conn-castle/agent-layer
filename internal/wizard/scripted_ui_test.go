@@ -381,7 +381,7 @@ func TestScriptedModelSelectionAcceptsExplicitValue(t *testing.T) {
 	answers := scriptedAnswers{Select: map[string]string{title: "future-native-model"}}
 	ui := &recordingModelUI{UI: &ScriptedUI{answers: answers, used: map[string]struct{}{}}}
 	var value string
-	require.NoError(t, selectModel(ui, title, &value))
+	require.NoError(t, selectModel(ui, nil, title, &value))
 	require.Equal(t, title, ui.title)
 	require.Equal(t, "future-native-model", value)
 	require.NoError(t, ui.Script().AssertComplete())

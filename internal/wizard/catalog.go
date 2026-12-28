@@ -1,8 +1,14 @@
 package wizard
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
 // AgentID constants matching config keys
@@ -64,12 +70,58 @@ func ApprovalModeFieldOptions() []config.FieldOption {
 	return f.Options
 }
 
-func selectModel(ui UI, title string, value *string) error {
-	var options []string
+var discoverModelsFunc = agentoptions.DiscoverModels
+
+// modelLookup is one agent's live model discovery, shared across visits to the
+// model step. Closing done publishes the result to the picker.
+type modelLookup struct {
+	done    chan struct{}
+	out     io.Writer
+	options []string
+	err     error
+}
+
+// prefetchModels starts a lookup for each selected agent that has none yet.
+func prefetchModels(ctx context.Context, project *config.ProjectConfig, choices *Choices, out io.Writer) {
+	if choices.modelLookups == nil {
+		choices.modelLookups = make(map[string]*modelLookup)
+	}
+	for agent, selected := range choices.EnabledAgents {
+		if !selected || choices.modelLookups[agent] != nil || !agentoptions.HasModelDiscovery(agent) {
+			continue
+		}
+		lookup := &modelLookup{done: make(chan struct{}), out: out}
+		choices.modelLookups[agent] = lookup
+		go func() {
+			defer close(lookup.done)
+			lookup.options, lookup.err = discoverModelsFunc(agent, agentoptions.DiscoveryRequest{
+				Context: ctx, Project: project, ConfigValues: true,
+			})
+		}()
+	}
+}
+
+func selectModel(ui UI, lookup *modelLookup, title string, value *string) error {
 	if script := ui.Script(); script != nil {
-		options = script.ModelOptions(title)
-	} else if *value != "" {
-		options = []string{*value}
+		return selectOptionalValue(ui, title, script.ModelOptions(title), value)
+	}
+	var options []string
+	if lookup != nil {
+		select {
+		case <-lookup.done:
+		default:
+			_, _ = fmt.Fprintf(lookup.out, messages.WizardDiscoveringModelsFmt, title)
+			<-lookup.done
+		}
+		if lookup.err != nil {
+			if err := ui.Note(fmt.Sprintf(messages.WizardDiscoveryFailureFmt, title), fmt.Sprintf(messages.WizardDiscoveryFallbackFmt, lookup.err)); err != nil {
+				return err
+			}
+		}
+		options = lookup.options
+	}
+	if *value != "" && !slices.Contains(options, *value) {
+		options = append([]string{*value}, options...)
 	}
 	return selectOptionalValue(ui, title, options, value)
 }

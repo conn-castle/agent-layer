@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 // ErrBack indicates that the user pressed Esc to return from a wizard form.
@@ -114,10 +115,14 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 			return fmt.Errorf(messages.WizardLoadConfigFailedFmt, lenientErr)
 		}
 		_, _ = fmt.Fprintf(out, messages.ConfigLenientLoadInfoFmt+"\n", "the wizard", err)
-		cfg = &config.ProjectConfig{Config: *lenientCfg, Root: root}
+		env, envErr := config.LoadEnv(envPath)
+		if envErr != nil {
+			return fmt.Errorf(messages.WizardLoadConfigFailedFmt, envErr)
+		}
+		cfg = &config.ProjectConfig{Config: *lenientCfg, Root: root, Env: config.WithBuiltInEnv(env, root)}
 	}
 
-	choices, err := initializeChoicesWithCatalog(ctx, cfg)
+	choices, err := initializeChoices(cfg)
 	if err != nil {
 		return err
 	}
@@ -126,7 +131,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 		applyFreshSetupDefaults(choices)
 	}
 
-	err = promptWizardFlow(root, ui, choices)
+	err = runPrompts(ctx, cfg, ui, choices, out)
 	if err == nil {
 		err = confirmAndApply(ctx, root, configPath, envPath, ui, choices, runSync, out, freshInstall, pinVersion)
 	}
@@ -186,7 +191,7 @@ func installWizardConfig(ctx context.Context, root, pinVersion string, out io.Wr
 	return nil
 }
 
-func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig) (*Choices, error) {
+func initializeChoices(cfg *config.ProjectConfig) (*Choices, error) {
 	choices := NewChoices()
 
 	defaultServers, err := loadDefaultMCPServers()
@@ -200,16 +205,9 @@ func initializeChoicesWithCatalog(ctx context.Context, cfg *config.ProjectConfig
 		return nil, err
 	}
 	choices.CLISkillsCatalog = cliSkills
-	userSkills, err := effectiveUserSkills(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
+	choices.UserConfigEnabled = config.UserConfigEnabled(cfg.Config)
 	for _, entry := range cliSkills {
-		managed := catalogSkillIsManagedOnDisk(cfg.Root, entry)
-		choices.EnabledCLISkills[entry.ID] = managed
-		if !managed && userSkills[skilltree.NormalizeName(entry.ID)] {
-			choices.CLISkillStatus += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
-		}
+		choices.EnabledCLISkills[entry.ID] = catalogSkillIsManagedOnDisk(cfg.Root, entry)
 	}
 	warningDefaults, err := loadWarningDefaults()
 	if err != nil {
@@ -421,6 +419,7 @@ const (
 	wizardFlowStepAgents
 	wizardFlowStepModels
 	wizardFlowStepStatusline
+	wizardFlowStepUserConfig
 	wizardFlowStepCLISkills
 	wizardFlowStepMCPDefaults
 	wizardFlowStepCustomMCP
@@ -428,8 +427,16 @@ const (
 	wizardFlowStepWarnings
 )
 
-// promptWizardFlow drives the step-by-step prompt loop.
-func promptWizardFlow(root string, ui UI, choices *Choices) error {
+// runPrompts drives the step-by-step prompt loop.
+func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices, out io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		for _, lookup := range choices.modelLookups {
+			<-lookup.done
+		}
+	}()
+
 	// The custom-MCP step has nothing to ask when config.toml has no non-catalog
 	// servers. CustomMCPServers is set before the flow and never mutated by it, so
 	// skip the step in both directions to avoid trapping back-navigation on a
@@ -446,18 +453,26 @@ func promptWizardFlow(root string, ui UI, choices *Choices) error {
 		case wizardFlowStepAgents:
 			err = promptEnabledAgents(ui, choices)
 		case wizardFlowStepModels:
+			if ui.Script() == nil && !versiondispatch.NoNetwork() && strings.TrimSpace(project.Env[versiondispatch.EnvNoNetwork]) == "" {
+				prefetchModels(ctx, project, choices, out)
+			}
 			err = promptModels(ui, choices)
 		case wizardFlowStepStatusline:
 			err = ui.Confirm(messages.WizardStatuslinePrompt, &choices.Statusline)
 			choices.StatuslineTouched = err == nil
+		case wizardFlowStepUserConfig:
+			if ui.Script() == nil {
+				err = ui.Confirm(messages.WizardUserConfigPrompt, &choices.UserConfigEnabled)
+				choices.UserConfigChanged = choices.UserConfigEnabled != config.UserConfigEnabled(project.Config)
+			}
 		case wizardFlowStepCLISkills:
-			err = promptCLISkills(ui, choices)
+			err = promptCLISkills(ctx, project, ui, choices)
 		case wizardFlowStepMCPDefaults:
 			err = promptDefaultMCPServers(ui, choices)
 		case wizardFlowStepCustomMCP:
 			err = promptCustomMCPServers(ui, choices)
 		case wizardFlowStepSecrets:
-			err = promptSecrets(root, ui, choices)
+			err = promptSecrets(project.Root, ui, choices)
 		case wizardFlowStepWarnings:
 			err = promptWarnings(ui, choices)
 		default:
@@ -521,12 +536,20 @@ const cliSkillsStatusHeading = "\n\nCurrent status:"
 // is the catalog entry's user-facing Name, while EnabledCLISkills keys use the
 // catalog id. The mapping between names and ids is rebuilt from the catalog so
 // renaming a label in the TOML does not corrupt the selection.
-func promptCLISkills(ui UI, choices *Choices) error {
+func promptCLISkills(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices) error {
+	userSkills, err := effectiveUserSkills(ctx, project, choices.UserConfigEnabled)
+	if err != nil {
+		return err
+	}
+	var status string
 	catalog := choices.CLISkillsCatalog
 	labels := make([]string, 0, len(catalog))
 	labelToID := make(map[string]string, len(catalog))
 	enabledLabels := make([]string, 0, len(catalog))
 	for _, entry := range catalog {
+		if userSkills[skilltree.NormalizeName(entry.ID)] && !catalogSkillIsManagedOnDisk(project.Root, entry) {
+			status += fmt.Sprintf("\n  %s: provided by User Config", entry.Name)
+		}
 		labels = append(labels, entry.Name)
 		labelToID[entry.Name] = entry.ID
 		if choices.EnabledCLISkills[entry.ID] {
@@ -534,8 +557,8 @@ func promptCLISkills(ui UI, choices *Choices) error {
 		}
 	}
 	title := messages.WizardEnableCLISkillsTitle
-	if choices.CLISkillStatus != "" {
-		title += cliSkillsStatusHeading + choices.CLISkillStatus
+	if status != "" {
+		title += cliSkillsStatusHeading + status
 	}
 	if err := ui.MultiSelect(title, labels, &enabledLabels); err != nil {
 		return err
@@ -649,7 +672,7 @@ var agentModelPromptTitles = map[string]struct{ model, reasoning string }{
 func promptAgentModel(ui UI, choices *Choices, agent string) error {
 	titles := agentModelPromptTitles[agent]
 	choice := choices.AgentModels[agent]
-	if err := selectModel(ui, titles.model, &choice.Model); err != nil {
+	if err := selectModel(ui, choices.modelLookups[agent], titles.model, &choice.Model); err != nil {
 		return err
 	}
 	choice.ModelTouched = true

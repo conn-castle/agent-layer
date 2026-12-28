@@ -382,7 +382,7 @@ func TestPromptWizardFlow_DisablingCodexClearsAppsChoiceAfterBackNavigation(t *t
 			return nil
 		},
 		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardStatuslinePrompt && mcpCalls > 0 && secondModelCalls == 0 {
+			if (title == messages.WizardUserConfigPrompt || title == messages.WizardStatuslinePrompt) && mcpCalls > 0 && secondModelCalls == 0 {
 				return errWizardBack
 			}
 			if title == messages.WizardEnableWarningsPrompt {

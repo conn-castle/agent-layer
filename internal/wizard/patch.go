@@ -78,6 +78,9 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 		return "", err
 	}
 	applyClaudeAgentSpecificUpdate(&currentDoc, choices)
+	if choices.UserConfigChanged {
+		tomlpatch.SetKeyValue(currentDoc.EnsureSection("user_config"), nil, enabledKey, tomlpatch.FormatValue(choices.UserConfigEnabled), "")
+	}
 
 	if choices.EnabledMCPServersTouched && len(choices.DefaultMCPServers) == 0 {
 		return "", fmt.Errorf(messages.WizardDefaultMCPServersRequired)

@@ -271,7 +271,7 @@ Run `al wizard` any time to interactively configure the most important settings:
 
 - **Approvals Mode** (all, mcp, commands, none, yolo)
 - **Agent Enablement** (Antigravity, Claude, Codex, VS Code, Copilot CLI, Grok, Muse)
-- **Models** — keep the configured value, use the client default or enter a custom model. The wizard skips live provider queries.
+- **Models** — the interactive wizard asks the selected CLIs for models in parallel. Keep your configured value, choose a suggestion, use the client default or enter a custom model. If a lookup fails, the wizard explains why and lets you continue.
 - **Feature toggles** — folded into the model step as three per-agent multi-selects (Claude, Codex, and Grok). Each feature is a checkbox where **checked = keep enabled** and unchecking disables it; checkboxes are pre-checked to match your current config, so re-running the wizard without changes makes no edits.
     - *Claude:* IDE open-file reading, auto-memory, claude.ai connectors, and the AskUserQuestion tool.
     - *Codex:* built-in apps (GitHub, Gmail, etc.), plugins, and browser/computer-use.
@@ -279,11 +279,12 @@ Run `al wizard` any time to interactively configure the most important settings:
     - Unchecking writes the matching `agent_specific` disable key; re-checking removes it, keeping the client's native default — except Codex **apps**, which defaults unchecked and always writes an explicit `features.apps`.
     - The AskUserQuestion toggle instead writes a typed `agents.claude.disable_question_tool` flag, and `al sync` injects the `permissions.deny` entry plus a `PreToolUse` hook (merged with, never replacing, your own deny/hook entries).
 - **Custom status bars** — one question sets `[statusline].enabled` for Claude, Codex, Antigravity, Grok, and Muse. A `statusline` value under `[agents.<name>]` overrides it for that agent. Enabling creates the missing editable source files once and never overwrites an existing source.
+- **User Config** — allow or disable personal instructions and skills for this project. Each contributor uses their own machine’s config. Create yours separately with `al init --user-config`.
 - **Embedded skills** — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`
 - **MCP Servers & Secrets** (toggle default and custom servers; safely write secrets to `.agent-layer/.env`)
 - **Warnings** (enable/disable warning checks; threshold values use template defaults)
 
-The wizard works offline. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
+Use `AL_NO_NETWORK=1 al wizard` to skip live model lookups. Scripted answers and profiles skip discovery. Embedded skills are available offline. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
 
 Wizard backups are stored in `.agent-layer/state/wizard-backups/`. Each wizard apply replaces the latest backup only for files whose contents it changes; an unchanged file keeps its previous backup. An apply that fails before completing its config and `.env` writes restores the previous backups of files it left unchanged. Backup creation, migration, and cleanup refuse a symlinked `.agent-layer/`, `state/`, or `wizard-backups/` directory, and a backup entry that is not a regular file. After a successful upgrade and sync, `al upgrade` moves legacy `.agent-layer/config.toml.bak` and `.agent-layer/.env.bak` files there, retaining conflicts with numbered `.legacy-N` suffixes. Explicit cleanup removes both current and legacy backups.
 

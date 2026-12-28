@@ -15,13 +15,14 @@ import (
 // and Project-wins shadowing). Missing, disabled, or unresolvable User Config
 // returns an empty map with nil error; load, validation, staging, or lock errors
 // are propagated so the wizard fails before planning or applying project changes.
-func effectiveUserSkills(ctx context.Context, project *config.ProjectConfig) (map[string]bool, error) {
+func effectiveUserSkills(ctx context.Context, project *config.ProjectConfig, enabled bool) (map[string]bool, error) {
 	composed := &config.ProjectConfig{
 		Root:         project.Root,
 		Config:       project.Config,
 		Instructions: slices.Clone(project.Instructions),
 		Skills:       slices.Clone(project.Skills),
 	}
+	composed.Config.UserConfig.Enabled = &enabled
 	if composed.Root != "" {
 		if combined, err := config.CombineImportedSkillsFS(os.DirFS(composed.Root), composed.Root, composed.Skills); err == nil {
 			composed.Skills = combined

@@ -3,6 +3,8 @@ package messages
 // Wizard summary output strings.
 const (
 	WizardSummaryApprovalsFmt                    = "Approval mode: %s\n"
+	WizardSummaryUserConfigAllowed               = "User Config: allowed for this project\n"
+	WizardSummaryUserConfigDisabled              = "User Config: disabled for this project\n"
 	WizardSummaryEnabledAgentsHeader             = "\nEnabled Agents:\n"
 	WizardSummaryEnabledMCPServersHeader         = "\nEnabled MCP Servers:\n"
 	WizardSummaryNoneLoaded                      = "(none loaded)\n"

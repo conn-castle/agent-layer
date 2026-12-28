@@ -295,7 +295,7 @@ Non-YOLO runs keep native approvals and sandboxing, pass `--approval-mode untrus
 
 Each agent has an `enabled` flag and an optional `model` value. Omit `model` and `reasoning_effort` to use the client defaults.
 
-The wizard accepts the client default, an existing value or a custom model offline. Doctor and Dispatch options share live model discovery for Claude,
+The interactive wizard, Doctor and Dispatch options share live model discovery for Claude,
 Codex, Grok, Muse, Antigravity, and Copilot CLI. Discovery uses the project's normal provider
 configuration without sync or inference, runs concurrently across harnesses,
 and allows ten seconds per lookup. Discovery stops each harness and any child
@@ -564,7 +564,7 @@ The set of environment variables is intentionally small. Configuration should li
 | Variable | Purpose |
 | --- | --- |
 | `AL_VERSION` | force a version (overrides the repo pin) |
-| `AL_NO_NETWORK` | disable update checks and downloads |
+| `AL_NO_NETWORK` | disable update checks, downloads and live model discovery |
 | `AL_DOWNLOAD_TIMEOUT` | how long a pinned-version download may go without receiving data before it fails (default `30s`); each download may run for 10 minutes, or longer when this is 5 minutes or more |
 | `AL_CACHE_DIR` | override the pinned-version cache directory |
 
@@ -894,6 +894,10 @@ Local files remain under `.agent-layer/instructions/`; imports and their genuine
 `al wizard` configures approvals, agents, models, feature toggles, status bars, built-in skills, default and custom MCP servers, secrets and warnings.
 
 Use it when you want to get to a safe, working configuration quickly, or when you would rather answer questions than hand-edit TOML.
+
+The interactive wizard queries the selected CLIs in parallel using the current project settings. Even if a lookup fails, you can keep your configured value, use the client default or enter a custom model. Set `AL_NO_NETWORK=1` to skip discovery. Scripted answers and profiles skip discovery.
+
+Before skill selection, choose whether this project allows each contributor’s [User Config](#user-config). The prompt defaults to the project setting (enabled when omitted). Changing it preserves exclusions and leaves machine files alone. Use `al init --user-config` to create personal settings separately. Answer files keep the project setting.
 
 **What it edits**
 

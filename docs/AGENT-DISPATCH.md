@@ -210,7 +210,7 @@ Suggestions are not an exhaustive account-access guarantee: custom model IDs
 and aliases remain accepted. Starting or continuing a dispatch does not repeat
 model discovery. `AL_NO_NETWORK` disables live model discovery.
 
-The wizard uses offline model entry. Copilot
+The interactive wizard queries selected providers in parallel and offers manual entry even if discovery fails. Scripted runs skip discovery. Copilot
 CLI uses its headless SDK protocol to list models without creating a session.
 Doctor checks only enabled
 harnesses with configured model overrides and reports discovery

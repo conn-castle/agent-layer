@@ -18,6 +18,12 @@ func buildSummary(c *Choices) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, messages.WizardSummaryApprovalsFmt, c.ApprovalMode)
 
+	if c.UserConfigEnabled {
+		sb.WriteString(messages.WizardSummaryUserConfigAllowed)
+	} else {
+		sb.WriteString(messages.WizardSummaryUserConfigDisabled)
+	}
+
 	agents := agentSummaryLines(c)
 	sort.Strings(agents)
 	sb.WriteString(messages.WizardSummaryEnabledAgentsHeader)
