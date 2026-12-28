@@ -3,6 +3,7 @@
 
 const crypto = require("crypto");
 const fs = require("fs");
+const { serializePlannerSnapshot } = require("./deltaselect-planner-data.js");
 const {
   CORRELATION_SAMPLES,
   calculateTaskCalibration: coreCalculateTaskCalibration,
@@ -359,6 +360,13 @@ function buildSnapshot(trialsRoot, tasksRoot, provenance) {
   };
 }
 
+function buildDeepSWEPlannerAsset(snapshot) {
+  const serialized = serializePlannerSnapshot(snapshot, [
+    "id", "passed", "total", "score", "cost",
+  ]);
+  return `"use strict";\nwindow.__DEEPSWE_PLANNER_DATA__=${serialized};\n`;
+}
+
 if (require.main === module) {
   const args = parseArguments(process.argv.slice(2));
   const sourceBytes = fs.readFileSync(args.trialsPath);
@@ -370,11 +378,7 @@ if (require.main === module) {
       retrievedAt: args.retrievedAt,
     },
   );
-  const serialized = JSON.stringify(snapshot).replaceAll("<", "\\u003c");
-  fs.writeFileSync(
-    args.outputPath,
-    `"use strict";\nwindow.__DEEPSWE_PLANNER_DATA__=${serialized};\n`,
-  );
+  fs.writeFileSync(args.outputPath, buildDeepSWEPlannerAsset(snapshot));
   console.log(
     JSON.stringify({
       output: args.outputPath,
@@ -385,6 +389,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  buildDeepSWEPlannerAsset,
   buildSnapshot,
   calculateTaskCalibration,
   calculateTaskCorrelation,

@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 
 const {
   COMPLETE_CELL_RUNS,
@@ -193,6 +194,9 @@ test("snapshot builder records provenance, rejects partial population by default
     provenance,
     { validatePinnedPopulation: false },
   );
+  const window = {};
+  vm.runInNewContext(buildSWERebenchPlannerAsset(pubSnapshot), { window });
+  assert.equal(JSON.stringify(window.__DELTASELECT_PLANNER__.snapshot), JSON.stringify(pubSnapshot));
   const byCfg = new Map(pubSnapshot.configurations.map((c) => [c.id, c]));
   assert.equal(byCfg.get("codex").costSource, COST_SOURCE_PUBLISHED);
   assert.equal(byCfg.get("codex").selectorModel, "codex/gpt-5.6-sol");
