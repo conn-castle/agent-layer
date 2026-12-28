@@ -11,16 +11,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-func TestCheckConfig_LenientFallback(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a valid TOML config that is missing required fields (e.g. claude_vscode).
-	// Strict loading will fail but lenient loading should succeed.
-	partialConfig := `
+// Keep [agents.vscode] last because the unknown-key and mixed-key guidance tests
+// append unsupported keys directly to that table.
+const fallbackConfig = `
 [approvals]
 mode = "all"
 
@@ -32,29 +25,50 @@ enabled = true
 enabled = false
 [agents.vscode]
 enabled = true
-[agents.copilot_cli]
+`
+
+const fallbackCopilot = `[agents.copilot_cli]
 enabled = false
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
+
+// Omitting agents.claude_vscode forces strict validation to fail.
+const missingClaudeVSCode = fallbackConfig + fallbackCopilot
+
+func writeFallbackFile(t *testing.T, root, name, content string) {
+	t.Helper()
+	path := filepath.Join(root, ".agent-layer", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Create remaining files needed for LoadProjectConfig (env, instructions, etc.).
-	// Include an env var so we can verify the lenient fallback loads .env.
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte("AL_TEST_TOKEN=loaded\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
+}
+
+func newFallbackConfigRoot(t *testing.T, toml string) string {
+	t.Helper()
+	root := t.TempDir()
+	writeFallbackFile(t, root, "config.toml", toml)
+	return root
+}
+
+// A nil env omits .env. An empty string creates an empty file.
+func newFallbackProject(t *testing.T, toml string, env *string) string {
+	t.Helper()
+	root := newFallbackConfigRoot(t, toml)
+	writeFallbackFile(t, root, "instructions/00_rules.md", "# Base")
+	writeFallbackFile(t, root, "commands.allow", "")
+	if env != nil {
+		writeFallbackFile(t, root, ".env", *env)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer", "skills"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	return root
+}
+
+func TestCheckConfig_LenientFallback(t *testing.T) {
+	root := newFallbackProject(t, missingClaudeVSCode, new("AL_TEST_TOKEN=loaded\n"))
 
 	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
@@ -98,55 +112,18 @@ enabled = false
 }
 
 func TestCheckConfig_LenientFallback_UnknownKeysGuidance(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
+	toml := fallbackConfig + `model = "vscode-model-not-supported"
+reasoning_effort = "nope"
 [agents.claude_vscode]
 enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-model = "vscode-model-not-supported"
-reasoning_effort = "nope"
-[agents.copilot_cli]
-enabled = false
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+` + fallbackCopilot
+	root := newFallbackProject(t, toml, new(""))
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
-	configPath := filepath.Join(configDir, "config.toml")
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	details, detailsErr := configUnknownKeys(configPath)
 	if detailsErr != nil {
 		t.Fatalf("expected unknown-key details, got error: %v", detailsErr)
@@ -187,48 +164,11 @@ enabled = false
 }
 
 func TestCheckConfig_LenientFallback_LegacyClaudeVSCodeAliasNeedsUpgrade(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	legacyKeyConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.claude-vscode]
+	toml := missingClaudeVSCode + `[agents.claude-vscode]
 enabled = true
 model = "legacy-key-not-supported"
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(legacyKeyConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackProject(t, toml, new(""))
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {
@@ -247,45 +187,10 @@ enabled = false
 }
 
 func TestCheckConfig_LenientFallback_NeedsUpgradeRecommendsUpgradeOnly(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	legacyConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.gemini]
+	toml := fallbackConfig + `[agents.gemini]
 enabled = true
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(legacyConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackProject(t, toml, new(""))
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {
@@ -307,46 +212,11 @@ enabled = true
 }
 
 func TestCheckConfig_LenientFallback_MixedNeedsUpgradeKeepsUnknownKeyGuidance(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	mixedConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-model = "not-supported"
+	toml := fallbackConfig + `model = "not-supported"
 [agents.gemini]
 enabled = true
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(mixedConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackProject(t, toml, new(""))
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {
@@ -398,59 +268,13 @@ func TestConfigUnknownKeyNeedsUpgrade(t *testing.T) {
 }
 
 func TestCheckConfig_LenientFallback_LoadsSkillsForDoctor(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	alphaDir := filepath.Join(configDir, "skills", "alpha")
-	if err := os.MkdirAll(alphaDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	skillPath := filepath.Join(alphaDir, "SKILL.md")
-	skillContent := `---
+	root := newFallbackProject(t, missingClaudeVSCode, new(""))
+	writeFallbackFile(t, root, "skills/alpha/SKILL.md", `---
 name: alpha
 description: test
 ---
 Body.
-`
-	if err := os.WriteFile(skillPath, []byte(skillContent), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+`)
 
 	_, cfg := CheckConfig(root)
 	if cfg == nil {
@@ -470,30 +294,7 @@ Body.
 }
 
 func TestCheckConfig_LenientFallback_MissingSkillsDir_DoesNotAddSkillsFailure(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackConfigRoot(t, missingClaudeVSCode)
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {
@@ -516,33 +317,8 @@ enabled = false
 }
 
 func TestCheckConfig_LenientFallback_SkillsPathIsFile_ReportsLoadFailure(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "skills"), []byte("not-a-directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackConfigRoot(t, missingClaudeVSCode)
+	writeFallbackFile(t, root, "skills", "not-a-directory")
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {
@@ -568,54 +344,9 @@ enabled = false
 }
 
 func TestCheckConfig_LenientFallback_InvalidSkillFile_ReportsLoadFailure(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackProject(t, missingClaudeVSCode, new(""))
 	// Malformed YAML frontmatter should make LoadSkills fail.
-	brokenDir := filepath.Join(configDir, "skills", "broken")
-	if err := os.MkdirAll(brokenDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	badSkill := "---\nname: [\n---\nBody.\n"
-	if err := os.WriteFile(filepath.Join(brokenDir, "SKILL.md"), []byte(badSkill), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFallbackFile(t, root, "skills/broken/SKILL.md", "---\nname: [\n---\nBody.\n")
 
 	results, cfg := CheckConfig(root)
 	if cfg == nil {

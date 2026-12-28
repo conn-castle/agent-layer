@@ -21,42 +21,7 @@ import (
 )
 
 func TestCheckConfig_LenientFallback_InjectsBuiltInEnv_NoEnvFile(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a config that fails strict validation.
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Deliberately omit .env file.
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackProject(t, fallbackConfig, nil)
 
 	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
@@ -77,46 +42,7 @@ enabled = true
 }
 
 func TestCheckConfig_LenientFallback_MalformedEnv_ReportsSecretsFailure(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	// Config that fails strict validation, forcing the lenient fallback path.
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(partialConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A malformed .env (line without `=`) must be surfaced loudly rather than
-	// silently swallowed into a misleading "Missing secret" cascade.
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte("AL_BROKEN_LINE_NO_EQUALS\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "skills"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := newFallbackProject(t, fallbackConfig, new("AL_BROKEN_LINE_NO_EQUALS\n"))
 
 	results, load := CheckConfigForWorkspace(root, root)
 	cfg := load.Config
