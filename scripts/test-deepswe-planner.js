@@ -9,6 +9,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const {
+  buildDeepSWEPlannerAsset,
   buildSnapshot,
   pearsonCorrelation,
   quantile,
@@ -149,7 +150,7 @@ test("build-time correlation evidence is deterministic and excludes incomplete c
       {
         id: "complete-task",
         language: "go",
-        problem_title: "Complete",
+        problem_title: "Complete </script>",
         display_description: "Complete task",
         repository: "fixture/complete",
         repository_url: "https://example.com/complete",
@@ -172,6 +173,11 @@ test("build-time correlation evidence is deterministic and excludes incomplete c
   const first = buildSnapshot(trials, tasks, provenance);
   const second = buildSnapshot(trials, tasks, provenance);
 
+  const asset = buildDeepSWEPlannerAsset(first);
+  assert.ok(!asset.includes("</script>"));
+  const window = {};
+  vm.runInNewContext(asset, { window });
+  assert.equal(JSON.stringify(window.__DEEPSWE_PLANNER_DATA__), JSON.stringify(second));
   assert.deepEqual(first, second);
   assert.equal(first.schemaVersion, 3);
   assert.equal(first.correlationMethod.samples, 10_000);

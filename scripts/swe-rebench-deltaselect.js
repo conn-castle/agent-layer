@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { parseArgs } = require("node:util");
+const { serializePlannerSnapshot } = require("./deltaselect-planner-data.js");
 const {
   CORRELATION_SAMPLES, calculateTaskCalibration, calculateTaskCorrelation, mean, sampleVariance,
 } = require("./deltaselect-core.js");
@@ -501,7 +502,7 @@ ${source("deltaselect-core.js")}
   const sweRebench = loadModule("swe-rebench-selection.js", (module, require) => {
 ${source("swe-rebench-selection.js")}
   });
-  const snapshot = ${JSON.stringify(snapshot).replace(/</g, "\\u003c")};
+  const snapshot = ${serializePlannerSnapshot(snapshot, ["id", "runIndex", "score", "cost"])};
   return { core, sweRebench, snapshot };
 })();
 `;
