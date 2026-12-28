@@ -15,18 +15,22 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-func TestLoadProjectConfig(t *testing.T) {
-	root := t.TempDir()
-	paths := DefaultPaths(root)
+type projectFixture struct {
+	omitEnv          bool
+	omitInstructions bool
+	skillFile        string // Relative to the skills directory. Empty omits the directory.
+}
 
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
+func writeProjectFixture(t *testing.T, fixture projectFixture) string {
+	t.Helper()
+	paths := DefaultPaths(t.TempDir())
+	write := func(path, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	}
 
-	config := `
+	write(paths.ConfigPath, `
 [[instructions.local]]
 selectors = ["00_rules.md"]
 order = 0
@@ -54,249 +58,62 @@ enabled = false
 
 [agents.grok]
 enabled = false
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
+`)
+	write(paths.CommandsAllow, "git status")
+	if !fixture.omitEnv {
+		write(paths.EnvPath, "")
 	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
+	if !fixture.omitInstructions {
+		write(filepath.Join(paths.InstructionsDir, "00_rules.md"), "base")
 	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	cmdContent := `---
+	if fixture.skillFile != "" {
+		write(filepath.Join(paths.SkillsDir, fixture.skillFile), `---
 name: hello
 description: test command
 ---
 
-Do it.`
-	helloDir := filepath.Join(paths.SkillsDir, "hello")
-	if err := os.MkdirAll(helloDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill dir: %v", err)
+Do it.`)
 	}
-	if err := os.WriteFile(filepath.Join(helloDir, "SKILL.md"), []byte(cmdContent), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
+	return paths.Root
+}
+
+func TestLoadProjectConfig(t *testing.T) {
+	root := writeProjectFixture(t, projectFixture{skillFile: "hello/SKILL.md"})
 
 	project, err := LoadProjectConfig(root)
-	if err != nil {
-		t.Fatalf("LoadProjectConfig error: %v", err)
-	}
-	if project.Root != root {
-		t.Fatalf("expected root %s, got %s", root, project.Root)
-	}
-	if len(project.Instructions) != 1 {
-		t.Fatalf("expected 1 instruction, got %d", len(project.Instructions))
-	}
-	if len(project.Skills) != 1 {
-		t.Fatalf("expected 1 skill, got %d", len(project.Skills))
-	}
-	if len(project.CommandsAllow) != 1 || project.CommandsAllow[0] != "git status" {
-		t.Fatalf("unexpected commands allow: %v", project.CommandsAllow)
-	}
-	if project.Config.Agents.Muse.Enabled != nil {
-		t.Fatal("config without [agents.muse] must load with Muse disabled")
-	}
+	require.NoError(t, err)
+	require.Equal(t, root, project.Root)
+	require.Len(t, project.Instructions, 1)
+	require.Len(t, project.Skills, 1)
+	require.Equal(t, []string{"git status"}, project.CommandsAllow)
+	require.Nil(t, project.Config.Agents.Muse.Enabled, "config without [agents.muse] must load with Muse disabled")
 }
 
 func TestLoadProjectConfigMissingConfig(t *testing.T) {
 	_, err := LoadProjectConfig(t.TempDir())
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(err.Error(), "missing config file") {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	require.ErrorContains(t, err, "missing config file")
 }
 
 func TestLoadProjectConfigMissingEnv(t *testing.T) {
-	root := t.TempDir()
-	paths := DefaultPaths(root)
-
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	config := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = false
-
-[agents.grok]
-enabled = false
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	cmdContent := `---
-name: hello
-description: test command
----
-
-Do it.`
-	helloDir := filepath.Join(paths.SkillsDir, "hello")
-	if err := os.MkdirAll(helloDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(helloDir, "SKILL.md"), []byte(cmdContent), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
+	root := writeProjectFixture(t, projectFixture{omitEnv: true, skillFile: "hello/SKILL.md"})
 
 	project, err := LoadProjectConfig(root)
-	if err != nil {
-		t.Fatalf("LoadProjectConfig error: %v", err)
-	}
-	if len(project.Env) != 1 || project.Env[BuiltinRepoRootEnvVar] != root {
-		t.Fatalf("expected only built-in env, got %#v", project.Env)
-	}
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{BuiltinRepoRootEnvVar: root}, project.Env)
 }
 
 func TestLoadProjectConfigMissingInstructions(t *testing.T) {
-	root := t.TempDir()
-	paths := DefaultPaths(root)
-
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	config := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = false
-
-[agents.grok]
-enabled = false
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	cmdContent := `---
-name: hello
-description: test command
----
-
-Do it.`
-	if err := os.WriteFile(filepath.Join(paths.SkillsDir, "hello.md"), []byte(cmdContent), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
+	root := writeProjectFixture(t, projectFixture{omitInstructions: true, skillFile: "hello.md"})
 
 	_, err := LoadProjectConfig(root)
-	if err == nil || !strings.Contains(err.Error(), "missing instructions file") {
-		t.Fatalf("expected missing instructions error, got %v", err)
-	}
+	require.ErrorContains(t, err, "missing instructions file")
 }
 
 func TestLoadProjectConfigMissingSkills(t *testing.T) {
-	root := t.TempDir()
-	paths := DefaultPaths(root)
-
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	config := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = false
-
-[agents.grok]
-enabled = false
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
+	root := writeProjectFixture(t, projectFixture{})
 
 	_, err := LoadProjectConfig(root)
-	if err == nil || !strings.Contains(err.Error(), "missing skills directory") {
-		t.Fatalf("expected missing skills error, got %v", err)
-	}
+	require.ErrorContains(t, err, "missing skills directory")
 }
 
 func TestLoadProjectConfigMissingCommandsAllow(t *testing.T) {
