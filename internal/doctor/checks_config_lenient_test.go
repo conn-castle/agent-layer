@@ -11,6 +11,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
+// Keep [agents.vscode] last because the unknown-key and mixed-key guidance tests
+// append unsupported keys directly to that table.
 const fallbackConfig = `
 [approvals]
 mode = "all"
