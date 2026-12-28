@@ -298,18 +298,17 @@ Each agent has an `enabled` flag and an optional `model` value. Omit `model` and
 The interactive wizard, Doctor and Dispatch options share live model discovery for Claude,
 Codex, Grok, Muse, Antigravity, and Copilot CLI. Discovery uses the project's normal provider
 configuration without sync or inference, runs concurrently across harnesses,
-and allows ten seconds per lookup. Discovery stops each harness and any child
-processes that remain in its process group before returning, including on interrupt;
-Claude receives end of input so it can save refreshed credentials, and is killed if it is still running
-ten seconds after the lookup is cancelled or its timeout passes. Copilot CLI uses its headless
+and allows ten seconds per lookup. Discovery stops each harness and its process
+group except for Claude, which receives end of input to save refreshed credentials.
+Ten seconds after cancellation or timeout, Agent Layer kills the direct Claude
+process if it is still running. Copilot CLI uses its headless
 SDK protocol to list models without creating a conversation. Doctor queries only
 enabled agents with configured model overrides and warns when discovery fails or
 a configured model is absent from the harness list; absence alone does not prove
 that a custom model or alias is invalid.
 
-Dispatch options obtain fresh lists on each explicit request, with provider
-version checks also concurrent. `al dispatch options --no-live-models` skips the lists and
-reports model `source: "not_requested"`. Launch, sync, and dispatch start/continue do not
+By default, dispatch options obtain fresh lists on each request, with provider
+version checks also concurrent. Launch, sync, and dispatch start/continue do not
 query models. Model defaults are delegated to the harness, never hard-coded by
 Agent Layer. The Antigravity wizard and model checker use display names accepted
 by project configuration; dispatch override suggestions retain native CLI IDs. Discovery may create the normal repo-local `.agy` directory
@@ -666,7 +665,7 @@ Ctrl-C cancels pending project lock waits during sync and wizard apply.
 | `al inspect` | Inspect effective instructions, skills and User Config offline. Use `--json` for structured output or `--rendered` to preview AGENTS.md. |
 | `al sync` | Regenerate client configs without launching a client. |
 | `al <client>` | Sync and launch a client (agy/claude/codex/copilot/grok/muse/vscode). |
-| `al dispatch options [--no-live-models]` | List dispatchable agents, allowed overrides, pricing coverage, and subscription quota capability. `--no-live-models` skips live model discovery. |
+| `al dispatch options [--no-live-models]` | List dispatchable agents, allowed overrides, pricing coverage, and subscription quota capability. `--no-live-models` skips live model discovery and reports model `source: "not_requested"`. |
 | `al dispatch quota` | Read current subscription utilization, reset timing, and lockout state as JSON. |
 | `al dispatch reserve [--continue <handle>]` | Create a reserved invocation that launches nothing until `start --reservation` or `continue --reservation` launches it once. |
 | `al dispatch start` | Start a headless conversation asynchronously and return its handle. |

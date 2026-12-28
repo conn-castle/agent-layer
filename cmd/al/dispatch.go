@@ -164,8 +164,8 @@ func newDispatchOptionsCmd() *cobra.Command {
 				return err
 			}
 			return dispatchCommandError(cmd, agentdispatch.WriteOptions(agentdispatch.OptionsRequest{
-				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, Env: os.Environ(), Stdout: cmd.OutOrStdout(),
-				NoLiveModels: noLiveModels,
+				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot,
+				Env: os.Environ(), Stdout: cmd.OutOrStdout(), NoLiveModels: noLiveModels,
 			}))
 		},
 	}

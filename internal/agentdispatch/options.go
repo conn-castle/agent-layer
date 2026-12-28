@@ -168,37 +168,28 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	versionLookup := req.VersionLookup
-	var isolated CapabilityOption
+	options := &OptionsResponse{ApprovalsMode: project.Config.Approvals.Mode}
 	var sandboxProbe sync.WaitGroup
 	if !req.fromMCP {
-		sandboxProbe.Go(func() { isolated = probeIsolatedSandbox(ctx, env) })
+		options.Reservations = &ReservationOptions{Start: true, Continue: true}
+		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}}
+		sandboxProbe.Go(func() { options.Sandboxes.Isolated = probeIsolatedSandbox(ctx, env) })
 	}
-	var agents []AgentOption
 	if policy.active {
-		agents = policy.buildTargetOptions(ctx, project.Config, lookPath, versionLookup)
+		options.Agents = policy.buildTargetOptions(ctx, project.Config, lookPath, req.VersionLookup)
 	} else {
-		agents = buildTargetOptions(
-			project.Config,
-			agentoptions.DiscoveryRequest{Context: ctx, Project: project, Env: env, LookPath: lookPath, Live: !req.NoLiveModels, Cleanup: req.Cleanup},
-			versionLookup,
-		)
+		options.Agents = buildTargetOptions(project.Config, agentoptions.DiscoveryRequest{
+			Context: ctx, Project: project, Env: env, LookPath: lookPath,
+			Live: !req.NoLiveModels, Cleanup: req.Cleanup,
+		}, req.VersionLookup)
 	}
-	for i, agent := range agents {
+	for i, agent := range options.Agents {
 		if agent.Agent == AgentCodex && targetEnabled(project.Config, AgentCodex) {
 			prereq := providertrust.CheckLinkedWorktreeCodexTrust(project, env, alsync.IsLinkedWorktreeSynced)
-			agents[i].LinkedWorktreeTrust = &ReadinessOption{Ready: prereq == nil, Reason: prereq.Message(), Fix: prereq.Fix()}
+			options.Agents[i].LinkedWorktreeTrust = &ReadinessOption{Ready: prereq == nil, Reason: prereq.Message(), Fix: prereq.Fix()}
 		}
 	}
-	options := &OptionsResponse{
-		ApprovalsMode: project.Config.Approvals.Mode,
-		Agents:        agents,
-	}
 	sandboxProbe.Wait()
-	if !req.fromMCP {
-		options.Reservations = &ReservationOptions{Start: true, Continue: true}
-		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}, Isolated: isolated}
-	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

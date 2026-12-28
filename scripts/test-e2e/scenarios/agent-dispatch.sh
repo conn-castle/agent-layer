@@ -421,7 +421,13 @@ run_scenario_agent_dispatch() {
   local options_file="$repo_dir/dispatch-options.json"
   assert_exit_zero_in "$repo_dir" "dispatch options returns selection metadata" \
     al dispatch options
-  (cd "$repo_dir" && al dispatch options >"$options_file")
+  # Allow discovery with only the mock provider on PATH so the flag itself must skip it.
+  (cd "$repo_dir" && AL_NO_NETWORK= PATH="$repo_dir/mock-bin:/usr/bin:/bin" "$E2E_BIN" -q dispatch options --no-live-models >"$options_file")
+  assert_mock_agent_not_called "$MOCK_DISPATCH_CODEX_LOG" "no live Codex model probe"
+  assert_file_not_contains "$options_file" '"discovery_error"' "skipped models report no error"
+  assert_file_contains "$options_file" '"source":"not_requested"' "skipped models are marked not requested"
+  assert_file_contains "$options_file" '"linked_worktree_trust":' "options retain Codex worktree trust"
+  assert_file_contains "$options_file" '"pricing":' "options retain pricing"
   assert_file_contains "$options_file" '"agent":"codex","available":true' \
     "dispatch options reports available codex"
   assert_file_contains "$options_file" '"reasoning_effort":{"supported":true' \

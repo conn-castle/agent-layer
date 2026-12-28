@@ -414,52 +414,6 @@ func TestDispatchOptionsAdvertisesContinuationReservations(t *testing.T) {
 	}
 }
 
-func TestDispatchOptionsNoLiveModels(t *testing.T) {
-	newReservationTestRepo(t, "")
-	binDir := t.TempDir()
-	probed := filepath.Join(binDir, "probed")
-	stub := "#!/bin/sh\n[ \"$1\" = --version ] && echo 9999.0.0 && exit\ntouch '" + probed + "'\nexit 1\n"
-	for _, name := range []string{"claude", "codex"} {
-		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(stub), 0o700)) // #nosec G306 -- executable test stub.
-	}
-	t.Setenv("PATH", binDir+":/usr/bin:/bin")
-	t.Setenv("AL_NO_NETWORK", "")
-	// The opt-out case runs first, so any probe marker is its own.
-	for _, tc := range []struct {
-		args   []string
-		source string
-	}{
-		{[]string{"options", "--no-live-models"}, "not_requested"},
-		{[]string{"options"}, "unavailable"},
-	} {
-		cmd := newDispatchCmd()
-		var stdout bytes.Buffer
-		cmd.SetOut(&stdout)
-		cmd.SetArgs(tc.args)
-		require.NoError(t, cmd.Execute())
-		var options agentdispatch.OptionsResponse
-		require.NoError(t, json.Unmarshal(stdout.Bytes(), &options))
-		checked := 0
-		for _, agent := range options.Agents {
-			if agent.Agent != "claude" && agent.Agent != "codex" {
-				continue
-			}
-			checked++
-			require.True(t, agent.Available, agent.UnavailableReason)
-			require.Equal(t, tc.source, agent.Model.Source)
-			require.Equal(t, tc.source == "unavailable", agent.Model.DiscoveryError != "")
-			require.NotEmpty(t, agent.ReasoningEffort.Suggestions)
-			require.NotEqual(t, agentdispatch.CostUnavailable, agent.Pricing.Kind)
-			require.Equal(t, agent.Agent == "codex", agent.LinkedWorktreeTrust != nil)
-		}
-		require.Equal(t, 2, checked)
-		require.NotNil(t, options.Reservations)
-		require.NotNil(t, options.Sandboxes)
-		_, err := os.Stat(probed)
-		require.Equal(t, tc.source == "not_requested", os.IsNotExist(err), "live probe marker: %v", err)
-	}
-}
-
 func TestDispatchContinueReserveCLIContract(t *testing.T) {
 	root := newReservationTestRepo(t, "reservation_expiry_days = 2")
 	handle, firstID := seedCompletedConversationForCLI(t, root)

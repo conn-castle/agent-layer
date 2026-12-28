@@ -245,8 +245,8 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 		if err != nil {
 			return err
 		}
-		cmd := claude.ProbeCommand(ctx, path, nativeRenewalGrace)
-		cmd.Dir, cmd.Env = n.dir, n.env
+		cmd := claude.ProbeCommand(ctx, path)
+		cmd.Dir, cmd.Env, cmd.WaitDelay = n.dir, n.env, nativeRenewalGrace
 		return errors.Join(claude.Probe(ctx, cmd, nil))
 	case agentCodex:
 		return refreshCodex(ctx, &n)

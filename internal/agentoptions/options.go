@@ -34,9 +34,8 @@ type DiscoveryRequest struct {
 	// owner must join cleanup before exit or another authenticated launch.
 	// Nil keeps discovery synchronous, including native shutdown errors.
 	Cleanup *DiscoveryCleanup
-	// Timeout bounds live discovery. Claude's graceful shutdown may exceed it by
-	// a fixed grace so an in-flight credential refresh can finish. Zero uses the
-	// client default.
+	// Timeout bounds live discovery. Claude's graceful shutdown may exceed it
+	// so an in-flight credential refresh can finish. Zero uses the client default.
 	Timeout time.Duration
 }
 
