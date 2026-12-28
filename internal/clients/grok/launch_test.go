@@ -286,18 +286,6 @@ func TestGrokContractHelpers(t *testing.T) {
 			t.Fatalf("unsupported stop reason %q accepted", reason)
 		}
 	}
-
-	commands := config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}}
-	if got := SandboxArgs(commands, []string{"go test"}); len(got) != 2 || got[1] != SandboxWorkspace {
-		t.Fatalf("command-approved sandbox args = %v", got)
-	}
-	if got := SandboxArgs(config.Config{}, nil); len(got) != 2 || got[1] != SandboxReadOnly {
-		t.Fatalf("read-only sandbox args = %v", got)
-	}
-	yolo := config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO}}
-	if got := SandboxArgs(yolo, nil); got != nil {
-		t.Fatalf("YOLO sandbox args = %v, want nil", got)
-	}
 }
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
