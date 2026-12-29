@@ -1,6 +1,22 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## v1.14.3 - 2026-12-28
+
+### Added
+- `al dispatch options --no-live-models` skips live provider model lookups while still reporting availability, configured defaults, reasoning-effort options, capabilities, pricing, sandboxes, reservations, and Codex linked-worktree trust (`model.source` reports `"not_requested"`). Default CLI `al dispatch options` and MCP `dispatch_options` behavior are unchanged.
+
+### Fixed
+- Hung Claude model-discovery probes no longer block `al dispatch options` or discovery cleanup indefinitely when Claude wedges before reading stdin (for example in a blocked macOS Keychain call). Agent Layer still sends EOF first for graceful OAuth refresh shutdown, then terminates Claude if it remains running 10 seconds after lookup timeout or cancellation and reports the discovery or shutdown error while returning healthy providers.
+
+### Changed
+- `al dispatch options` runs the isolated Docker sandbox check alongside provider checks rather than sequentially afterward.
+
+### Upgrade notes
+- `safe auto` from v1.14.2 with no migration operations. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.14.3` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow applicable earlier upgrade and downgrade notes.
+
 ## v1.14.2 - 2026-12-28
 
 ### Fixed
