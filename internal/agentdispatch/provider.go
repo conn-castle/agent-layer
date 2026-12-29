@@ -70,6 +70,7 @@ const (
 	antigravityEffortLow            = "low"
 	antigravityEffortMedium         = "medium"
 	antigravityEffortHigh           = "high"
+	antigravityEffortXHigh          = "xhigh"
 	execSubcommand                  = "exec"
 	promptFileFlag                  = "--prompt-file"
 	jsonFlag                        = "--json"
@@ -830,7 +831,7 @@ func writeDispatchPromptFile(run *dispatchRun, prompt []byte, provider string) (
 }
 
 func antigravitySlugEffort(model string) (string, bool) {
-	for _, effort := range []string{antigravityEffortLow, antigravityEffortMedium, antigravityEffortHigh} {
+	for _, effort := range []string{antigravityEffortLow, antigravityEffortMedium, antigravityEffortHigh, antigravityEffortXHigh} {
 		if strings.HasSuffix(strings.TrimSpace(model), "-"+effort) {
 			return effort, true
 		}

@@ -92,6 +92,7 @@ func TestProviderCatalogPreservesSlugAndPublishedIdentityCompatibility(t *testin
 		{"gemini-3.5-flash-low", effortLow, true},
 		{"gemini-3.5-flash-medium", effortMedium, true},
 		{"gemini-3.5-flash-high", effortHigh, true},
+		{"gemini-helium-xhigh", effortXHigh, true},
 		{"gemini-3.5-flash", "", false},
 	} {
 		if effort, ok := antigravitySlugEffort(test.slug); effort != test.want || ok != test.ok {

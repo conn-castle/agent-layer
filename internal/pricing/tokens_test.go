@@ -33,6 +33,28 @@ func TestStreamUsageDisjointInputAndPricing(t *testing.T) {
 	require.Nil(t, (StreamUsage{InputTokens: new(-1)}).Tokens("antigravity").InputTokens)
 }
 
+func TestHeliumRatesAndGrokLongContextBoundary(t *testing.T) {
+	table, err := Load()
+	require.NoError(t, err)
+	price := func(provider, model string, input, write, read, output int) CostRange {
+		cost, err := table.PriceStream("fixture", provider, model, StreamUsage{
+			InputTokens: &input, CacheCreationTokens: &write, CacheReadInputTokens: &read, OutputTokens: &output,
+		})
+		require.NoError(t, err, model)
+		return cost
+	}
+	for _, effort := range []string{"low", "medium", "high", "xhigh"} {
+		const want = (300_000*1.50 + 10_000*1.50 + 40_000*0.075 + 20_000*7.50) / 1e6
+		require.Equal(t, CostRange{want, want}, price("antigravity", "gemini-helium-"+effort, 300_000, 10_000, 40_000, 20_000), effort)
+	}
+	// Short and long input rates per 1M tokens.
+	for model, rates := range map[string][2]float64{"grok-4.5": {2, 4}, "grok-4.6": {2, 4}, "grok-4.7": {2, 4}, "grok-4.7-build-fast": {4, 6}} {
+		short, long := 199_999*rates[0]/1e6, 200_000*rates[1]/1e6
+		require.Equal(t, CostRange{short, short}, price("grok", model, 199_999, 0, 0, 0), model)
+		require.Equal(t, CostRange{long, long}, price("grok", model, 200_000, 0, 0, 0), model)
+	}
+}
+
 func TestCodexUsageAndPricing(t *testing.T) {
 	table, err := Load()
 	require.NoError(t, err)

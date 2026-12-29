@@ -1,6 +1,18 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Added
+- Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
+
+### Fixed
+- Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
+- Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.
+
+### Documentation
+- `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.
+
 ## v1.14.3 - 2026-12-28
 
 ### Added
