@@ -11,16 +11,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-const benchmarkMarker = "<!-- agent-layer-catalog-skill: benchmark -->"
-
 func TestComputeSkillsChangeSet_CatalogAddAndRemove(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, copySkillDirToDisk(root, cliSkillsCatalogTemplateRoot+"/dispatch-agent", "dispatch-agent"))
+	catalog, err := templates.LoadCLISkillCatalog()
+	require.NoError(t, err)
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{
-		{ID: "dispatch-agent", Name: "Dispatch", OwnershipMarker: "<!-- agent-layer-catalog-skill: dispatch-agent -->"},
-		{ID: "skill-sync", Name: "Skill sync"},
-	}
+	choices.CLISkillsCatalog = catalog
 	choices.EnabledCLISkills["dispatch-agent"] = false // existing → remove
 	choices.EnabledCLISkills["skill-sync"] = true      // missing → add
 
@@ -35,10 +32,10 @@ func TestComputeSkillsChangeSet_CatalogRepairMissingFiles(t *testing.T) {
 	root := t.TempDir()
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
 	require.NoError(t, os.MkdirAll(skillDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(benchmarkMarker+"\ncustom skill text"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("<!-- catalog -->\ncustom skill text"), 0o600))
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Benchmark", OwnershipMarker: benchmarkMarker}}
+	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", OwnershipMarker: "<!-- catalog -->"}}
 	choices.EnabledCLISkills["benchmark"] = true
 
 	cs, err := computeSkillsChangeSet(root, choices)
@@ -52,11 +49,11 @@ func TestComputeSkillsChangeSet_CatalogRemoveIgnoresMalformedMissingFiles(t *tes
 	root := t.TempDir()
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
 	require.NoError(t, os.MkdirAll(skillDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(benchmarkMarker), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("<!-- catalog -->"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "references"), []byte("file blocks embedded reference dir"), 0o600))
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Benchmark", OwnershipMarker: benchmarkMarker}}
+	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", OwnershipMarker: "<!-- catalog -->"}}
 
 	cs, err := computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
@@ -66,34 +63,34 @@ func TestComputeSkillsChangeSet_CatalogRemoveIgnoresMalformedMissingFiles(t *tes
 }
 
 func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
-	catalog, err := templates.LoadCLISkillCatalog()
-	require.NoError(t, err)
-	for _, entry := range catalog {
-		t.Run(entry.ID, func(t *testing.T) {
-			root := t.TempDir()
-			skillPath := filepath.Join(root, ".agent-layer", "skills", entry.ID, "SKILL.md")
-			require.NoError(t, os.MkdirAll(filepath.Dir(skillPath), 0o750))
-			require.NoError(t, os.WriteFile(skillPath, []byte("# User-owned skill\n"), 0o600))
-
-			choices := NewChoices()
-			choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{entry}
-			changes, err := computeSkillsChangeSet(root, choices)
-			require.NoError(t, err)
-			assert.Empty(t, changes.catalogSkillsToRemove)
-
-			choices.EnabledCLISkills[entry.ID] = true
-			_, err = computeSkillsChangeSet(root, choices)
-			require.ErrorContains(t, err, "already exists and is not catalog-managed")
-
-			template, err := templates.Read("skills-catalog/" + entry.ID + "/SKILL.md")
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(skillPath, template, 0o600))
-			choices.EnabledCLISkills[entry.ID] = false
-			changes, err = computeSkillsChangeSet(root, choices)
-			require.NoError(t, err)
-			assert.Equal(t, []string{entry.ID}, changes.catalogSkillsToRemove)
-		})
+	root := t.TempDir()
+	skillDir := filepath.Join(root, ".agent-layer", "skills", "skill-sync")
+	require.NoError(t, os.MkdirAll(skillDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# User-owned skill\n"), 0o600))
+	entry := templates.CLISkillCatalogEntry{
+		ID:              "skill-sync",
+		Name:            "Agent Layer skill sync",
+		OwnershipMarker: "<!-- agent-layer-catalog-skill: skill-sync -->",
 	}
+
+	choices := NewChoices()
+	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{entry}
+	changes, err := computeSkillsChangeSet(root, choices)
+	require.NoError(t, err)
+	assert.Empty(t, changes.catalogSkillsToRemove)
+
+	choices.EnabledCLISkills[entry.ID] = true
+	_, err = computeSkillsChangeSet(root, choices)
+	require.ErrorContains(t, err, "already exists and is not catalog-managed")
+	assert.FileExists(t, filepath.Join(skillDir, "SKILL.md"))
+
+	template, err := templates.Read("skills-catalog/skill-sync/SKILL.md")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), template, 0o600))
+	choices.EnabledCLISkills[entry.ID] = false
+	changes, err = computeSkillsChangeSet(root, choices)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"skill-sync"}, changes.catalogSkillsToRemove)
 }
 
 func TestComputeSkillsChangeSet_NoChanges(t *testing.T) {

@@ -309,12 +309,17 @@ func pristineFile(manifests map[string]templateManifest, rel string, data []byte
 
 // IsPristineShippedSkill reports whether .agent-layer/skills/<id> equals the
 // complete shipped file set of one published release.
-func IsPristineShippedSkill(root, id string, sys System) (bool, error) {
+func IsPristineShippedSkill(root, id string, skillMD []byte) (bool, error) {
 	manifests, err := loadAllTemplateManifests()
 	if err != nil {
 		return false, err
 	}
-	return pristineSkillTree(root, ".agent-layer/skills/"+id, sys, manifests)
+	rel := ".agent-layer/skills/" + id
+	// Avoid reading an entire user directory when SKILL.md alone rules it out.
+	if !pristineFile(manifests, rel+"/SKILL.md", skillMD) {
+		return false, nil
+	}
+	return pristineSkillTree(root, rel, RealSystem{}, manifests)
 }
 
 // pristineSkillTree reports whether rel is a real directory of regular files

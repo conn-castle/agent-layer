@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.
-- `al wizard` no longer selects or deletes a skill you wrote yourself at `.agent-layer/skills/dispatch-agent/` or `.agent-layer/skills/benchmark/`. Both catalog skills now carry an ownership marker. Unmodified copies from earlier releases are still recognized; the wizard leaves edited copies without the marker in place.
+- `al wizard` now preserves user-authored `dispatch-agent` and `benchmark` skills on deselection. It still recognizes unmodified catalog installs from earlier releases.
 
 ### Documentation
 - `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.

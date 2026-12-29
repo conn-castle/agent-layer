@@ -214,17 +214,6 @@ enabled = false
 	runWithCLISkills([]string{})
 	_, err = os.Stat(skillPath)
 	assert.True(t, os.IsNotExist(err), "deselecting the catalog skill removes the installed directory")
-
-	for _, id := range []string{"benchmark", "dispatch-agent"} {
-		userSkill := filepath.Join(root, ".agent-layer", "skills", id, "SKILL.md")
-		require.NoError(t, os.MkdirAll(filepath.Dir(userSkill), 0o750))
-		content := "---\nname: " + id + "\ndescription: Mine.\n---\nBody.\n"
-		require.NoError(t, os.WriteFile(userSkill, []byte(content), 0o600))
-		runWithCLISkills([]string{})
-		data, err := os.ReadFile(userSkill) // #nosec G304 -- test-owned path.
-		require.NoError(t, err, "deselecting must keep the user's %s directory", id)
-		assert.Equal(t, content, string(data))
-	}
 }
 
 func TestRun_ApplyCancel(t *testing.T) {

@@ -212,7 +212,7 @@ git init "$scratch_repo"
 Notes:
 - `init` seeds fresh target projects that have no `.agent-layer/` directory.
   This source checkout uses the repo profile described above instead.
-- Interactive `al init` offers to run `al wizard`. Skip it with `--no-wizard` or run it later. Bare init creates empty instruction and skill directories. The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory; the wizard never removes a same-name skill you wrote yourself. Use `al instructions` and `al skills` for explicit Git imports.
+- Interactive `al init` offers to run `al wizard`. Skip it with `--no-wizard` or run it later. Bare init creates empty instruction and skill directories. The wizard offers four embedded skills offline — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
 - Linked worktrees run full sync on first use. Later launches and dispatches automatically refresh instruction shims and skill roots when User Config changes. Run `al sync` in the worktree to apply changes from the main checkout and refresh other generated files. Dispatch from a subdirectory reuses the canonical skill projections at the workspace root.
 - `./scripts/setup.sh` is only for tool + hook setup, not required just to run the CLI.
 

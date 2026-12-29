@@ -25,11 +25,8 @@ func catalogSkillExistsOnDisk(root string, id string) bool {
 	return info.IsDir()
 }
 
-// catalogSkillIsManagedOnDisk reports whether the directory at a catalog
-// entry's path is safe for the wizard to claim and remove. SKILL.md must contain
-// the entry's ownership marker, or the whole directory must equal a published
-// release, which recognizes installs that predate the marker. Anything else,
-// including content that cannot be read, is treated as user-owned.
+// catalogSkillIsManagedOnDisk requires the catalog marker or, for older
+// installs, a complete match against a published release.
 func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEntry) bool {
 	if !catalogSkillExistsOnDisk(root, entry.ID) {
 		return false
@@ -41,6 +38,6 @@ func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEnt
 	if entry.OwnershipMarker != "" && bytes.Contains(data, []byte(entry.OwnershipMarker)) {
 		return true
 	}
-	pristine, err := install.IsPristineShippedSkill(root, entry.ID, install.RealSystem{})
+	pristine, err := install.IsPristineShippedSkill(root, entry.ID, data)
 	return err == nil && pristine
 }
