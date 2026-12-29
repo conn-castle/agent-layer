@@ -36,7 +36,7 @@ func Probe(ctx context.Context, cmd *exec.Cmd, ready func([]string) error) (look
 	}
 	// EOF enters Claude's graceful shutdown, which waits for a held OAuth
 	// refresh before exiting. SIGKILL can spend the refresh token before its
-	// replacement is saved. Use EOF on cancellation too, bounded only if the caller set WaitDelay.
+	// replacement is saved. On cancellation, send EOF before WaitDelay expires.
 	cmd.Cancel = func() error {
 		err := stdin.Close()
 		if errors.Is(err, os.ErrClosed) {

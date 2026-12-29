@@ -143,7 +143,7 @@ the agent runs.
 ## Commands
 
 ```text
-al dispatch options
+al dispatch options [--no-live-models]
 
 al dispatch reserve [--continue <handle>]
 
@@ -200,8 +200,12 @@ After a successful catalog, late shutdown failures are reported by the next MCP
 discovery/Claude operation or server exit.
 Short-lived CLI calls and Doctor wait
 for shutdown before returning. Claude's timeout bounds receiving the catalog;
-a timely catalog remains valid if clean shutdown takes longer. Agent Layer does
-not force-kill this authenticated probe. Model fields report
+a timely catalog remains valid if clean shutdown takes longer. Agent Layer kills
+the direct Claude process if it is still running ten seconds after cancellation,
+timeout or, in MCP and the wizard, returning its catalog. It reports the shutdown
+error, which CLI options and Doctor return instead of a catalog. Launcher children
+are unaffected.
+Model fields report
 `source: "harness"` on success; when discovery fails, they report
 `source: "unavailable"`, `discovery_error`, and an empty suggestions list.
 Skipped lookups report `source: "not_requested"`. No model catalog or fallback
@@ -209,6 +213,10 @@ is shipped. The `catalog` source is reserved for non-model option metadata.
 Suggestions are not an exhaustive account-access guarantee: custom model IDs
 and aliases remain accepted. Starting or continuing a dispatch does not repeat
 model discovery. `AL_NO_NETWORK` disables live model discovery.
+
+`al dispatch options --no-live-models` skips model lookups while retaining
+version checks, availability, defaults, reasoning efforts, capabilities,
+pricing and worktree trust. MCP `dispatch_options` still requests live models.
 
 The interactive wizard queries selected providers in parallel and offers manual entry even if discovery fails. Scripted runs skip discovery. It offers Claude's models, or manual entry after the timeout, without waiting for Claude's shutdown, then waits for that shutdown before applying or exiting. Copilot
 CLI uses its headless SDK protocol to list models without creating a session.

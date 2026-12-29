@@ -248,6 +248,8 @@ func TestBuildOptionsResolvesEachProviderBinaryOnce(t *testing.T) {
 
 func TestOptionsVersionQueriesRunConcurrently(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	writeExecutable(t, filepath.Join(root, "docker"), "#!/bin/sh\n: > \"$0.probed\"\nexit 1\n")
+	t.Setenv("PATH", testPath(root))
 	replaceDispatchConfigText(t, root, "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true")
 	started := make(chan string, 4)
 	release := make(chan struct{})
@@ -270,6 +272,7 @@ func TestOptionsVersionQueriesRunConcurrently(t *testing.T) {
 			t.Fatal("provider version queries were serialized")
 		}
 	}
+	t.Run("sandbox", func(t *testing.T) { waitForTestPath(t, filepath.Join(root, "docker.probed")) })
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)

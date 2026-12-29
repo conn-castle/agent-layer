@@ -321,6 +321,7 @@ const (
 	DispatchOptionsUse                   = "options"
 	DispatchOptionsShort                 = "List available dispatch agents and override options"
 	DispatchOptionsLong                  = "Write one JSON object describing each dispatch agent's availability, configured defaults, and supported model and reasoning-effort overrides, plus the sandboxes this host supports. Use al inspect --json to list effective instructions and skills."
+	DispatchNoLiveModelsFlag             = "Skip live model discovery, leaving model suggestions empty with source \"not_requested\""
 	DispatchWaitShort                    = "Wait for a terminal state or bounded-wait expiry"
 	DispatchWaitLong                     = "Block until the selected invocation reaches a terminal state (default) or confirmed termination, or until the bounded wait expires.\n\nExpiry reports the current observation and condition_met=false without changing the invocation. An invocation ID never follows a later continuation; a handle is resolved once.\n\nThe terminal states are \"completed\", \"failed\", and \"cancelled\". Cancelled is not proof of termination. Inspect and output retrieve evidence without waiting."
 	DispatchPromptOrSkillRequired        = "`al dispatch` requires prompt text, --skill, or both"

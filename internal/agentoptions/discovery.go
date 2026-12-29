@@ -28,6 +28,7 @@ import (
 )
 
 const discoveryTimeout = 10 * time.Second
+const claudeShutdownGrace = 10 * time.Second
 const maxDiscoveryBytes = 2 * 1024 * 1024
 const agentAntigravity = "antigravity"
 const antigravityBinary = "agy"
@@ -300,6 +301,8 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	var cmd *exec.Cmd
 	if agent == agentClaude {
 		cmd = claude.ProbeCommand(req.Context, path)
+		// Allow an OAuth refresh to finish after cancellation closes stdin.
+		cmd.WaitDelay = claudeShutdownGrace
 	} else {
 		//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
 		cmd = exec.Command(path, args...) // #nosec G204 -- PATH-resolved harness; fixed discovery arguments, no prompt.

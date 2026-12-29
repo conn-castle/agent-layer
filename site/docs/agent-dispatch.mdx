@@ -171,7 +171,7 @@ The MCP server returns structured results and a serialized text fallback for cli
 The CLI exposes the same backend for people and scripts:
 
 ```bash
-al dispatch options
+al dispatch options [--no-live-models]
 al dispatch quota --agent codex --agent grok
 al dispatch reserve [--continue <handle>]
 
