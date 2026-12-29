@@ -33,36 +33,25 @@ func TestStreamUsageDisjointInputAndPricing(t *testing.T) {
 	require.Nil(t, (StreamUsage{InputTokens: new(-1)}).Tokens("antigravity").InputTokens)
 }
 
-func TestHeliumPricing(t *testing.T) {
+func TestHeliumRatesAndGrokLongContextBoundary(t *testing.T) {
 	table, err := Load()
 	require.NoError(t, err)
-	for _, effort := range []string{"low", "medium", "high", "xhigh"} {
-		cost, err := table.PriceStream("fixture", "antigravity", "gemini-helium-"+effort, StreamUsage{
-			InputTokens: new(300_000), CacheCreationTokens: new(10_000),
-			CacheReadInputTokens: new(40_000), OutputTokens: new(20_000),
+	price := func(provider, model string, input, write, read, output int) CostRange {
+		cost, err := table.PriceStream("fixture", provider, model, StreamUsage{
+			InputTokens: &input, CacheCreationTokens: &write, CacheReadInputTokens: &read, OutputTokens: &output,
 		})
-		require.NoError(t, err, effort)
-		const want = (300_000*1.50 + 10_000*1.50 + 40_000*0.075 + 20_000*7.50) / 1e6
-		require.Equal(t, CostRange{want, want}, cost, effort)
+		require.NoError(t, err, model)
+		return cost
 	}
-}
-
-func TestGrokLongContextBoundary(t *testing.T) {
-	table, err := Load()
-	require.NoError(t, err)
-	for _, model := range []string{"grok-4.5", "grok-4.6", "grok-4.7", "grok-4.7-build-fast"} {
-		short, long := 2, 4
-		if model == "grok-4.7-build-fast" {
-			short, long = 4, 6
-		}
-		for input, rate := range map[int]int{199_999: short, 200_000: long} {
-			cost, err := table.PriceStream("fixture", "grok", model, StreamUsage{
-				InputTokens: &input, CacheCreationTokens: new(0), CacheReadInputTokens: new(0), OutputTokens: new(0),
-			})
-			require.NoError(t, err, model)
-			want := float64(input*rate) / 1e6
-			require.Equal(t, CostRange{want, want}, cost, model)
-		}
+	for _, effort := range []string{"low", "medium", "high", "xhigh"} {
+		const want = (300_000*1.50 + 10_000*1.50 + 40_000*0.075 + 20_000*7.50) / 1e6
+		require.Equal(t, CostRange{want, want}, price("antigravity", "gemini-helium-"+effort, 300_000, 10_000, 40_000, 20_000), effort)
+	}
+	// Short and long input rates per 1M tokens.
+	for model, rates := range map[string][2]float64{"grok-4.5": {2, 4}, "grok-4.6": {2, 4}, "grok-4.7": {2, 4}, "grok-4.7-build-fast": {4, 6}} {
+		short, long := 199_999*rates[0]/1e6, 200_000*rates[1]/1e6
+		require.Equal(t, CostRange{short, short}, price("grok", model, 199_999, 0, 0, 0), model)
+		require.Equal(t, CostRange{long, long}, price("grok", model, 200_000, 0, 0, 0), model)
 	}
 }
 
