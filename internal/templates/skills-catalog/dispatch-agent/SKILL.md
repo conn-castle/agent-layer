@@ -7,6 +7,8 @@ compatibility: Requires the built-in `agent-layer` MCP server and a configured p
 allowed-tools: mcp__agent-layer__dispatch_options mcp__agent-layer__dispatch_start mcp__agent-layer__dispatch_wait mcp__agent-layer__dispatch_continue mcp__agent-layer__dispatch_fork mcp__agent-layer__dispatch_cancel mcp__agent-layer__dispatch_inspect mcp__agent-layer__dispatch_output
 ---
 
+<!-- agent-layer-catalog-skill: dispatch-agent -->
+
 # Dispatch Agent
 
 If the MCP tools are unavailable, report the missing server; do not substitute

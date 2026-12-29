@@ -284,7 +284,7 @@ Run `al wizard` any time to interactively configure the most important settings:
 - **MCP Servers & Secrets** (toggle default and custom servers; safely write secrets to `.agent-layer/.env`)
 - **Warnings** (enable/disable warning checks; threshold values use template defaults)
 
-Use `AL_NO_NETWORK=1 al wizard` to skip live model lookups. Scripted answers and profiles skip discovery. Embedded skills are available offline. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory. Use `al instructions` and `al skills` for explicit Git imports.
+Use `AL_NO_NETWORK=1 al wizard` to skip live model lookups. Scripted answers and profiles skip discovery. Embedded skills are available offline. Select a skill to install or repair its project directory. Deselecting an installed catalog skill removes that directory; the wizard never removes a same-name skill you wrote yourself. Use `al instructions` and `al skills` for explicit Git imports.
 
 Wizard backups are stored in `.agent-layer/state/wizard-backups/`. Each wizard apply replaces the latest backup only for files whose contents it changes; an unchanged file keeps its previous backup. An apply that fails before completing its config and `.env` writes restores the previous backups of files it left unchanged. Backup creation, migration, and cleanup refuse a symlinked `.agent-layer/`, `state/`, or `wizard-backups/` directory, and a backup entry that is not a regular file. After a successful upgrade and sync, `al upgrade` moves legacy `.agent-layer/config.toml.bak` and `.agent-layer/.env.bak` files there, retaining conflicts with numbered `.legacy-N` suffixes. Explicit cleanup removes both current and legacy backups.
 

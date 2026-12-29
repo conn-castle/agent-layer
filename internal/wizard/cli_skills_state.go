@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -25,20 +26,21 @@ func catalogSkillExistsOnDisk(root string, id string) bool {
 }
 
 // catalogSkillIsManagedOnDisk reports whether the directory at a catalog
-// embedded entry's path is safe for the wizard to claim and remove. Entries without an ownership marker
-// retain the legacy directory-presence behavior. Marked entries must contain
-// their marker in SKILL.md so a user-authored same-name skill is not mistaken
-// for catalog-installed content.
+// entry's path is safe for the wizard to claim and remove. SKILL.md must contain
+// the entry's ownership marker, or the whole directory must equal a published
+// release, which recognizes installs that predate the marker. Anything else,
+// including content that cannot be read, is treated as user-owned.
 func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEntry) bool {
 	if !catalogSkillExistsOnDisk(root, entry.ID) {
 		return false
-	}
-	if entry.OwnershipMarker == "" {
-		return true
 	}
 	data, err := fsutil.ReadRegularFile(filepath.Join(root, ".agent-layer", "skills", entry.ID, "SKILL.md"))
 	if err != nil {
 		return false
 	}
-	return bytes.Contains(data, []byte(entry.OwnershipMarker))
+	if entry.OwnershipMarker != "" && bytes.Contains(data, []byte(entry.OwnershipMarker)) {
+		return true
+	}
+	pristine, err := install.IsPristineShippedSkill(root, entry.ID, install.RealSystem{})
+	return err == nil && pristine
 }

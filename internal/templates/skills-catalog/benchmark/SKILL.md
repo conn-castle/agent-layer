@@ -3,6 +3,8 @@ name: benchmark
 description: Run A/B tests of skills, instructions, agents, harnesses, and other coding-agent system changes with Agent Layer's DeltaSelect benchmark workflow. Use to select tasks, run or resume a benchmark, interpret score and cost results, or investigate why results changed.
 ---
 
+<!-- agent-layer-catalog-skill: benchmark -->
+
 # Benchmark
 
 Benchmarking requires the optional `al-benchmark` executable on `PATH`. Check `al-benchmark --version`; if absent, install the matching published Agent Layer release with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@<version>` (Go 1.27+), ensuring Go's bin directory is on `PATH`. In the Agent Layer source checkout, use `make benchmark-install` instead. `al benchmark` forwards to this companion. Installation does not pull task images, and existing study data and reports need no migration. See `docs/BENCHMARK.md` for setup and external registry limitations.

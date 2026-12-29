@@ -27,23 +27,32 @@ func TestCatalogSkillExistsOnDisk(t *testing.T) {
 	assert.False(t, catalogSkillExistsOnDisk(root, ""), "empty id returns false")
 }
 
-func TestCatalogSkillIsManagedOnDiskRequiresConfiguredOwnershipMarker(t *testing.T) {
-	root := t.TempDir()
-	entry := templates.CLISkillCatalogEntry{
-		ID:              "skill-sync",
-		Name:            "Agent Layer skill sync",
-		OwnershipMarker: "<!-- agent-layer-catalog-skill: skill-sync -->",
-	}
-	skillDir := filepath.Join(root, ".agent-layer", "skills", entry.ID)
-	require.NoError(t, os.MkdirAll(skillDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# User skill\n"), 0o600))
-
-	assert.False(t, catalogSkillIsManagedOnDisk(root, entry), "same-name user skill is not catalog-managed")
-
-	template, err := templates.Read("skills-catalog/skill-sync/SKILL.md")
+func TestCatalogSkillIsManagedOnDiskRecognizesPreMarkerInstall(t *testing.T) {
+	shipped, err := os.ReadFile("testdata/dispatch-agent-v0.16.0.md")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), template, 0o600))
-	assert.True(t, catalogSkillIsManagedOnDisk(root, entry), "catalog template carries its ownership marker")
+	for _, tc := range []struct {
+		name, body, extraFile string
+		want                  bool
+	}{
+		{name: "unmodified release", body: string(shipped), want: true},
+		{name: "edited release", body: string(shipped) + "\nMy own step.\n"},
+		{name: "release plus user file", body: string(shipped), extraFile: "notes.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".agent-layer", "skills", "dispatch-agent")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(tc.body), 0o600))
+			if tc.extraFile != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tc.extraFile), []byte("mine"), 0o600))
+			}
+			// An entry without a marker must not claim a directory by presence alone.
+			for _, marker := range []string{"", "<!-- agent-layer-catalog-skill: dispatch-agent -->"} {
+				entry := templates.CLISkillCatalogEntry{ID: "dispatch-agent", OwnershipMarker: marker}
+				assert.Equal(t, tc.want, catalogSkillIsManagedOnDisk(root, entry))
+			}
+		})
+	}
 }
 
 func TestWizardRecognizesUserConfigSkills(t *testing.T) {
