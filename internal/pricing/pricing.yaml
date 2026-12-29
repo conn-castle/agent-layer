@@ -1,7 +1,7 @@
 schema_version: 1
 currency: USD
 unit_tokens: 1000000
-verified_at: 2026-12-16
+verified_at: 2026-12-29
 
 # Manually maintained API-equivalent prices. Provider-reported cost remains
 # authoritative when available. Rates are USD per one million tokens.
@@ -9,7 +9,7 @@ providers:
   antigravity:
     gemini-3.5-flash-low:
       effective_from: 2026-08-26
-      source_url: https://ai.google.dev/gemini-api/docs/pricing
+      source_url: https://cloud.google.com/model-garden/pricing
       reasoning_output: included_in_output
       long_context_threshold_tokens: 0
       rates:
@@ -20,7 +20,7 @@ providers:
           output_tokens: 9.00
     gemini-3.5-flash-medium:
       effective_from: 2026-08-26
-      source_url: https://ai.google.dev/gemini-api/docs/pricing
+      source_url: https://cloud.google.com/model-garden/pricing
       reasoning_output: included_in_output
       long_context_threshold_tokens: 0
       rates:
@@ -31,7 +31,7 @@ providers:
           output_tokens: 9.00
     gemini-3.5-flash-high:
       effective_from: 2026-08-26
-      source_url: https://ai.google.dev/gemini-api/docs/pricing
+      source_url: https://cloud.google.com/model-garden/pricing
       reasoning_output: included_in_output
       long_context_threshold_tokens: 0
       rates:
@@ -84,6 +84,50 @@ providers:
           cache_creation_input_tokens: 3.00
           cache_read_input_tokens: 0.15
           output_tokens: 15.00
+    gemini-helium-low:
+      effective_from: 2026-12-18
+      source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-helium
+      reasoning_output: included_in_output
+      long_context_threshold_tokens: 0
+      rates:
+        short_context:
+          uncached_input_tokens: 1.50
+          cache_creation_input_tokens: 1.50
+          cache_read_input_tokens: 0.075
+          output_tokens: 7.50
+    gemini-helium-medium:
+      effective_from: 2026-12-18
+      source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-helium
+      reasoning_output: included_in_output
+      long_context_threshold_tokens: 0
+      rates:
+        short_context:
+          uncached_input_tokens: 1.50
+          cache_creation_input_tokens: 1.50
+          cache_read_input_tokens: 0.075
+          output_tokens: 7.50
+    gemini-helium-high:
+      effective_from: 2026-12-18
+      source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-helium
+      reasoning_output: included_in_output
+      long_context_threshold_tokens: 0
+      rates:
+        short_context:
+          uncached_input_tokens: 1.50
+          cache_creation_input_tokens: 1.50
+          cache_read_input_tokens: 0.075
+          output_tokens: 7.50
+    gemini-helium-xhigh:
+      effective_from: 2026-12-18
+      source_url: https://ai.google.dev/gemini-api/docs/pricing#gemini-helium
+      reasoning_output: included_in_output
+      long_context_threshold_tokens: 0
+      rates:
+        short_context:
+          uncached_input_tokens: 1.50
+          cache_creation_input_tokens: 1.50
+          cache_read_input_tokens: 0.075
+          output_tokens: 7.50
     gemini-4-hydrogen-low:
       effective_from: 2026-11-29
       source_url: https://ai.google.dev/gemini-api/docs/pricing
@@ -165,7 +209,7 @@ providers:
     # Standard list rate.
     gemini-4-argon-low:
       effective_from: 2026-11-29
-      source_url: https://ai.google.dev/gemini-api/docs/pricing
+      source_url: https://cloud.google.com/model-garden/pricing
       reasoning_output: included_in_output
       long_context_threshold_tokens: 0
       rates:
@@ -176,7 +220,7 @@ providers:
           output_tokens: 20.00
     gemini-4-argon-medium:
       effective_from: 2026-11-29
-      source_url: https://ai.google.dev/gemini-api/docs/pricing
+      source_url: https://cloud.google.com/model-garden/pricing
       reasoning_output: included_in_output
       long_context_threshold_tokens: 0
       rates:
@@ -187,7 +231,7 @@ providers:
           output_tokens: 20.00
     gemini-4-argon-high:
       effective_from: 2026-11-29
-      source_url: https://ai.google.dev/gemini-api/docs/pricing
+      source_url: https://cloud.google.com/model-garden/pricing
       reasoning_output: included_in_output
       long_context_threshold_tokens: 0
       rates:
@@ -296,12 +340,13 @@ providers:
           cache_creation_input_tokens: 2.50
           cache_read_input_tokens: 0.10
           output_tokens: 10.00
+  # The threshold is the last short prompt. Grok charges long rates from 200K.
   grok:
     grok-4.5:
       effective_from: 2026-08-26
       source_url: https://docs.x.ai/developers/pricing
       reasoning_output: included_in_output
-      long_context_threshold_tokens: 200000
+      long_context_threshold_tokens: 199999
       rates:
         short_context:
           uncached_input_tokens: 2.00
@@ -317,7 +362,7 @@ providers:
       effective_from: 2026-08-26
       source_url: https://docs.x.ai/developers/pricing
       reasoning_output: included_in_output
-      long_context_threshold_tokens: 200000
+      long_context_threshold_tokens: 199999
       rates:
         short_context:
           uncached_input_tokens: 2.00
@@ -333,7 +378,7 @@ providers:
       effective_from: 2026-11-29
       source_url: https://docs.x.ai/developers/pricing
       reasoning_output: included_in_output
-      long_context_threshold_tokens: 200000
+      long_context_threshold_tokens: 199999
       rates:
         short_context:
           uncached_input_tokens: 2.00
@@ -350,7 +395,7 @@ providers:
       effective_from: 2026-11-29
       source_url: https://docs.x.ai/developers/pricing
       reasoning_output: included_in_output
-      long_context_threshold_tokens: 200000
+      long_context_threshold_tokens: 199999
       rates:
         short_context:
           uncached_input_tokens: 4.00
