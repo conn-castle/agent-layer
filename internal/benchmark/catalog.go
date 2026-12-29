@@ -210,7 +210,7 @@ func ParseModelSelection(value string) (Model, string, error) {
 		effort := strings.ToLower(parts[1])
 		if model.Adapter == adapterAntigravity {
 			if slugEffort, ok := antigravitySlugEffort(model.RuntimeIdentifier); !ok {
-				return Model{}, "", fmt.Errorf("antigravity model %q must be an exact Gemini slug ending in -low, -medium, or -high", model.RuntimeIdentifier)
+				return Model{}, "", fmt.Errorf("antigravity model %q must be an exact Gemini slug ending in -low, -medium, -high, or -xhigh", model.RuntimeIdentifier)
 			} else if effort != slugEffort {
 				return Model{}, "", fmt.Errorf("antigravity model %q requires reasoning effort %q, got %q", model.RuntimeIdentifier, slugEffort, parts[1])
 			}
@@ -233,7 +233,7 @@ func ParseModelSelection(value string) (Model, string, error) {
 var grokEfforts = []string{effortNone, "minimal", effortLow, effortMedium, effortHigh, effortXHigh, effortMax}
 
 func antigravitySlugEffort(slug string) (string, bool) {
-	for _, effort := range []string{effortLow, effortMedium, effortHigh} {
+	for _, effort := range []string{effortLow, effortMedium, effortHigh, effortXHigh} {
 		if strings.HasSuffix(slug, "-"+effort) {
 			return effort, true
 		}

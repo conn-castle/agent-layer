@@ -473,8 +473,8 @@ func TestRunAntigravityExactSlugCapturesStructuredEvents(t *testing.T) {
 	err := executeFreshDispatch(dispatchExecRequest{
 		Root:            root,
 		Agent:           AgentAntigravity,
-		Model:           "gemini-3.5-flash-low",
-		ReasoningEffort: "low",
+		Model:           "gemini-helium-xhigh",
+		ReasoningEffort: "xhigh",
 		Prompt:          "Review",
 		Env:             []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath, "AL_TEST_AGY_ANSWER=agy structured ok"},
 		Stdout:          &stdout,
@@ -490,7 +490,7 @@ func TestRunAntigravityExactSlugCapturesStructuredEvents(t *testing.T) {
 	assertFileContains(t, logPath, "ARG_0=acp")
 	assertFileContains(t, logPath, "ARG_1=--stdio")
 	assertFileContains(t, logPath, `"method":"session/set_model"`)
-	assertFileContains(t, logPath, `"modelId":"gemini-3.5-flash-low"`)
+	assertFileContains(t, logPath, `"modelId":"gemini-helium-xhigh"`)
 }
 
 func TestRunAntigravityRejectsEmptySessionID(t *testing.T) {
