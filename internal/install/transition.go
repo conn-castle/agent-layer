@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -307,19 +307,20 @@ func pristineFile(manifests map[string]templateManifest, rel string, data []byte
 	return false
 }
 
-// IsPristineShippedSkill reports whether .agent-layer/skills/<id> equals the
-// complete shipped file set of one published release.
-func IsPristineShippedSkill(root, id string, skillMD []byte) (bool, error) {
+// HasOnlyShippedSkillFiles reports whether every file under
+// .agent-layer/skills/<id> is unmodified content of one published release.
+// Shipped files may be missing, so an incomplete install still qualifies.
+func HasOnlyShippedSkillFiles(root, id string) (bool, error) {
 	manifests, err := loadAllTemplateManifests()
 	if err != nil {
 		return false, err
 	}
 	rel := ".agent-layer/skills/" + id
-	// Avoid reading an entire user directory when SKILL.md alone rules it out.
-	if !pristineFile(manifests, rel+"/SKILL.md", skillMD) {
-		return false, nil
+	if info, err := transitionLstat(root, rel, RealSystem{}); err != nil || !info.IsDir() {
+		return false, err
 	}
-	return pristineSkillTree(root, rel, RealSystem{}, manifests)
+	releases, _, err := releasesContainingSkillDir(filepath.Join(root, filepath.FromSlash(rel)), rel, RealSystem{}, manifests)
+	return len(releases) > 0, err
 }
 
 // pristineSkillTree reports whether rel is a real directory of regular files
@@ -344,33 +345,24 @@ func pristineSkillDir(dir, rel string, sys System, manifests map[string]template
 	if info, err := sys.Lstat(dir); err != nil || !info.IsDir() {
 		return false, err
 	}
-	local := map[string]string{}
-	regular := true
-	err := sys.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			regular = false
-			return fs.SkipAll
-		}
-		data, err := sys.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		sub, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		local[rel+"/"+filepath.ToSlash(sub)] = hashNormalizedContent(data)
-		return nil
-	})
-	if err != nil || !regular || len(local) == 0 {
+	releases, count, err := releasesContainingSkillDir(dir, rel, sys, manifests)
+	if err != nil {
 		return false, err
 	}
+	for _, shipped := range releases {
+		if len(shipped) == count {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// releasesContainingSkillDir returns the shipped file hashes of rel in each
+// release that contains every file in dir unmodified, and dir's file count. It
+// stops at the first file that rules out every release and never reads a file
+// whose path no remaining release ships.
+func releasesContainingSkillDir(dir, rel string, sys System, manifests map[string]templateManifest) ([]map[string]string, int, error) {
+	var releases []map[string]string
 	for _, manifest := range manifests {
 		shipped := map[string]string{}
 		for _, file := range manifest.Files {
@@ -378,11 +370,44 @@ func pristineSkillDir(dir, rel string, sys System, manifests map[string]template
 				shipped[file.Path] = file.FullHashNormalized
 			}
 		}
-		if maps.Equal(shipped, local) {
-			return true, nil
-		}
+		releases = append(releases, shipped)
 	}
-	return false, nil
+	count := 0
+	err := sys.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		sub, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		key := rel + "/" + filepath.ToSlash(sub)
+		count++
+		releases = slices.DeleteFunc(releases, func(shipped map[string]string) bool {
+			_, ok := shipped[key]
+			return !ok || !entry.Type().IsRegular()
+		})
+		if len(releases) == 0 {
+			return fs.SkipAll
+		}
+		data, err := sys.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		hash := hashNormalizedContent(data)
+		releases = slices.DeleteFunc(releases, func(shipped map[string]string) bool { return shipped[key] != hash })
+		if len(releases) == 0 {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if err != nil || count == 0 {
+		return nil, 0, err
+	}
+	return releases, count, nil
 }
 
 // skillImportConfigured reports a general-repository import block whose

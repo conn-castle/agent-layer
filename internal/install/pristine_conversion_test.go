@@ -67,6 +67,16 @@ func TestPlanPristineConversionsClassifiesCompleteShippedCopies(t *testing.T) {
 	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 }
 
+// noExtraReadSystem fails if a file that no release ships is read.
+type noExtraReadSystem struct{ RealSystem }
+
+func (s noExtraReadSystem) ReadFile(name string) ([]byte, error) {
+	if filepath.Base(name) == "notes.md" {
+		return nil, errors.New("read a file no release ships")
+	}
+	return s.RealSystem.ReadFile(name)
+}
+
 func TestPlanPristineConversionsLeavesUserManagedContent(t *testing.T) {
 	for _, scenario := range []struct {
 		name  string
@@ -98,7 +108,7 @@ func TestPlanPristineConversionsLeavesUserManagedContent(t *testing.T) {
 			testutil.WriteTransitionSkill(t, root, "implement")
 			testutil.WriteTransitionSkill(t, root, "ship-pr")
 			scenario.setup(t, root)
-			items, err := PlanPristineConversions(root, RealSystem{})
+			items, err := PlanPristineConversions(root, noExtraReadSystem{})
 			require.NoError(t, err)
 			require.Equal(t, scenario.want, conversionPaths(items))
 		})

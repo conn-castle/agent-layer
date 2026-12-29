@@ -50,6 +50,8 @@ func TestCatalogSkillIsManagedOnDisk(t *testing.T) {
 	legacy := templates.CLISkillCatalogEntry{ID: "ship-pr", OwnershipMarker: "<!-- catalog -->"}
 	dir := testutil.WriteTransitionSkill(t, root, legacy.ID)
 	assert.True(t, catalogSkillIsManagedOnDisk(root, legacy), "unmodified pre-marker release")
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "references")))
+	assert.True(t, catalogSkillIsManagedOnDisk(root, legacy), "incomplete pre-marker release stays repairable")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.md"), []byte("mine"), 0o600))
 	assert.False(t, catalogSkillIsManagedOnDisk(root, legacy), "extra user file prevents removal")
 }

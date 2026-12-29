@@ -26,7 +26,8 @@ func catalogSkillExistsOnDisk(root string, id string) bool {
 }
 
 // catalogSkillIsManagedOnDisk requires the catalog marker or, for older
-// installs, a complete match against a published release.
+// installs, that every file present is unmodified content of one published
+// release.
 func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEntry) bool {
 	if !catalogSkillExistsOnDisk(root, entry.ID) {
 		return false
@@ -38,6 +39,6 @@ func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEnt
 	if entry.OwnershipMarker != "" && bytes.Contains(data, []byte(entry.OwnershipMarker)) {
 		return true
 	}
-	pristine, err := install.IsPristineShippedSkill(root, entry.ID, data)
-	return err == nil && pristine
+	shipped, err := install.HasOnlyShippedSkillFiles(root, entry.ID)
+	return err == nil && shipped
 }

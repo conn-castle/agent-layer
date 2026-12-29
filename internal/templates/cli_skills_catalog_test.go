@@ -14,6 +14,10 @@ func TestLoadCLISkillCatalog_EmbeddedHasExpectedEntries(t *testing.T) {
 	var ids []string
 	for _, entry := range entries {
 		ids = append(ids, entry.ID)
+		skill, err := Read("skills-catalog/" + entry.ID + "/SKILL.md")
+		require.NoError(t, err)
+		require.NotEmpty(t, entry.OwnershipMarker, entry.ID)
+		assert.Contains(t, string(skill), entry.OwnershipMarker)
 	}
 	assert.ElementsMatch(t, []string{"dispatch-agent", "benchmark", "skill-sync", "instruction-sync"}, ids)
 }
