@@ -1082,7 +1082,7 @@ func TestDiscoveryStopsProcesses(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 				limit := 2 * time.Second
 				if tc.agent == agentClaude {
-					require.ErrorContains(t, err, "did not finish shutting down")
+					require.ErrorContains(t, err, "signal: killed")
 					limit += claudeShutdownGrace
 				}
 				require.Less(t, returned.Sub(result.at), limit)

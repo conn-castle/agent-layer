@@ -300,8 +300,8 @@ Codex, Grok, Muse, Antigravity, and Copilot CLI. Discovery uses the project's no
 configuration without sync or inference, runs concurrently across harnesses,
 and allows ten seconds per lookup. Discovery stops each harness and its process
 group except for Claude, which receives end of input to save refreshed credentials.
-Ten seconds after cancellation or timeout, Agent Layer kills the direct Claude
-process if it is still running. Copilot CLI uses its headless
+Agent Layer kills the direct Claude process if it is still running ten seconds after
+cancellation, timeout or, in MCP and the wizard, returning its catalog. Copilot CLI uses its headless
 SDK protocol to list models without creating a conversation. Doctor queries only
 enabled agents with configured model overrides and warns when discovery fails or
 a configured model is absent from the harness list; absence alone does not prove

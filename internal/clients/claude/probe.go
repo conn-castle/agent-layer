@@ -86,9 +86,6 @@ func waitForProbe(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser) func
 		if ctx.Err() != nil && errors.Is(waitErr, ctx.Err()) {
 			waitErr = nil
 		}
-		if exit, ok := errors.AsType[*exec.ExitError](waitErr); ok && ctx.Err() != nil && !exit.Exited() {
-			waitErr = fmt.Errorf("claude did not finish shutting down (limit %s): %w", cmd.WaitDelay, waitErr)
-		}
 		return errors.Join(drainErr, waitErr)
 	}
 }

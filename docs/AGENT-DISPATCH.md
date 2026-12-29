@@ -200,9 +200,11 @@ After a successful catalog, late shutdown failures are reported by the next MCP
 discovery/Claude operation or server exit.
 Short-lived CLI calls and Doctor wait
 for shutdown before returning. Claude's timeout bounds receiving the catalog;
-a timely catalog remains valid if clean shutdown takes longer. Ten seconds after
-cancellation or timeout, Agent Layer kills the direct Claude process if it is
-still running and reports the shutdown error. Launcher children are unaffected.
+a timely catalog remains valid if clean shutdown takes longer. Agent Layer kills
+the direct Claude process if it is still running ten seconds after cancellation,
+timeout or, in MCP and the wizard, returning its catalog. It reports the shutdown
+error, which CLI options and Doctor return instead of a catalog. Launcher children
+are unaffected.
 Model fields report
 `source: "harness"` on success; when discovery fails, they report
 `source: "unavailable"`, `discovery_error`, and an empty suggestions list.
