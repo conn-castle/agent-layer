@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -24,21 +25,20 @@ func catalogSkillExistsOnDisk(root string, id string) bool {
 	return info.IsDir()
 }
 
-// catalogSkillIsManagedOnDisk reports whether the directory at a catalog
-// embedded entry's path is safe for the wizard to claim and remove. Entries without an ownership marker
-// retain the legacy directory-presence behavior. Marked entries must contain
-// their marker in SKILL.md so a user-authored same-name skill is not mistaken
-// for catalog-installed content.
+// catalogSkillIsManagedOnDisk requires the catalog marker or, for older
+// installs, that every file present is unmodified content of one published
+// release.
 func catalogSkillIsManagedOnDisk(root string, entry templates.CLISkillCatalogEntry) bool {
 	if !catalogSkillExistsOnDisk(root, entry.ID) {
 		return false
-	}
-	if entry.OwnershipMarker == "" {
-		return true
 	}
 	data, err := fsutil.ReadRegularFile(filepath.Join(root, ".agent-layer", "skills", entry.ID, "SKILL.md"))
 	if err != nil {
 		return false
 	}
-	return bytes.Contains(data, []byte(entry.OwnershipMarker))
+	if entry.OwnershipMarker != "" && bytes.Contains(data, []byte(entry.OwnershipMarker)) {
+		return true
+	}
+	shipped, err := install.HasOnlyShippedSkillFiles(root, entry.ID)
+	return err == nil && shipped
 }

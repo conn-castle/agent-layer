@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestCatalogSkillExistsOnDisk(t *testing.T) {
@@ -27,7 +28,7 @@ func TestCatalogSkillExistsOnDisk(t *testing.T) {
 	assert.False(t, catalogSkillExistsOnDisk(root, ""), "empty id returns false")
 }
 
-func TestCatalogSkillIsManagedOnDiskRequiresConfiguredOwnershipMarker(t *testing.T) {
+func TestCatalogSkillIsManagedOnDisk(t *testing.T) {
 	root := t.TempDir()
 	entry := templates.CLISkillCatalogEntry{
 		ID:              "skill-sync",
@@ -39,11 +40,20 @@ func TestCatalogSkillIsManagedOnDiskRequiresConfiguredOwnershipMarker(t *testing
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# User skill\n"), 0o600))
 
 	assert.False(t, catalogSkillIsManagedOnDisk(root, entry), "same-name user skill is not catalog-managed")
+	assert.False(t, catalogSkillIsManagedOnDisk(root, templates.CLISkillCatalogEntry{ID: entry.ID}), "a name alone cannot establish ownership")
 
 	template, err := templates.Read("skills-catalog/skill-sync/SKILL.md")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), template, 0o600))
 	assert.True(t, catalogSkillIsManagedOnDisk(root, entry), "catalog template carries its ownership marker")
+
+	legacy := templates.CLISkillCatalogEntry{ID: "ship-pr", OwnershipMarker: "<!-- catalog -->"}
+	dir := testutil.WriteTransitionSkill(t, root, legacy.ID)
+	assert.True(t, catalogSkillIsManagedOnDisk(root, legacy), "unmodified pre-marker release")
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "references")))
+	assert.True(t, catalogSkillIsManagedOnDisk(root, legacy), "incomplete pre-marker release stays repairable")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.md"), []byte("mine"), 0o600))
+	assert.False(t, catalogSkillIsManagedOnDisk(root, legacy), "extra user file prevents removal")
 }
 
 func TestWizardRecognizesUserConfigSkills(t *testing.T) {
@@ -56,12 +66,16 @@ func TestWizardRecognizesUserConfigSkills(t *testing.T) {
 		require.NoError(t, os.MkdirAll(dir, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: d.\n---\nbody\n"), 0o600))
 	}
-	writeSkill(filepath.Join(userDir, "skills"), "dispatch-agent")
+	writeSkill(filepath.Join(userDir, "skills"), "skill-sync")
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
 
 	root := t.TempDir()
 	setupRepo(t, root)
+	skills := filepath.Join(root, ".agent-layer", "skills")
+	writeSkill(skills, "dispatch-agent")
+	writeSkill(skills, "benchmark")
+	before := snapshotFiles(t, skills)
 	path := filepath.Join(root, ".agent-layer", "config.toml")
 	require.NoError(t, os.WriteFile(path, []byte("user_config = { exclude_skills = [\"other\"] }\n"+basicAgentConfig()), 0o600))
 	for _, enable := range []bool{false, true} {
@@ -77,11 +91,13 @@ func TestWizardRecognizesUserConfigSkills(t *testing.T) {
 				if strings.HasPrefix(title, messages.WizardEnableCLISkillsTitle) {
 					assert.Equal(t, enable, strings.Contains(title, "provided by User Config"))
 					assert.Empty(t, *selected)
+					*selected = nil
 				}
 				return nil
 			},
 		}
 		require.NoError(t, Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, ""))
+		assert.Equal(t, before, snapshotFiles(t, skills))
 		cfg, err := config.LoadConfigLenient(path)
 		require.NoError(t, err)
 		require.Equal(t, enable, config.UserConfigEnabled(*cfg))

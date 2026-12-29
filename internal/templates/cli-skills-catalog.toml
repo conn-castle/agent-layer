@@ -1,6 +1,7 @@
 [[cli_skills]]
 id = "dispatch-agent"
 name = "Agent dispatch (cross agent conversations)"
+ownership_marker = "<!-- agent-layer-catalog-skill: dispatch-agent -->"
 
 [[cli_skills]]
 id = "skill-sync"
@@ -10,6 +11,7 @@ ownership_marker = "<!-- agent-layer-catalog-skill: skill-sync -->"
 [[cli_skills]]
 id = "benchmark"
 name = "Agent Layer benchmark"
+ownership_marker = "<!-- agent-layer-catalog-skill: benchmark -->"
 
 [[cli_skills]]
 id = "instruction-sync"

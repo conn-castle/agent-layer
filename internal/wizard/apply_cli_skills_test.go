@@ -13,12 +13,11 @@ import (
 
 func TestComputeSkillsChangeSet_CatalogAddAndRemove(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills", "dispatch-agent"), 0o750))
+	require.NoError(t, copySkillDirToDisk(root, cliSkillsCatalogTemplateRoot+"/dispatch-agent", "dispatch-agent"))
+	catalog, err := templates.LoadCLISkillCatalog()
+	require.NoError(t, err)
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{
-		{ID: "dispatch-agent", Name: "Dispatch"},
-		{ID: "skill-sync", Name: "Skill sync"},
-	}
+	choices.CLISkillsCatalog = catalog
 	choices.EnabledCLISkills["dispatch-agent"] = false // existing → remove
 	choices.EnabledCLISkills["skill-sync"] = true      // missing → add
 
@@ -33,10 +32,10 @@ func TestComputeSkillsChangeSet_CatalogRepairMissingFiles(t *testing.T) {
 	root := t.TempDir()
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
 	require.NoError(t, os.MkdirAll(skillDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("custom skill text"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("<!-- catalog -->\ncustom skill text"), 0o600))
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Playwright"}}
+	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", OwnershipMarker: "<!-- catalog -->"}}
 	choices.EnabledCLISkills["benchmark"] = true
 
 	cs, err := computeSkillsChangeSet(root, choices)
@@ -50,10 +49,11 @@ func TestComputeSkillsChangeSet_CatalogRemoveIgnoresMalformedMissingFiles(t *tes
 	root := t.TempDir()
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
 	require.NoError(t, os.MkdirAll(skillDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("<!-- catalog -->"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "references"), []byte("file blocks embedded reference dir"), 0o600))
 
 	choices := NewChoices()
-	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", Name: "Playwright"}}
+	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", OwnershipMarker: "<!-- catalog -->"}}
 
 	cs, err := computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
