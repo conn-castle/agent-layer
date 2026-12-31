@@ -48,44 +48,40 @@ const (
 	claudePrintBackgroundWaitCeilingEnv   = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
 	claudePrintBackgroundWaitCeilingValue = "0"
 	truncatedAnswerNotice                 = "\n\n[Agent Layer truncated this final answer after retaining 256 MiB. Resume the conversation and ask the agent to summarize the final answer in another turn.]\n"
-	// Keep grokEventDataTruncatedNotice and grokToolUpdateTruncatedNotice for
-	// selectiveJSONReader bounded field truncation compatibility.
-	grokEventDataTruncatedNotice    = "\n\n[Agent Layer truncated this Grok text event after retaining 64 KiB.]\n"
-	claudePermissionModeAcceptEdits = "acceptEdits"
-	claudePermissionModeDontAsk     = "dontAsk"
-	claudePermissionsPassthroughKey = "permissions"
-	claudeDefaultModePassthroughKey = "defaultMode"
-	permissionDenialsKey            = "permission_denials"
-	toolNameKey                     = "tool_name"
-	toolUseIDKey                    = "tool_use_id"
-	claudeSafetyCheckReason         = "safetyCheck"
-	textDeltaActivity               = "text_delta"
-	thoughtActivity                 = "thought"
-	jsonUsageKey                    = "usage"
-	jsonPayloadKey                  = "payload"
-	museModelsKey                   = "models"
-	usageInputTokenKey              = "input_tokens"
-	usageOutputTokenKey             = "output_tokens"
-	grokToolUpdateTruncatedNotice   = "\n\n[Agent Layer truncated this Grok tool update after retaining 512 bytes.]\n"
-	antigravityEffortLow            = "low"
-	antigravityEffortMedium         = "medium"
-	antigravityEffortHigh           = "high"
-	antigravityEffortXHigh          = "xhigh"
-	execSubcommand                  = "exec"
-	promptFileFlag                  = "--prompt-file"
-	jsonFlag                        = "--json"
-	stdioFlag                       = "--stdio"
-	rpcInitializedMethod            = "initialized"
-	jsonRPCKey                      = "jsonrpc"
-	jsonRPCVersion                  = "2.0"
-	jsonMethodKey                   = "method"
-	jsonParamsKey                   = "params"
-	jsonSessionIDCamelKey           = "sessionId"
-	jsonThreadIDKey                 = "threadId"
-	jsonCWDKey                      = "cwd"
-	jsonClientInfoKey               = "clientInfo"
-	jsonVersionKey                  = "version"
-	grokSandboxEnv                  = "GROK_SANDBOX"
+	claudePermissionModeAcceptEdits       = "acceptEdits"
+	claudePermissionModeDontAsk           = "dontAsk"
+	claudePermissionsPassthroughKey       = "permissions"
+	claudeDefaultModePassthroughKey       = "defaultMode"
+	permissionDenialsKey                  = "permission_denials"
+	toolNameKey                           = "tool_name"
+	toolUseIDKey                          = "tool_use_id"
+	claudeSafetyCheckReason               = "safetyCheck"
+	textDeltaActivity                     = "text_delta"
+	thoughtActivity                       = "thought"
+	jsonUsageKey                          = "usage"
+	jsonPayloadKey                        = "payload"
+	museModelsKey                         = "models"
+	usageInputTokenKey                    = "input_tokens"
+	usageOutputTokenKey                   = "output_tokens"
+	antigravityEffortLow                  = "low"
+	antigravityEffortMedium               = "medium"
+	antigravityEffortHigh                 = "high"
+	antigravityEffortXHigh                = "xhigh"
+	execSubcommand                        = "exec"
+	promptFileFlag                        = "--prompt-file"
+	jsonFlag                              = "--json"
+	stdioFlag                             = "--stdio"
+	rpcInitializedMethod                  = "initialized"
+	jsonRPCKey                            = "jsonrpc"
+	jsonRPCVersion                        = "2.0"
+	jsonMethodKey                         = "method"
+	jsonParamsKey                         = "params"
+	jsonSessionIDCamelKey                 = "sessionId"
+	jsonThreadIDKey                       = "threadId"
+	jsonCWDKey                            = "cwd"
+	jsonClientInfoKey                     = "clientInfo"
+	jsonVersionKey                        = "version"
+	grokSandboxEnv                        = "GROK_SANDBOX"
 )
 
 // codexDispatchSandboxMode resolves the Codex sandbox for a non-YOLO dispatch.
@@ -857,9 +853,9 @@ const claudeAssistantEventType = "assistant"
 
 func claudeAssistantTurn(record structuredRecord) bool {
 	v := record.Fields
-	message, _ := mapValueV013(v, jsonMessageKey)
+	message, _ := mapValue(v, jsonMessageKey)
 	if v[jsonTypeKey] != claudeAssistantEventType || record.Claude.InvalidReason != "" || record.Claude.ParentToolUseID.Present ||
-		v[jsonErrorKey] != nil || claudeResultIsErrorV013(v) || v["isApiErrorMessage"] == true || message[modelParameter] == "<synthetic>" {
+		v[jsonErrorKey] != nil || claudeResultIsError(v) || v["isApiErrorMessage"] == true || message[modelParameter] == "<synthetic>" {
 		return false
 	}
 	for _, block := range record.Claude.Content {
@@ -886,7 +882,7 @@ type claudeAuthFailureTracker struct {
 // reduce marks the failure event of the error result that completes the sequence.
 func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) []providerEvent {
 	fields, claude := record.Fields, record.Claude
-	id, _ := firstStringV013(fields, "session_id", jsonSessionIDCamelKey)
+	id, _ := firstString(fields, "session_id", jsonSessionIDCamelKey)
 	if id != "" && id == t.expectedSession && claude.InvalidReason == "" && !claude.ParentToolUseID.Present {
 		for _, event := range events {
 			if event.Kind == eventAnswer || event.Kind == eventComplete ||
@@ -903,7 +899,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 				t.sessionAuthFailed = false
 			}
 		case jsonResultKey:
-			if t.sessionAuthFailed && claudeResultIsErrorV013(fields) && len(events) == 1 && events[0].Kind == eventFailure {
+			if t.sessionAuthFailed && claudeResultIsError(fields) && len(events) == 1 && events[0].Kind == eventFailure {
 				events[0].failureKind = FailureKindAuthRequired
 			}
 			t.sessionAuthFailed = false
@@ -1025,14 +1021,14 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		}
 	}
 	events := make([]providerEvent, 0, 2)
-	if text, ok := claudeTextDeltaV013(value); ok && text != "" {
+	if text, ok := claudeTextDelta(value); ok && text != "" {
 		events = append(events, providerEvent{Kind: eventProgress, Activity: textDeltaActivity})
 	}
 	eventType, _ := value[jsonTypeKey].(string)
 	if eventType != jsonResultKey {
 		if len(events) == 0 && eventType != "" {
 			activity := eventType
-			if nested, ok := mapValueV013(value, "event"); ok {
+			if nested, ok := mapValue(value, "event"); ok {
 				if nestedType, _ := nested[jsonTypeKey].(string); nestedType != "" {
 					activity = nestedType
 				}
@@ -1042,7 +1038,7 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		return events
 	}
 	c.acceptedResult = false
-	if claudeResultIsErrorV013(value) {
+	if claudeResultIsError(value) {
 		reason, _ := value[jsonResultKey].(string)
 		if reason == "" {
 			reason = "Claude reported a terminal failure"
@@ -1098,7 +1094,7 @@ func (t *claudeTaskTracker) reduce(record structuredRecord, events []providerEve
 		case "task_notification":
 			t.finishTask(record.Claude.TaskID.Value, record.Claude.Status.Value)
 		case "task_updated":
-			if patch, ok := mapValueV013(record.Fields, "patch"); ok {
+			if patch, ok := mapValue(record.Fields, "patch"); ok {
 				status, _ := patch[jsonStatusKey].(string)
 				switch status {
 				case dispatchStateCompleted, dispatchStateFailed, claudeTaskStatusStopped, "killed":
@@ -1135,7 +1131,7 @@ func reduceCodexEvent(value map[string]any) []providerEvent {
 	eventType, _ := value[jsonTypeKey].(string)
 	switch eventType {
 	case "thread.started":
-		id, _ := firstStringV013(value, "thread_id", "threadId", "id")
+		id, _ := firstString(value, "thread_id", "threadId", "id")
 		if id == "" {
 			// Ignore a duplicate/incomplete lifecycle notification. The shared
 			// completion invariant still rejects the run unless a separate
@@ -1158,13 +1154,13 @@ func reduceCodexEvent(value map[string]any) []providerEvent {
 		// diagnostic for those failure paths instead of ending the dispatch.
 		return []providerEvent{{Kind: eventProgress, Activity: eventType, Reason: codexEventReason(value)}}
 	case codexAgentMessageType:
-		if answer, ok := firstStringV013(value, jsonMessageKey, jsonTextKey); ok {
+		if answer, ok := firstString(value, jsonMessageKey, jsonTextKey); ok {
 			return []providerEvent{{Kind: eventAnswer, Answer: answer}}
 		}
 	case codexItemCompletedType:
-		if item, ok := mapValueV013(value, "item"); ok {
+		if item, ok := mapValue(value, "item"); ok {
 			if itemType, _ := item[jsonTypeKey].(string); itemType == codexAgentMessageType {
-				if answer, found := firstStringV013(item, jsonMessageKey, jsonTextKey); found {
+				if answer, found := firstString(item, jsonMessageKey, jsonTextKey); found {
 					return []providerEvent{{Kind: eventAnswer, Answer: answer}}
 				}
 			}
@@ -1177,10 +1173,10 @@ func reduceCodexEvent(value map[string]any) []providerEvent {
 }
 
 func codexEventReason(value map[string]any) string {
-	reason, _ := firstStringV013(value, jsonMessageKey, jsonReasonKey, jsonErrorKey)
+	reason, _ := firstString(value, jsonMessageKey, jsonReasonKey, jsonErrorKey)
 	if reason == "" {
-		if details, ok := mapValueV013(value, jsonErrorKey); ok {
-			reason, _ = firstStringV013(details, jsonMessageKey, jsonReasonKey)
+		if details, ok := mapValue(value, jsonErrorKey); ok {
+			reason, _ = firstString(details, jsonMessageKey, jsonReasonKey)
 		}
 	}
 	return reason
@@ -1226,16 +1222,16 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	if fmt.Sprint(value["schema_version"]) != "1" {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse event has unsupported or missing schema_version"}}
 	}
-	stream, _ := mapValueV013(value, "stream")
+	stream, _ := mapValue(value, "stream")
 	streamKind, _ := stream[jsonKindKey].(string)
 	streamID, _ := stream["id"].(string)
 	if streamKind == eventSession && streamID != "" && streamID != m.expectedSession {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse event returned a different provider session ID"}}
 	}
 	payloadType, _ := value["payload_type"].(string)
-	payload, _ := mapValueV013(value, jsonPayloadKey)
+	payload, _ := mapValue(value, jsonPayloadKey)
 	commandID, _ := payload["command_id"].(string)
-	runStream, _ := mapValueV013(payload, "run_stream")
+	runStream, _ := mapValue(payload, "run_stream")
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
 	if payloadType == "run.usage" && streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID {
@@ -1532,11 +1528,11 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 					lineageEvents = normalizer.reduce(record)
 				}
 			}
-			id, _ := firstStringV013(record.Fields, "session_id", jsonSessionIDCamelKey)
+			id, _ := firstString(record.Fields, "session_id", jsonSessionIDCamelKey)
 			events = claude.reduce(record, id)
 			assistant := id != "" && id == expectedSession && claudeAssistantTurn(record)
 			if assistant && len(events) > 0 {
-				id, _ := firstStringV013(record.Fields, "uuid")
+				id, _ := firstString(record.Fields, "uuid")
 				events[0].checkpoint = &id
 			}
 			if !claudeTurnSeen && assistant {

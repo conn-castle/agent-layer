@@ -14,12 +14,9 @@ const (
 	structuredJSONBufferBytes = 64 * 1024
 	structuredJSONMaxDepth    = 256
 	structuredJSONKeyBytes    = 256
-	grokEventDataBytes        = structuredJSONBufferBytes
-	grokToolUpdateTextBytes   = 512
 	jsonErrorKey              = "error"
 	jsonFalseLiteral          = "false"
 	jsonContentKey            = "content"
-	jsonDataKey               = "data"
 	jsonMessageKey            = "message"
 	jsonNameKey               = "name"
 	jsonReasonKey             = "reason"
@@ -163,7 +160,7 @@ func (p *selectiveJSONReader) next() (structuredRecord, error) {
 	}
 	// The payload can precede payload_type in the JSON object.
 	if p.record.Fields["payload_type"] != "run.usage" {
-		payload, _ := mapValueV013(p.record.Fields, jsonPayloadKey)
+		payload, _ := mapValue(p.record.Fields, jsonPayloadKey)
 		delete(payload, "calls")
 	}
 	result := *p.record
@@ -371,7 +368,7 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 				if !truncatable {
 					return fmt.Errorf("structured event metadata exceeded %d bytes", limit)
 				}
-				value += retainedStructuredTruncationNotice(path)
+				value += truncatedAnswerNotice
 			}
 			setStructuredPath(result, path, value)
 		}
@@ -412,16 +409,6 @@ func (p *selectiveJSONReader) readValue(result map[string]any, path []string, de
 		}
 		return fmt.Errorf("structured event contains invalid JSON value")
 	}
-}
-
-func retainedStructuredTruncationNotice(path []string) string {
-	if len(path) == 1 && path[0] == jsonDataKey {
-		return grokEventDataTruncatedNotice
-	}
-	if len(path) == 3 && path[0] == jsonContentKey && path[1] == jsonContentKey && path[2] == jsonTextKey {
-		return grokToolUpdateTruncatedNotice
-	}
-	return truncatedAnswerNotice
 }
 
 func (p *selectiveJSONReader) retainsClaudeScalar(path []string) bool {
@@ -586,12 +573,6 @@ func (p *selectiveJSONReader) recordClaudeAuthValue(path []string, depth int, ki
 // retainedStructuredStringLimit returns the byte ceiling and whether the field
 // may be returned with the explicit final-answer truncation notice.
 func (p *selectiveJSONReader) retainedStructuredStringLimit(path []string) (int, bool) {
-	if len(path) == 3 && path[0] == jsonContentKey && path[1] == jsonContentKey && path[2] == jsonTextKey {
-		return grokToolUpdateTextBytes, true
-	}
-	if len(path) == 1 && path[0] == jsonDataKey {
-		return grokEventDataBytes, true
-	}
 	key := path[len(path)-1]
 	switch key {
 	case jsonResultKey, jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResponseKey:
@@ -780,7 +761,7 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "isApiErrorMessage", "subtype", jsonStatusKey, jsonDataKey, "stopReason", "stop_reason":
+		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "isApiErrorMessage", "subtype", jsonStatusKey, "stopReason", "stop_reason":
 			return true
 		}
 	}
@@ -797,9 +778,6 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
 	}
 	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == museModelsKey && path[2] == modelParameter {
-		return true
-	}
-	if len(path) == 3 && path[0] == jsonContentKey && path[1] == jsonContentKey && path[2] == jsonTextKey {
 		return true
 	}
 	return (len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "run_stream" && (path[2] == jsonKindKey || path[2] == "id")) ||
