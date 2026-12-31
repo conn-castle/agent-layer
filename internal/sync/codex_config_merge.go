@@ -60,24 +60,19 @@ type codexPathValue struct {
 	value any
 }
 
-// codexManagedTerminalTitle preserves the explicit agent_specific order while
-// ensuring a non-empty native TUI title emits a sufficiently early thread
-// identifier for the HerdR recovery hook. An explicit empty list is Codex's
-// supported title opt-out and deliberately disables title-based recovery.
-func codexManagedTerminalTitle(agentSpecific, existingNative map[string]any) ([]string, error) {
+// Explicit agent settings take precedence over the existing native title.
+func codexManagedTerminalTitle(agentSpecific, existingNative map[string]any) ([]any, error) {
 	if tui, exists := agentSpecific[codexTUIKey]; exists {
 		if _, ok := tui.(map[string]any); !ok {
 			return nil, errors.New("agents.codex.agent_specific.tui must be a table")
 		}
 	}
 	path := []string{codexTUIKey, codexTerminalTitleKey}
-	if value, exists := tomlpatch.ValueAtPath(agentSpecific, path); exists {
-		return herdr.CodexTitleWithThreadID(value)
+	value, exists := tomlpatch.ValueAtPath(agentSpecific, path)
+	if !exists {
+		value, exists = tomlpatch.ValueAtPath(existingNative, path)
 	}
-	if value, exists := tomlpatch.ValueAtPath(existingNative, path); exists {
-		return herdr.CodexTitleWithThreadID(value)
-	}
-	return herdr.DefaultCodexTitle(), nil
+	return herdr.CodexTerminalTitle(value, exists)
 }
 
 func readExistingCodexConfig(sys system, path string) (string, error) {
@@ -186,11 +181,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 		if err != nil {
 			return "", nil, fmt.Errorf("invalid Codex tui.terminal_title in %s: %w", path, err)
 		}
-		titleValue := make([]any, len(title))
-		for i := range title {
-			titleValue[i] = title[i]
-		}
-		if err := setManagedCodexPath(editor, existingMap, titlePath, titleValue); err != nil {
+		if err := setManagedCodexPath(editor, existingMap, titlePath, title); err != nil {
 			return "", nil, err
 		}
 	}

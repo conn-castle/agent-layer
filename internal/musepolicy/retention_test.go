@@ -535,7 +535,7 @@ func TestCommandPolicyUncleanReceiptsAreUnknown(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".muse/agent-layer-policy.json"), data, 0o600))
 			// Shared receipt parsing keeps its existing validation contract.
-			parsed, err := parseReceipt(data)
+			parsed, err := ParseReceipt(data)
 			require.NoError(t, err)
 			require.Equal(t, receipt, *parsed)
 			inspection, err := Inspect(context.Background(), dir, root)

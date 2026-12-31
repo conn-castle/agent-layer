@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -12,9 +13,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-// Receipt authorizes bounded cleanup of a workspace's native policy rules
-// without probing native user state in projects that never enabled Muse. It
-// contains no credentials. Keep this format compatible with existing syncs.
+// Receipt authorizes bounded cleanup of a workspace's native policy rules.
+// It contains no credentials. Keep this format compatible with existing syncs.
 type Receipt struct {
 	GeneratedBy string `json:"generated_by"`
 	Directory   string `json:"directory"`
@@ -25,24 +25,22 @@ type Receipt struct {
 // receipt returns nil. Unclean recorded paths are returned as stored so enabled
 // sync can repair them; RetirementDirectory refuses to act on them.
 func ReadReceipt(path string) (*Receipt, error) {
-	info, err := os.Lstat(path)
+	file, err := fsutil.OpenRegularFileNoFollow(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, receiptReadError(path, err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("read Muse policy ownership receipt %s: must be a regular file, not a symlink or special file", path)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- workspace receipt path, checked regular above.
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, receiptReadError(path, err)
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, fmt.Errorf("invalid Agent Layer Muse policy ownership receipt %s: empty document", path)
 	}
-	receipt, err := parseReceipt(data)
+	receipt, err := ParseReceipt(data)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Agent Layer Muse policy ownership receipt %s: %w", path, err)
 	}
@@ -51,8 +49,9 @@ func ReadReceipt(path string) (*Receipt, error) {
 
 // receiptReadError names the path once, dropping the copy in a PathError.
 func receiptReadError(path string, err error) error {
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
+	if errors.Is(err, fsutil.ErrNotRegularFile) {
+		err = fsutil.ErrNotRegularFile
+	} else if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 		err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
 	}
 	return fmt.Errorf("read Muse policy ownership receipt %s: %w", path, err)
@@ -70,12 +69,8 @@ func WriteReceipt(path, directory, root string) error {
 	return fsutil.WriteFileAtomicIfChanged(path, append(data, '\n'), 0o600)
 }
 
-// RetirementDirectory returns the native policy directory recorded for this
-// workspace, or "" without a receipt. Directory and Root are forgeable local
-// JSON; they are never used as SyncCommands arguments unless both paths are
-// clean and Root exactly matches the trusted current workspace. A previous
-// native directory for this same workspace may still be retired after HOME/XDG
-// changes.
+// RetirementDirectory permits cleanup after HOME/XDG changes only when
+// the receipt names this exact workspace and both paths are clean.
 func (receipt *Receipt) RetirementDirectory(root string) (string, error) {
 	if receipt == nil {
 		return "", nil
@@ -93,7 +88,8 @@ func (receipt *Receipt) hasCleanPaths() bool {
 	return filepath.Clean(receipt.Root) == receipt.Root && filepath.Clean(receipt.Directory) == receipt.Directory
 }
 
-func parseReceipt(data []byte) (*Receipt, error) {
+// ParseReceipt validates the shared Agent Layer ownership receipt format.
+func ParseReceipt(data []byte) (*Receipt, error) {
 	var receipt Receipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
 		return nil, err
