@@ -541,37 +541,8 @@ func executeProviderWithTermination(
 	if err := recordIsolatedHelperIntent(root, run, command); err != nil {
 		return executionResult{}, err
 	}
-	if command.Provider == AgentMuse && command.RunMode == dispatchModeResume {
-		if command.MuseBaseline == nil {
-			baseline, err := readMuseRecoveryBaseline(command, root, museBaselineRead{
-				attempts:   museBaselineAttempts,
-				timeout:    museBaselineAttemptTimeout,
-				stderrPath: filepath.Join(run.Dir, museBaselineStderrFile),
-				stop:       func() error { return dispatchLaunchRefused(root, run.Record.ID) },
-				logRetry:   func(line string) { appendWorkerLog(run.Dir, line) },
-			})
-			// A cancellation or fence keeps the refusal startFencedProvider would give.
-			var stopped *museBaselineStopped
-			if errors.As(err, &stopped) {
-				return executionResult{}, stopped.err
-			}
-			if err != nil {
-				return executionResult{}, wrapExitError(ExitTargetFailure, "read Muse recovery baseline before launch", err)
-			}
-			baseline, err = resolveMuseRecoveryBaseline(root, run.Record.PreviousRunID, baseline)
-			if err != nil {
-				return executionResult{}, wrapExitError(ExitTargetFailure, "establish Muse recovery ownership before launch", err)
-			}
-			command.MuseBaseline = baseline
-		}
-		if command.MuseBaseline.SessionID != command.SessionID {
-			return executionResult{}, exitError(ExitTargetFailure, "Muse recovery baseline belongs to another session")
-		}
-		baseline := command.MuseBaseline
-		baseline.verifyRoot = func(id string) (*museRecoveryBaseline, error) {
-			return verifyMuseResumedRoot(command, root, filepath.Join(run.Dir, museBaselineStderrFile), baseline, id)
-		}
-		run.Record.MuseRecovery = command.MuseBaseline
+	if err := prepareMuseRecoveryBaseline(&command, run, root); err != nil {
+		return executionResult{}, err
 	}
 
 	approvalObserver, observerErr := startMuseApprovalObserver(command, root)
@@ -609,245 +580,25 @@ func executeProviderWithTermination(
 	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
 	defer stopForwarder()
 
-	var result executionResult
-	var pendingAnswer string
-	var pendingWorkflow bool
-	// lastDiagnostic keeps the latest non-terminal provider error, such as a
-	// Codex error event, so a run that then exits without a terminal failure
-	// event still includes the last reported diagnostic.
-	var lastDiagnostic string
-	var resultMu sync.Mutex
-	var usage *Usage
-	var semanticErr error
-	var preExecutionRejection bool
-	var lastPersisted time.Time
-	var lastEvent providerEvent
-	var stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
-	semanticTerminal := func() bool {
-		resultMu.Lock()
-		defer resultMu.Unlock()
-		return result.Complete || preExecutionRejection
-	}
-	reportLifecycle := func(snapshot providerLifecycleSnapshot) error {
-		resultMu.Lock()
-		snapshot.SemanticTerminal = result.Complete || preExecutionRejection
-		snapshot.PendingWorkflow = pendingWorkflow
-		snapshot.RootID, snapshot.BackgroundID = lastEvent.RootID, lastEvent.BackgroundID
-		snapshot.CandidateRootID, snapshot.RootEvidence = lastEvent.CandidateID, lastEvent.Recovery
-		snapshot.Cursor, snapshot.Sequence, snapshot.LineageSource = lastEvent.Cursor, lastEvent.Sequence, lastEvent.LineageSource
-		if !lastEvent.ReceivedAt.IsZero() {
-			received := lastEvent.ReceivedAt
-			snapshot.LastReceivedAt = &received
-		}
-		resultMu.Unlock()
-		snapshot.ObservedAt = time.Now().UTC()
-		snapshot.StdoutDrained, snapshot.StderrDrained = stdoutDrained.Load(), stderrDrained.Load()
-		snapshot.StdoutReaderDone, snapshot.StderrReaderDone = stdoutReaderDone.Load(), stderrReaderDone.Load()
-		snapshot.StdoutWritersClosed = snapshot.StdoutDrained || providerPipeWritersClosed(stdoutPipe)
-		snapshot.StderrWritersClosed = snapshot.StderrDrained || providerPipeWritersClosed(stderrPipe)
-		snapshot.Build = buildIdentity
-		snapshot.Recovery = command.MuseBaseline
-		return json.NewEncoder(events).Encode(providerEvent{Kind: "lifecycle", ReceivedAt: snapshot.ObservedAt, Lifecycle: &snapshot})
-	}
-	terminal := make(chan struct{}, 1)
-	setFailure := func(err error) {
-		if err == nil {
-			return
-		}
-		resultMu.Lock()
-		preExecutionRejection = false
-		if semanticErr == nil {
-			semanticErr = err
-		}
-		resultMu.Unlock()
-		termination.request()
-	}
-	consume := func(event providerEvent) error {
-		current, loadErr := loadRunRecord(root, run.Record.ID)
-		resultMu.Lock()
-		defer resultMu.Unlock()
-		usage = latestUsage(usage, command.RunMode, event)
-		if event.checkpoint != nil {
-			run.checkpoint = *event.checkpoint
-		}
-		if loadErr == nil && current.State == dispatchStateCancelled {
-			preExecutionRejection = false
-			semanticErr = errors.New("dispatch was cancelled")
-			return semanticErr
-		}
-		if preExecutionRejection {
-			preExecutionRejection = false
-			return semanticErr
-		}
-		now := time.Now().UTC()
-		run.Record.LastActivityAt = &now
-		delivery := run.Record.PromptDelivery
-		if command.Provider == AgentMuse && event.Kind == eventSession && event.RootID != "" {
-			run.Record.PromptDelivery = promptDelivered
-			run.Record.MuseRootID = event.RootID
-			run.Record.MuseRootCursor = event.Cursor
-			run.Record.MuseRootSequence = event.Sequence
-			if event.Recovery != nil {
-				run.Record.MuseRecovery = event.Recovery
-			}
-		}
-		switch event.Kind {
-		case eventSession:
-			if err := command.validateSessionEvent(current, loadErr, result.SessionID, event.SessionID); err != nil {
-				semanticErr = err
-				return err
-			}
-			if command.Provider == AgentClaude {
-				run.Record.PromptDelivery = promptDelivered
-			}
-			result.SessionID = event.SessionID
-			run.Record.ProviderSessionID = event.SessionID
-			// Only this reader updates run.Record. Local persistence must not
-			// hold the result lock needed by provider shutdown containment.
-			resultMu.Unlock()
-			persistErr := persist(event.SessionID)
-			resultMu.Lock()
-			if persistErr != nil {
-				if semanticErr == nil {
-					semanticErr = persistErr
-				}
-				return persistErr
-			}
-			if command.usesRPC() {
-				// The synchronous session event is the last step before
-				// the prompt request. The revision-checked write below must
-				// revoke non-delivery before any prompt bytes can escape.
-				run.Record.PromptDelivery = statusUnknown
-			}
-		case eventProgress:
-			if command.progressProvesDelivery(event.Activity) {
-				run.Record.PromptDelivery = promptDelivered
-			}
-			if event.Activity == "muse_waiting_for_background_answer" || event.Activity == "claude_waiting_for_background_tasks" {
-				pendingWorkflow = true
-			}
-			if event.Reason != "" {
-				lastDiagnostic = event.Reason
-			}
-		case eventAnswer:
-			run.Record.PromptDelivery = promptDelivered
-			pendingAnswer = event.Answer
-			result.AnswerSeen = true
-			run.Record.LastOutputAt = &now
-		case eventContinuation:
-			pendingWorkflow = true
-			result.Complete = false
-			result.AnswerSeen = false
-			pendingAnswer = ""
-			notifyTerminal(terminal)
-		case eventComplete:
-			run.Record.PromptDelivery = promptDelivered
-			pendingWorkflow = false
-			result.Complete = true
-			notifyTerminal(terminal)
-		case eventFailure:
-			if command.allowPreExecutionRejection(event, result, run.Record, semanticErr) {
-				semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
-				preExecutionRejection = true
-				notifyTerminal(terminal)
-				return nil
-			}
-			preExecutionRejection = false
-			semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
-			return semanticErr
-		}
-		// Never leave new delivery evidence only in memory.
-		if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && now.Sub(lastPersisted) < progressActivityPersistInterval {
-			return nil
-		}
-		resultMu.Unlock()
-		writeErr := writeRunRecord(run.Dir, &run.Record)
-		resultMu.Lock()
-		if writeErr != nil {
-			if semanticErr == nil {
-				semanticErr = writeErr
-			}
-			return writeErr
-		}
-		lastPersisted = now
-		return nil
+	e := &providerExecution{
+		command: command, root: root, run: run, persist: persist, buildIdentity: buildIdentity,
+		termination: termination, pipes: &pipes, terminal: make(chan struct{}, 1),
+		stdout: providerStdout, stderr: providerStderr, events: events, lineage: lineage,
+		leader: RunRecord{PID: leaderPID, ProcessGroupID: leaderGroupID, ProcessStartIdentity: leaderStart},
 	}
 	if approvalObserver != nil {
 		go func() {
 			if err := approvalObserver.wait(); err != nil {
-				setFailure(err)
+				e.setFailure(err)
 			}
 		}()
 	}
-
-	streamErr := make(chan error, 1)
-	stderrErr := make(chan error, 1)
-	go func() {
-		consumeProviderEvent := func(event providerEvent) error {
-			if err := event.sanitize(command.RedactSecrets); err != nil {
-				return err
-			}
-			resultMu.Lock()
-			lastEvent = event
-			resultMu.Unlock()
-			if err := json.NewEncoder(events).Encode(event); err != nil {
-				return err
-			}
-			if event.Kind == eventFailure {
-				snapshot := providerLifecycleSnapshot{Trigger: "protocol_rejection", LeaderObservation: processStatus(leaderPID, leaderStart), TerminationRequested: termination.hasRequested()}
-				_, snapshot.GroupObservation, snapshot.GroupProof = observeTermination(RunRecord{PID: leaderPID, ProcessGroupID: leaderGroupID, ProcessStartIdentity: leaderStart})
-				if err := reportLifecycle(snapshot); err != nil {
-					return err
-				}
-			}
-			return consume(event)
-		}
-		var err error
-		switch {
-		case command.UseACP:
-			err = runACPDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
-		case command.usesRPC():
-			err = runCodexIsolatedDispatch(pipes.acpWrite, stdoutPipe, providerStdout, command, prompt, root, run, consumeProviderEvent, &pipesForceClosed)
-		default:
-			err = readStructuredEventsWithSessionMCP(stdoutPipe, providerStdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, consumeProviderEvent, func(evidence claudeLineageEvidence) error {
-				if writeErr := json.NewEncoder(lineage).Encode(evidence); writeErr != nil {
-					return writeErr
-				}
-				activity := "claude_lineage_invalid"
-				switch evidence.Kind {
-				case lineageKindToolUse:
-					activity = "claude_agent_tool_use"
-				case lineageKindTaskStarted:
-					activity = "claude_task_started"
-				case lineageKindTaskTerminal:
-					activity = "claude_task_" + evidence.Status
-				}
-				return consume(providerEvent{Kind: eventProgress, Activity: activity})
-			}, command.MuseBaseline)
-		}
-		stdoutDrained.Store(err == nil)
-		stdoutReaderDone.Store(true)
-		err = filterForcedPipeClose(err, &pipesForceClosed)
-		if err != nil {
-			setFailure(err)
-		}
-		streamErr <- err
-	}()
-	go func() {
-		_, err := io.Copy(providerStderr, stderrPipe)
-		stderrDrained.Store(err == nil)
-		stderrReaderDone.Store(true)
-		err = filterForcedPipeClose(err, &pipesForceClosed)
-		if err != nil {
-			setFailure(fmt.Errorf("capture provider stderr: %w", err))
-		}
-		stderrErr <- err
-	}()
+	streamErr, stderrErr := e.startReaders(prompt)
 	var host *isolatedbridge.Host
 	if command.Isolated != nil {
-		host, err = pipes.startMux(muxCtx, command, prompt, termination.request, setFailure)
+		host, err = pipes.startMux(muxCtx, command, prompt, termination.request, e.setFailure)
 		if err != nil {
-			setFailure(err)
+			e.setFailure(err)
 		}
 	}
 
@@ -866,7 +617,7 @@ func executeProviderWithTermination(
 	}
 	streamResult, stderrResult, waitErr, terminationErr := awaitProviderCompletion(
 		cmd, termination, leaderPID, leaderGroupID, leaderStart,
-		stdoutPipe, stderrPipe, &pipesForceClosed, streamErr, stderrErr, terminal, setFailure, semanticTerminal, reportLifecycle, stopSessionMCPAsync,
+		stdoutPipe, stderrPipe, &e.pipesForceClosed, streamErr, stderrErr, e.terminal, e.setFailure, e.semanticTerminal, e.reportLifecycle, stopSessionMCPAsync,
 	)
 	stopSessionMCPAsync()
 	bridgeDrained := command.Isolated == nil
@@ -883,7 +634,7 @@ func executeProviderWithTermination(
 	// Stop the observer first: an isolated observer runs in a helper container
 	// that the run-wide removal below would otherwise kill underneath it.
 	if err := approvalObserver.stop(); err != nil {
-		setFailure(err)
+		e.setFailure(err)
 	}
 	if command.Isolated != nil {
 		if rmErr := isolatedRunContainers(command.Env, run.Record).Remove(); rmErr != nil {
@@ -893,21 +644,332 @@ func executeProviderWithTermination(
 	if sessionMCPErr != nil {
 		terminationErr = errors.Join(terminationErr, sessionMCPErr)
 	}
-	signal := caughtSignal()
-	resultMu.Lock()
-	currentSemanticErr := semanticErr
-	diagnostic := lastDiagnostic
-	rejectedBeforeExecution := preExecutionRejection && bridgeDrained &&
-		stdoutDrained.Load() && stderrDrained.Load() &&
+	return e.finalize(caughtSignal(), bridgeDrained, inputErr, streamResult, stderrResult, waitErr, terminationErr)
+}
+
+// prepareMuseRecoveryBaseline establishes the recovery baseline a resumed Muse
+// session must own before its provider launches.
+func prepareMuseRecoveryBaseline(command *providerCommand, run *dispatchRun, root string) error {
+	if command.Provider != AgentMuse || command.RunMode != dispatchModeResume {
+		return nil
+	}
+	if command.MuseBaseline == nil {
+		baseline, err := readMuseRecoveryBaseline(*command, root, museBaselineRead{
+			attempts:   museBaselineAttempts,
+			timeout:    museBaselineAttemptTimeout,
+			stderrPath: filepath.Join(run.Dir, museBaselineStderrFile),
+			stop:       func() error { return dispatchLaunchRefused(root, run.Record.ID) },
+			logRetry:   func(line string) { appendWorkerLog(run.Dir, line) },
+		})
+		// A cancellation or fence keeps the refusal startFencedProvider would give.
+		var stopped *museBaselineStopped
+		if errors.As(err, &stopped) {
+			return stopped.err
+		}
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "read Muse recovery baseline before launch", err)
+		}
+		baseline, err = resolveMuseRecoveryBaseline(root, run.Record.PreviousRunID, baseline)
+		if err != nil {
+			return wrapExitError(ExitTargetFailure, "establish Muse recovery ownership before launch", err)
+		}
+		command.MuseBaseline = baseline
+	}
+	if command.MuseBaseline.SessionID != command.SessionID {
+		return exitError(ExitTargetFailure, "Muse recovery baseline belongs to another session")
+	}
+	baseline := command.MuseBaseline
+	baseline.verifyRoot = func(id string) (*museRecoveryBaseline, error) {
+		return verifyMuseResumedRoot(*command, root, filepath.Join(run.Dir, museBaselineStderrFile), baseline, id)
+	}
+	run.Record.MuseRecovery = command.MuseBaseline
+	return nil
+}
+
+// providerExecution is the state a launched provider's readers, termination
+// monitor, and final result share.
+type providerExecution struct {
+	command       providerCommand
+	root          string
+	run           *dispatchRun
+	persist       func(string) error
+	buildIdentity agentLayerBuildIdentity
+	leader        RunRecord
+	termination   *providerTermination
+	pipes         *providerPipes
+	terminal      chan struct{}
+
+	stdout, stderr, events, lineage *captureWriter
+
+	stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
+
+	mu              sync.Mutex
+	result          executionResult
+	pendingAnswer   string
+	pendingWorkflow bool
+	// lastDiagnostic keeps the latest non-terminal provider error, such as a
+	// Codex error event, so a run that then exits without a terminal failure
+	// event still includes the last reported diagnostic.
+	lastDiagnostic        string
+	usage                 *Usage
+	semanticErr           error
+	preExecutionRejection bool
+	lastPersisted         time.Time
+	lastEvent             providerEvent
+}
+
+func (e *providerExecution) semanticTerminal() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.result.Complete || e.preExecutionRejection
+}
+
+func (e *providerExecution) reportLifecycle(snapshot providerLifecycleSnapshot) error {
+	e.mu.Lock()
+	snapshot.SemanticTerminal = e.result.Complete || e.preExecutionRejection
+	snapshot.PendingWorkflow = e.pendingWorkflow
+	snapshot.RootID, snapshot.BackgroundID = e.lastEvent.RootID, e.lastEvent.BackgroundID
+	snapshot.CandidateRootID, snapshot.RootEvidence = e.lastEvent.CandidateID, e.lastEvent.Recovery
+	snapshot.Cursor, snapshot.Sequence, snapshot.LineageSource = e.lastEvent.Cursor, e.lastEvent.Sequence, e.lastEvent.LineageSource
+	if !e.lastEvent.ReceivedAt.IsZero() {
+		received := e.lastEvent.ReceivedAt
+		snapshot.LastReceivedAt = &received
+	}
+	e.mu.Unlock()
+	snapshot.ObservedAt = time.Now().UTC()
+	snapshot.StdoutDrained, snapshot.StderrDrained = e.stdoutDrained.Load(), e.stderrDrained.Load()
+	snapshot.StdoutReaderDone, snapshot.StderrReaderDone = e.stdoutReaderDone.Load(), e.stderrReaderDone.Load()
+	snapshot.StdoutWritersClosed = snapshot.StdoutDrained || providerPipeWritersClosed(e.pipes.stdout)
+	snapshot.StderrWritersClosed = snapshot.StderrDrained || providerPipeWritersClosed(e.pipes.stderr)
+	snapshot.Build = e.buildIdentity
+	snapshot.Recovery = e.command.MuseBaseline
+	return json.NewEncoder(e.events).Encode(providerEvent{Kind: "lifecycle", ReceivedAt: snapshot.ObservedAt, Lifecycle: &snapshot})
+}
+
+func (e *providerExecution) setFailure(err error) {
+	if err == nil {
+		return
+	}
+	e.mu.Lock()
+	e.preExecutionRejection = false
+	if e.semanticErr == nil {
+		e.semanticErr = err
+	}
+	e.mu.Unlock()
+	e.termination.request()
+}
+
+// consume applies one provider event to the run record and the pending result.
+func (e *providerExecution) consume(event providerEvent) error {
+	run := e.run
+	current, loadErr := loadRunRecord(e.root, run.Record.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.usage = latestUsage(e.usage, e.command.RunMode, event)
+	if event.checkpoint != nil {
+		run.checkpoint = *event.checkpoint
+	}
+	if loadErr == nil && current.State == dispatchStateCancelled {
+		e.preExecutionRejection = false
+		e.semanticErr = errors.New("dispatch was cancelled")
+		return e.semanticErr
+	}
+	if e.preExecutionRejection {
+		e.preExecutionRejection = false
+		return e.semanticErr
+	}
+	now := time.Now().UTC()
+	run.Record.LastActivityAt = &now
+	delivery := run.Record.PromptDelivery
+	if e.command.Provider == AgentMuse && event.Kind == eventSession && event.RootID != "" {
+		run.Record.PromptDelivery = promptDelivered
+		run.Record.MuseRootID = event.RootID
+		run.Record.MuseRootCursor = event.Cursor
+		run.Record.MuseRootSequence = event.Sequence
+		if event.Recovery != nil {
+			run.Record.MuseRecovery = event.Recovery
+		}
+	}
+	switch event.Kind {
+	case eventSession:
+		if err := e.command.validateSessionEvent(current, loadErr, e.result.SessionID, event.SessionID); err != nil {
+			e.semanticErr = err
+			return err
+		}
+		if e.command.Provider == AgentClaude {
+			run.Record.PromptDelivery = promptDelivered
+		}
+		e.result.SessionID = event.SessionID
+		run.Record.ProviderSessionID = event.SessionID
+		// Only this reader updates run.Record. Local persistence must not
+		// hold the result lock needed by provider shutdown containment.
+		e.mu.Unlock()
+		persistErr := e.persist(event.SessionID)
+		e.mu.Lock()
+		if persistErr != nil {
+			if e.semanticErr == nil {
+				e.semanticErr = persistErr
+			}
+			return persistErr
+		}
+		if e.command.usesRPC() {
+			// The synchronous session event is the last step before
+			// the prompt request. The revision-checked write below must
+			// revoke non-delivery before any prompt bytes can escape.
+			run.Record.PromptDelivery = statusUnknown
+		}
+	case eventProgress:
+		if e.command.progressProvesDelivery(event.Activity) {
+			run.Record.PromptDelivery = promptDelivered
+		}
+		if event.Activity == "muse_waiting_for_background_answer" || event.Activity == "claude_waiting_for_background_tasks" {
+			e.pendingWorkflow = true
+		}
+		if event.Reason != "" {
+			e.lastDiagnostic = event.Reason
+		}
+	case eventAnswer:
+		run.Record.PromptDelivery = promptDelivered
+		e.pendingAnswer = event.Answer
+		e.result.AnswerSeen = true
+		run.Record.LastOutputAt = &now
+	case eventContinuation:
+		e.pendingWorkflow = true
+		e.result.Complete = false
+		e.result.AnswerSeen = false
+		e.pendingAnswer = ""
+		notifyTerminal(e.terminal)
+	case eventComplete:
+		run.Record.PromptDelivery = promptDelivered
+		e.pendingWorkflow = false
+		e.result.Complete = true
+		notifyTerminal(e.terminal)
+	case eventFailure:
+		if e.command.allowPreExecutionRejection(event, e.result, run.Record, e.semanticErr) {
+			e.semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
+			e.preExecutionRejection = true
+			notifyTerminal(e.terminal)
+			return nil
+		}
+		e.preExecutionRejection = false
+		e.semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
+		return e.semanticErr
+	}
+	// Never leave new delivery evidence only in memory.
+	if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && now.Sub(e.lastPersisted) < progressActivityPersistInterval {
+		return nil
+	}
+	e.mu.Unlock()
+	writeErr := writeRunRecord(run.Dir, &run.Record)
+	e.mu.Lock()
+	if writeErr != nil {
+		if e.semanticErr == nil {
+			e.semanticErr = writeErr
+		}
+		return writeErr
+	}
+	e.lastPersisted = now
+	return nil
+}
+
+// consumeProviderEvent records a provider event before applying it.
+func (e *providerExecution) consumeProviderEvent(event providerEvent) error {
+	if err := event.sanitize(e.command.RedactSecrets); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.lastEvent = event
+	e.mu.Unlock()
+	if err := json.NewEncoder(e.events).Encode(event); err != nil {
+		return err
+	}
+	if event.Kind == eventFailure {
+		snapshot := providerLifecycleSnapshot{Trigger: "protocol_rejection", LeaderObservation: processStatus(e.leader.PID, e.leader.ProcessStartIdentity), TerminationRequested: e.termination.hasRequested()}
+		_, snapshot.GroupObservation, snapshot.GroupProof = observeTermination(e.leader)
+		if err := e.reportLifecycle(snapshot); err != nil {
+			return err
+		}
+	}
+	return e.consume(event)
+}
+
+func (e *providerExecution) consumeClaudeLineage(evidence claudeLineageEvidence) error {
+	if writeErr := json.NewEncoder(e.lineage).Encode(evidence); writeErr != nil {
+		return writeErr
+	}
+	activity := "claude_lineage_invalid"
+	switch evidence.Kind {
+	case lineageKindToolUse:
+		activity = "claude_agent_tool_use"
+	case lineageKindTaskStarted:
+		activity = "claude_task_started"
+	case lineageKindTaskTerminal:
+		activity = "claude_task_" + evidence.Status
+	}
+	return e.consume(providerEvent{Kind: eventProgress, Activity: activity})
+}
+
+// readProviderEvents runs the provider's event loop until its stdout ends.
+func (e *providerExecution) readProviderEvents(prompt []byte) error {
+	command, stdoutPipe := e.command, e.pipes.stdout
+	switch {
+	case command.UseACP:
+		return runACPDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+	case command.usesRPC():
+		return runCodexIsolatedDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+	default:
+		return readStructuredEventsWithSessionMCP(stdoutPipe, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)
+	}
+}
+
+// startReaders drains provider stdout and stderr, reporting each reader's
+// result on its returned channel.
+func (e *providerExecution) startReaders(prompt []byte) (streamErr, stderrErr chan error) {
+	streamErr = make(chan error, 1)
+	stderrErr = make(chan error, 1)
+	go func() {
+		err := e.readProviderEvents(prompt)
+		e.stdoutDrained.Store(err == nil)
+		e.stdoutReaderDone.Store(true)
+		err = filterForcedPipeClose(err, &e.pipesForceClosed)
+		if err != nil {
+			e.setFailure(err)
+		}
+		streamErr <- err
+	}()
+	go func() {
+		_, err := io.Copy(e.stderr, e.pipes.stderr)
+		e.stderrDrained.Store(err == nil)
+		e.stderrReaderDone.Store(true)
+		err = filterForcedPipeClose(err, &e.pipesForceClosed)
+		if err != nil {
+			e.setFailure(fmt.Errorf("capture provider stderr: %w", err))
+		}
+		stderrErr <- err
+	}()
+	return streamErr, stderrErr
+}
+
+// finalize resolves the execution result once the provider and its readers
+// have stopped.
+func (e *providerExecution) finalize(signal os.Signal, bridgeDrained bool, inputErr, streamResult, stderrResult, waitErr, terminationErr error) (executionResult, error) {
+	provider := e.command.Provider
+	e.mu.Lock()
+	currentSemanticErr := e.semanticErr
+	diagnostic := e.lastDiagnostic
+	rejectedBeforeExecution := e.preExecutionRejection && bridgeDrained &&
+		e.stdoutDrained.Load() && e.stderrDrained.Load() &&
 		streamResult == nil && stderrResult == nil &&
-		!pipesForceClosed.Load() && !termination.hasRequested() &&
+		!e.pipesForceClosed.Load() && !e.termination.hasRequested() &&
 		terminationErr == nil && providerExitedNormally(waitErr)
-	result.Usage = usage
-	resultMu.Unlock()
-	primaryErr := resolveProviderPrimaryError(command.Provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
+	result := e.result
+	result.Usage = e.usage
+	result.Answer = e.pendingAnswer
+	e.mu.Unlock()
+	primaryErr := resolveProviderPrimaryError(provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
 	if inputErr != nil && signal == nil && !rejectedBeforeExecution {
 		if primaryErr == nil {
-			primaryErr = withProviderDiagnostic(providerSemanticError(command.Provider, inputErr, false), diagnostic)
+			primaryErr = withProviderDiagnostic(providerSemanticError(provider, inputErr, false), diagnostic)
 		} else {
 			primaryErr = errors.Join(primaryErr, inputErr)
 		}
@@ -919,12 +981,8 @@ func executeProviderWithTermination(
 		return executionResult{Usage: result.Usage}, primaryErr
 	}
 	if !result.Complete || !result.AnswerSeen || result.SessionID == "" {
-		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", command.Provider)), diagnostic)
+		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", provider)), diagnostic)
 	}
-	resultMu.Lock()
-	terminalAnswer := pendingAnswer
-	resultMu.Unlock()
-	result.Answer = terminalAnswer
 	return result, nil
 }
 

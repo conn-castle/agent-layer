@@ -108,7 +108,7 @@ func claudeUsage(fields map[string]any) (usage *Usage, sessionTotal bool) {
 }
 
 func claudeModelUsage(fields map[string]any, key string) *Usage {
-	models, _ := mapValueV013(fields, key)
+	models, _ := mapValue(fields, key)
 	var total *Usage
 	for model, value := range models {
 		item, _ := value.(map[string]any)
@@ -199,8 +199,8 @@ func museUsage(payload map[string]any) *Usage {
 	aggregated := calls == nil || *calls != len(models)
 	var total *Usage
 	for _, item := range models {
-		raw, _ := mapValueV013(item, jsonPayloadKey)
-		raw, _ = mapValueV013(raw, museModelsKey)
+		raw, _ := mapValue(item, jsonPayloadKey)
+		raw, _ = mapValue(raw, museModelsKey)
 		model, _ := raw[modelParameter].(string)
 		// Muse run.usage reports inclusive input without a cache-write count.
 		usage := streamUsage(AgentMuse, model, pricing.StreamUsage{

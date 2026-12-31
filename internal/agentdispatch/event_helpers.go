@@ -2,7 +2,7 @@ package agentdispatch
 
 import "strings"
 
-func claudeResultIsErrorV013(raw map[string]any) bool {
+func claudeResultIsError(raw map[string]any) bool {
 	if isErr, ok := raw["is_error"].(bool); ok && isErr {
 		return true
 	}
@@ -10,19 +10,19 @@ func claudeResultIsErrorV013(raw map[string]any) bool {
 	return strings.HasPrefix(subtype, "error")
 }
 
-func claudeTextDeltaV013(raw map[string]any) (string, bool) {
-	if delta, ok := mapValueV013(raw, "delta"); ok {
-		return textFromDeltaV013(delta)
+func claudeTextDelta(raw map[string]any) (string, bool) {
+	if delta, ok := mapValue(raw, "delta"); ok {
+		return textFromDelta(delta)
 	}
-	if event, ok := mapValueV013(raw, "event"); ok {
-		if delta, ok := mapValueV013(event, "delta"); ok {
-			return textFromDeltaV013(delta)
+	if event, ok := mapValue(raw, "event"); ok {
+		if delta, ok := mapValue(event, "delta"); ok {
+			return textFromDelta(delta)
 		}
 	}
 	return "", false
 }
 
-func textFromDeltaV013(delta map[string]any) (string, bool) {
+func textFromDelta(delta map[string]any) (string, bool) {
 	if deltaType, _ := delta[jsonTypeKey].(string); deltaType != textDeltaActivity {
 		return "", false
 	}
@@ -30,7 +30,7 @@ func textFromDeltaV013(delta map[string]any) (string, bool) {
 	return text, ok
 }
 
-func firstStringV013(values map[string]any, keys ...string) (string, bool) {
+func firstString(values map[string]any, keys ...string) (string, bool) {
 	for _, key := range keys {
 		if value, ok := values[key].(string); ok {
 			return value, true
@@ -39,7 +39,7 @@ func firstStringV013(values map[string]any, keys ...string) (string, bool) {
 	return "", false
 }
 
-func mapValueV013(values map[string]any, key string) (map[string]any, bool) {
+func mapValue(values map[string]any, key string) (map[string]any, bool) {
 	value, ok := values[key].(map[string]any)
 	return value, ok
 }

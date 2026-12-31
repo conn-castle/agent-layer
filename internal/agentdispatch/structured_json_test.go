@@ -140,7 +140,7 @@ func TestStructuredEventParserRetainsOnlyAllowlistedFields(t *testing.T) {
 	if _, retained := record.Fields["transcript"]; retained {
 		t.Fatalf("unselected provider content was retained: %#v", record.Fields)
 	}
-	if payload, _ := mapValueV013(record.Fields, jsonPayloadKey); payload["calls"] != nil {
+	if payload, _ := mapValue(record.Fields, jsonPayloadKey); payload["calls"] != nil {
 		t.Fatalf("retained calls outside run.usage: %#v", payload)
 	}
 	usage, retained := record.Fields["usage"].(map[string]any)
