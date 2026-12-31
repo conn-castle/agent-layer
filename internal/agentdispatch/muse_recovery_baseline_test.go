@@ -136,18 +136,12 @@ func TestMuseRecoveryBaselineReportsTimeoutStep(t *testing.T) {
 	}
 }
 
-// A host descendant that inherits stderr and outlives the host must not hold
-// the read: stderr is a file, so nothing waits for its writers to close it.
-func TestMuseRecoveryBaselineIgnoresStderrHeldByDescendant(t *testing.T) {
+// A host descendant that inherits stderr must neither hold the read nor outlive
+// the host. The launcher's own background update is disabled for that reason.
+func TestMuseRecoveryBaselineStopsDescendantHoldingStderr(t *testing.T) {
 	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
-	path, _ := writeMuseBaselineHost(t, "sleep 30 </dev/null >/dev/null &\necho $! > '"+pidFile+"'\n"+museHostAnswers)
-	t.Cleanup(func() {
-		data, err := os.ReadFile(pidFile) // #nosec G304 -- test-owned temporary path.
-		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && convErr == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
+	path, _ := writeMuseBaselineHost(t, "[ \"$MUSE_NO_AUTO_UPDATE\" = 1 ] || exit 9\nsleep 30 </dev/null >/dev/null &\necho $! > '"+pidFile+"'\n"+museHostAnswers)
 	started := time.Now()
 	if _, err := readTestMuseBaseline(path, museBaselineRead{attempts: 1, timeout: museNeverTimeout}); err != nil {
 		t.Fatalf("baseline error = %v", err)
@@ -155,6 +149,7 @@ func TestMuseRecoveryBaselineIgnoresStderrHeldByDescendant(t *testing.T) {
 	if elapsed := time.Since(started); elapsed >= 5*time.Second {
 		t.Fatalf("baseline read took %s; it waited for the descendant holding stderr", elapsed)
 	}
+	waitForProviderProcessExit(t, waitForProviderChildPID(t, pidFile))
 }
 
 // Every attempt appends to the run's stderr file; an error reports only the

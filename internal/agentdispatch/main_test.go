@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 // testSessionMCPRuntimeRootEnv is a test-binary-only environment variable used
@@ -317,7 +318,7 @@ func remainingTestChildren() ([]testChildProcess, error) {
 		found := false
 		for _, process := range processes {
 			if parents[process.parent] && !parents[process.pid] {
-				process.start = processStartIdentity(process.pid)
+				process.start = ownedprocess.StartIdentity(process.pid)
 				children = append(children, process)
 				parents[process.pid] = true
 				found = true
@@ -334,15 +335,15 @@ func signalTestChildren(children []testChildProcess, sig syscall.Signal) error {
 	var result error
 	for _, child := range children {
 		if child.pid == child.group && child.start != "" {
-			group := ownedProviderProcessGroup{pid: child.pid, pgid: child.group, start: child.start}
-			result = errors.Join(result, group.signal(sig))
+			group := ownedprocess.Group{PID: child.pid, PGID: child.group, Start: child.start}
+			result = errors.Join(result, group.Signal(sig))
 			groups[child.group] = true
 		}
 	}
 	for _, child := range children {
 		// Never signal the suite's own group or a group shared with unrelated
 		// processes. Individually terminate children without an owned leader.
-		if groups[child.group] || child.start == "" || processStartIdentity(child.pid) != child.start {
+		if groups[child.group] || child.start == "" || ownedprocess.StartIdentity(child.pid) != child.start {
 			continue
 		}
 		if err := syscall.Kill(child.pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {

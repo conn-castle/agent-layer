@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 // A provider that leaves its launch group is still owned execution. The empty
@@ -59,13 +61,13 @@ func TestTerminationWaitsForProviderOutsideOriginalGroup(t *testing.T) {
 	run, _ := newWaitTestRun(t, root)
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
-	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 	run.Record.ProviderLaunchIntent = true
 	run.Record.State = dispatchStateCancelled
 	now := time.Now().UTC()
 	run.Record.CompletedAt = &now
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	if !providerProcessGroupDead(cmd.Process.Pid) {
+	if !ownedprocess.GroupDead(cmd.Process.Pid) {
 		t.Fatal("provider did not leave its original group")
 	}
 	var out bytes.Buffer
@@ -166,7 +168,7 @@ func testCancelStoppedGroup(t *testing.T, state string) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
-	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 	run.Record.ProviderLaunchIntent = true
 	run.Record.State = state
 	run.Record.SupervisorPID = cmd.Process.Pid
@@ -200,7 +202,7 @@ func TestRefusedCancellationPreservesRunningWorkerRevision(t *testing.T) {
 	run.Record.ProcessGroupID = run.Record.PID
 	run.Record.ProcessStartIdentity = "exited-provider"
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	run.Record.ProviderLaunchIntent = true
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID}), ExitUnavailable)

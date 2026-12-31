@@ -15,10 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
 func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
+	for pid, want := range map[int]PIDState{0: PIDUnknown, math.MaxInt32: PIDDead, os.Getpid(): PIDAlive} {
+		state, err := ObservePID(pid)
+		require.NoError(t, err)
+		require.Equal(t, want, state)
+	}
 	pids := []int{-1, 0}
 	tooLarge := int64(math.MaxInt32) + 1
 	if strconv.IntSize == 64 {
@@ -66,6 +72,42 @@ func TestTerminateGroup(t *testing.T) {
 	}
 	pgid := cmd.Process.Pid
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+
+	t.Run("recorded ownership", func(t *testing.T) {
+		group := Group{PID: pgid, PGID: pgid, Start: StartIdentity(pgid)}
+		require.NoError(t, group.Verify())
+		require.False(t, group.Reused())
+
+		reused := Group{PID: pgid, PGID: pgid, Start: group.Start + "-other"}
+		require.True(t, reused.Reused())
+		for _, bad := range []Group{
+			reused, {}, {PGID: pgid, Start: group.Start}, {PID: pgid, PGID: pgid},
+			{PID: math.MaxInt32, PGID: pgid, Start: group.Start},
+		} {
+			for _, err := range []error{bad.Verify(), bad.Signal(syscall.SIGKILL), bad.Terminate(0)} {
+				require.ErrorContains(t, err, "ownership identity", bad)
+				if bad == reused {
+					require.ErrorIs(t, err, ErrGroupIdentityMismatch)
+				}
+			}
+		}
+
+		// A member's PID leads no group, so this record's group is dead and its
+		// leader PID belongs to another process.
+		member := exec.Command("/bin/sleep", "30")
+		member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+		require.NoError(t, member.Start())
+		defer func() { _ = member.Process.Kill(); _ = member.Wait() }()
+		dead := Group{PID: member.Process.Pid, PGID: member.Process.Pid, Start: reused.Start}
+		require.ErrorIs(t, dead.CheckSignal(), ErrGroupDead)
+		require.NoError(t, dead.Terminate(0))
+
+		for start, want := range map[string]PIDState{group.Start: PIDAlive, reused.Start: PIDDead, "": PIDUnknown} {
+			got, err := ObserveIdentity(pgid, start)
+			require.NoError(t, err)
+			require.Equal(t, want, got, start)
+		}
+	})
 
 	if stopped, err := GroupStopped(pgid); err != nil || stopped {
 		t.Fatalf("GroupStopped(%d) = %t, %v; want running group", pgid, stopped, err)

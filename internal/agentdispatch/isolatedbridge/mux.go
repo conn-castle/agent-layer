@@ -26,6 +26,7 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 // Hidden command and mode flag used inside the container.
@@ -233,7 +234,18 @@ func Serve(ctx context.Context, cfg Config, transport io.ReadWriteCloser, stderr
 		return 1
 	}
 
-	pgid := cmd.Process.Pid
+	// Capture the identity before Wait can reap the leader.
+	pid := cmd.Process.Pid
+	group := ownedprocess.Group{PID: pid, PGID: pid, Start: ownedprocess.StartIdentity(pid)}
+	if group.Start == "" {
+		// The watchdog could never stop an unidentified group. Its unreaped
+		// leader still reserves the group ID, so stop the group before Wait.
+		stopErr := ownedprocess.TerminateGroup(cmd.Process)
+		_ = cmd.Wait()
+		child.drain(session.CloseChan(), ownedprocess.Group{})
+		_, _ = fmt.Fprintf(stderr, "identify isolated provider process: %v\n", errors.Join(errors.New("no start identity"), stopErr))
+		return 1
+	}
 	childDone := make(chan struct{})
 	watchdogDone := make(chan struct{})
 	muxKilled := false
@@ -246,20 +258,18 @@ func Serve(ctx context.Context, cfg Config, transport io.ReadWriteCloser, stderr
 		case <-ctx.Done():
 		}
 		muxKilled = true
-		killIsolatedChildGroup(pgid, childDone)
+		// The host removes the container, which settles any unproven stop.
+		_ = group.Terminate(isolatedChildKillGrace)
 	}()
 
 	waitErr := cmd.Wait()
 	close(childDone)
 	<-watchdogDone
-	if muxKilled {
-		ensureIsolatedGroupDead(pgid)
-	}
 
 	exitCode, exited := exitStatus(waitErr)
 	// A local mux close also looks like EOF to the host, and Docker reports
 	// a numeric status even for a killed child. Confirm a clean drain here.
-	if child.drain(session.CloseChan(), pgid) && !muxKilled && exited {
+	if child.drain(session.CloseChan(), group) && !muxKilled && exited {
 		_ = control.SetWriteDeadline(time.Now().Add(drainGrace))
 		if _, err := io.WriteString(control, outputDrained); err != nil {
 			_, _ = fmt.Fprintf(stderr, "confirm isolated provider output drain: %v\n", err)
@@ -405,41 +415,6 @@ func buildIsolatedProviderEnv(homeDir, proxyURL string, extra []string) []string
 	)
 }
 
-func killIsolatedChildGroup(pgid int, childDone <-chan struct{}) {
-	if pgid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
-	timer := time.NewTimer(isolatedChildKillGrace)
-	defer timer.Stop()
-	select {
-	case <-childDone:
-		return
-	case <-timer.C:
-	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
-}
-
-// ensureIsolatedGroupDead finishes stopping any descendants still holding pgid
-// after the leader process has been reaped.
-func ensureIsolatedGroupDead(pgid int) {
-	if pgid <= 0 || isolatedGroupDead(pgid) {
-		return
-	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	deadline := time.Now().Add(isolatedChildKillGrace)
-	for time.Now().Before(deadline) {
-		if isolatedGroupDead(pgid) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func isolatedGroupDead(pgid int) bool {
-	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
-}
-
 // exitStatus returns the bridge's exit code for a Wait error and whether the
 // process exited on its own rather than by a signal.
 func exitStatus(err error) (code int, exited bool) {
@@ -506,7 +481,7 @@ func relayMCP(ctx context.Context, stream *yamux.Stream, cmd *exec.Cmd) {
 	})
 	defer stopCancel()
 	_ = cmd.Wait()
-	child.drain(ctx.Done(), 0)
+	child.drain(ctx.Done(), ownedprocess.Group{})
 }
 
 // Own stdout independently of cmd.Wait so a fast exit cannot truncate a
@@ -552,16 +527,16 @@ func startBridgeChild(cmd *exec.Cmd, stream *yamux.Stream) (*bridgeChild, error)
 	return child, nil
 }
 
-func (c *bridgeChild) drain(cancelled <-chan struct{}, containerPGID int) bool {
+// drain gives the last stdout writer drainGrace to finish, then kills group.
+// The zero group kills nothing.
+func (c *bridgeChild) drain(cancelled <-chan struct{}, group ownedprocess.Group) bool {
 	var drained bool
 	select {
 	case <-c.stdoutDone:
 		drained = c.stdoutErr == nil
 	case <-cancelled:
 	case <-time.After(drainGrace):
-		if containerPGID > 0 {
-			_ = syscall.Kill(-containerPGID, syscall.SIGKILL)
-		}
+		_ = group.Signal(syscall.SIGKILL)
 	}
 	_ = c.stream.SetDeadline(time.Now())
 	_ = c.stdout.Close()

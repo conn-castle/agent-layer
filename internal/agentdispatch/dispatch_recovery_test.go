@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 const capturedMuseSession = "43a5e55b-a302-453a-9674-e0194d26f0d7"
@@ -205,7 +207,7 @@ cat "$2"
 	}
 	link := `{"schema_version":1,"stream":{"kind":"session","id":"` + capturedMuseSession + `"},"payload_type":"session.run.linked","payload":{"command_id":"` + capturedRecoveryRoot + `","run_stream":{"kind":"run","id":"` + capturedRecoveryRoot + `"}}}`
 	_, err = executeProvider(providerCommand{Path: "/bin/sh", Args: []string{"-c", `printf '%s\n' "$1"; cat "$2"; sleep 30`, "sh", link, fixture}, Env: os.Environ(), Provider: AgentMuse, SessionID: capturedMuseSession}, nil, first, root, nil, func(string) error { return nil })
-	if err == nil || !strings.Contains(err.Error(), "within 5s") || !providerProcessGroupDead(first.Record.ProcessGroupID) {
+	if err == nil || !strings.Contains(err.Error(), "within 5s") || !ownedprocess.GroupDead(first.Record.ProcessGroupID) {
 		t.Fatalf("timeout=%v", err)
 	}
 	events, err := os.ReadFile(first.Record.EventsPath)
@@ -219,7 +221,7 @@ cat "$2"
 			snapshot = event.Lifecycle
 		}
 	}
-	if snapshot == nil || snapshot.Trigger != "semantic_terminal" || !snapshot.SemanticTerminal || snapshot.LeaderReaped || snapshot.LeaderObservation != processStatusAlive || snapshot.StdoutWritersClosed || snapshot.StderrWritersClosed || snapshot.Deadline == nil || snapshot.TriggeredAt == nil || snapshot.LastReceivedAt == nil || snapshot.Build.SHA256 == "" {
+	if snapshot == nil || snapshot.Trigger != "semantic_terminal" || !snapshot.SemanticTerminal || snapshot.LeaderReaped || snapshot.LeaderObservation != ownedprocess.PIDAlive || snapshot.StdoutWritersClosed || snapshot.StderrWritersClosed || snapshot.Deadline == nil || snapshot.TriggeredAt == nil || snapshot.LastReceivedAt == nil || snapshot.Build.SHA256 == "" {
 		t.Fatalf("timeout snapshot=%#v", snapshot)
 	}
 	if delta := snapshot.Deadline.Sub(*snapshot.TriggeredAt); delta != providerShutdownGrace {
@@ -321,7 +323,7 @@ func TestCrossProviderShutdownSnapshots(t *testing.T) {
 				closeOutput = "close"
 			}
 			_, err = executeProvider(providerCommand{Path: "/bin/sh", Args: []string{"-c", `printf '%s\n' "$1"; if [ "$2" = close ]; then exec 1>&-; fi; sleep 30`, "sh", test.stream, closeOutput}, Env: os.Environ(), Provider: test.agent, SessionID: runtimeSessionID}, []byte("private caller prompt"), run, root, nil, func(string) error { return nil })
-			if err == nil || !strings.Contains(err.Error(), "within 5s") || !providerProcessGroupDead(run.Record.ProcessGroupID) {
+			if err == nil || !strings.Contains(err.Error(), "within 5s") || !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 				t.Fatalf("shutdown=%v", err)
 			}
 			data, err := os.ReadFile(run.Record.EventsPath)

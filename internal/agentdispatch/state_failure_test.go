@@ -1,9 +1,7 @@
 package agentdispatch
 
 import (
-	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,26 +90,7 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 	}
 }
 
-func TestStateHelpersDescribeSafeProcessAndNameFacts(t *testing.T) {
-	child := exec.Command("true")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Wait() })
-	waitForProcessZombie(t, child.Process.Pid)
-	for _, tc := range []struct {
-		pid  int
-		want string
-	}{
-		{0, statusUnknown},
-		{os.Getpid(), processStatusAlive},
-		{child.Process.Pid, processStatusDead},
-		{math.MaxInt32, processStatusDead}, // Above the kernel's PID allocation limit on Linux and macOS.
-	} {
-		if got, err := processAlive(tc.pid); err != nil || got != tc.want {
-			t.Fatalf("processAlive(%d) = %q, %v, want %q", tc.pid, got, err, tc.want)
-		}
-	}
+func TestStateHelpersDescribeSafeNameFacts(t *testing.T) {
 	if id, err := newUUID(); err != nil {
 		t.Fatalf("newUUID: %v", err)
 	} else if err := parseUUID(id); err != nil {

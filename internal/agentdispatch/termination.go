@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 const (
@@ -134,10 +136,10 @@ func usesLaunchIntentProtocol(record RunRecord) bool {
 }
 
 func submittersGone(record RunRecord) bool {
-	if record.SupervisorPID != 0 && !processProvenDead(record.SupervisorPID, record.SupervisorStartIdentity) {
+	if record.SupervisorPID != 0 && !ownedprocess.ProvenDead(record.SupervisorPID, record.SupervisorStartIdentity) {
 		return false
 	}
-	if record.LauncherPID != 0 && !processProvenDead(record.LauncherPID, record.LauncherStartIdentity) {
+	if record.LauncherPID != 0 && !ownedprocess.ProvenDead(record.LauncherPID, record.LauncherStartIdentity) {
 		return false
 	}
 	return true
@@ -152,12 +154,12 @@ func observeTermination(record RunRecord) (confirmed bool, observation string, p
 			return false, terminationObservationIncompleteID, ""
 		}
 		switch {
-		case providerProcessGroupReused(record):
+		case record.processGroup().Reused():
 			proof = terminationProofGroupReused
-		case providerProcessGroupDead(record.ProcessGroupID):
+		case ownedprocess.GroupDead(record.ProcessGroupID):
 			// The provider can leave its original group. Group death alone
 			// cannot establish that the owned provider process stopped.
-			if !processProvenDead(record.PID, record.ProcessStartIdentity) {
+			if !ownedprocess.ProvenDead(record.PID, record.ProcessStartIdentity) {
 				return false, terminationObservationProviderLive, ""
 			}
 			proof = terminationProofGroupDead

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
@@ -431,7 +432,7 @@ func TestMCPWaitTerminationTimeoutKeepsFailure(t *testing.T) {
 	now := time.Now().UTC()
 	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateFailed, &now, "still stopping"
 	run.Record.PID, run.Record.ProcessGroupID = os.Getpid(), os.Getpid()
-	run.Record.ProcessStartIdentity, run.Record.ProviderLaunchIntent = processStartIdentity(os.Getpid()), true
+	run.Record.ProcessStartIdentity, run.Record.ProviderLaunchIntent = ownedprocess.StartIdentity(os.Getpid()), true
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	got := checkWaitParity(t, root, session.Name, waitConditionTerminationConfirmed, 0)
 	require.Equal(t, dispatchStateFailed, got.State)
@@ -461,7 +462,7 @@ func TestWaitHonorsTransitionDuringFinalPoll(t *testing.T) {
 				mustNoErr(t, os.WriteFile(run.Record.AnswerPath, []byte("done"), 0o600))
 				// A live provider keeps termination unconfirmed unless the record says otherwise.
 				run.Record.PID, run.Record.ProcessGroupID = os.Getpid(), os.Getpid()
-				run.Record.ProcessStartIdentity, run.Record.ProviderLaunchIntent = processStartIdentity(os.Getpid()), true
+				run.Record.ProcessStartIdentity, run.Record.ProviderLaunchIntent = ownedprocess.StartIdentity(os.Getpid()), true
 				time.AfterFunc(25*time.Millisecond, func() {
 					now := time.Now().UTC()
 					run.Record.State, run.Record.CompletedAt, run.Record.RecoveryState = tc.state, &now, recoveryResumeRequired
@@ -991,7 +992,7 @@ func newRunningMCPTestRun(t *testing.T, root string) (*dispatchRun, Session) {
 	run, session := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	return run, session
 }

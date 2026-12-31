@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 // TestPublishedInvocationIsExecutedExactlyOnceByItsWorker covers the async
@@ -80,7 +82,7 @@ func TestWorkerRejectsAnInvocationItWasNotPreparedFor(t *testing.T) {
 	run, _ := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	request := workerRequest{Root: filepath.Join(root, "other-project"), RunID: run.Record.ID, Prompt: []byte("Review this")}
 	mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, workerRequestFile), request))

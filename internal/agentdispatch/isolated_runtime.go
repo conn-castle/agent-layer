@@ -930,7 +930,7 @@ func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error 
 
 // The offline Muse helper shares only the session directory. Its private
 // config has no login, MCP servers, or proxy. Release removes it after exit.
-func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
+func isolatedMuseServeCommand(command providerCommand, root string) (*exec.Cmd, func() error, error) {
 	launch := command.Isolated
 	docker := isolateddocker.CLI{Env: command.Env}
 	if err := docker.CheckLocal(); err != nil {
@@ -965,7 +965,8 @@ func isolatedMuseServeCommand(ctx context.Context, command providerCommand, root
 		// Even a failed create can leave a labelled container.
 		return nil, nil, errors.Join(fmt.Errorf("create isolated muse serve container: %w", err), release())
 	}
-	cmd := exec.CommandContext(ctx, "docker", "start", "-ai", containerID) // #nosec G204 -- fixed Docker command with a Docker-issued container ID.
+	//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
+	cmd := exec.Command("docker", "start", "-ai", containerID) // #nosec G204 -- fixed Docker command with a Docker-issued container ID.
 	cmd.Env = command.Env
 	return cmd, release, nil
 }

@@ -1,14 +1,20 @@
 package isolatedbridge
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func serve(t *testing.T, home string) (net.Conn, <-chan int) {
@@ -55,4 +61,47 @@ func TestInputFailureRequestsStopWithoutExposingCause(t *testing.T) {
 	require.True(t, stopped)
 	require.EqualError(t, err, "isolated provider input transfer failed after 0 bytes")
 	<-done
+}
+
+func TestServeStopsProviderGroup(t *testing.T) {
+	// The descendant inherits ignored SIGTERM. On disconnect only the
+	// leader can exit gracefully, and its trap distinguishes TERM from KILL.
+	for _, tc := range []struct {
+		name, child, leader string
+		disconnect          bool
+		code                int
+		drained             bool
+		output              string
+	}{
+		{"disconnect is graceful then forced", "exec sleep 30", "wait", true, 7, false, ""},
+		{"late descendant output drains", "sleep 0.3; echo late", "echo early; exit 3", false, 3, true, "early\nlate\n"},
+		{"held stdout is cut off", "exec sleep 30", "echo early; exit 3", false, 3, false, "early\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, done := serve(t, t.TempDir())
+			stdout, hostOut := io.Pipe()
+			script := "trap '' TERM; (" + tc.child + ") & trap 'exit 7' TERM; echo $!; " + tc.leader
+			host, err := StartHost(t.Context(), client, HostConfig{
+				Handshake: Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", script}},
+				Stdin:     io.NopCloser(strings.NewReader("")), Stdout: hostOut,
+			})
+			require.NoError(t, err)
+			out := bufio.NewReader(stdout)
+			var pid int
+			_, err = fmt.Fscanln(out, &pid)
+			require.NoError(t, err)
+			if tc.disconnect {
+				require.NoError(t, client.Close())
+			}
+			output, err := io.ReadAll(out)
+			require.NoError(t, err)
+			require.Equal(t, tc.output, string(output))
+			require.Equal(t, tc.code, <-done)
+			drained, err := host.Finish()
+			require.NoError(t, err)
+			require.Equal(t, tc.drained, drained)
+			require.Eventually(t, func() bool { return ownedprocess.ProvenDead(pid, "") }, 5*time.Second, 10*time.Millisecond)
+		})
+	}
 }

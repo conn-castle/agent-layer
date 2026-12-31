@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 // Exercise the published worker and public wait/continue boundary, including
@@ -186,7 +188,7 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 						}
 					}
 					time.Sleep(tc.persistDelay)
-					if tc.persistDelay > 0 && !providerProcessGroupDead(run.Record.ProcessGroupID) && !processIsZombie(run.Record.PID) {
+					if state, _ := ownedprocess.ObservePID(run.Record.PID); tc.persistDelay > 0 && !ownedprocess.GroupDead(run.Record.ProcessGroupID) && state != ownedprocess.PIDZombie {
 						t.Error("live provider survived its shutdown deadline while persistence was blocked")
 					}
 				}
@@ -217,8 +219,8 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 			} else if err != nil || result.Answer != "final" {
 				t.Fatalf("clean handoff = %#v, %v", result, err)
 			}
-			if !providerProcessGroupDead(run.Record.ProcessGroupID) {
-				t.Fatalf("handoff left live descendants in group %d (recorded identity %q, current identity %q, reused %t): %v", run.Record.ProcessGroupID, run.Record.ProcessStartIdentity, processStartIdentity(run.Record.PID), providerProcessGroupReused(run.Record), err)
+			if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
+				t.Fatalf("handoff left live descendants in group %d (recorded identity %q, current identity %q, reused %t): %v", run.Record.ProcessGroupID, run.Record.ProcessStartIdentity, ownedprocess.StartIdentity(run.Record.PID), run.Record.processGroup().Reused(), err)
 			}
 		})
 	}
@@ -246,7 +248,7 @@ printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type
 	if err != nil || result.Answer != "final" {
 		t.Fatalf("completed provider with inherited stdin = %#v, %v", result, err)
 	}
-	if !providerProcessGroupDead(run.Record.ProcessGroupID) {
+	if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 		t.Fatal("provider left an stdin-holding descendant alive")
 	}
 	files, err := filepath.Glob(filepath.Join(run.Dir, "provider-stdin-*"))
@@ -383,7 +385,7 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 				t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
 			}
 		}
-		if !providerProcessGroupDead(run.Record.ProcessGroupID) {
+		if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 			t.Fatal("shutdown deadline left provider process group alive")
 		}
 	})

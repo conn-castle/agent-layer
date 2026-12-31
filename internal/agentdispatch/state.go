@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -243,7 +242,7 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 		// before a worker identity is published; without it a run abandoned
 		// there could never be reconciled.
 		LauncherPID:           os.Getpid(),
-		LauncherStartIdentity: processStartIdentity(os.Getpid()),
+		LauncherStartIdentity: ownedprocess.StartIdentity(os.Getpid()),
 		StartedAt:             now,
 		UpdatedAt:             now,
 		AnswerPath:            filepath.Join(dir, "result.md"),
@@ -1458,34 +1457,4 @@ func listSessions(root string) ([]Session, error) {
 
 func isProvider(agent string) bool {
 	return agent == AgentClaude || agent == AgentCodex || agent == AgentAntigravity || agent == AgentGrok || agent == AgentMuse
-}
-
-func processAlive(pid int) (string, error) {
-	status, err := observeProcessStatus(pid)
-	if status == processStatusZombie {
-		return processStatusDead, nil
-	}
-	return status, err
-}
-
-func observeProcessStatus(pid int) (string, error) {
-	if pid == 0 {
-		return statusUnknown, nil
-	}
-	live, err := ownedprocess.PIDLive(pid)
-	switch {
-	case err == nil && live:
-		return processStatusAlive, nil
-	case err == nil:
-		return processStatusZombie, nil
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
-		// A missing /proc entry may mean the process is hidden or /proc
-		// is unavailable. Confirm that the PID is gone before reconciling.
-		killErr := syscall.Kill(pid, 0)
-		if errors.Is(killErr, syscall.ESRCH) {
-			return processStatusDead, nil
-		}
-		err = errors.Join(err, killErr)
-	}
-	return statusUnknown, fmt.Errorf("cannot determine liveness of PID %d: %w", pid, err)
 }

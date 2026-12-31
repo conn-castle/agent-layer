@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -70,7 +71,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 	if err != nil {
 		applyTerminationObservation(current, terminationObservationUnconfirmed, err)
 	}
-	if ownership != ownershipDead {
+	if ownership != ownedprocess.PIDDead {
 		return
 	}
 	if current.ProviderLaunchIntent && current.PID == 0 && current.ProcessStartIdentity == "" {
@@ -79,7 +80,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 		return
 	}
 	if current.PID != 0 || current.ProcessGroupID != 0 {
-		if !providerProcessGroupDead(current.ProcessGroupID) && !providerProcessGroupReused(*current) {
+		if !ownedprocess.GroupDead(current.ProcessGroupID) && !current.processGroup().Reused() {
 			liveGroupErr := exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s lost its worker and provider leader but process group %d remains; cannot prove termination, so the active claim is retained; inspect surviving processes and verify their ownership before manual recovery (do not signal a group by ID alone)", current.ID, current.ProcessGroupID))
 			applyTerminationEvidenceInDir(dir, current, liveGroupErr, false, now)
 			current.TerminationObservation = terminationObservationGroupLive
@@ -137,51 +138,19 @@ func tryReleaseIfConfirmed(root string, record RunRecord) error {
 // could still publish its result is provably gone. A reaped provider PID alone
 // is normal during the window between provider exit and the worker's terminal
 // record write, so a live worker always outweighs a dead provider.
-func invocationOwnership(record RunRecord) (string, error) {
+func invocationOwnership(record RunRecord) (ownedprocess.PIDState, error) {
 	if record.SupervisorPID != 0 {
-		supervisor, err := ownershipForIdentity(record.SupervisorPID, record.SupervisorStartIdentity)
-		if supervisor != ownershipDead {
+		supervisor, err := ownedprocess.ObserveIdentity(record.SupervisorPID, record.SupervisorStartIdentity)
+		if supervisor != ownedprocess.PIDDead || record.PID == 0 {
 			return supervisor, err
 		}
-		if record.PID != 0 {
-			return ownershipForIdentity(record.PID, record.ProcessStartIdentity)
-		}
-		return ownershipDead, nil
 	}
 	if record.PID != 0 {
-		return ownershipForIdentity(record.PID, record.ProcessStartIdentity)
+		return ownedprocess.ObserveIdentity(record.PID, record.ProcessStartIdentity)
 	}
 	// No worker or provider identity was ever published: only the recorded
 	// launcher's death proves the invocation was abandoned pre-publication.
-	return ownershipForIdentity(record.LauncherPID, record.LauncherStartIdentity)
-}
-
-// ownershipForIdentity reports whether the recorded process is provably ours
-// (owned), provably gone (dead), or unprovable either way (unknown), for
-// example when start-identity capture is unavailable in this environment.
-// An alive PID with a different start identity is a reused PID.
-func ownershipForIdentity(pid int, startIdentity string) (string, error) {
-	status, err := processAlive(pid)
-	switch status {
-	case processStatusDead:
-		return ownershipDead, nil
-	case processStatusAlive:
-		if startIdentity != "" {
-			current := processStartIdentity(pid)
-			switch {
-			case current == startIdentity:
-				return ownershipOwned, nil
-			case current != "":
-				return ownershipDead, nil
-			}
-		}
-	}
-	return ownershipUnknown, err
-}
-
-func processProvenDead(pid int, startIdentity string) bool {
-	ownership, _ := ownershipForIdentity(pid, startIdentity)
-	return ownership == ownershipDead
+	return ownedprocess.ObserveIdentity(record.LauncherPID, record.LauncherStartIdentity)
 }
 
 func filepathForRun(root string, id string) string {
@@ -194,12 +163,6 @@ func filepathForRun(root string, id string) string {
 	}
 	return dir
 }
-
-const (
-	ownershipOwned   = "owned"
-	ownershipDead    = "dead"
-	ownershipUnknown = "unknown"
-)
 
 // Cancel terminates only the exact Agent Layer-owned process group.
 func Cancel(request CancelRequest) error {
@@ -252,7 +215,7 @@ func cancelInvocation(request CancelRequest) (*Result, error) {
 	}
 	var terminateErr error
 	if ownedGroup != nil {
-		terminateErr = ownedGroup.terminate(providerTerminationGrace)
+		terminateErr = ownedGroup.Terminate(providerTerminationGrace)
 	}
 	if isolatedContainerTracked(record) {
 		if containerErr := isolatedRunContainers(request.Env, record).Remove(); containerErr != nil {
@@ -270,7 +233,7 @@ func cancelInvocation(request CancelRequest) (*Result, error) {
 	}
 	record = updated
 	if terminateErr != nil {
-		if (!record.beforeLaunch() && !processProvenDead(record.PID, record.ProcessStartIdentity)) || !providerProcessGroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isolatedContainerTracked(record) && isolatedRunContainers(request.Env, record).VerifyAbsent() != nil) {
+		if (!record.beforeLaunch() && !ownedprocess.ProvenDead(record.PID, record.ProcessStartIdentity)) || !ownedprocess.GroupDead(record.ProcessGroupID) || !sessionMCPProcessesStopped(runDir) || (isolatedContainerTracked(record) && isolatedRunContainers(request.Env, record).VerifyAbsent() != nil) {
 			result := publicResult(request.Root, record)
 			return &result, wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
@@ -301,9 +264,9 @@ func cancelInvocation(request CancelRequest) (*Result, error) {
 // worker can update process identity at the same time as a caller cancels, so
 // a separate read followed by writeRunRecord would expose that routine race as
 // an unavailable dispatch command instead of a cancellation result.
-func beginCancellation(root string, id string, env []string) (RunRecord, *ownedProviderProcessGroup, bool, error) {
+func beginCancellation(root string, id string, env []string) (RunRecord, *ownedprocess.Group, bool, error) {
 	var record RunRecord
-	var ownedGroup *ownedProviderProcessGroup
+	var ownedGroup *ownedprocess.Group
 	alreadyConfirmedCancelled := false
 	dir := filepathForRun(root, id)
 	err := withRunLock(dir, func() error {
@@ -353,8 +316,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedP
 				// processes or isolated containers remain live, allow Cancel to
 				// clean them up.
 				if (!sessionMCPProcessesStopped(dir) || isolatedContainerTracked(current)) &&
-					(current.beforeLaunch() || processProvenDead(current.PID, current.ProcessStartIdentity)) &&
-					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
+					(current.beforeLaunch() || current.processGroup().ProvenDead()) {
 					return nil
 				}
 				group, groupErr := cancellationProcessGroup(dir, env, current)
@@ -385,8 +347,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedP
 				// and only tracked session MCP processes or isolated containers
 				// remain, allow Cancel to transition to cancelled and remove them.
 				if (!sessionMCPProcessesStopped(dir) || isolatedContainerTracked(current)) &&
-					processProvenDead(current.PID, current.ProcessStartIdentity) &&
-					(providerProcessGroupDead(current.ProcessGroupID) || providerProcessGroupReused(current)) {
+					current.processGroup().ProvenDead() {
 					break
 				}
 				return wrapExitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has no live owned process to cancel", current.ID), groupErr)
@@ -426,7 +387,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedP
 	return record, ownedGroup, alreadyConfirmedCancelled, err
 }
 
-func cancellationProcessGroup(dir string, env []string, record RunRecord) (*ownedProviderProcessGroup, error) {
+func cancellationProcessGroup(dir string, env []string, record RunRecord) (*ownedprocess.Group, error) {
 	// Prove the original group and provider stopped without obtaining a signal
 	// capability. A live submitter may still publish a valid result after provider
 	// exit. Fence only this copy until cancellation is accepted.
@@ -434,8 +395,8 @@ func cancellationProcessGroup(dir string, env []string, record RunRecord) (*owne
 	if submittersGone(record) && applyTerminationConfirmationInDirEnv(dir, env, &candidate, time.Now().UTC()) {
 		return nil, nil
 	}
-	group, err := verifiedProviderProcessGroup(record)
-	if err != nil {
+	group := record.processGroup()
+	if err := group.Verify(); err != nil {
 		return nil, err
 	}
 	return &group, nil

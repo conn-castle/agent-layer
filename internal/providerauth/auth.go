@@ -30,6 +30,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/root"
 )
@@ -713,14 +714,25 @@ func CheckFreshLogin(agent, binary string, project *config.ProjectConfig, workDi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 -- same provider as dispatch.
-	cmd.Dir, cmd.Env, cmd.WaitDelay = workDir, env, time.Second
+	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
+	cmd := exec.Command(binary, args...) // #nosec G204 -- same provider as dispatch.
+	var output bytes.Buffer
+	cmd.Dir, cmd.Env, cmd.Stdout = workDir, env, &output
 	if agent == agentCodex {
-		output, err := cmd.CombinedOutput()
-		if err == nil || ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+		cmd.Stderr = &output
+	}
+	err := ownedprocess.Run(ctx, cmd)
+	// A joined error can include a cleanup failure, which is inconclusive.
+	exit, _ := err.(*exec.ExitError)
+	refused := exit != nil && exit.ExitCode() == 1
+	if ctx.Err() != nil || (err != nil && !refused) {
+		return Failure{}
+	}
+	if agent == agentCodex {
+		if !refused {
 			return Failure{}
 		}
-		for line := range strings.Lines(string(output)) {
+		for line := range strings.Lines(output.String()) {
 			if strings.TrimSpace(line) == "Not logged in" {
 				return missingCredentials()
 			}
@@ -730,9 +742,7 @@ func CheckFreshLogin(agent, binary string, project *config.ProjectConfig, workDi
 	var status struct {
 		LoggedIn *bool `json:"loggedIn"`
 	}
-	output, err := cmd.Output()
-	if ctx.Err() == nil && (err == nil || cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1) &&
-		json.Unmarshal(output, &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
+	if json.Unmarshal(output.Bytes(), &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
 		return missingCredentials()
 	}
 	return Failure{}

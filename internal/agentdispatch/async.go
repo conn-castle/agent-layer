@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -678,7 +679,7 @@ func launchDetachedWorker(root string, runID string, logPath string) (launchedWo
 	}
 	_ = gateRead.Close()
 	_ = log.Close()
-	identity := processStartIdentity(cmd.Process.Pid)
+	identity := ownedprocess.StartIdentity(cmd.Process.Pid)
 	pid := cmd.Process.Pid
 	if identity == "" {
 		_ = gateWrite.Close()
@@ -707,7 +708,7 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 		// other unauthorized caller (for example a manual `__dispatch-worker`
 		// invocation against a live run) must not touch run state; a genuinely
 		// abandoned run is reconciled from its recorded process identities.
-		if record.SupervisorPID != os.Getpid() || record.SupervisorStartIdentity != processStartIdentity(os.Getpid()) {
+		if record.SupervisorPID != os.Getpid() || record.SupervisorStartIdentity != ownedprocess.StartIdentity(os.Getpid()) {
 			return cause
 		}
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: cause})

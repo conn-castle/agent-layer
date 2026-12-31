@@ -67,30 +67,19 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 	if command.Provider != AgentMuse || command.SessionID == "" {
 		return nil, errors.New("muse approval observer requires a Muse command with a session ID")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cmd, release, err := newMuseServeCommand(ctx, command, root)
+	cmd, release, err := newMuseServeCommand(command, root)
 	if err != nil {
-		cancel()
 		return nil, fmt.Errorf("prepare Muse approval observer: %w", err)
 	}
-	// Bound Wait after the host exits or is killed: orphaned host children can
-	// keep the observer pipes open, and without this the error-path wait below
-	// hangs the same way the handshake once did. This complements the explicit
-	// pipe closes on the readiness-timeout path.
-	cmd.WaitDelay = providerShutdownGrace
-	stdin, err := cmd.StdinPipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	stdin, stdout, wait, err := startMuseHost(ctx, cmd)
 	if err != nil {
 		cancel()
-		return nil, errors.Join(fmt.Errorf("open Muse approval observer stdin: %w", err), release())
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("open Muse approval observer stdout: %w", err), release())
-	}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("start Muse approval observer: %w", err), release())
+		action := "start Muse approval observer"
+		if pipeErr, ok := errors.AsType[*museHostPipeError](err); ok {
+			action = "open Muse approval observer " + pipeErr.pipe
+		}
+		return nil, errors.Join(fmt.Errorf("%s: %w", action, err), release())
 	}
 	observer := &museApprovalObserver{cancel: func() { cancel(); _ = stdin.Close(); _ = stdout.Close() }, done: make(chan struct{}), ready: make(chan error, 1)}
 	go func() {
@@ -103,19 +92,16 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 			observer.ready <- err
 		}
 		protocolErr := observeMuseApprovals(ctx, stdin, stdout, command.SessionID, command.RunMode, reportReady)
-		reportReady(protocolErr)
 		stopped := ctx.Err() != nil
-		if protocolErr != nil && !stopped {
-			// The observer host is otherwise long-lived. Stop it before waiting
-			// when the protocol has reached a terminal finding or failure.
-			cancel()
-		}
-		waitErr := cmd.Wait()
+		reportReady(protocolErr)
+		observer.cancel()
+		waitErr := wait()
 		releaseErr := release()
 		switch {
 		case stopped:
 			// The caller stopped a working observer. Its helper container is
 			// also removed by run label, which is where a failure is reported.
+			// A busy machine can leave the stop unproven, which is no finding.
 			protocolErr, releaseErr = nil, nil
 		case protocolErr == nil && waitErr != nil:
 			protocolErr = fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr)
@@ -127,18 +113,11 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 	select {
 	case err := <-observer.ready:
 		if err != nil {
-			cancel()
 			_ = observer.wait()
 			return nil, err
 		}
 	case <-time.After(museObserverReadyTimeout):
-		cancel()
-		// Close the pipes as well as killing the host: orphaned host
-		// children can keep the pipe write ends open, which would leave
-		// the goroutine blocked in Decode and wait() hung in turn.
-		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = observer.wait()
+		_ = observer.stop()
 		return nil, fmt.Errorf("muse approval observer did not complete initialization within %s", museObserverReadyTimeout)
 	}
 	return observer, nil
