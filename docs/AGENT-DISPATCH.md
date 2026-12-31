@@ -589,6 +589,12 @@ Every successful command writes exactly one JSON object to standard output.
 Diagnostics go to standard error. Field names and state values are stable API
 values.
 
+Once started, the background worker writes its own diagnostics to
+`.agent-layer/state/runs/<invocation_id>/worker.log`, for CLI and MCP calls
+alike. With `local_config_dir = true`, check it for a warning that an inherited
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` redirected
+provider storage away from the repository.
+
 Both `al dispatch options` and MCP `dispatch_options` include `agents[].pricing`.
 Check `pricing.provider_reported` independently of the estimate list. When true
 (Claude and Grok), dispatch prefers the provider's USD cost when supplied.

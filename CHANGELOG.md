@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Fixed
+- Host Agent Dispatch now records a warning in the invocation's `worker.log` when an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` overrides `local_config_dir = true`. Other worker diagnostics, such as provider version warnings, are recorded there too.
 - Claude dispatch now sends the prompt only after Claude has started and connected the required session MCP servers. If startup fails, exits or is cancelled first, the invocation reports `prompt_delivery: "not_delivered"` and the same handle can retry fresh, instead of failing with exit 87.
 - Editing a skill import's selectors, or a managed Codex setting, now keeps a comment that follows a multi-line value.
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.

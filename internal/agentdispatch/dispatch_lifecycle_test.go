@@ -389,6 +389,36 @@ type dispatchTestWriter func([]byte) (int, error)
 
 func (write dispatchTestWriter) Write(data []byte) (int, error) { return write(data) }
 
+func TestDiagnosticWriteFailureFinalizesRun(t *testing.T) {
+	for _, line := range []string{"codex · fresh", "999.0.0"} {
+		t.Run(line, func(t *testing.T) {
+			root := t.TempDir()
+			run, err := newDispatchRun(root, AgentCodex, "999.0.0", dispatchModeFresh)
+			mustNoErr(t, err)
+			session, err := reserveSession(root, run, testDispatchSessionRetention)
+			mustNoErr(t, err)
+			err = executeDispatch(dispatchExecution{
+				Root: root, Project: &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentCodex)}, Target: targetMeta{Name: AgentCodex},
+				Version: "999.0.0", Run: run, Session: session, Mode: dispatchModeFresh,
+				Stderr: dispatchTestWriter(func(data []byte) (int, error) {
+					if strings.Contains(string(data), line) {
+						return 0, errors.New("log write failed")
+					}
+					return len(data), nil
+				}),
+			})
+			requireDispatchExitCode(t, err, ExitTargetFailure)
+			record := mustLoadRun(t, root, run.Record.ID)
+			if record.State != dispatchStateFailed || record.RecoveryState != recoveryRetrySafe || !strings.Contains(record.TerminalReason, "log write failed") {
+				t.Fatalf("run was not finalized as retry-safe: %+v", record)
+			}
+			if active := mustLoadSession(t, root, session.Name).ActiveRunID; active != "" {
+				t.Fatalf("failed run kept its active claim %q", active)
+			}
+		})
+	}
+}
+
 func TestClaimReplacementBlockedByCompatibilityOwnerWithUnprovableOwnership(t *testing.T) {
 	root := t.TempDir()
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)

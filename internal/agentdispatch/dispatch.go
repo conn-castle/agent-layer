@@ -124,11 +124,11 @@ func executeDispatch(request dispatchExecution) error {
 		session = updated
 	}
 	if err := writeIdentity(request.Stderr, session.Name, request.Target.Name, request.Run.Record.Mode, session.State == sessionStateDurable); err != nil {
-		return wrapExitError(ExitTargetFailure, "write dispatch identity", err)
+		return finishDispatchFailure(request, &preStartFailure{err: wrapExitError(ExitTargetFailure, "write dispatch identity", err)})
 	}
 	if warning != "" {
 		if _, err := fmt.Fprintln(request.Stderr, warning); err != nil {
-			return wrapExitError(ExitTargetFailure, "write dispatch compatibility warning", err)
+			return finishDispatchFailure(request, &preStartFailure{err: wrapExitError(ExitTargetFailure, "write dispatch compatibility warning", err)})
 		}
 	}
 	if request.Run.Record.Sandbox == SandboxIsolated {
