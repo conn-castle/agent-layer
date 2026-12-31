@@ -499,8 +499,10 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		requireBackup(t, root, envBackupName, "previous "+envBackupName)
 	})
 
-	t.Run("env-only change keeps config and its backup", func(t *testing.T) {
+	t.Run("env-only change keeps linked config and its backup", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
+		require.NoError(t, os.Rename(configPath, configPath+".real"))
+		require.NoError(t, os.Symlink(configPath+".real", configPath))
 		configBefore := stat(t, configPath)
 		choices := noop()
 		choices.Secrets["NEW"] = "secret"

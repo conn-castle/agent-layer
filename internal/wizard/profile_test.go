@@ -77,6 +77,47 @@ func TestRunProfile_Apply(t *testing.T) {
 	}
 }
 
+func TestWizardLinkedConfig(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".agent-layer")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	link := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.Symlink("real.toml", link))
+	profile := filepath.Join(root, "profile.toml")
+	require.NoError(t, os.WriteFile(profile, []byte(basicAgentConfig()+"# changed\n"), 0o600))
+
+	var out bytes.Buffer
+	var notes strings.Builder
+	ui := &MockUI{NoteFunc: func(_, body string) error { notes.WriteString(body); return nil }}
+	check := func(want string) {
+		t.Helper()
+		require.ErrorContains(t, RunProfile(t.Context(), root, syncOK, "", profile, true, &out), want)
+		require.ErrorContains(t, RunWithWriter(t.Context(), root, ui, syncOK, "", &out), want)
+		dest, err := os.Readlink(link)
+		require.NoError(t, err)
+		require.Equal(t, "real.toml", dest)
+	}
+	check("target does not exist")
+	require.ErrorContains(t, RunProfile(t.Context(), root, syncOK, "", profile, false, &out), "target does not exist")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	setupRepo(t, root)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "real.toml"), []byte(basicAgentConfig()), 0o600))
+	_, err = newRunner().writeBackup(root, configBackupName, []byte("previous"), 0o600)
+	require.NoError(t, err)
+	emptySkill := filepath.Join(dir, "skills", "empty")
+	require.NoError(t, os.Mkdir(emptySkill, 0o700))
+	require.NoError(t, RunProfile(t.Context(), root, syncOK, "", profile, false, &out))
+	require.ErrorContains(t, RunProfile(t.Context(), root, syncOK, "", profile, true, &out), "symbolic link")
+	require.NoError(t, os.Remove(emptySkill), "a refused profile must not prune skills")
+	check("symbolic link")
+	require.Contains(t, notes.String(), "[[instructions.local]]", "preview must show every config edit")
+	require.Equal(t, basicAgentConfig(), readRepoFile(t, root, "real.toml"))
+	require.Equal(t, "previous", readRepoFile(t, root, "state/wizard-backups/config.toml.bak"))
+}
+
 func TestRunProfile_ApplyWarnsWhenExistingConfigIsInvalidTOML(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)

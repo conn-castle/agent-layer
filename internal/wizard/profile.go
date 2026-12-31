@@ -50,7 +50,7 @@ func (r *runner) runProfile(ctx context.Context, root string, runSync SyncFunc, 
 
 	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	installed := true
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if err := checkConfigPath(configPath); os.IsNotExist(err) {
 		if apply {
 			if err := install.Run(root, install.Options{Context: ctx, Overwrite: false, PinVersion: pinVersion, System: r.sys}); err != nil {
 				return fmt.Errorf(messages.WizardInstallFailedFmt, err)
@@ -126,6 +126,15 @@ func (r *runner) writeProfileConfig(ctx context.Context, root, configPath, profi
 	if err != nil {
 		return fmt.Errorf(messages.WizardProfileInvalidFmt, err)
 	}
+	// Refuse a linked config first: validation prunes empty skill directories.
+	changed := !bytes.Equal(currentConfig, profileBytes)
+	var configPerm os.FileMode
+	if changed {
+		configPerm, err = configWritePerm(configPath)
+		if err != nil {
+			return err
+		}
+	}
 	err = sync.ValidateConfigLocked(ctx, root, proposed)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
@@ -135,12 +144,8 @@ func (r *runner) writeProfileConfig(ctx context.Context, root, configPath, profi
 	}
 
 	// An unchanged config keeps its previous recovery backup.
-	if bytes.Equal(currentConfig, profileBytes) {
+	if !changed {
 		return nil
-	}
-	configPerm, err := filePermOr(configPath, 0o644)
-	if err != nil {
-		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err

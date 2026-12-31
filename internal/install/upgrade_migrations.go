@@ -157,6 +157,56 @@ func (inst *installer) prepareUpgradeMigrations() error {
 	return nil
 }
 
+// checkLinkedConfig refuses config migrations that would replace a symlink or
+// skip a dangling one. It runs during planning, so upgrade plan reports the same
+// blocker as upgrade. It decodes with the migration reader but never writes.
+func (inst *installer) checkLinkedConfig(ops []upgradeMigrationOperation) error {
+	path := filepath.Join(inst.root, filepath.FromSlash(upgradeMigrationConfigPath))
+	info, err := inst.sys.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+	if _, err := inst.sys.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf(messages.InstallMigrationDanglingConfigFmt, upgradeMigrationConfigPath)
+	}
+	_, err = inst.editMigrationConfig(func(_ *tomlpatch.Editor, cfg map[string]any) ([]byte, error) {
+		var edits []string
+		for _, op := range ops {
+			m, ok := configMigrationFromOperation(op)
+			if !ok {
+				continue
+			}
+			parts, err := splitMigrationKeyPath(m.Key)
+			if err != nil {
+				return nil, err
+			}
+			_, set, err := getNestedConfigValue(cfg, parts)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case !set && op.Kind == upgradeMigrationKindConfigSetDefault:
+				edits = append(edits, fmt.Sprintf("  - set %s (default: %s)", m.Key, m.To))
+			case set && op.Kind == upgradeMigrationKindConfigRenameKey:
+				edits = append(edits, fmt.Sprintf("  - rename %s to %s", m.Key, m.To))
+			case set && op.Kind == upgradeMigrationKindConfigDeleteKey:
+				edits = append(edits, "  - remove "+m.Key)
+			}
+		}
+		if len(edits) == 0 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf(messages.InstallMigrationLinkedConfigFmt, upgradeMigrationConfigPath, strings.Join(edits, "\n"))
+	})
+	return err
+}
+
 func (inst *installer) planUpgradeMigrations() (migrationPlan, error) {
 	plan := migrationPlan{
 		report: UpgradeMigrationReport{
@@ -286,6 +336,11 @@ func (inst *installer) planUpgradeMigrations() (migrationPlan, error) {
 	plan.report.Entries = entries
 	plan.rollbackTargets = uniqueNormalizedPaths(rollbackTargets)
 	plan.configMigrations = configMigrations
+	if len(configMigrations) > 0 {
+		if err := inst.checkLinkedConfig(plan.executable); err != nil {
+			return migrationPlan{}, err
+		}
+	}
 	return plan, nil
 }
 

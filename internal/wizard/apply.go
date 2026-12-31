@@ -89,16 +89,8 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 	if err != nil {
 		return err
 	}
-	configPerm, err := filePermOr(configPath, 0644)
-	if err != nil {
-		return err
-	}
 	// Prepare and validate the complete config before creating backups or writing.
-	newConfig, err := PatchConfig(string(rawConfig), c)
-	if err != nil {
-		return fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
-	}
-	newConfig, err = config.MigrateInstructionOrderFS(os.DirFS(root), root, newConfig)
+	newConfig, err := proposedConfig(root, string(rawConfig), c)
 	if err != nil {
 		return fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
 	}
@@ -126,7 +118,12 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 		}
 		return err
 	}
+	var configPerm os.FileMode
 	if configChanged {
+		configPerm, err = configWritePerm(configPath)
+		if err != nil {
+			return err
+		}
 		restore, err := r.backupDocument(root, configBackupName, configPath, rawConfig, configPerm)
 		if err != nil {
 			return fmt.Errorf(messages.WizardBackupConfigFailedFmt, err)
@@ -159,6 +156,27 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 	}
 
 	return nil
+}
+
+// proposedConfig returns the complete config edit, so previews show what is written.
+func proposedConfig(root, raw string, c *Choices) (string, error) {
+	next, err := PatchConfig(raw, c)
+	if err != nil {
+		return "", err
+	}
+	return config.MigrateInstructionOrderFS(os.DirFS(root), root, next)
+}
+
+// Check only changed configs, before backup. Atomic replacement would unlink a symlink.
+func configWritePerm(path string) (os.FileMode, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return 0, fmt.Errorf(messages.WizardLinkedConfigFmt, path)
+	}
+	return info.Mode().Perm(), nil
 }
 
 // filePermOr returns the file permission bits or a fallback when the file is missing.

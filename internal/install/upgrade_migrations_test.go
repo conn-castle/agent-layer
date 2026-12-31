@@ -353,6 +353,43 @@ func TestConfigKeyMigrationsPreserveComments(t *testing.T) {
 	assertFileContent(t, cfgPath, inline)
 }
 
+func TestUpgradeRefusesToMigrateLinkedConfig(t *testing.T) {
+	root := seedRepoForTest(t, "1.13.1")
+	link := filepath.Join(root, ".agent-layer", "config.toml")
+	target := filepath.Join(root, "real.toml")
+	template := readTestFile(t, link)
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink("../real.toml", link))
+	overrideMigrationForTest(t, "1.14.0", "1.0.0", `{"id":"a","kind":"config_set_default","rationale":"r","key":"agents.grok.local_config_dir","value":true},
+		{"id":"b","kind":"config_rename_key","rationale":"r","from":"old.name","to":"new.name"},
+		{"id":"c","kind":"config_delete_key","rationale":"r","key":"old.gone"}`)
+	opts := Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.14.0"}
+	refuse := func(wants ...string) {
+		t.Helper()
+		_, planErr := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}, TargetPinVersion: "1.14.0"})
+		for _, err := range []error{planErr, Run(root, opts)} {
+			for _, want := range wants {
+				require.ErrorContains(t, err, want)
+			}
+		}
+		requireAbsent(t, filepath.Join(root, upgradeSnapshotDirRelPath))
+	}
+	refuse("target does not exist")
+	before := template + "\n[old]\nname = 1\ngone = 2\n"
+	writeTestFile(t, target, before)
+	refuse("symbolic link", "set agents.grok.local_config_dir (default: true)", "rename old.name to new.name", "remove old.gone")
+	assertFileContent(t, target, before)
+
+	// Following the printed step lets the upgrade finish with the link intact.
+	edited := strings.Replace(template, "[agents.grok]\n", "[agents.grok]\nlocal_config_dir = true\n", 1)
+	writeTestFile(t, target, edited)
+	require.NoError(t, Run(root, opts))
+	assertFileContent(t, target, edited)
+	dest, err := os.Readlink(link)
+	require.NoError(t, err)
+	require.Equal(t, "../real.toml", dest)
+}
+
 func TestConfigMigrationsSkipMissingConfig(t *testing.T) {
 	for _, op := range []upgradeMigrationOperation{
 		// Invalid key paths pin that the missing-file check precedes key parsing.
