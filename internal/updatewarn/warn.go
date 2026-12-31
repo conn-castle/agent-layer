@@ -8,9 +8,9 @@ import (
 
 	"github.com/fatih/color"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 // EnvSuppress disables the best-effort update notice for machine-oriented
@@ -41,8 +41,8 @@ func WarnCachedIfOutdated(ctx context.Context, currentVersion string, stderr io.
 
 func suppressed() bool {
 	return strings.TrimSpace(os.Getenv(EnvSuppress)) != "" ||
-		strings.TrimSpace(os.Getenv(versiondispatch.EnvVersionOverride)) != "" ||
-		strings.TrimSpace(os.Getenv(versiondispatch.EnvNoNetwork)) != ""
+		strings.TrimSpace(os.Getenv(alenv.EnvVersionOverride)) != "" ||
+		alenv.NoNetwork()
 }
 
 // WarnIfOutdated emits update warnings to stderr when a newer release is available.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
@@ -24,7 +25,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const discoveryTimeout = 10 * time.Second
@@ -66,8 +66,8 @@ func DiscoverModels(agent string, req DiscoveryRequest) ([]string, error) {
 		projectEnv = req.Project.Env
 		effectiveEnv = clients.BuildEnv(effectiveEnv, projectEnv, nil)
 	}
-	if offline, _ := clients.GetEnv(effectiveEnv, versiondispatch.EnvNoNetwork); strings.TrimSpace(offline) != "" {
-		return nil, fmt.Errorf("model discovery disabled by %s", versiondispatch.EnvNoNetwork)
+	if offline, _ := clients.GetEnv(effectiveEnv, alenv.EnvNoNetwork); strings.TrimSpace(offline) != "" {
+		return nil, fmt.Errorf("model discovery disabled by %s", alenv.EnvNoNetwork)
 	}
 	secrets := config.CollectAPIKeySecrets(req.Env, projectEnv)
 	if req.LookPath == nil {

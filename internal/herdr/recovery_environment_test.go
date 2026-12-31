@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 func recoveryExecutables(t *testing.T) (binDir, devExecutable string) {
@@ -50,7 +52,7 @@ func assertRecoveryExecutes(t *testing.T, argv []string, binDir string, wantEnv 
 		launcher = "dev"
 	}
 	want := "launcher=" + launcher + "\n"
-	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "MUSE_SESSIONS_DIR", envRecoveryGeneration, EnvDevBypass} {
+	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "MUSE_SESSIONS_DIR", envRecoveryGeneration, alenv.EnvDevelopmentBypassVersionDispatch} {
 		want += key + "=" + wantEnv[key] + "\n"
 	}
 	want += "arg=" + strings.Join(wantArgs, "\narg=") + "\n"

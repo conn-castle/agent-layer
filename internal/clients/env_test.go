@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/run"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 func TestBuildEnv(t *testing.T) {
@@ -121,10 +121,10 @@ func TestUnsetEnvEmptyKey(t *testing.T) {
 // release MCP launcher exports: provider children may run another al
 // installation, which must record its own entry rather than the server's.
 func TestBuildEnvStripsShimActive(t *testing.T) {
-	base := []string{"PATH=/bin", versiondispatch.EnvShimActive + "=1", versiondispatch.EnvInstalledExecutable + "=/opt/a/al", "OTHER=data"}
+	base := []string{"PATH=/bin", alenv.EnvShimActive + "=1", alenv.EnvInstalledExecutable + "=/opt/a/al", "OTHER=data"}
 	env := BuildEnv(base, nil, nil)
 
-	for _, key := range []string{versiondispatch.EnvShimActive, versiondispatch.EnvInstalledExecutable} {
+	for _, key := range []string{alenv.EnvShimActive, alenv.EnvInstalledExecutable} {
 		if _, ok := GetEnv(env, key); ok {
 			t.Fatalf("expected %s to be stripped from environment", key)
 		}
@@ -171,12 +171,12 @@ func TestBuildEnvStripsDispatchActive(t *testing.T) {
 func TestBuildEnvPreservesDevelopmentVersionDispatchBypass(t *testing.T) {
 	base := []string{
 		"PATH=/repo/local/bin:/bin",
-		versiondispatch.EnvDevelopmentBypassVersionDispatch + "=1",
+		alenv.EnvDevelopmentBypassVersionDispatch + "=1",
 	}
 	env := BuildEnv(base, nil, nil)
 
-	if value, ok := GetEnv(env, versiondispatch.EnvDevelopmentBypassVersionDispatch); !ok || value != "1" {
-		t.Fatalf("expected %s=1 to reach the launched agent, got %q ok=%v", versiondispatch.EnvDevelopmentBypassVersionDispatch, value, ok)
+	if value, ok := GetEnv(env, alenv.EnvDevelopmentBypassVersionDispatch); !ok || value != "1" {
+		t.Fatalf("expected %s=1 to reach the launched agent, got %q ok=%v", alenv.EnvDevelopmentBypassVersionDispatch, value, ok)
 	}
 	if value, ok := GetEnv(env, "PATH"); !ok || value != "/repo/local/bin:/bin" {
 		t.Fatalf("expected development PATH to reach the launched agent, got %q ok=%v", value, ok)

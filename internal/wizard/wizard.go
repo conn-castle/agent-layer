@@ -15,13 +15,13 @@ import (
 	"github.com/fatih/color"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envfile"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 // ErrBack indicates that the user pressed Esc to return from a wizard form.
@@ -469,7 +469,7 @@ func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choic
 		case wizardFlowStepAgents:
 			err = promptEnabledAgents(ui, choices)
 		case wizardFlowStepModels:
-			if ui.Script() == nil && !versiondispatch.NoNetwork() && strings.TrimSpace(project.Env[versiondispatch.EnvNoNetwork]) == "" {
+			if ui.Script() == nil && !alenv.NoNetwork() && strings.TrimSpace(project.Env[alenv.EnvNoNetwork]) == "" {
 				prefetchModels(ctx, project, choices, &cleanup, out)
 			}
 			err = promptModels(ui, choices)

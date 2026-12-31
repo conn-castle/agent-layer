@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
@@ -100,8 +101,8 @@ func CaptureLaunchForWorkspace(configRoot, workspaceRoot, runDir string, env []s
 		}
 		context.LaunchCWD = cwd
 	}
-	if values[EnvDevBypass] != "" && filepath.IsAbs(values[EnvDevExecutable]) {
-		devExecutable, err := filepath.EvalSymlinks(values[EnvDevExecutable])
+	if values[alenv.EnvDevelopmentBypassVersionDispatch] != "" && filepath.IsAbs(values[alenv.EnvDevelopmentExecutable]) {
+		devExecutable, err := filepath.EvalSymlinks(values[alenv.EnvDevelopmentExecutable])
 		if err != nil {
 			return fmt.Errorf("resolve HerdR development executable: %w", err)
 		}
@@ -179,7 +180,7 @@ func canonicalRunDirectory(root, runDir string) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("resolve HerdR run directory: %w", err)
 	}
-	if !pathWithin(canonicalRoot, canonicalRunDir) {
+	if !alenv.PathWithin(canonicalRoot, canonicalRunDir) {
 		return "", "", fmt.Errorf("HerdR run directory is outside the project root: %s", runDir)
 	}
 	info, err := os.Lstat(canonicalRunDir)
@@ -454,11 +455,11 @@ func validSocketPath(socketPath, launchCWD, root string) bool {
 	if filepath.IsAbs(socketPath) {
 		return launchCWD == ""
 	}
-	if launchCWD == "" || !filepath.IsAbs(launchCWD) || !pathWithin(root, launchCWD) {
+	if launchCWD == "" || !filepath.IsAbs(launchCWD) || !alenv.PathWithin(root, launchCWD) {
 		return false
 	}
 	resolved := filepath.Clean(filepath.Join(launchCWD, socketPath))
-	return pathWithin(root, resolved)
+	return alenv.PathWithin(root, resolved)
 }
 
 func resolveContextSocket(context launchContext) (string, error) {

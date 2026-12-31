@@ -17,11 +17,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projection"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 // maxToolsToDiscover is the maximum number of tools to discover before aborting.
@@ -289,7 +289,7 @@ func buildMCPCommandEnv(baseEnv []string, serverEnv map[string]string) []string 
 		values[normalized] = value
 	}
 	for key, value := range serverEnv {
-		if strings.EqualFold(key, versiondispatch.EnvShimActive) {
+		if strings.EqualFold(key, alenv.EnvShimActive) {
 			continue
 		}
 		if normalized, allowed := normalizeAllowedMCPEnvKey(key); allowed {
@@ -313,7 +313,7 @@ func normalizeAllowedMCPEnvKey(key string) (string, bool) {
 	// AL_SHIM_ACTIVE is scoped to one version-dispatch handoff. Passing it to
 	// the built-in MCP child prevents that child from selecting the repository
 	// pin when the global CLI and pin differ.
-	if upper == versiondispatch.EnvShimActive {
+	if upper == alenv.EnvShimActive {
 		return "", false
 	}
 	if _, ok := mcpAllowedEnvKeys[upper]; ok {

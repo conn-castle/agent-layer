@@ -18,18 +18,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
-// Environment names supplied by HerdR or Agent Layer's development launcher.
+// Environment names supplied by HerdR.
 const (
 	EnvEnabled            = "HERDR_ENV"
 	EnvSocketPath         = "HERDR_SOCKET_PATH"
 	EnvPaneID             = "HERDR_PANE_ID"
-	EnvDispatch           = "AL_DISPATCH_ACTIVE"
-	EnvDevExecutable      = "AL_DEV_EXECUTABLE"
-	EnvDevBypass          = "AL_DEV_BYPASS_VERSION_DISPATCH" // #nosec G101 -- environment switch, not a credential.
 	envRecoveryGeneration = "AL_HERDR_RECOVERY_GENERATION"
 
 	providerClaude  = "claude"
@@ -45,7 +43,6 @@ const (
 	eventSessionStart        = "SessionStart"
 	eventUserPromptSubmit    = "UserPromptSubmit"
 	resumeVerb               = "resume"
-	flagDangerouslySkipPerms = "--dangerously-skip-permissions"
 	commandEnv               = "env"
 	requestResumeArgvKey     = "resume_argv"
 	requestMethodKey         = "method"
@@ -112,7 +109,7 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 		}
 		return err
 	}
-	if env[EnvDispatch] != "" {
+	if env[alenv.EnvDispatchActive] != "" {
 		return nil
 	}
 	if root != "" && (provider == providerClaude || provider == providerCodex || provider == providerGrok) && (env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "") {
@@ -140,11 +137,11 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 		}
 		// The launch record is the sole source for a recovery executable. In
 		// particular a release record must not inherit a caller's dev bypass.
-		delete(env, EnvDevBypass)
-		delete(env, EnvDevExecutable)
+		delete(env, alenv.EnvDevelopmentBypassVersionDispatch)
+		delete(env, alenv.EnvDevelopmentExecutable)
 		if launch.DevBypass {
-			env[EnvDevBypass] = "1"
-			env[EnvDevExecutable] = launch.DevExecutable
+			env[alenv.EnvDevelopmentBypassVersionDispatch] = "1"
+			env[alenv.EnvDevelopmentExecutable] = launch.DevExecutable
 		}
 	}
 	if env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "" {
@@ -250,10 +247,10 @@ func handleCodexRooted(root string, spec providerSpec, in io.Reader, env map[str
 		seen[key] = true
 		candidateEnv := maps.Clone(env)
 		candidateEnv[EnvEnabled], candidateEnv[EnvSocketPath], candidateEnv[EnvPaneID] = "1", socketPath, launch.PaneID
-		delete(candidateEnv, EnvDevBypass)
-		delete(candidateEnv, EnvDevExecutable)
+		delete(candidateEnv, alenv.EnvDevelopmentBypassVersionDispatch)
+		delete(candidateEnv, alenv.EnvDevelopmentExecutable)
 		if launch.DevBypass {
-			candidateEnv[EnvDevBypass], candidateEnv[EnvDevExecutable] = "1", launch.DevExecutable
+			candidateEnv[alenv.EnvDevelopmentBypassVersionDispatch], candidateEnv[alenv.EnvDevelopmentExecutable] = "1", launch.DevExecutable
 		}
 		argv, err := resumeArgv(spec, id, candidateEnv)
 		if err == nil {
@@ -421,14 +418,14 @@ func text(payload map[string]any, keys ...string) string {
 func resumeArgv(spec providerSpec, id string, env map[string]string) ([]string, error) {
 	args := spec.resumeArgs(id)
 	argv := append([]string{"al"}, args...)
-	devExecutable := env[EnvDevExecutable]
-	if devExecutable == "" || env[EnvDevBypass] == "" {
+	devExecutable := env[alenv.EnvDevelopmentExecutable]
+	if devExecutable == "" || env[alenv.EnvDevelopmentBypassVersionDispatch] == "" {
 		return argv, nil
 	}
 	if !filepath.IsAbs(devExecutable) {
 		return nil, errors.New("AL_DEV_EXECUTABLE must be absolute for HerdR recovery")
 	}
-	argv = []string{commandEnv, EnvDevBypass + "=1", EnvDevExecutable + "=" + devExecutable}
+	argv = []string{commandEnv, alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=" + devExecutable}
 	argv = append(argv, devExecutable)
 	return append(argv, args...), nil
 }
@@ -474,14 +471,6 @@ func withRecoveryGeneration(argv []string, generation string) []string {
 		return append(withMarker, argv[1:]...)
 	}
 	return append([]string{commandEnv, marker}, argv...)
-}
-
-func pathWithin(root, value string) bool {
-	if !filepath.IsAbs(value) {
-		return false
-	}
-	clean := filepath.Clean(value)
-	return clean == root || strings.HasPrefix(clean, root+string(os.PathSeparator))
 }
 
 // reportAndVerify invokes revalidate immediately before every sequence-bearing

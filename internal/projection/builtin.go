@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -34,7 +35,7 @@ const (
 // They live here because internal/clients imports this package.
 const (
 	// EnvDispatchActive tracks the current Agent Dispatch nesting depth inside dispatched children.
-	EnvDispatchActive = "AL_DISPATCH_ACTIVE"
+	EnvDispatchActive = alenv.EnvDispatchActive
 	// EnvDispatchMaxDepth forwards the effective per-conversation maximum dispatch depth cap to dispatched children.
 	EnvDispatchMaxDepth = "AL_DISPATCH_MAX_DEPTH"
 	// EnvRunID identifies the current Agent Layer run.

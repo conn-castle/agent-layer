@@ -14,13 +14,13 @@ import (
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/version"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/wizard"
 )
 
@@ -154,10 +154,10 @@ func warnInitUpdate(cmd *cobra.Command, flagVersion string) {
 	if strings.TrimSpace(flagVersion) != "" {
 		return
 	}
-	if strings.TrimSpace(os.Getenv(versiondispatch.EnvVersionOverride)) != "" {
+	if strings.TrimSpace(os.Getenv(alenv.EnvVersionOverride)) != "" {
 		return
 	}
-	if strings.TrimSpace(os.Getenv(versiondispatch.EnvNoNetwork)) != "" {
+	if alenv.NoNetwork() {
 		return
 	}
 	warnColor := color.New(color.FgYellow)

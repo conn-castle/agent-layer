@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/run"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 // Launch-side names for the dispatch context defined by internal/projection.
@@ -32,8 +32,8 @@ const (
 // flow re-sets both markers explicitly on the dispatched child.
 func BuildEnv(base []string, projectEnv map[string]string, runInfo *run.Info) []string {
 	env := gitenv.FilterDiscovery(base)
-	env = UnsetEnv(env, versiondispatch.EnvShimActive)
-	env = UnsetEnv(env, versiondispatch.EnvInstalledExecutable)
+	env = UnsetEnv(env, alenv.EnvShimActive)
+	env = UnsetEnv(env, alenv.EnvInstalledExecutable)
 	env = mergeEnvFillMissing(env, projectEnv)
 	if repoRoot := projectEnv[config.BuiltinRepoRootEnvVar]; repoRoot != "" {
 		env = SetUniqueEnv(env, config.BuiltinRepoRootEnvVar, repoRoot)

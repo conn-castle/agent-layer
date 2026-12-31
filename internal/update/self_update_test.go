@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -127,7 +128,7 @@ func bashOnly(t *testing.T) {
 
 func TestSelfUpdateScript(t *testing.T) {
 	root := testutil.PhysicalPath(t, t.TempDir())
-	t.Setenv(envShimActive, "")
+	t.Setenv(alenv.EnvShimActive, "")
 	bashOnly(t)
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)

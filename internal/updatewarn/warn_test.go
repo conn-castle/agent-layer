@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/update"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 // TestMain keeps warning tests independent of a dispatched child's
@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestWarnIfOutdated_SkipsWhenVersionOverrideSet(t *testing.T) {
-	t.Setenv(versiondispatch.EnvVersionOverride, "1")
+	t.Setenv(alenv.EnvVersionOverride, "1")
 	orig := CheckForUpdate
 	called := 0
 	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
@@ -65,7 +65,7 @@ func TestWarnIfOutdated_SkipsWhenSuppressed(t *testing.T) {
 }
 
 func TestWarnIfOutdated_SkipsWhenNoNetworkSet(t *testing.T) {
-	t.Setenv(versiondispatch.EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvNoNetwork, "1")
 	orig := CheckForUpdate
 	called := 0
 	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
@@ -183,7 +183,7 @@ func TestCachedWarningNeverCallsLiveCheck(t *testing.T) {
 }
 
 func TestCachedWarningSuppressionSkipsRefresh(t *testing.T) {
-	for _, env := range []string{EnvSuppress, versiondispatch.EnvNoNetwork, versiondispatch.EnvVersionOverride} {
+	for _, env := range []string{EnvSuppress, alenv.EnvNoNetwork, alenv.EnvVersionOverride} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv(env, "1")
 			origCached, origRefresh := CachedCheckForUpdate, RefreshUpdateCache

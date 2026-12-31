@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 func TestHandleStoresExactResumeForEveryProviderAndBijectiveBase32Panes(t *testing.T) {
@@ -285,8 +287,8 @@ func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *t
 		EnvEnabled + "=1",
 		EnvSocketPath + "=" + socket,
 		EnvPaneID + "=w1:p1",
-		EnvDevBypass + "=1",
-		EnvDevExecutable + "=" + developmentExecutable,
+		alenv.EnvDevelopmentBypassVersionDispatch + "=1",
+		alenv.EnvDevelopmentExecutable + "=" + developmentExecutable,
 	}
 	if err := CaptureLaunch(root, runDir, env, providerMuse); err != nil {
 		t.Fatal(err)
@@ -313,7 +315,7 @@ func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(argv, []string{commandEnv, "-u", "MUSE_SESSIONS_DIR", commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), EnvDevBypass + "=1", EnvDevExecutable + "=" + canonicalDev, canonicalDev, providerMuse, resumeVerb, "retained-muse-id"}) {
+	if !slices.Equal(argv, []string{commandEnv, "-u", "MUSE_SESSIONS_DIR", commandEnv, envRecoveryGeneration + "=" + launchGeneration(os.Getpid(), start), alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=" + canonicalDev, canonicalDev, providerMuse, resumeVerb, "retained-muse-id"}) {
 		t.Fatalf("retained Muse development argv = %#v", argv)
 	}
 }
@@ -463,7 +465,7 @@ func TestMuseFirstPromptRejectsMalformedPersistedSessionWithoutReporting(t *test
 func TestHandleDoesNotReportOutsideGenuineMainHerdRSession(t *testing.T) {
 	for _, tc := range []struct{ name, env, payload string }{
 		{"not herdr", "", `{"hook_event_name":"SessionStart","session_id":"id"}`},
-		{"dispatched", EnvEnabled + "=1\n" + EnvSocketPath + "=/missing\n" + EnvPaneID + "=w1:p1\n" + EnvDispatch + "=1", `{"hook_event_name":"SessionStart","session_id":"id"}`},
+		{"dispatched", EnvEnabled + "=1\n" + EnvSocketPath + "=/missing\n" + EnvPaneID + "=w1:p1\n" + alenv.EnvDispatchActive + "=1", `{"hook_event_name":"SessionStart","session_id":"id"}`},
 		{"subagent", EnvEnabled + "=1\n" + EnvSocketPath + "=/missing\n" + EnvPaneID + "=w1:p1", `{"hook_event_name":"SessionStart","session_id":"id","agent_id":"child"}`},
 		{"wrong event", EnvEnabled + "=1\n" + EnvSocketPath + "=/missing\n" + EnvPaneID + "=w1:p1", `{"hook_event_name":"Stop","session_id":"id"}`},
 	} {
@@ -498,7 +500,7 @@ func TestHandleDiagnosesMissingSessionPayload(t *testing.T) {
 
 func TestResumeArgvCarriesOnlyDevelopmentExecutable(t *testing.T) {
 	root := t.TempDir()
-	env := map[string]string{EnvDevExecutable: filepath.Join(root, "candidate", "al"), EnvDevBypass: "1", "HOME": filepath.Join(root, "home"), "PATH": filepath.Join(root, "bin"), "SECRET": "must-not-appear"}
+	env := map[string]string{alenv.EnvDevelopmentExecutable: filepath.Join(root, "candidate", "al"), alenv.EnvDevelopmentBypassVersionDispatch: "1", "HOME": filepath.Join(root, "home"), "PATH": filepath.Join(root, "bin"), "SECRET": "must-not-appear"}
 	argv, err := resumeArgv(providers["muse"], "id", env)
 	if err != nil {
 		t.Fatal(err)
@@ -827,7 +829,7 @@ func TestReleaseLaunchRecordIgnoresAmbientDevelopmentHookEnvironment(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	env = append(env, EnvDevBypass+"=1", EnvDevExecutable+"=/incorrect-development-binary", envRecoveryGeneration+"=spoofed-inbound-value")
+	env = append(env, alenv.EnvDevelopmentBypassVersionDispatch+"=1", alenv.EnvDevelopmentExecutable+"=/incorrect-development-binary", envRecoveryGeneration+"=spoofed-inbound-value")
 	if err := HandleForRoot("muse", root, strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"release-id"}`), io.Discard, io.Discard, env); err != nil {
 		t.Fatal(err)
 	}
@@ -921,7 +923,7 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 					env = append(env, key+"="+home)
 				}
 				if dev {
-					env = append(env, EnvDevBypass+"=1", EnvDevExecutable+"="+devExecutable)
+					env = append(env, alenv.EnvDevelopmentBypassVersionDispatch+"=1", alenv.EnvDevelopmentExecutable+"="+devExecutable)
 				}
 				if err := CaptureLaunch(root, runDir, env, tc.provider); err != nil {
 					t.Fatal(err)
@@ -938,10 +940,10 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 				params := (<-reports)["params"].(map[string]any)
 				argv := interfaceStrings(params[requestResumeArgvKey])
 				want := slices.Clone(tc.want)
-				wantEnv := map[string]string{"CODEX_HOME": "conflicting-codex", "CLAUDE_CONFIG_DIR": "conflicting-claude", "GROK_HOME": "conflicting-grok", "MUSE_SESSIONS_DIR": "conflicting-muse", envRecoveryGeneration: "<unset>", EnvDevBypass: "<unset>"}
+				wantEnv := map[string]string{"CODEX_HOME": "conflicting-codex", "CLAUDE_CONFIG_DIR": "conflicting-claude", "GROK_HOME": "conflicting-grok", "MUSE_SESSIONS_DIR": "conflicting-muse", envRecoveryGeneration: "<unset>", alenv.EnvDevelopmentBypassVersionDispatch: "<unset>"}
 				if dev {
-					want = append([]string{commandEnv, EnvDevBypass + "=1", EnvDevExecutable + "=" + canonicalDev, canonicalDev}, want[1:]...)
-					wantEnv[EnvDevBypass] = "1"
+					want = append([]string{commandEnv, alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=" + canonicalDev, canonicalDev}, want[1:]...)
+					wantEnv[alenv.EnvDevelopmentBypassVersionDispatch] = "1"
 				}
 				if tc.provider == providerMuse {
 					_, start, err := processLineage(os.Getpid())

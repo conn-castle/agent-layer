@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -22,8 +23,8 @@ func codexBoundaryHook(t *testing.T, root, payload string) error {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	err := HandleForRoot(providerCodex, root, strings.NewReader(payload), &out, &errOut, []string{
-		EnvEnabled + "=1", EnvSocketPath + "=/stale.sock", EnvPaneID + "=stale", EnvDispatch + "=1",
-		"CODEX_THREAD_ID=stale", EnvDevBypass + "=1", EnvDevExecutable + "=/stale/al",
+		EnvEnabled + "=1", EnvSocketPath + "=/stale.sock", EnvPaneID + "=stale", alenv.EnvDispatchActive + "=1",
+		"CODEX_THREAD_ID=stale", alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=/stale/al",
 	})
 	if out.Len() != 0 {
 		t.Fatalf("hook stdout = %q", out.String())
@@ -78,7 +79,7 @@ func TestHandleForRootCodexTitleOwnership(t *testing.T) {
 				want := []string{"al", providerCodex, resumeVerb, boundaryThread}
 				if dev {
 					executable = sourceTestExecutable(t)
-					want = []string{commandEnv, EnvDevBypass + "=1", EnvDevExecutable + "=" + executable, executable, providerCodex, resumeVerb, boundaryThread}
+					want = []string{commandEnv, alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=" + executable, executable, providerCodex, resumeVerb, boundaryThread}
 				}
 				writeCodexBoundaryLaunch(t, root, "title", socket, "w1:p1", executable, tui)
 				if err := codexBoundaryHook(t, root, codexBoundaryPayload(boundaryThread)); err != nil {
@@ -483,7 +484,7 @@ func TestHandleForRootCodexNewForegroundLaunchInSamePane(t *testing.T) {
 	if len(reports) != 1 {
 		t.Fatalf("reports = %d", len(reports))
 	}
-	want := []string{commandEnv, EnvDevBypass + "=1", EnvDevExecutable + "=" + executable, executable, providerCodex, resumeVerb, boundaryThread}
+	want := []string{commandEnv, alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=" + executable, executable, providerCodex, resumeVerb, boundaryThread}
 	params := (<-reports)["params"].(map[string]any)
 	if !slices.Equal(interfaceStrings(params[requestResumeArgvKey]), want) {
 		t.Fatalf("new foreground recipe = %#v", params)
