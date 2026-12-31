@@ -25,7 +25,7 @@ func setupWorktreeDispatchFixture(t *testing.T) (mainDir, wtDir, binDir, homeDir
 	homeDir, xdgDir = t.TempDir(), filepath.Join(t.TempDir(), "xdg")
 	t.Setenv("HOME", homeDir)
 	t.Setenv("XDG_CONFIG_HOME", xdgDir)
-	for _, k := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "AL_REPO_ROOT", "AL_WORKSPACE_ROOT"} {
+	for _, k := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "MUSE_SESSIONS_DIR", "AL_REPO_ROOT", "AL_WORKSPACE_ROOT"} {
 		t.Setenv(k, "")
 	}
 	base := t.TempDir()
