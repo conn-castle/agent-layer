@@ -22,9 +22,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 )
 
-// workerCommand is the hidden `al` subcommand that launchDetachedWorker runs.
-const workerCommand = "__dispatch-worker"
-
 // testSessionMCPRuntimeRootEnv is a test-binary-only environment variable used
 // by TestMain to propagate the isolated session MCP runtime root to re-execed
 // detached test workers. Production code never reads this variable.
@@ -43,10 +40,10 @@ func TestMain(m *testing.M) {
 		sessionMCPRuntimeRootFunc = func() string { return inheritedRTRoot }
 	}
 	selfLeaseWorkerHelper()
-	detachedLeaseHelper()
-	if len(os.Args) > 1 && os.Args[1] == workerCommand {
+	if len(os.Args) > 1 && os.Args[1] == WorkerCommand {
 		os.Exit(runTestWorker(os.Args[2:]))
 	}
+	detachedLeaseHelper()
 	if len(os.Args) > 1 && os.Args[1] == sessionMCPSubcommand {
 		os.Exit(runTestSessionMCP(os.Args[2:]))
 	}
@@ -128,7 +125,7 @@ func verifyNoLeakedSessionMCPRuntimeDirs(rtRoot string) error {
 
 // runTestWorker mirrors cmd/al's hidden worker command.
 func runTestWorker(args []string) int {
-	flags := flag.NewFlagSet(workerCommand, flag.ContinueOnError)
+	flags := flag.NewFlagSet(WorkerCommand, flag.ContinueOnError)
 	root := flags.String("root", "", "")
 	runID := flags.String("run", "", "")
 	leaseFD := flags.Int("lease-fd", 0, "")
@@ -137,6 +134,7 @@ func runTestWorker(args []string) int {
 		return 2
 	}
 	imagelease.AdoptFD(*leaseFD)
+	detachedLeaseHelper()
 	gate := os.NewFile(3, "dispatch-worker-gate")
 	if gate == nil {
 		fmt.Fprintln(os.Stderr, "dispatch worker gate is unavailable")

@@ -24,7 +24,6 @@ const (
 	dispatchStartCommand     = "start"
 	dispatchSandboxFlag      = "sandbox"
 	dispatchMCPServerCommand = "mcp-server"
-	dispatchWorkerCommand    = "__dispatch-worker"
 	dispatchMCPWorkingDirEnv = "AL_MCP_WORKING_DIR"        //nolint:gosec // Internal working-directory metadata, not a credential.
 	dispatchMCPSharedHomeEnv = projection.EnvMCPSharedHome //nolint:gosec // Internal MCP routing marker, not a credential.
 )
@@ -402,7 +401,7 @@ func newDispatchWorkerCmd(deps cliDeps) *cobra.Command {
 	var root, runID string
 	var leaseFD int
 	cmd := &cobra.Command{
-		Use:    dispatchWorkerCommand,
+		Use:    agentdispatch.WorkerCommand,
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {

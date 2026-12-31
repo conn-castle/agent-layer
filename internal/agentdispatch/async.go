@@ -24,6 +24,9 @@ import (
 )
 
 const (
+	// WorkerCommand runs a detached worker with its authorization gate on fd 3.
+	WorkerCommand = "__dispatch-worker"
+
 	workerRequestFile = "worker-request.json"
 	workerLogFile     = "worker.log"
 	envHome           = "HOME"
@@ -651,15 +654,15 @@ func launchDetachedWorker(root string, runID string, logPath string) (launchedWo
 		cleanup()
 		return launchedWorker{}, err
 	}
-	cmd := exec.CommandContext(context.Background(), executable, "__dispatch-worker", "--root", root, "--run", runID) // #nosec G204,G702 -- executableimage.Self verifies the executing image; the background worker intentionally outlives its caller.
+	cmd := exec.CommandContext(context.Background(), executable, WorkerCommand, "--root", root, "--run", runID) // #nosec G204,G702 -- executableimage.Self verifies the executing image; the background worker intentionally outlives its caller.
 	cmd.Env = os.Environ()
 	cmd.Stdin = nil
 	cmd.Stdout = log
 	cmd.Stderr = log
 	cmd.ExtraFiles = []*os.File{gateRead}
 	if lease := imagelease.Current(); lease != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, lease) // fd 3 remains the authorization gate.
-		cmd.Args = append(cmd.Args, "--lease-fd", strconv.Itoa(2+len(cmd.ExtraFiles)))
+		cmd.Args = append(cmd.Args, "--lease-fd", strconv.Itoa(3+len(cmd.ExtraFiles)))
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lease)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ import (
 )
 
 // detachedLeaseHelper exercises the production launcher from a real image
-// process; its worker checks both the gate's fd 3 and the --lease-fd handoff.
+// process; its worker checks both the gate's fd 3 and the lease's fd 4.
 func detachedLeaseHelper() {
 	dir := os.Getenv("AL_TEST_DETACHED_LEASE")
 	if dir == "" {
@@ -33,23 +32,13 @@ func detachedLeaseHelper() {
 			os.Exit(2)
 		}
 	}
-	if len(os.Args) > 1 && os.Args[1] == workerCommand {
-		if imagelease.Current() != nil {
-			fail(fmt.Errorf("worker lease was adopted implicitly"))
-		}
-		// The launcher appends the lease flag last.
-		if os.Args[len(os.Args)-2] != "--lease-fd" {
-			fail(fmt.Errorf("worker arguments lack --lease-fd: %q", os.Args))
-		}
-		leaseFD, err := strconv.Atoi(os.Args[len(os.Args)-1])
-		fail(err)
-		imagelease.AdoptFD(leaseFD)
+	if len(os.Args) > 1 && os.Args[1] == WorkerCommand {
 		if imagelease.Current() == nil {
 			fail(fmt.Errorf("worker did not inherit image lease"))
 		}
 		gate := os.NewFile(3, "gate")
 		var token [1]byte
-		_, err = io.ReadFull(gate, token[:])
+		_, err := io.ReadFull(gate, token[:])
 		fail(err)
 		if token[0] != 1 {
 			fail(fmt.Errorf("wrong gate token"))
@@ -218,8 +207,8 @@ func TestWorkerWithoutInheritedLeaseLeasesOwnImage(t *testing.T) {
 	gate, writer, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = writer.Close() }()
-	cmd := exec.Command(path, workerCommand)
-	cmd.ExtraFiles = []*os.File{gate} // The lease is deliberately absent.
+	cmd := exec.Command(path, WorkerCommand)
+	cmd.ExtraFiles = []*os.File{gate} // fd 4 is deliberately absent.
 	cmd.Env = append(os.Environ(), "AL_TEST_SELF_LEASE_WORKER="+t.TempDir(), "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
@@ -274,7 +263,7 @@ func TestUnauthorizedWorkerDoesNotAcquireOrRefreshLease(t *testing.T) {
 			defer func() { _ = gate.Close(); _ = writer.Close() }()
 			_, err = writer.Write([]byte{0})
 			require.NoError(t, err)
-			cmd := exec.Command(path, workerCommand)
+			cmd := exec.Command(path, WorkerCommand)
 			cmd.ExtraFiles = []*os.File{gate}
 			cmd.Env = append(os.Environ(), "AL_TEST_SELF_LEASE_WORKER="+t.TempDir(), "AL_TEST_UNAUTHORIZED_WORKER=1", "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
 			out, err := cmd.CombinedOutput()

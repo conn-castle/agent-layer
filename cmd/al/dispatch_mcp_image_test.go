@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +18,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -29,20 +27,12 @@ import (
 func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	base := t.TempDir()
 	root := writeLauncherProject(t, filepath.Join(base, "repo"))
-	installDir, cacheDir, home := filepath.Join(base, "install"), filepath.Join(base, "cache"), filepath.Join(base, "home")
-	for _, dir := range []string{installDir, home} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	installDir, cacheDir, home := t.TempDir(), t.TempDir(), t.TempDir()
 	installed := filepath.Join(installDir, "al")
 	build := exec.Command("go", "build", "-ldflags=-X main.Version=1.2.3", "-o", installed, ".") // #nosec G204 -- test build of this package.
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, output)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.2.3\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	output, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.2.3\n"), 0o600))
 	env := []string{"HOME=" + home, "PATH=" + installDir + ":/usr/bin:/bin", versiondispatch.EnvNoNetwork + "=1", versiondispatch.EnvCacheDir + "=" + cacheDir}
 	runLauncherAL(t, root, env, installed, "sync")
 	command, args := codexDispatchLauncher(t, readGeneratedLauncherConfig(t, root))
@@ -53,67 +43,32 @@ func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "image-test", Version: "test"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 
 	data, err := os.ReadFile(installed) // #nosec G304 -- test-built executable.
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	sum := sha256.Sum256(data)
 	want := filepath.Join(cacheDir, "images", hex.EncodeToString(sum[:]), "al")
-	if got := processImage(t, cmd.Process.Pid); got != resolveTestPath(t, want) {
-		t.Fatalf("pinned server runs %q, want image copy %q", got, want)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(cacheDir, "versions")); len(entries) != 0 {
-		t.Fatalf("image handoff wrote the versions cache: %v", entries)
-	}
-}
+	require.Equal(t, resolveTestPath(t, want), processImage(t, cmd.Process.Pid))
+	entries, _ := os.ReadDir(filepath.Join(cacheDir, "versions"))
+	require.Empty(t, entries, "image handoff wrote the versions cache")
 
-// TestDispatchWorkerCommandAdoptsLeaseFD re-executes itself from an image path
-// in a linked-worktree layout, where development startup runs git. The fake git
-// fails startup before the worker could lease its own image, so a held lease can
-// only come from --lease-fd, and git must not have inherited it.
-func TestDispatchWorkerCommandAdoptsLeaseFD(t *testing.T) {
-	if os.Getenv("AL_TEST_WORKER_LEASE") != "" {
-		args := []string{"al", dispatchWorkerCommand, "--root", t.TempDir(), "--run", "unprepared", "--lease-fd", "4"}
-		code := 0
-		runMain(context.Background(), defaultCLIDeps(), args, io.Discard, os.Stderr, func(c int) { code = c })
-		if code != 1 || imagelease.Current() == nil {
-			t.Fatalf("worker exit = %d, lease = %v", code, imagelease.Current())
-		}
-		return
-	}
-	self, err := os.Executable()
-	require.NoError(t, err)
-	data, err := os.ReadFile(self) // #nosec G304 -- own test binary.
-	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "images", strings.Repeat("a", 64), "al")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	require.NoError(t, os.WriteFile(path, data, 0o700)) // #nosec G306,G703 -- disposable test executable.
-	lease, err := os.Create(path + ".lease")            // #nosec G304 -- disposable lease.
+	// Pass two valid copies. Startup Git must see fd 4 still open and only
+	// the explicitly selected fd 5 closed, even with the real worker argv.
+	lease, err := os.Open(want + ".lease") // #nosec G304,G703 -- test image lease.
 	require.NoError(t, err)
 	defer func() { _ = lease.Close() }()
-	gate, writer, err := os.Pipe()
-	require.NoError(t, err)
-	defer func() { _ = gate.Close() }()
-	require.NoError(t, writer.Close())
-	worktree, bin := t.TempDir(), t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
-	fakeGit := "#!/bin/sh\nif (: <&4) 2>/dev/null; then echo leaked; else echo closed; fi >>git-lease\nexit 1\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(fakeGit), 0o700)) // #nosec G306 -- disposable fake executable.
-	cmd := exec.Command(path, "-test.run=^TestDispatchWorkerCommandAdoptsLeaseFD$")     // #nosec G204 -- test binary re-exec.
-	cmd.Dir = worktree
-	cmd.Env = append(os.Environ(), "AL_TEST_WORKER_LEASE=1", "PATH="+bin+":/usr/bin:/bin",
-		versiondispatch.EnvDevelopmentBypassVersionDispatch+"=1", versiondispatch.EnvDevelopmentSourceRoot+"="+worktree)
-	cmd.ExtraFiles = []*os.File{gate, lease}
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	seen, err := os.ReadFile(filepath.Join(worktree, "git-lease")) // #nosec G304 -- written by the fake git.
-	require.NoError(t, err)
-	require.Equal(t, "closed\n", string(seen))
+	require.NoError(t, os.WriteFile(filepath.Join(base, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
+	git := "#!/bin/sh\nif (: <&4) 2>/dev/null && ! (: <&5) 2>/dev/null; then echo lease-closed >&2; fi\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(installDir, "git"), []byte(git), 0o700))                                  // #nosec G306 -- test Git stub.
+	worker := exec.CommandContext(ctx, want, "__dispatch-worker", "--root", root, "--run", "unprepared", "--lease-fd", "5") // #nosec G204 -- test image.
+	worker.Dir = base
+	worker.Env = []string{"PATH=" + installDir, versiondispatch.EnvDevelopmentBypassVersionDispatch + "=1", versiondispatch.EnvDevelopmentSourceRoot + "=" + base}
+	worker.ExtraFiles = []*os.File{os.Stdin, lease, lease}
+	out, err := worker.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "lease-closed")
 }
 
 // processImage returns the executable path a running process was started from.

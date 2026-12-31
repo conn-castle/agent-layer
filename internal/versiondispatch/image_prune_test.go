@@ -135,7 +135,7 @@ func imageHelper() {
 		}
 	case "server", "worker", "absent":
 		if mode != "server" {
-			imagelease.AdoptFD(4) // Servers adopt through EnvFD at startup.
+			imagelease.AdoptFD(4)
 		}
 		lease := imagelease.Current()
 		if (lease != nil) != (mode != "absent") {
@@ -548,7 +548,7 @@ func TestImageLeaseAcrossExecAndWorkerInheritance(t *testing.T) {
 	gate, gateWrite, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = gateWrite.Close() }()
-	worker, _ := startImageHelper(t, path, "worker", nil, []*os.File{gate, parentLease})
+	worker, _ := startImageHelper(t, path, "worker", []string{"__dispatch-worker"}, []*os.File{gate, parentLease})
 	require.NoError(t, parentLease.Close())
 	require.NoError(t, server.Process.Kill())
 	require.Error(t, server.Wait())
@@ -560,7 +560,7 @@ func TestImageLeaseAcrossExecAndWorkerInheritance(t *testing.T) {
 		if mode == "foreign" {
 			files = append(files, gateWrite)
 		}
-		child, input := startImageHelper(t, path, "absent", nil, files)
+		child, input := startImageHelper(t, path, "absent", []string{"__dispatch-worker"}, files)
 		require.NoError(t, input.Close())
 		require.NoError(t, child.Wait())
 	}
