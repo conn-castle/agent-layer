@@ -92,12 +92,6 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 	return deps.Handoff("codex", path, argv, env, false)
 }
 
-// ConfigureEnvironment applies the Codex environment rules shared by the
-// interactive launcher, headless Agent Dispatch, and model discovery.
-func ConfigureEnvironment(root string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
-}
-
 // ConfigureEnvironmentForWorkspace applies Codex environment rules with
 // repo-local CODEX_HOME anchored to configRoot (main checkout) while resolving
 // bare shorthand and redirecting worktree CODEX_HOME overrides away from
@@ -111,7 +105,7 @@ func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []st
 // enabled and env selects it, because native Codex refuses to start with a
 // missing home. Existing homes, including symlinked directories, are left
 // unchanged; inherited homes elsewhere are never created. Callers pass the
-// environment ConfigureEnvironment returned.
+// environment ConfigureEnvironmentForWorkspace returned.
 func EnsureSelectedHome(root string, env []string, cfg config.CodexConfig) error {
 	home := filepath.Join(root, HomeDirName)
 	current, ok := clients.GetEnv(env, EnvHome)

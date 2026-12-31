@@ -26,17 +26,17 @@ type homeProvider struct {
 
 var claudeCodexHomes = []homeProvider{
 	{"CODEX_HOME", ".codex", func(root string, env []string, enabled bool, warning io.Writer) []string {
-		return codex.ConfigureEnvironment(root, env, config.CodexConfig{LocalConfigDir: &enabled}, warning)
+		return codex.ConfigureEnvironmentForWorkspace(root, root, env, config.CodexConfig{LocalConfigDir: &enabled}, warning)
 	}},
 	{"CLAUDE_CONFIG_DIR", ".claude-config", func(root string, env []string, enabled bool, warning io.Writer) []string {
-		return claude.ConfigureEnvironment(root, env, config.ClaudeConfig{LocalConfigDir: &enabled}, warning)
+		return claude.ConfigureEnvironmentForWorkspace(root, root, env, config.ClaudeConfig{LocalConfigDir: &enabled}, warning)
 	}},
 }
 
 func TestDanglingCallerHomeShorthand(t *testing.T) {
 	providers := slices.Concat(claudeCodexHomes, []homeProvider{
 		{"GROK_HOME", ".grok-config", func(root string, env []string, enabled bool, warning io.Writer) []string {
-			return grok.ConfigureEnvironment(root, env, config.GrokConfig{LocalConfigDir: &enabled}, warning)
+			return grok.ConfigureEnvironmentForWorkspace(root, root, env, config.GrokConfig{LocalConfigDir: &enabled}, warning)
 		}},
 		{muse.EnvSessionsDir, ".muse-data/muse/sessions", func(root string, env []string, enabled bool, warning io.Writer) []string {
 			project := &config.ProjectConfig{Root: root}

@@ -178,18 +178,12 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 	return deps.Handoff(executableName, path, argv, env, false)
 }
 
-// ConfigureEnvironment applies the Grok environment rules shared by
-// interactive launching, headless Agent Dispatch, and al vscode.
-// Callers should follow with EnsureSelectedHome so .grok-config is created or
-// tightened to 0700 only when selected.
-func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
-	return ConfigureEnvironmentForWorkspace(root, root, env, cfg, warning)
-}
-
 // ConfigureEnvironmentForWorkspace applies Grok environment rules with
 // repo-local GROK_HOME anchored to configRoot (main checkout) when
 // local_config_dir is true, while redirecting worktree overrides and clearing
 // stale repo-local homes when local_config_dir is false.
+// Callers should follow with EnsureSelectedHome so .grok-config is created or
+// tightened to 0700 only when selected.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
 	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.GrokLocalConfigDirEnabled(cfg), messages.ClientsGrokHomeWarningFmt, warning)
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
@@ -199,15 +193,8 @@ func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []st
 	return env
 }
 
-// ClearStaleHome removes this project's inherited GROK_HOME and makes other
-// relative overrides absolute. Bare-name spellings fall back to .grok-config
-// under the project root only when the caller-relative entry is absent.
-func ClearStaleHome(root string, env []string) []string {
-	return ClearStaleHomeForWorkspace(root, root, env)
-}
-
 // ClearStaleHomeForWorkspace removes inherited GROK_HOME matching either
-// configRoot or workspaceRoot.
+// configRoot or workspaceRoot and makes other relative overrides absolute.
 func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string) []string {
 	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName)
 }

@@ -25,12 +25,6 @@ type LaunchFunc func(project *config.ProjectConfig, runInfo *run.Info, env []str
 // EnabledSelector returns the enabled flag for a client.
 type EnabledSelector func(cfg *config.Config) *bool
 
-// RunNoSyncWithStderr loads config and launches a client without syncing.
-// Warnings are printed to the supplied stderr writer.
-func RunNoSyncWithStderr(root string, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, stderr io.Writer) error {
-	return RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, name, enabled, launch, quiet, args, stderr)
-}
-
 // RunNoSyncForWorkspaceWithStderr loads config from roots.ConfigRoot anchored
 // to roots.WorkspaceRoot and launches a client without syncing.
 func RunNoSyncForWorkspaceWithStderr(roots projectroot.ProjectRoots, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, stderr io.Writer) error {
@@ -57,12 +51,6 @@ func RunNoSyncForWorkspaceWithStderr(roots projectroot.ProjectRoots, name string
 	}
 
 	return launchWithRunInfo(roots.ConfigRoot, project, launch, args)
-}
-
-// RunWithStderr loads config, syncs, creates a run directory, and launches a client.
-// Warnings from sync are printed to the supplied stderr writer before launching.
-func RunWithStderr(ctx context.Context, root string, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, currentVersion string, stderr io.Writer) error {
-	return RunForWorkspaceWithStderr(ctx, projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, name, enabled, launch, quiet, args, currentVersion, stderr)
 }
 
 // RunForWorkspaceWithStderr loads config from roots.ConfigRoot, ensures

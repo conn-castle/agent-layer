@@ -1,33 +1,24 @@
 package copilotcli
 
 import (
-	"errors"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
 
 func projectMCPConfigArgs(root string) []string {
 	return []string{"--additional-mcp-config", "@" + filepath.Join(root, ".copilot", "mcp-config.json")}
 }
 
-func writeResolvableCopilot(t *testing.T) string {
-	t.Helper()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "copilot")
-	t.Setenv("PATH", binDir)
-	return filepath.Join(binDir, "copilot")
-}
-
 func TestLaunchCopilotCLIExecHandoff(t *testing.T) {
 	root := t.TempDir()
-	copilotPath := writeResolvableCopilot(t)
+	copilotPath := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(copilotPath), "CUSTOM=1"}
 
@@ -51,46 +42,16 @@ func TestLaunchCopilotCLIExecHandoff(t *testing.T) {
 }
 
 func TestLaunchCopilotCLIExecError(t *testing.T) {
-	root := t.TempDir()
-	writeResolvableCopilot(t)
-	wantErr := errors.New("exec failed")
-	_, execFn := testutil.ExecRecorder(t, wantErr)
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
-	}
-	if !strings.Contains(err.Error(), "copilot exec handoff failed") {
-		t.Fatalf("expected exec handoff context, got %v", err)
-	}
+	clienttest.ExecError(t, launchWithDeps, "copilot", "copilot")
 }
 
 func TestLaunchCopilotCLIMissingBinary(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
-	if err == nil {
-		t.Fatal("expected missing binary error")
-	}
-	if !strings.Contains(err.Error(), "copilot launcher requires `copilot` on PATH") {
-		t.Fatalf("expected lookup error to name copilot, got %v", err)
-	}
+	clienttest.MissingBinary(t, launchWithDeps, t.TempDir(), "copilot launcher requires `copilot` on PATH")
 }
 
 func TestLaunchCopilotCLIYOLO(t *testing.T) {
 	root := t.TempDir()
-	copilotPath := writeResolvableCopilot(t)
+	copilotPath := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -112,7 +73,7 @@ func TestLaunchCopilotCLIYOLO(t *testing.T) {
 
 func TestLaunchCopilotCLIAllowAllTools(t *testing.T) {
 	root := t.TempDir()
-	copilotPath := writeResolvableCopilot(t)
+	copilotPath := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -145,7 +106,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			binary := writeResolvableCopilot(t)
+			binary := clienttest.InstallStub(t, "copilot")
 			call, execFn := testutil.ExecRecorder(t, nil)
 			enabled := true
 			claude, muse := tc.claude, tc.muse
@@ -177,9 +138,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "copilot")
-	t.Setenv("PATH", binDir)
+	binary := clienttest.InstallStub(t, "copilot")
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{CopilotCLI: config.AgentConfig{Model: "default-model"}},
@@ -192,14 +151,14 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 		}
 		want := append([]string{"copilot"}, projectMCPConfigArgs(root)...)
 		want = append(want, passed...)
-		call.AssertCalled(t, filepath.Join(binDir, "copilot"), want)
+		call.AssertCalled(t, binary, want)
 	}
 
 }
 
 func TestLaunchDeduplicatesGeneratedMCPEntries(t *testing.T) {
 	root := t.TempDir()
-	binary := writeResolvableCopilot(t)
+	binary := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{

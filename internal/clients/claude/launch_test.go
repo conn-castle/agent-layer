@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,19 +17,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
-
-func writeResolvableClaude(t *testing.T) string {
-	t.Helper()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "claude")
-	t.Setenv("PATH", binDir)
-	return filepath.Join(binDir, "claude")
-}
 
 func TestLaunchClaudeExecHandoff(t *testing.T) {
 	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
+	claudePath := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(claudePath), "CUSTOM=1"}
 
@@ -73,7 +65,7 @@ func TestLaunchClaudeDoesNotApplyDispatchBackgroundWaitCeiling(t *testing.T) {
 		{name: "does not replace caller value", env: []string{backgroundWaitCeilingEnv + "=600000"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			claudePath := writeResolvableClaude(t)
+			claudePath := clienttest.InstallStub(t, "claude")
 			call, execFn := testutil.ExecRecorder(t, nil)
 			env := append([]string{"PATH=" + filepath.Dir(claudePath)}, tt.env...)
 
@@ -89,49 +81,11 @@ func TestLaunchClaudeDoesNotApplyDispatchBackgroundWaitCeiling(t *testing.T) {
 }
 
 func TestLaunchClaudeExecError(t *testing.T) {
-	root := t.TempDir()
-	writeResolvableClaude(t)
-	wantErr := errors.New("exec failed")
-	_, execFn := testutil.ExecRecorder(t, wantErr)
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Claude: config.ClaudeConfig{Model: "test-model"},
-			},
-		},
-		Root: root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
-	}
-	if !strings.Contains(err.Error(), "claude exec handoff failed") {
-		t.Fatalf("expected exec handoff context, got %v", err)
-	}
+	clienttest.ExecError(t, launchWithDeps, "claude", "claude")
 }
 
 func TestLaunchClaudeMissingBinary(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Claude: config.ClaudeConfig{Model: "test-model"},
-			},
-		},
-		Root: root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
-	if err == nil {
-		t.Fatal("expected missing binary error")
-	}
-	if !strings.Contains(err.Error(), "claude launcher requires `claude` on PATH") {
-		t.Fatalf("expected lookup error to name claude, got %v", err)
-	}
+	clienttest.MissingBinary(t, launchWithDeps, t.TempDir(), "claude launcher requires `claude` on PATH")
 }
 
 func TestLaunchClaudeEffortArgs(t *testing.T) {
@@ -177,7 +131,7 @@ func TestLaunchClaudeEffortArgs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			claudePath := writeResolvableClaude(t)
+			claudePath := clienttest.InstallStub(t, "claude")
 			call, execFn := testutil.ExecRecorder(t, nil)
 			cfg := &config.ProjectConfig{
 				Config: config.Config{
@@ -197,7 +151,7 @@ func TestLaunchClaudeEffortArgs(t *testing.T) {
 
 func TestLaunchClaudeYOLO(t *testing.T) {
 	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
+	claudePath := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -219,7 +173,7 @@ func TestLaunchClaudeYOLO(t *testing.T) {
 
 func TestLaunchClaudeNoLocalConfigDir(t *testing.T) {
 	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
+	claudePath := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -291,7 +245,7 @@ func TestConfigureEnvironmentClaudeConfigDirRelativeValues(t *testing.T) {
 				cfg := config.ClaudeConfig{LocalConfigDir: &enabled}
 				var warning strings.Builder
 
-				out := ConfigureEnvironment(root, []string{"CLAUDE_CONFIG_DIR=" + current}, cfg, &warning)
+				out := ConfigureEnvironmentForWorkspace(root, root, []string{"CLAUDE_CONFIG_DIR=" + current}, cfg, &warning)
 
 				value, ok := clients.GetEnv(out, "CLAUDE_CONFIG_DIR")
 				if !enabled {
@@ -324,7 +278,7 @@ func TestConfigureEnvironmentClaudeConfigDirRelativeValues(t *testing.T) {
 
 func TestLaunchClaudeSetsClaudeConfigDirWhenEnabled(t *testing.T) {
 	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
+	claudePath := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	localConfigDir := true
@@ -353,7 +307,7 @@ func TestLaunchClaudeSetsClaudeConfigDirWhenEnabled(t *testing.T) {
 
 func TestLaunchClaudeClearsStaleClaudeConfigDir(t *testing.T) {
 	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
+	claudePath := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	stale := filepath.Join(root, ".claude-config")
@@ -378,7 +332,7 @@ func TestLaunchClaudeClearsStaleClaudeConfigDir(t *testing.T) {
 
 func TestLaunchClaudePreservesUserClaudeConfigDir(t *testing.T) {
 	root := t.TempDir()
-	claudePath := writeResolvableClaude(t)
+	claudePath := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	userDir := filepath.Join(t.TempDir(), "my-custom-claude")
@@ -402,11 +356,15 @@ func TestLaunchClaudePreservesUserClaudeConfigDir(t *testing.T) {
 	}
 }
 
+func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Claude.LocalConfigDir = new(true)
+	clienttest.CapturesHome(t, launchWithDeps, cfg, "claude", EnvConfigDir)
+}
+
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "claude")
-	t.Setenv("PATH", binDir)
+	binary := clienttest.InstallStub(t, "claude")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
@@ -415,12 +373,12 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	if err := launchWithDeps(cfg, nil, nil, []string{"--model=chosen", "--effort", "low", "--dangerously-skip-permissions"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
-	call.AssertCalled(t, filepath.Join(binDir, "claude"), []string{"claude", "--model=chosen", "--effort", "low", "--dangerously-skip-permissions"})
+	call.AssertCalled(t, binary, []string{"claude", "--model=chosen", "--effort", "low", "--dangerously-skip-permissions"})
 }
 
 func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	writeResolvableClaude(t)
+	clienttest.InstallStub(t, "claude")
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Claude.AuthMethod = new("api_key")
 	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_CLAUDE_API_KEY")

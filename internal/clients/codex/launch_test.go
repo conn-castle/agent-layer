@@ -1,9 +1,7 @@
 package codex
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,15 +15,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
-
-func writeResolvableCodex(t *testing.T) string {
-	t.Helper()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "codex")
-	t.Setenv("PATH", binDir)
-	return filepath.Join(binDir, "codex")
-}
 
 func TestConfigureEnvironmentCodexHomeNoopWhenDisabled(t *testing.T) {
 	root := t.TempDir()
@@ -40,45 +31,18 @@ func TestConfigureEnvironmentCodexHomeNoopWhenDisabled(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Capture stderr to prove the disabled branch neither rewrites
-			// CODEX_HOME nor warns. If the `if !CodexLocalConfigDirEnabled(cfg)
-			// { return env }` early-return were removed, the unset case would
-			// gain CODEX_HOME=<root>/.codex (env assertion flips) and the
-			// elsewhere case would emit the mismatch warning (stderr assertion
-			// flips), so this test can fail on a real defect.
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatalf("pipe: %v", err)
-			}
-			origStderr := os.Stderr
-			os.Stderr = w
-			t.Cleanup(func() { os.Stderr = origStderr })
-
+			var warning strings.Builder
 			want := append([]string(nil), tc.env...)
-			// Empty CodexConfig => LocalConfigDir nil => opt-in disabled.
-			out := ConfigureEnvironment(root, tc.env, config.CodexConfig{}, os.Stderr)
-
-			if err := w.Close(); err != nil {
-				t.Fatalf("close pipe writer: %v", err)
-			}
-			stderrBytes, err := io.ReadAll(r)
-			if err != nil {
-				t.Fatalf("read stderr: %v", err)
-			}
-			if len(stderrBytes) != 0 {
-				t.Fatalf("expected no stderr output when disabled, got %q", string(stderrBytes))
-			}
-
-			if !reflect.DeepEqual(out, want) {
-				t.Fatalf("expected env returned unchanged %#v, got %#v", want, out)
-			}
+			out := ConfigureEnvironmentForWorkspace(root, root, tc.env, config.CodexConfig{}, &warning)
+			require.Empty(t, warning.String())
+			require.Equal(t, want, out)
 		})
 	}
 }
 
 func TestLaunchCodexExecHandoff(t *testing.T) {
 	root := t.TempDir()
-	codexPath := writeResolvableCodex(t)
+	codexPath := clienttest.InstallStub(t, "codex")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(codexPath), "CODEX_HOME=" + filepath.Join(t.TempDir(), "other")}
 
@@ -103,7 +67,7 @@ func TestLaunchCodexExecHandoff(t *testing.T) {
 
 func TestLaunchCodexSetsCodexHomeWhenEnabled(t *testing.T) {
 	root := t.TempDir()
-	codexPath := writeResolvableCodex(t)
+	codexPath := clienttest.InstallStub(t, "codex")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	localConfigDir := true
 
@@ -128,89 +92,21 @@ func TestLaunchCodexSetsCodexHomeWhenEnabled(t *testing.T) {
 }
 
 func TestLaunchCodexExecError(t *testing.T) {
-	root := t.TempDir()
-	writeResolvableCodex(t)
-	wantErr := errors.New("exec failed")
-	_, execFn := testutil.ExecRecorder(t, wantErr)
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Codex: config.CodexConfig{},
-			},
-		},
-		Root: root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
-	}
-	if !strings.Contains(err.Error(), "codex exec handoff failed") {
-		t.Fatalf("expected exec handoff context, got %v", err)
-	}
+	clienttest.ExecError(t, launchWithDeps, "codex", "codex")
 }
 
 func TestLaunchCodexMissingBinary(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Codex: config.CodexConfig{},
-			},
-		},
-		Root: root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
-	if err == nil {
-		t.Fatal("expected missing binary error")
-	}
-	if !strings.Contains(err.Error(), "codex launcher requires `codex` on PATH") {
-		t.Fatalf("expected lookup error to name codex, got %v", err)
-	}
+	clienttest.MissingBinary(t, launchWithDeps, t.TempDir(), "codex launcher requires `codex` on PATH")
 }
 
 func TestConfigureEnvironmentCodexHomeWarnsOnMismatchWhenEnabled(t *testing.T) {
 	root := t.TempDir()
 	current := filepath.Join(t.TempDir(), "other")
-	env := []string{"CODEX_HOME=" + current}
-	localConfigDir := true
-
-	// Capture stderr to verify the warning is emitted.
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	origStderr := os.Stderr
-	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = origStderr })
-
-	out := ConfigureEnvironment(root, env, config.CodexConfig{LocalConfigDir: &localConfigDir}, os.Stderr)
-	if err := w.Close(); err != nil {
-		t.Fatalf("close pipe writer: %v", err)
-	}
-
-	stderrBytes, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read stderr: %v", err)
-	}
-	stderr := string(stderrBytes)
-
-	// Warn-and-preserve: the original value must be kept.
-	value, ok := clients.GetEnv(out, "CODEX_HOME")
-	if !ok || value != current {
-		t.Fatalf("expected CODEX_HOME to remain %s, got %s", current, value)
-	}
-
-	// Verify warning was actually emitted to stderr.
-	expected := filepath.Join(root, ".codex")
-	wantWarning := fmt.Sprintf(messages.ClientsCodexHomeWarningFmt, current, expected)
-	if !strings.Contains(stderr, wantWarning) {
-		t.Fatalf("expected stderr to contain warning %q, got %q", wantWarning, stderr)
-	}
+	var warning strings.Builder
+	cfg := config.CodexConfig{LocalConfigDir: new(true)}
+	out := ConfigureEnvironmentForWorkspace(root, root, []string{"CODEX_HOME=" + current}, cfg, &warning)
+	require.Equal(t, []string{"CODEX_HOME=" + current}, out)
+	require.Contains(t, warning.String(), fmt.Sprintf(messages.ClientsCodexHomeWarningFmt, current, filepath.Join(root, ".codex")))
 }
 
 func TestEnsureSelectedHome(t *testing.T) {
@@ -376,7 +272,7 @@ func TestConfigureEnvironmentCodexHomeRelativeValues(t *testing.T) {
 			current := strings.ReplaceAll(tc.value, "{base}", filepath.Base(root))
 			var warning strings.Builder
 
-			out := ConfigureEnvironment(root, []string{"CODEX_HOME=" + current}, cfg, &warning)
+			out := ConfigureEnvironmentForWorkspace(root, root, []string{"CODEX_HOME=" + current}, cfg, &warning)
 
 			value, _ := clients.GetEnv(out, "CODEX_HOME")
 			if tc.keep == "" {
@@ -395,7 +291,7 @@ func TestConfigureEnvironmentCodexHomeRelativeValues(t *testing.T) {
 }
 
 func TestLaunchCodexAPIKeyAuth(t *testing.T) {
-	writeResolvableCodex(t)
+	clienttest.InstallStub(t, "codex")
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Codex.AuthMethod = new("api_key")
 	forbid := clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}
