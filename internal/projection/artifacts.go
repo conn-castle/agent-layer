@@ -3,14 +3,10 @@ package projection
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
+	"fmt"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/launchers"
-	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
 // Canonical repo-relative paths (slash-separated) for client-generated artifacts.
@@ -38,6 +34,12 @@ const (
 const (
 	// GeneratedFileMarker is the header token embedded in Agent Layer-generated files.
 	GeneratedFileMarker = "GENERATED FILE"
+	// GrokConfigGeneratedPrefix starts every generated .grok/config.toml.
+	GrokConfigGeneratedPrefix = "# " + GeneratedFileMarker + "\n"
+	// grokConfigLegacyPrefix started .grok/config.toml in earlier releases.
+	grokConfigLegacyPrefix = "# " + GeneratedFileMarker + " — MAY CONTAIN SECRETS\n"
+	// CodexRulesGeneratedPrefix starts every generated .codex/rules/default.rules.
+	CodexRulesGeneratedPrefix = "# " + GeneratedFileMarker + "\n# Source: .agent-layer/commands.allow\n"
 	// ProjectMCPGeneratedBy is the "_generatedBy" marker value in .mcp.json and policy receipts.
 	ProjectMCPGeneratedBy = "agent-layer"
 	// MuseManagedMCPKey is the settings.json key tracking legacy Agent Layer-managed Muse MCP servers.
@@ -46,6 +48,10 @@ const (
 	MuseApprovalHookCommandPrefix = "al hook muse-mcp "
 	// MuseApprovalHookMarker is the command suffix marker for Agent Layer's Muse MCP approval hook.
 	MuseApprovalHookMarker = " # agent-layer-mcp-approvals"
+	// GrokChimeHookCommand is the Stop hook command Agent Layer projects for Grok.
+	GrokChimeHookCommand = `al hook chime grok || { echo 'agent-layer chime handler unavailable' >&2; true; } # agent-layer-chime`
+	// ChimeHookTimeoutSeconds bounds every projected chime hook command.
+	ChimeHookTimeoutSeconds = 5
 )
 
 // ClaudeEnabled reports whether either Claude integration (CLI or VS Code) is enabled.
@@ -65,32 +71,84 @@ func ProjectMCPEnabled(agents config.AgentsConfig) bool {
 	return ClaudeEnabled(agents) || config.IsAgentEnabled(agents.Muse.Enabled)
 }
 
-// HasGeneratedFileMarker reports whether data contains the Agent Layer generated-file marker.
+// The ownership predicates below are shared by sync, which rewrites or removes
+// owned files, and upgrade readiness, which reports stale ones.
+
+// HasGeneratedFileMarker reports whether data contains the generated-file marker
+// anywhere. It suits retired outputs whose marker follows frontmatter; live
+// outputs have the stricter predicates below.
 func HasGeneratedFileMarker(data []byte) bool {
-	return strings.Contains(string(data), GeneratedFileMarker)
+	return bytes.Contains(data, []byte(GeneratedFileMarker))
 }
 
-// HasVSCodeManagedBlock reports whether data contains both VS Code managed-block delimiters.
-func HasVSCodeManagedBlock(data []byte) bool {
-	content := string(data)
-	return strings.Contains(content, vscodesettings.ManagedBlockStart) && strings.Contains(content, vscodesettings.ManagedBlockEnd)
+// IsGeneratedGrokConfig reports whether data is a generated .grok/config.toml.
+func IsGeneratedGrokConfig(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(GrokConfigGeneratedPrefix)) ||
+		bytes.HasPrefix(data, []byte(grokConfigLegacyPrefix))
 }
 
-// hasProjectMCPSignature reports whether data looks like an Agent Layer-generated
-// project MCP file (.mcp.json). Current output includes "_generatedBy":"agent-layer";
-// legacy output included an "agent-layer" server entry with "mcp-prompts" args.
-func hasProjectMCPSignature(data []byte) bool {
-	content := string(data)
-	if strings.Contains(content, `"_generatedBy"`) && strings.Contains(content, `"`+ProjectMCPGeneratedBy+`"`) {
+// IsGeneratedCodexRules reports whether data is a generated .codex/rules/default.rules.
+func IsGeneratedCodexRules(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(CodexRulesGeneratedPrefix))
+}
+
+// IsGeneratedProjectMCP reports whether data is a generated .mcp.json.
+// Unparseable content is not ownership proof.
+func IsGeneratedProjectMCP(data []byte) bool {
+	var document struct {
+		GeneratedBy string `json:"_generatedBy"`
+	}
+	return json.Unmarshal(data, &document) == nil && document.GeneratedBy == ProjectMCPGeneratedBy
+}
+
+// GrokChimeHook returns the managed Grok chime hook document as compact JSON.
+func GrokChimeHook() []byte {
+	return fmt.Appendf(nil, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%q,"timeout":%d}]}]}}`,
+		GrokChimeHookCommand, ChimeHookTimeoutSeconds)
+}
+
+// IsGrokChimeHook reports whether data is the complete managed hook document,
+// ignoring only JSON whitespace. Compacting preserves key order and duplicate
+// keys, so lookalike user hooks cannot decode into the managed shape.
+func IsGrokChimeHook(data []byte) bool {
+	var compact bytes.Buffer
+	return json.Compact(&compact, data) == nil && bytes.Equal(compact.Bytes(), GrokChimeHook())
+}
+
+// IsMuseApprovalHookCommand reports whether command is Agent Layer's Muse MCP approval hook.
+func IsMuseApprovalHookCommand(command string) bool {
+	return strings.HasPrefix(command, MuseApprovalHookCommandPrefix) && strings.HasSuffix(command, MuseApprovalHookMarker)
+}
+
+// HasMuseApprovalHook reports whether a Muse hooks document contains Agent
+// Layer's MCP approval hook. A damaged document that retains the hook text
+// counts as owned, so cleanup fails loudly instead of stranding the hook.
+func HasMuseApprovalHook(data []byte) bool {
+	if !bytes.Contains(data, []byte(MuseApprovalHookCommandPrefix)) || !bytes.Contains(data, []byte(MuseApprovalHookMarker)) {
+		return false
+	}
+	var document struct {
+		Hooks struct {
+			PermissionRequest []struct {
+				Hooks []any `json:"hooks"`
+			} `json:"PermissionRequest"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal(data, &document) != nil {
 		return true
 	}
-	return strings.Contains(content, `"`+BuiltInDispatchServerID+`"`) && strings.Contains(content, `"mcp-prompts"`)
-}
-
-// hasMuseApprovalHook reports whether data contains Agent Layer's Muse MCP approval hook.
-func hasMuseApprovalHook(data []byte) bool {
-	content := string(data)
-	return strings.Contains(content, MuseApprovalHookCommandPrefix) && strings.Contains(content, MuseApprovalHookMarker)
+	for _, entry := range document.Hooks.PermissionRequest {
+		if entry.Hooks == nil {
+			return true
+		}
+		for _, handler := range entry.Hooks {
+			object, _ := handler.(map[string]any)
+			if command, _ := object["command"].(string); IsMuseApprovalHookCommand(command) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MuseManagedMCPNames returns the exact server names from a decoded legacy
@@ -110,77 +168,4 @@ func MuseManagedMCPNames(marker any) []string {
 		names[i] = name
 	}
 	return names
-}
-
-func hasMuseManagedMCP(data []byte) bool {
-	var document map[string]json.RawMessage
-	if json.Unmarshal(data, &document) != nil {
-		return false
-	}
-	var marker any
-	raw, present := document[MuseManagedMCPKey]
-	return present && json.Unmarshal(raw, &marker) == nil && len(MuseManagedMCPNames(marker)) > 0
-}
-
-// isJSONObject reports whether trimmed data starts with '{'.
-func isJSONObject(data []byte) bool {
-	trimmed := bytes.TrimSpace(data)
-	return len(trimmed) > 0 && trimmed[0] == '{'
-}
-
-// ClientArtifact identifies a generated file or an exclusively managed skill root.
-// Only files require content evidence. Skill roots are checked without following links.
-type ClientArtifact struct {
-	Client   string
-	RelPath  string
-	Evidence func([]byte) (bool, error)
-}
-
-// DisabledClientArtifacts lists outputs to check for stale projections.
-func DisabledClientArtifacts(agents config.AgentsConfig) []ClientArtifact {
-	var artifacts []ClientArtifact
-	file := func(client, path string, matches func([]byte) bool) {
-		artifacts = append(artifacts, ClientArtifact{client, path, func(data []byte) (bool, error) {
-			return matches(data), nil
-		}})
-	}
-	if !config.IsAgentEnabled(agents.Antigravity.Enabled) {
-		file(ClientAntigravity, AntigravityMCPConfigPath, isJSONObject)
-	}
-	if !ClaudeEnabled(agents) {
-		file(ClientClaude, ClaudeSettingsPath, isJSONObject)
-		artifacts = append(artifacts, ClientArtifact{Client: ClientClaude, RelPath: ClaudeSkillsDir})
-	}
-	if !config.IsAgentEnabled(agents.Codex.Enabled) {
-		file(ClientCodex, CodexRulesPath, HasGeneratedFileMarker)
-	}
-	if !VSCodeSettingsEnabled(agents) {
-		file(ClientVSCode, VSCodeSettingsPath, HasVSCodeManagedBlock)
-	}
-	if !config.IsAgentEnabled(agents.VSCode.Enabled) {
-		for _, launcher := range launchers.VSCodeTemplateFiles("") {
-			artifacts = append(artifacts, ClientArtifact{ClientVSCode, filepath.ToSlash(launcher.Path), func(data []byte) (bool, error) {
-				want, err := templates.Read(launcher.TemplatePath)
-				if err != nil {
-					return false, err
-				}
-				return bytes.Equal(data, want), nil
-			}})
-		}
-	}
-	if !config.IsAgentEnabled(agents.Grok.Enabled) {
-		file(ClientGrok, GrokConfigPath, HasGeneratedFileMarker)
-		file(ClientGrok, GrokChimeHookPath, chime.IsGrokHookDocument)
-	}
-	if !ProjectMCPEnabled(agents) {
-		file("project-mcp", ProjectMCPPath, hasProjectMCPSignature)
-	}
-	if !config.IsAgentEnabled(agents.Muse.Enabled) {
-		file(ClientMuse, MuseSettingsPath, hasMuseManagedMCP)
-		file(ClientMuse, MuseHooksPath, hasMuseApprovalHook)
-	}
-	if !config.SharedAgentSkillsEnabled(agents) {
-		artifacts = append(artifacts, ClientArtifact{Client: "shared-skills", RelPath: SharedSkillsDir})
-	}
-	return artifacts
 }

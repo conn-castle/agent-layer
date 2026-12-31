@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
@@ -42,12 +41,12 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 		return musePolicyReceiptReadError(receiptPath, receiptErr)
 	}
 	if !enabled && os.IsNotExist(receiptErr) {
-		owned, err := museLocalOwnershipEvidence(sys, path, projection.MuseApprovalHookCommandPrefix, projection.MuseApprovalHookMarker)
+		owned, err := museLocalOwnershipEvidence(sys, path, projection.HasMuseApprovalHook)
 		if err != nil || !owned {
 			if err != nil {
 				return err
 			}
-			herdROwned, err = museLocalOwnershipEvidence(sys, path, agentLayerHerdRMarker)
+			herdROwned, err = museLocalOwnershipEvidence(sys, path, containsMarker(agentLayerHerdRMarker))
 			if err != nil || !herdROwned {
 				return err
 			}
@@ -89,7 +88,7 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 			for _, handler := range handlers {
 				object, ok := handler.(map[string]any)
 				command, _ := object[chimeHandlerCommandKey].(string)
-				if ok && strings.HasPrefix(command, projection.MuseApprovalHookCommandPrefix) && strings.HasSuffix(command, projection.MuseApprovalHookMarker) {
+				if ok && projection.IsMuseApprovalHookCommand(command) {
 					owned = true
 					continue
 				}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -11,12 +12,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-// Launch-side names for the dispatch context defined by internal/projection.
+// Launch-side names for the dispatch context defined by internal/alenv.
 const (
-	EnvDispatchActive   = projection.EnvDispatchActive
-	EnvDispatchMaxDepth = projection.EnvDispatchMaxDepth
-	EnvRunID            = projection.EnvRunID
-	EnvRunDir           = projection.EnvRunDir
+	EnvDispatchActive   = alenv.EnvDispatchActive
+	EnvDispatchMaxDepth = alenv.EnvDispatchMaxDepth
+	EnvRunID            = alenv.EnvRunID
+	EnvRunDir           = alenv.EnvRunDir
 )
 
 // BuildEnv merges base env with project env and run metadata.

@@ -1,8 +1,6 @@
 package sync
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,9 +8,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
+
+const wantGrokChimeHook = `{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "al hook chime grok || { echo 'agent-layer chime handler unavailable' >&2; true; } # agent-layer-chime",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+`
 
 func TestWriteGrokChimeHookWritesManagedStopHook(t *testing.T) {
 	t.Parallel()
@@ -30,12 +45,8 @@ func TestWriteGrokChimeHookWritesManagedStopHook(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read hook: %v", err)
 	}
-	got := string(data)
-	if !strings.Contains(got, agentLayerGrokChimeCommand) {
-		t.Fatalf("expected managed grok chime command, got:\n%s", got)
-	}
-	if !strings.Contains(got, `"Stop"`) {
-		t.Fatalf("expected Stop hook event, got:\n%s", got)
+	if string(data) != wantGrokChimeHook {
+		t.Fatalf("unexpected managed grok chime hook:\n%s", data)
 	}
 	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("idempotent writeGrokChimeHook: %v", err)
@@ -76,7 +87,7 @@ func TestGrokChimeHookRejectsUnsafePathsAndCleanupConflicts(t *testing.T) {
 		root := t.TempDir()
 		outside := t.TempDir()
 		outsideHook := filepath.Join(outside, filepath.Base(grokChimeHookPath(root)))
-		if err := os.WriteFile(outsideHook, chime.GrokHookDocument(), 0o600); err != nil {
+		if err := os.WriteFile(outsideHook, []byte(wantGrokChimeHook), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(filepath.Join(root, ".grok"), 0o700); err != nil {
@@ -143,7 +154,7 @@ func TestCleanGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, chime.GrokHookDocument(), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(wantGrokChimeHook), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return root, path
@@ -250,11 +261,8 @@ func TestWriteGrokChimeHookOwnsReformattedManagedContents(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir hooks: %v", err)
 	}
-	var reformatted bytes.Buffer
-	if err := json.Compact(&reformatted, chime.GrokHookDocument()); err != nil {
-		t.Fatalf("compact managed hook: %v", err)
-	}
-	if err := os.WriteFile(path, reformatted.Bytes(), 0o600); err != nil {
+	reformatted := projection.GrokChimeHook()
+	if err := os.WriteFile(path, reformatted, 0o600); err != nil {
 		t.Fatalf("write reformatted hook: %v", err)
 	}
 	enabled := true
@@ -270,11 +278,11 @@ func TestWriteGrokChimeHookOwnsReformattedManagedContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read hook: %v", err)
 	}
-	if !bytes.Equal(data, chime.GrokHookDocument()) {
+	if string(data) != wantGrokChimeHook {
 		t.Fatalf("expected current managed hook contents, got:\n%s", data)
 	}
 
-	if err := os.WriteFile(path, reformatted.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(path, reformatted, 0o600); err != nil {
 		t.Fatalf("rewrite reformatted hook: %v", err)
 	}
 	disabled := false
@@ -289,7 +297,7 @@ func TestWriteGrokChimeHookOwnsReformattedManagedContents(t *testing.T) {
 
 func TestGrokChimeHookPreservesUserOwnedFiles(t *testing.T) {
 	t.Parallel()
-	managed := strings.TrimSuffix(string(chime.GrokHookDocument()), "\n")
+	managed := strings.TrimSuffix(wantGrokChimeHook, "\n")
 	cases := map[string]string{
 		"empty hooks": `{"hooks":{}}` + "\n",
 		"marker words in description": `{"description":"User hook; documentation mentions al hook chime grok and agent-layer-chime",` +

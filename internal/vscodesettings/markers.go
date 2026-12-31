@@ -22,6 +22,14 @@ func ValidateManagedMarkers(content string) error {
 	return err
 }
 
+// HasManagedBlock reports whether data contains root-level managed block start
+// and end markers. Duplicate or misordered markers still count as present;
+// ValidateManagedMarkers reports those as conflicts.
+func HasManagedBlock(data []byte) bool {
+	starts, ends := ManagedMarkerLines(strings.Split(normalizeNewlines(string(data)), "\n"))
+	return len(starts) > 0 && len(ends) > 0
+}
+
 // validateManagedMarkerLines returns the root-level start/end line indices
 // (both -1 when no markers are present) or an error if markers are malformed.
 func validateManagedMarkerLines(lines []string) (start, end int, err error) {

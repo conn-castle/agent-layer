@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -63,7 +62,7 @@ func cleanMuseSettings(sys System, root string) error {
 		}
 	}
 	path := museSettingsPath(root)
-	owned, err := museLocalOwnershipEvidence(sys, path, `"`+projection.MuseManagedMCPKey+`"`)
+	owned, err := museLocalOwnershipEvidence(sys, path, containsMarker(`"`+projection.MuseManagedMCPKey+`"`))
 	if err != nil || !owned {
 		return err
 	}
@@ -109,7 +108,7 @@ func museSettingsPath(root string) string {
 // deliberately checked before schema validation: disabled clients do not own
 // arbitrary user configuration. A damaged file retaining our marker still goes
 // through strict validation, so cleanup failures cannot silently strand grants.
-func museLocalOwnershipEvidence(sys System, path string, markers ...string) (bool, error) {
+func museLocalOwnershipEvidence(sys System, path string, owns func([]byte) bool) (bool, error) {
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -124,10 +123,9 @@ func museLocalOwnershipEvidence(sys System, path string, markers ...string) (boo
 	if err != nil {
 		return false, err
 	}
-	for _, marker := range markers {
-		if !strings.Contains(string(data), marker) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return owns(data), nil
+}
+
+func containsMarker(marker string) func([]byte) bool {
+	return func(data []byte) bool { return bytes.Contains(data, []byte(marker)) }
 }

@@ -2,12 +2,12 @@ package sync
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -15,6 +15,16 @@ import (
 
 func grokChimeHookPath(root string) string {
 	return filepath.Join(root, projection.GrokChimeHookPath)
+}
+
+// grokChimeHookDocument returns the managed .grok/hooks/agent-layer-chime.json contents.
+func grokChimeHookDocument() ([]byte, error) {
+	var document bytes.Buffer
+	if err := json.Indent(&document, projection.GrokChimeHook(), "", "  "); err != nil {
+		return nil, fmt.Errorf("format grok chime hook: %w", err)
+	}
+	document.WriteByte('\n')
+	return document.Bytes(), nil
 }
 
 func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) error {
@@ -29,6 +39,10 @@ func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) 
 		return err
 	}
 
+	document, err := grokChimeHookDocument()
+	if err != nil {
+		return err
+	}
 	path := grokChimeHookPath(root)
 	dir := filepath.Dir(path)
 	if err := ensureGrokChimePathContained(sys, root, dir); err != nil {
@@ -46,11 +60,11 @@ func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) 
 		if readErr != nil {
 			return fmt.Errorf(messages.SyncReadFailedFmt, path, readErr)
 		}
-		if chime.IsGrokHookDocument(existing) {
-			if bytes.Equal(existing, chime.GrokHookDocument()) {
+		if projection.IsGrokChimeHook(existing) {
+			if bytes.Equal(existing, document) {
 				return nil
 			}
-			if err := sys.WriteFileAtomic(path, chime.GrokHookDocument(), 0o600); err != nil {
+			if err := sys.WriteFileAtomic(path, document, 0o600); err != nil {
 				return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 			}
 			return nil
@@ -63,7 +77,7 @@ func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) 
 	if err := sys.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, dir, err)
 	}
-	if err := sys.WriteFileAtomic(path, chime.GrokHookDocument(), 0o600); err != nil {
+	if err := sys.WriteFileAtomic(path, document, 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 	return nil
@@ -82,7 +96,7 @@ func cleanGrokChimeHook(sys System, root string) error {
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if !chime.IsGrokHookDocument(data) {
+	if !projection.IsGrokChimeHook(data) {
 		return fmt.Errorf(messages.SyncGrokChimeHookConflictFmt, path)
 	}
 	if err := target.checkWritable(); err != nil {

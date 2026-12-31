@@ -750,7 +750,7 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 			t.Fatal(err)
 		}
 		rules := filepath.Join(tc.target, "rules", "default.rules")
-		if err := os.WriteFile(rules, []byte(codexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n"), 0o600); err != nil {
+		if err := os.WriteFile(rules, []byte(projection.CodexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		_ = os.Remove(filepath.Join(symRoot, ".codex"))
