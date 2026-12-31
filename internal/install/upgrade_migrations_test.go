@@ -360,11 +360,8 @@ func TestUpgradeRefusesToMigrateLinkedConfig(t *testing.T) {
 	require.NoError(t, os.Rename(link, target))
 	require.NoError(t, os.Symlink("../real.toml", link))
 	before := readTestFile(t, target)
-	upgrade := func() error {
-		return Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.14.0"})
-	}
-
-	err := upgrade()
+	opts := Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.14.0"}
+	err := Run(root, opts)
 	require.ErrorContains(t, err, "symbolic link")
 	require.ErrorContains(t, err, "set agents.grok.local_config_dir (default: true)")
 	assertFileContent(t, target, before)
@@ -373,7 +370,7 @@ func TestUpgradeRefusesToMigrateLinkedConfig(t *testing.T) {
 	// Following the printed step lets the upgrade finish with the link intact.
 	edited := strings.Replace(before, "[agents.grok]\n", "[agents.grok]\nlocal_config_dir = true\n", 1)
 	writeTestFile(t, target, edited)
-	require.NoError(t, upgrade())
+	require.NoError(t, Run(root, opts))
 	assertFileContent(t, target, edited)
 	dest, err := os.Readlink(link)
 	require.NoError(t, err)

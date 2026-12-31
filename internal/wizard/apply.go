@@ -89,10 +89,6 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 	if err != nil {
 		return err
 	}
-	configPerm, err := filePermOr(configPath, 0644)
-	if err != nil {
-		return err
-	}
 	// Prepare and validate the complete config before creating backups or writing.
 	newConfig, err := PatchConfig(string(rawConfig), c)
 	if err != nil {
@@ -126,8 +122,10 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 		}
 		return err
 	}
+	var configPerm os.FileMode
 	if configChanged {
-		if err := refuseLinkedConfig(configPath); err != nil {
+		configPerm, err = configWritePerm(configPath)
+		if err != nil {
 			return err
 		}
 		restore, err := r.backupDocument(root, configBackupName, configPath, rawConfig, configPerm)
@@ -164,32 +162,16 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 	return nil
 }
 
-// configMissing reports whether configPath is absent. A dangling symlink is an
-// error, not an absent config: neither install nor upgrade can repair it.
-func configMissing(configPath string) (bool, error) {
-	_, err := os.Stat(configPath)
-	if !os.IsNotExist(err) {
-		return false, err
-	}
-	if _, err := os.Lstat(configPath); err == nil {
-		return false, fmt.Errorf(messages.WizardDanglingConfigFmt, configPath)
-	} else if !os.IsNotExist(err) {
-		return false, err
-	}
-	return true, nil
-}
-
-// refuseLinkedConfig stops a config change before any write when configPath is
-// a symlink, because the atomic replace would disconnect it from its target.
-func refuseLinkedConfig(configPath string) error {
-	info, err := os.Lstat(configPath)
+// Check only changed configs, before backup. Atomic replacement would unlink a symlink.
+func configWritePerm(path string) (os.FileMode, error) {
+	info, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf(messages.WizardLinkedConfigFmt, configPath)
+		return 0, fmt.Errorf(messages.WizardLinkedConfigFmt, path)
 	}
-	return nil
+	return info.Mode().Perm(), nil
 }
 
 // filePermOr returns the file permission bits or a fallback when the file is missing.

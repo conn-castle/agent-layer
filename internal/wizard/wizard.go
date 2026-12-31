@@ -168,10 +168,19 @@ func applyFreshSetupDefaults(choices *Choices) {
 	choices.Statusline = true
 }
 
+// Only an absent config permits installation. A dangling link needs manual repair.
+func checkConfigPath(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err = os.Stat(path); os.IsNotExist(err) {
+			return fmt.Errorf(messages.WizardDanglingConfigFmt, path)
+		}
+	}
+	return err
+}
+
 func (r *runner) ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pinVersion string, out io.Writer) (bool, bool, error) {
-	if missing, err := configMissing(configPath); err != nil {
-		return false, false, err
-	} else if missing {
+	if err := checkConfigPath(configPath); os.IsNotExist(err) {
 		agentLayerPath := filepath.Join(root, ".agent-layer")
 		if info, agentLayerErr := os.Stat(agentLayerPath); agentLayerErr == nil {
 			if !info.IsDir() {
@@ -197,6 +206,8 @@ func (r *runner) ensureWizardConfig(ctx context.Context, root, configPath string
 			}
 		}
 		return true, true, nil
+	} else if err != nil {
+		return false, false, err
 	}
 
 	return true, false, nil

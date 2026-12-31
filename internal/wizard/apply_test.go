@@ -499,8 +499,10 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		requireBackup(t, root, envBackupName, "previous "+envBackupName)
 	})
 
-	t.Run("env-only change keeps config and its backup", func(t *testing.T) {
+	t.Run("env-only change keeps linked config and its backup", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
+		require.NoError(t, os.Rename(configPath, configPath+".real"))
+		require.NoError(t, os.Symlink(configPath+".real", configPath))
 		configBefore := stat(t, configPath)
 		choices := noop()
 		choices.Secrets["NEW"] = "secret"
@@ -548,26 +550,6 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		assert.NotContains(t, err.Error(), "rollback")
 		assert.Zero(t, configWrites)
 		requireBackup(t, root, envBackupName, "previous "+envBackupName)
-	})
-
-	t.Run("linked config is refused only when it would change", func(t *testing.T) {
-		root, configPath, envPath := setup(t)
-		target := filepath.Join(root, "real.toml")
-		require.NoError(t, os.Rename(configPath, target))
-		require.NoError(t, os.Symlink(target, configPath))
-		choices := noop()
-		choices.Secrets["NEW"] = "secret"
-		require.NoError(t, applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard))
-
-		choices.ApprovalMode = "all"
-		err := applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
-		require.ErrorContains(t, err, "symbolic link")
-		_, err = os.Readlink(configPath)
-		require.NoError(t, err)
-		data, err := os.ReadFile(target)
-		require.NoError(t, err)
-		assert.Equal(t, initialConfig, string(data))
-		requireBackup(t, root, configBackupName, "previous "+configBackupName)
 	})
 
 	t.Run("missing env is created without backup", func(t *testing.T) {

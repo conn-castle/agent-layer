@@ -77,42 +77,36 @@ func TestRunProfile_Apply(t *testing.T) {
 	}
 }
 
-func TestRunProfile_ApplyRefusesLinkedConfig(t *testing.T) {
+func TestWizardLinkedConfig(t *testing.T) {
 	root := t.TempDir()
-	setupRepo(t, root)
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	target := filepath.Join(root, "real.toml")
-	require.NoError(t, os.WriteFile(target, []byte(basicAgentConfig()), 0o600))
-	require.NoError(t, os.Symlink(target, configPath))
-	profilePath := filepath.Join(root, "profile.toml")
-	require.NoError(t, os.WriteFile(profilePath, []byte(basicAgentConfig()+"# changed\n"), 0o600))
+	dir := filepath.Join(root, ".agent-layer")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	link := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.Symlink("real.toml", link))
+	profile := filepath.Join(root, "profile.toml")
+	require.NoError(t, os.WriteFile(profile, []byte(basicAgentConfig()+"# changed\n"), 0o600))
 
-	err := RunProfile(t.Context(), root, nil, "", profilePath, true, nil)
-	require.ErrorContains(t, err, "symbolic link")
-	_, err = os.Readlink(configPath)
-	require.NoError(t, err)
-	data, err := os.ReadFile(target)
-	require.NoError(t, err)
-	require.Equal(t, basicAgentConfig(), string(data))
-}
-
-func TestWizardRefusesDanglingConfigLink(t *testing.T) {
-	root := t.TempDir()
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	require.NoError(t, os.Mkdir(filepath.Dir(configPath), 0o700))
-	require.NoError(t, os.Symlink("missing.toml", configPath))
-	profilePath := filepath.Join(root, "profile.toml")
-	require.NoError(t, os.WriteFile(profilePath, []byte(basicAgentConfig()), 0o600))
-
-	for name, run := range map[string]func() error{
-		"profile":     func() error { return RunProfile(t.Context(), root, nil, "", profilePath, true, nil) },
-		"interactive": func() error { return RunWithWriter(t.Context(), root, &MockUI{}, nil, "", &bytes.Buffer{}) },
-	} {
-		require.ErrorContains(t, run(), "target does not exist", name)
-		entries, err := os.ReadDir(filepath.Dir(configPath))
+	check := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		require.ErrorContains(t, RunProfile(t.Context(), root, syncOK, "", profile, true, &out), want)
+		require.ErrorContains(t, RunWithWriter(t.Context(), root, &MockUI{}, syncOK, "", &out), want)
+		dest, err := os.Readlink(link)
 		require.NoError(t, err)
-		require.Len(t, entries, 1, name)
+		require.Equal(t, "real.toml", dest)
 	}
+	check("target does not exist")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	setupRepo(t, root)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "real.toml"), []byte(basicAgentConfig()), 0o600))
+	_, err = newRunner().writeBackup(root, configBackupName, []byte("previous"), 0o600)
+	require.NoError(t, err)
+	check("symbolic link")
+	require.Equal(t, basicAgentConfig(), readRepoFile(t, root, "real.toml"))
+	require.Equal(t, "previous", readRepoFile(t, root, "state/wizard-backups/config.toml.bak"))
 }
 
 func TestRunProfile_ApplyWarnsWhenExistingConfigIsInvalidTOML(t *testing.T) {
