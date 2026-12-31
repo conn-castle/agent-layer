@@ -295,8 +295,7 @@ func TestPromptModels_SetsDisableToggles(t *testing.T) {
 	assert.True(t, choices.ClaudeDisableConnectorsTouched)
 	assert.True(t, choices.ClaudeDisableQuestionTool)
 	assert.True(t, choices.ClaudeDisableQuestionToolTouched)
-	assert.True(t, choices.ClaudeDisableSyncedPlugins)
-	assert.True(t, choices.ClaudeDisableSyncedPluginsTouched)
+	assert.Contains(t, buildSummary(choices), messages.WizardSummaryClaudePluginsDisabled)
 	assert.True(t, choices.CodexDisableBrowser)
 	assert.True(t, choices.CodexDisableBrowserTouched)
 	assert.False(t, choices.CodexPlugins)
@@ -442,8 +441,7 @@ enabled = true
 	choices.ClaudeDisableConnectors = true
 	choices.ClaudeDisableQuestionToolTouched = true
 	choices.ClaudeDisableQuestionTool = true
-	choices.ClaudeDisableSyncedPluginsTouched = true
-	choices.ClaudeDisableSyncedPlugins = true
+	choices.ClaudeDisableSyncedPluginsTouched, choices.ClaudeDisableSyncedPlugins = true, true
 	choices.CodexDisableBrowserTouched = true
 	choices.CodexDisableBrowser = true
 
@@ -457,6 +455,7 @@ enabled = true
 		`agent_specific.env.ENABLE_CLAUDEAI_MCP_SERVERS = "false"`,
 		"agent_specific.autoMemoryEnabled = false",
 		"disable_question_tool = true",
+		"disable_synced_plugins = true",
 		"browser_use = false",
 	} {
 		assert.Contains(t, out, want)
@@ -465,13 +464,17 @@ enabled = true
 	// user's agent_specific permissions/hooks arrays.
 	assert.NotContains(t, out, "agent_specific.permissions.deny")
 	assert.NotContains(t, out, "agent_specific.hooks.PreToolUse")
+	assert.NotContains(t, out, "syncClaudeAi")
 
-	// A rerun must start from the choice the config now holds.
 	written, err := config.ParseConfigLenient([]byte(out), "config.toml")
 	require.NoError(t, err)
 	reread, err := initializeChoices(&config.ProjectConfig{Config: *written, Root: t.TempDir()})
 	require.NoError(t, err)
-	assert.True(t, reread.ClaudeDisableSyncedPlugins)
+	require.True(t, reread.ClaudeDisableSyncedPlugins)
+	reread.ClaudeDisableSyncedPluginsTouched, reread.ClaudeDisableSyncedPlugins = true, false
+	out, err = PatchConfig(out, reread)
+	require.NoError(t, err)
+	assert.Contains(t, out, "# disable_synced_plugins = true")
 }
 
 // TestReadClaudeDisableToggles covers the read-back helpers' detected-disabled

@@ -218,14 +218,12 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 	for _, touched := range []*bool{
 		&disabled.ClaudeDisableIDEReadingTouched, &disabled.ClaudeDisableMemoryTouched,
 		&disabled.ClaudeDisableConnectorsTouched, &disabled.ClaudeDisableQuestionToolTouched,
-		&disabled.ClaudeDisableSyncedPluginsTouched,
 	} {
 		*touched = true
 	}
 	for _, value := range []*bool{
 		&disabled.ClaudeDisableIDEReading, &disabled.ClaudeDisableMemory,
 		&disabled.ClaudeDisableConnectors, &disabled.ClaudeDisableQuestionTool,
-		&disabled.ClaudeDisableSyncedPlugins,
 	} {
 		*value = true
 	}
@@ -236,7 +234,6 @@ func TestBuildSummaryReportsEveryClaudeHardeningChoice(t *testing.T) {
 		messages.WizardSummaryClaudeMemoryDisabled,
 		messages.WizardSummaryClaudeConnectorsDisabled,
 		messages.WizardSummaryClaudeQuestionToolDisabled,
-		messages.WizardSummaryClaudeSyncedPluginsDisabled,
 	} {
 		assert.Contains(t, summary, strings.TrimSpace(line))
 	}

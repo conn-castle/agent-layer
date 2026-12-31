@@ -43,8 +43,6 @@ const (
 	CodexRulesGeneratedPrefix = "# " + GeneratedFileMarker + "\n# Source: .agent-layer/commands.allow\n"
 	// ProjectMCPGeneratedBy is the "_generatedBy" marker value in .mcp.json and policy receipts.
 	ProjectMCPGeneratedBy = "agent-layer"
-	// ClaudeManagedLocalSettingsKey is the .claude/settings.local.json key naming the settings Agent Layer added.
-	ClaudeManagedLocalSettingsKey = "agentLayerManagedSettings"
 	// MuseManagedMCPKey is the settings.json key tracking legacy Agent Layer-managed Muse MCP servers.
 	MuseManagedMCPKey = "agentLayerManagedMcpServers"
 	// MuseApprovalHookCommandPrefix is the command prefix for Agent Layer's Muse MCP approval hook.

@@ -692,17 +692,9 @@ func applyClaudeAgentSpecificUpdate(doc sections, choices *Choices) {
 			value:           false,
 		}, choices.ClaudeDisableMemory)
 	}
-	// The AskUserQuestion toggle is written as a typed agents.claude
-	// disable_question_tool scalar in applySectionUpdates, not here — sync injects
-	// the deny + PreToolUse hook so user agent_specific entries are never clobbered.
-	// disable_synced_plugins is also a typed scalar: its keys belong in
-	// .claude/settings.local.json, which agent_specific does not reach.
 }
 
-// claudeDisableTogglesTouched gates the agent_specific writes in
-// applyClaudeAgentSpecificUpdate. The AskUserQuestion and synced plugin toggles
-// are intentionally excluded — they write typed agents.claude scalars, not
-// agent_specific keys.
+// applySectionUpdates handles the typed Claude flags separately.
 func claudeDisableTogglesTouched(choices *Choices) bool {
 	return choices.ClaudeDisableIDEReadingTouched ||
 		choices.ClaudeDisableMemoryTouched ||

@@ -44,11 +44,7 @@ type wizardAnswers struct {
 	ClaudeLocalConfigDir        bool
 	ClaudeLocalConfigDirTouched bool
 
-	// Claude "disable" toggles (disable-intent: true = disable the feature).
-	// Unless noted, each lands in .claude/settings.json via agent_specific
-	// passthrough. A key is written only when the toggle is on; leaving it off
-	// keeps the client's native default. Gated on Claude || ClaudeVSCode (both
-	// read the project's .claude settings).
+	// Claude and Claude VS Code share these toggles. True disables the feature.
 	ClaudeDisableIDEReading        bool // CLAUDE_CODE_AUTO_CONNECT_IDE = "false"
 	ClaudeDisableIDEReadingTouched bool
 

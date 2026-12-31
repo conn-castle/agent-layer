@@ -72,14 +72,14 @@ const (
 	// these exact strings to invert checkbox state back into the disable-sense
 	// Choices fields. Define each label ONCE here and reuse it on both the
 	// option-list and contains-check sides so the identity cannot drift.
-	WizardClaudeFeatureIDEReadingLabel    = "IDE open-file reading"
-	WizardClaudeFeatureMemoryLabel        = "Auto-memory"
-	WizardClaudeFeatureConnectorsLabel    = "claude.ai connectors"
-	WizardClaudeFeatureQuestionToolLabel  = "AskUserQuestion tool"
-	WizardClaudeFeatureSyncedPluginsLabel = "claude.ai plugins and skills"
-	WizardCodexFeatureAppsLabel           = "Built-in apps (GitHub, Gmail, etc.)"
-	WizardCodexFeaturePluginsLabel        = "Plugins and plugin skills"
-	WizardCodexFeatureBrowserLabel        = "Browser / computer-use"
+	WizardClaudeFeatureIDEReadingLabel   = "IDE open-file reading"
+	WizardClaudeFeatureMemoryLabel       = "Auto-memory"
+	WizardClaudeFeatureConnectorsLabel   = "claude.ai connectors"
+	WizardClaudeFeatureQuestionToolLabel = "AskUserQuestion tool"
+	WizardClaudeFeaturePluginsLabel      = "claude.ai plugins and skills"
+	WizardCodexFeatureAppsLabel          = "Built-in apps (GitHub, Gmail, etc.)"
+	WizardCodexFeaturePluginsLabel       = "Plugins and plugin skills"
+	WizardCodexFeatureBrowserLabel       = "Browser / computer-use"
 
 	WizardStatuslinePrompt = "Enable custom status bars by default? Per-agent settings take precedence."
 
@@ -93,7 +93,7 @@ const (
 		"\n  Auto-memory: Claude Code's auto-memory persists notes across sessions. (This does not affect CLAUDE.md.)" +
 		"\n  claude.ai connectors: claude.ai app connectors load only under Claude.ai-subscription auth." +
 		"\n  AskUserQuestion tool: Claude Code's structured clarification-question tool; disabling blocks it via permissions.deny and a PreToolUse hook (the hook also enforces it under YOLO)." +
-		"\n  claude.ai plugins and skills: plugins and skills synced from your claude.ai account. Plugins you installed in Claude Code are not affected."
+		"\n  claude.ai plugins and skills: uncheck to stop account sync. Marketplace plugins stay available."
 	// WizardCodexFeaturesTitle labels the Codex feature multi-select. Checked =
 	// keep the feature enabled; unchecking disables it. Built-in apps default to
 	// unchecked (Agent Layer disables Codex's app surface by default and always

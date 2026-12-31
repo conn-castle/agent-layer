@@ -178,9 +178,7 @@ func TestLoadTemplateConfig(t *testing.T) {
 	if cfg.Agents.Claude.DisableQuestionTool != nil {
 		t.Fatalf("expected template to leave disable_question_tool unset, got %v", *cfg.Agents.Claude.DisableQuestionTool)
 	}
-	if cfg.Agents.Claude.DisableSyncedPlugins != nil {
-		t.Fatalf("expected template to leave disable_synced_plugins unset, got %v", *cfg.Agents.Claude.DisableSyncedPlugins)
-	}
+	require.Nil(t, cfg.Agents.Claude.DisableSyncedPlugins)
 	if permissions, ok := cfg.Agents.Claude.AgentSpecific["permissions"].(map[string]any); ok {
 		if stringSliceValueContains(permissions["deny"], "AskUserQuestion") {
 			t.Fatalf("expected template not to deny AskUserQuestion by default, got %v", permissions["deny"])
@@ -614,6 +612,7 @@ func TestParseConfig_DecodePrecedence(t *testing.T) {
 		validation, upgrade bool
 	}{
 		{"syntax", `{{{`, "invalid config test", false, false},
+		{"synced plugins type", `agents.claude.disable_synced_plugins = "yes"`, "invalid config test", false, false},
 		{"type_before_gemini", "[agents.gemini]\n[agents.codex]\nenabled = 1", "invalid config test", false, false},
 		{"type_before_alias", alias + "\nagents.codex.enabled = 1", "invalid config test", false, false},
 		{"mcp_alias", alias, "test contains configuration", true, true},

@@ -393,12 +393,9 @@ enabled = true
 # permissions.deny + a PreToolUse hook into .claude/settings.json (merged with any agent_specific
 # entries; the hook also enforces the block under YOLO). Run `al wizard` to set it.
 # disable_question_tool = true
-# disable_synced_plugins stops Claude Code loading plugins and skills synced from your claude.ai
-# account. Plugins you installed yourself, built-in plugins and ~/.claude/settings.json are not
-# affected. When true, al sync merges syncClaudeAiPlugins = false and syncClaudeAiSkills = false
-# into .claude/settings.local.json, keeping your other keys; unsetting it removes only what sync
-# added. Do not use agent_specific for these keys: it writes .claude/settings.json, where Claude
-# Code ignores them. Run `al wizard` to set it.
+# Disable plugins and skills synced from claude.ai. Marketplace plugins stay available.
+# Claude Code ignores these settings in the shared .claude/settings.json written by
+# agent_specific, so al sync merges them into .claude/settings.local.json instead.
 # disable_synced_plugins = true
 # statusline writes a Claude Code status line. Run `al wizard` or interactive
 # `al upgrade` to enable it and seed .agent-layer/claude-statusline.sh once; on

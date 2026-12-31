@@ -39,11 +39,11 @@ const (
 	// Disable-toggle summary lines. Each is emitted only when the toggle is on
 	// (the feature is disabled); leaving a toggle off keeps the client default
 	// and prints nothing.
-	WizardSummaryCodexBrowserDisabled        = "\nCodex browser/computer-use: disabled\n"
-	WizardSummaryClaudeIDEReadingDisabled    = "\nClaude IDE open-file reading: disabled\n"
-	WizardSummaryClaudeMemoryDisabled        = "\nClaude memory: disabled (auto-memory off; does not affect CLAUDE.md)\n"
-	WizardSummaryClaudeConnectorsDisabled    = "\nClaude connectors: disabled\n"
-	WizardSummaryClaudeQuestionToolDisabled  = "\nClaude AskUserQuestion tool: disabled (permissions.deny + PreToolUse hook)\n"
-	WizardSummaryClaudeSyncedPluginsDisabled = "\nClaude plugins and skills synced from claude.ai: disabled (plugins you installed are not affected)\n"
-	WizardSummaryGrokMemoryDisabled          = "\nGrok memory: disabled (--no-memory / GROK_MEMORY=0)\n"
+	WizardSummaryCodexBrowserDisabled       = "\nCodex browser/computer-use: disabled\n"
+	WizardSummaryClaudeIDEReadingDisabled   = "\nClaude IDE open-file reading: disabled\n"
+	WizardSummaryClaudeMemoryDisabled       = "\nClaude memory: disabled (auto-memory off; does not affect CLAUDE.md)\n"
+	WizardSummaryClaudeConnectorsDisabled   = "\nClaude connectors: disabled\n"
+	WizardSummaryClaudeQuestionToolDisabled = "\nClaude AskUserQuestion tool: disabled (permissions.deny + PreToolUse hook)\n"
+	WizardSummaryClaudePluginsDisabled      = "\nclaude.ai plugin and skill sync: disabled\n"
+	WizardSummaryGrokMemoryDisabled         = "\nGrok memory: disabled (--no-memory / GROK_MEMORY=0)\n"
 )
