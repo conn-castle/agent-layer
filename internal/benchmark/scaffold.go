@@ -117,10 +117,7 @@ func InitStudy(options InitStudyOptions) (string, error) {
 		return "", err
 	}
 
-	config, err := scaffoldConfig(dispatchAgent(model), dispatchModel(model), effort)
-	if err != nil {
-		return "", err
-	}
+	config := scaffoldConfig(dispatchAgent(model), dispatchModel(model), effort)
 	for _, pos := range ordered {
 		literal, err := tomlpatch.FormatString(pos.Name)
 		if err != nil {
@@ -195,32 +192,23 @@ type SkillSnapshotSource struct {
 	InstructionHash string            `json:"instruction_hash,omitempty"`
 }
 
-// scaffoldConfig renders the required config fields with only agent enabled.
-func scaffoldConfig(agent, model, effort string) (string, error) {
+func scaffoldConfig(agent, model, effort string) string {
 	editor := tomlpatch.NewEditor("")
 	set := func(key string, value any) { editor.SetPathValue(strings.Split(key, "."), value) }
-	for _, field := range config.RequiredFields() {
-		name, isAgent := strings.CutPrefix(field.Key, "agents.")
-		name, isEnabled := strings.CutSuffix(name, ".enabled")
-		switch {
-		case field.Key == "approvals.mode":
-			set(field.Key, config.ApprovalModeYOLO)
-		case isAgent && isEnabled:
-			if name == agent {
-				// The editor inserts below the table header, so add keys in reverse.
-				effortKey := "agents." + name + ".reasoning_effort"
-				if _, supported := config.LookupField(effortKey); supported {
-					set(effortKey, effort)
-				}
-				set("agents."+name+".model", model)
+	set("approvals.mode", config.ApprovalModeYOLO)
+	for _, name := range config.RequiredAgentNames() {
+		prefix := "agents." + name + "."
+		if name == agent {
+			// The editor inserts below the table header, so add keys in reverse.
+			if field, ok := config.LookupField(prefix + "reasoning_effort"); ok {
+				set(field.Key, effort)
 			}
-			set(field.Key, name == agent)
-		default:
-			return "", fmt.Errorf("benchmark scaffold has no value for required config field %s", field.Key)
+			set(prefix+"model", model)
 		}
+		set(prefix+"enabled", name == agent)
 	}
 	set("notifications.chime", false)
-	return editor.Render(), nil
+	return editor.Render()
 }
 
 func copyScaffoldFile(source, destination string) error {

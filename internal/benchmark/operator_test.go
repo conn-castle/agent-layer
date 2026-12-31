@@ -797,9 +797,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), []byte(""), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), []byte("/.agents/\n/.claude/\n"), 0o600))
-	projectConfig, err := scaffoldConfig("codex", "gpt-5.6-luna", "")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(projectConfig+"\n[[instructions.local]]\nselectors = [\"style.md\"]\norder = 40\n"), 0o600))
+	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"style.md\"]\norder = 40\n"), 0o600))
 	xdgRoot := t.TempDir()
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")

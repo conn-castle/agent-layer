@@ -43,6 +43,19 @@ exec(compile(ast.Module(body=[collector], type_ignores=[]), sys.argv[1], "exec")
 	require.NoError(t, err, "%s", output)
 }
 
+func TestProjectedPathsCoverBenchmarkProjections(t *testing.T) {
+	runWorkspaceSubmissionScript(t, `
+roots = ast.literal_eval(next(node.value for node in source.body if isinstance(node, ast.Assign)
+                              and any(getattr(t, "id", None) == "PROJECTED_PATHS" for t in node.targets)))
+for file in ("../projection/artifacts.go", "../providerhome/select.go"):
+    paths = re.findall(r'(?m)^\s*(\w+)\s*=\s*"(\.[^"]+)"', Path(file).read_text())
+    assert paths, f"no path constants found in {file}"
+    for name, path in paths:
+        if not name.startswith("Muse"):  # No benchmark adapter.
+            assert any(Path(path).is_relative_to(root) for root in roots), f"PROJECTED_PATHS misses {name} ({path})"
+`)
+}
+
 func TestGitSubmissionCollectsActualWorktreeChanges(t *testing.T) {
 	t.Parallel()
 	const script = `

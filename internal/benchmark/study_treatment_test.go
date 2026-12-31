@@ -7,14 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -524,12 +520,10 @@ func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T
 func TestStudyCodexTreatmentBundlesSyncWithoutWarnings(t *testing.T) {
 	model, effort, err := ParseModelSelection("luna:low")
 	require.NoError(t, err)
-	scaffolded, err := scaffoldConfig(adapterCodex, dispatchModel(model), effort)
-	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, configFile, content, mode string
 	}{
-		{"scaffolded", "config.toml", scaffolded, TreatmentInstructionsOnly},
+		{"scaffolded", "config.toml", scaffoldConfig(adapterCodex, dispatchModel(model), effort), TreatmentInstructionsOnly},
 		{"custom runner", "dispatch-config.toml", strings.Replace(studyTreatmentConfig, `mode = "all"`, `mode = "yolo"`, 1) + `
 [agents.codex.agent_specific]
 web_search = "live"
@@ -1402,6 +1396,17 @@ enabled = false
 enabled = false
 `
 
+// Scaffold bytes are part of study identity.
+func TestScaffoldConfigBytes(t *testing.T) {
+	base := strings.Replace(studyTreatmentConfig, `mode = "all"`, `mode = "yolo"`, 1) + "\n[notifications]\nchime = false\n"
+	codex := strings.Replace(base, "local_config_dir = true", "model = \"model-x\"\nreasoning_effort = \"low\"", 1)
+	require.Equal(t, codex, scaffoldConfig("codex", "model-x", "low"))
+
+	disabled := strings.Replace(base, "enabled = true\nlocal_config_dir = true", "enabled = false", 1)
+	antigravity := strings.Replace(disabled, "[agents.antigravity]\nenabled = false", "[agents.antigravity]\nenabled = true\nmodel = \"model-x\"", 1)
+	require.Equal(t, antigravity, scaffoldConfig("antigravity", "model-x", "low"))
+}
+
 func writeStudyTreatmentConfig(t *testing.T, root string) string {
 	t.Helper()
 	path := filepath.Join(root, "config.toml")
@@ -1478,42 +1483,4 @@ func setupHostUserConfig(t *testing.T) {
 	}
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
-}
-
-// TestProjectedPathsCoverBenchmarkProjections reads the path constants from
-// source so a newly added projection cannot be missed.
-func TestProjectedPathsCoverBenchmarkProjections(t *testing.T) {
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	require.NoError(t, err)
-	_, block, found := strings.Cut(string(adapter), "\nPROJECTED_PATHS = (")
-	require.True(t, found)
-	block, _, found = strings.Cut(block, "\n)")
-	require.True(t, found)
-	var covered []string
-	for _, match := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(block, -1) {
-		covered = append(covered, match[1])
-	}
-	for _, source := range []string{"../projection/artifacts.go", "../providerhome/select.go"} {
-		file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
-		require.NoError(t, err)
-		checked := 0
-		ast.Inspect(file, func(node ast.Node) bool {
-			spec, ok := node.(*ast.ValueSpec)
-			// Benchmarks have no Muse adapter, so its paths are never projected.
-			if !ok || len(spec.Values) != 1 || strings.HasPrefix(spec.Names[0].Name, "Muse") {
-				return true
-			}
-			literal, ok := spec.Values[0].(*ast.BasicLit)
-			if !ok || !strings.HasPrefix(literal.Value, `".`) {
-				return true
-			}
-			path := strings.Trim(literal.Value, `"`)
-			checked++
-			require.True(t, slices.ContainsFunc(covered, func(root string) bool {
-				return path == root || strings.HasPrefix(path, root+"/")
-			}), "%s (%s) is missing from PROJECTED_PATHS", spec.Names[0].Name, path)
-			return true
-		})
-		require.NotZero(t, checked, source)
-	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -526,8 +527,8 @@ func newBenchmarkReadinessCmd(deps benchmarkDeps) *cobra.Command {
 				return err
 			}
 			blockedReason := "shared infrastructure"
-			exhaustedTask, diskExhausted := outcome.DiskExhaustedTask()
-			if diskExhausted {
+			diskFullIndex := slices.IndexFunc(outcome.Tasks, bench.ReadinessAuditTask.DiskExhausted)
+			if diskFullIndex >= 0 {
 				blockedReason = "Docker disk exhaustion"
 			}
 			label := "DeepSWE"
@@ -548,8 +549,8 @@ func newBenchmarkReadinessCmd(deps benchmarkDeps) *cobra.Command {
 				}
 			}
 			if outcome.Blocked > 0 {
-				if diskExhausted {
-					return fmt.Errorf("docker disk capacity was exhausted while certifying %s; task images are reclaimed automatically, but more free Docker disk is required", exhaustedTask.Task)
+				if diskFullIndex >= 0 {
+					return fmt.Errorf("docker disk capacity was exhausted while certifying %s; task images are reclaimed automatically, but more free Docker disk is required", outcome.Tasks[diskFullIndex].Task)
 				}
 				return fmt.Errorf("%s readiness audit is blocked by shared infrastructure for %d task(s)", label, outcome.Blocked)
 			}
