@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 
 	"github.com/stretchr/testify/require"
@@ -200,7 +201,7 @@ func writeFakeImport(t *testing.T, root string, item PristineConversion) {
 	require.NoError(t, err)
 	content := string(raw)
 	entry := skilllock.Entry{Name: item.Name, Repository: templates.GeneralSkillsRepository, Selector: item.Selector, SelectedPath: item.Selector,
-		ResolvedRef: "main", RefKind: skilllock.RefKindBranch, Tracking: skilllock.TrackingTracked, Commit: strings.Repeat("b", 40)}
+		ResolvedRef: "main", RefKind: gitref.RefKindBranch, Tracking: skilllock.TrackingTracked, Commit: strings.Repeat("b", 40)}
 	lockPath, dest, load := paths.SkillsLockPath, filepath.Join(paths.ImportedSkillsDir, item.Name, "SKILL.md"), skilllock.Load
 	newLock := skilllock.New
 	block := config.SkillImport{Repository: templates.GeneralSkillsRepository, Selectors: []string{item.Selector}}

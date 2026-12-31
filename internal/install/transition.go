@@ -130,7 +130,7 @@ func PlanPristineConversions(root string, sys System) ([]PristineConversion, err
 	}
 	var instructions []PristineConversion
 	for _, name := range []string{"rules.md", "memory.md"} {
-		local := skilljournal.LegacyInstruction(name)
+		local := skillmigration.LegacyInstruction(name)
 		rel := ".agent-layer/instructions/" + local
 		data, err := transitionReadFile(root, rel, sys)
 		if errors.Is(err, os.ErrNotExist) {

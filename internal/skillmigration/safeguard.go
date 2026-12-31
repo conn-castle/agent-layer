@@ -1,5 +1,6 @@
-// Package skillmigration retains capability and ownership guards for CLI
-// handoffs and incompatible snapshot recovery. It contains coordinates, never content.
+// Package skillmigration recovers interrupted project imports and retains
+// capability and ownership guards for CLI handoffs and incompatible snapshot
+// recovery. It contains coordinates, never content.
 package skillmigration
 
 import (
@@ -7,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -21,38 +22,15 @@ import (
 // and the minimum supported installed-project source for this CLI.
 const MinimumCLI = "1.0.0"
 
-// WithRecoveredContext recovers under the project lock unless ctx is canceled.
-func WithRecoveredContext(ctx context.Context, root string, fn func() error) error {
-	return WithCheckedRecovery(ctx, root, nil, fn)
-}
-
-// WithCheckedRecovery checks before lock creation and again under the lock
-// before recovery. The check must be read-only.
-func WithCheckedRecovery(ctx context.Context, root string, check func() error, fn func() error) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// LegacyInstruction is the fixed trusted adoption rename map, never journal data.
+func LegacyInstruction(name string) string {
+	switch name {
+	case "rules.md":
+		return "00_rules.md"
+	case "memory.md":
+		return "01_memory.md"
 	}
-	if check != nil {
-		if err := check(); err != nil {
-			return err
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(root, ".agent-layer")); errors.Is(err, os.ErrNotExist) {
-		return fn()
-	} else if err != nil {
-		return err
-	}
-	return projectlock.WithContext(ctx, projectlock.RealSystem{}, root, func() error {
-		if check != nil {
-			if err := check(); err != nil {
-				return err
-			}
-		}
-		if err := skilljournal.RecoverBoth(root); err != nil {
-			return err
-		}
-		return fn()
-	})
+	return ""
 }
 
 // ActiveNames returns occupied imported slots with the migration's genuine
@@ -66,7 +44,7 @@ func ActiveNames(root string) (map[string]bool, error) {
 	}
 	if err == nil {
 		for _, entry := range instructions.Skills {
-			if skilljournal.LegacyInstruction(entry.Name) != "" && entry.Repository == templates.GeneralSkillsRepository && entry.SelectedPath == "instructions/"+entry.Name {
+			if LegacyInstruction(entry.Name) != "" && entry.Repository == templates.GeneralSkillsRepository && entry.SelectedPath == "instructions/"+entry.Name {
 				if _, err := os.Lstat(filepath.Join(paths.ImportedInstructionsDir, entry.Name)); err == nil {
 					active[entry.Name] = true
 				} else if !errors.Is(err, os.ErrNotExist) {
@@ -143,10 +121,10 @@ func CheckVersion(ctx context.Context, root, target string) error {
 
 // LocalSlot is the trusted path a converted import must not recreate.
 func LocalSlot(name string) string {
-	if legacy := skilljournal.LegacyInstruction(name); legacy != "" {
-		return ".agent-layer/instructions/" + legacy
+	if legacy := LegacyInstruction(name); legacy != "" {
+		return path.Join(projectpaths.AgentLayerDir, projectpaths.InstructionsDirName, legacy)
 	}
-	return ".agent-layer/skills/" + name
+	return path.Join(projectpaths.AgentLayerDir, projectpaths.SkillsDirName, name)
 }
 
 // CheckConfig preserves import ownership when a rollback restores configuration.
@@ -158,7 +136,7 @@ func CheckConfig(raw []byte, active map[string]bool) error {
 	allowed := templates.LegacySkillSelectors()
 	for name := range active {
 		covered := false
-		if skilljournal.LegacyInstruction(name) != "" {
+		if LegacyInstruction(name) != "" {
 			for _, imp := range cfg.Instructions.Imports {
 				if imp.Order != nil && *imp.Order >= 0 && len(imp.Selectors) == 1 && imp.Selectors[0] == "instructions/"+name && config.NormalizeSkillRepository(imp.Repository) == templates.GeneralSkillsRepository {
 					covered = true

@@ -45,17 +45,6 @@ const treeHashPrefix = "sha256:"
 
 const treeHashField = "tree_hash"
 
-// Ref kinds recorded from remote resolution evidence. Offline code paths read
-// these instead of guessing whether a configured ref names a branch.
-const (
-	// RefKindBranch marks a ref resolved to refs/heads/<name>.
-	RefKindBranch = gitref.RefKindBranch
-	// RefKindTag marks a ref resolved to refs/tags/<name>.
-	RefKindTag = gitref.RefKindTag
-	// RefKindCommit marks a ref given directly as an object id.
-	RefKindCommit = gitref.RefKindCommit
-)
-
 // ErrMissing reports that no lockfile exists yet. Callers distinguish this from
 // a malformed lockfile because an absent file is the normal state of a project
 // with no imports, while a malformed one must fail loudly.
@@ -86,7 +75,7 @@ type Entry struct {
 	ResolvedRef string `json:"resolved_ref"`
 	// RefKind is remote-resolved evidence of what ResolvedRef names.
 	RefKind string `json:"ref_kind"`
-	// Tracking is the resolved tracking mode, RefKindBranch sources may track.
+	// Tracking is the resolved tracking mode, gitref.RefKindBranch sources may track.
 	Tracking string `json:"tracking"`
 	// Commit is the resolved source commit that TreeHash was taken from.
 	Commit string `json:"commit"`
@@ -264,19 +253,8 @@ func FindOverlap(paths []string) (ancestor string, current string, overlaps bool
 	return "", "", false
 }
 
-// ValidateRepository delegates to gitref.ValidateRepository to keep skilllock's
-// validation surface intact without owning generic Git URL rules.
-func ValidateRepository(repository string) error {
-	return gitref.ValidateRepository(repository)
-}
-
-// TrimRefPadding delegates to gitref.TrimRefPadding.
-func TrimRefPadding(ref string) string {
-	return gitref.TrimRefPadding(ref)
-}
-
 // requiredField is one lock field that must be non-empty after trim. Native Git
-// refs use TrimRefPadding so a Unicode-whitespace name still counts as present.
+// refs use gitref.TrimRefPadding so a Unicode-whitespace name still counts as present.
 type requiredField struct {
 	field string
 	value string
@@ -298,7 +276,7 @@ func validateEntry(entry Entry, instructions bool) error {
 		{"repository", entry.Repository, strings.TrimSpace},
 		{"selector", entry.Selector, strings.TrimSpace},
 		{"selected_path", entry.SelectedPath, strings.TrimSpace},
-		{"resolved_ref", entry.ResolvedRef, TrimRefPadding},
+		{"resolved_ref", entry.ResolvedRef, gitref.TrimRefPadding},
 		{"ref_kind", entry.RefKind, strings.TrimSpace},
 		{"tracking", entry.Tracking, strings.TrimSpace},
 		{"commit", entry.Commit, strings.TrimSpace},
@@ -321,7 +299,7 @@ func validateEntry(entry Entry, instructions bool) error {
 	if entry.Repository != strings.TrimSpace(entry.Repository) || strings.HasSuffix(entry.Repository, "/") {
 		return fmt.Errorf("repository %q is not normalized", entry.Repository)
 	}
-	if err := ValidateRepository(entry.Repository); err != nil {
+	if err := gitref.ValidateRepository(entry.Repository); err != nil {
 		return fmt.Errorf("repository is invalid: %w", err)
 	}
 	if strings.HasPrefix(strings.TrimSpace(entry.Selector), "!") {
@@ -341,7 +319,7 @@ func validateEntry(entry Entry, instructions bool) error {
 	}
 
 	switch entry.RefKind {
-	case RefKindBranch, RefKindTag, RefKindCommit:
+	case gitref.RefKindBranch, gitref.RefKindTag, gitref.RefKindCommit:
 	default:
 		return fmt.Errorf("ref_kind %q is not one of branch, tag, commit", entry.RefKind)
 	}
@@ -350,16 +328,16 @@ func validateEntry(entry Entry, instructions bool) error {
 	default:
 		return fmt.Errorf("tracking %q is not one of tracked, pinned", entry.Tracking)
 	}
-	if entry.Tracking == TrackingTracked && entry.RefKind != RefKindBranch {
+	if entry.Tracking == TrackingTracked && entry.RefKind != gitref.RefKindBranch {
 		// Only a branch can move, so a tracked tag or commit would exempt the
 		// entry from the source-advance check while never advancing.
-		return fmt.Errorf("tracking %q requires ref_kind %q, not %q", TrackingTracked, RefKindBranch, entry.RefKind)
+		return fmt.Errorf("tracking %q requires ref_kind %q, not %q", TrackingTracked, gitref.RefKindBranch, entry.RefKind)
 	}
 	if err := gitref.ValidateCommitID(entry.Commit); err != nil {
 		return fmt.Errorf("commit %q is invalid: %w", entry.Commit, err)
 	}
-	if entry.RefKind == RefKindCommit && entry.ResolvedRef != entry.Commit {
-		return fmt.Errorf("ref_kind %q requires resolved_ref to be the commit id, but it is %q", RefKindCommit, entry.ResolvedRef)
+	if entry.RefKind == gitref.RefKindCommit && entry.ResolvedRef != entry.Commit {
+		return fmt.Errorf("ref_kind %q requires resolved_ref to be the commit id, but it is %q", gitref.RefKindCommit, entry.ResolvedRef)
 	}
 	if err := validateTreeHash(entry.TreeHash); err != nil {
 		return fmt.Errorf("tree_hash %q is invalid: %w", entry.TreeHash, err)
@@ -375,7 +353,7 @@ func validateEntry(entry Entry, instructions bool) error {
 func validatePublication(publication Publication) error {
 	required := []requiredField{
 		{"repository", publication.Repository, strings.TrimSpace},
-		{"branch", publication.Branch, TrimRefPadding},
+		{"branch", publication.Branch, gitref.TrimRefPadding},
 		{"commit", publication.Commit, strings.TrimSpace},
 		{treeHashField, publication.TreeHash, strings.TrimSpace},
 	}
@@ -385,10 +363,10 @@ func validatePublication(publication Publication) error {
 	if publication.Repository != strings.TrimSpace(publication.Repository) || strings.HasSuffix(publication.Repository, "/") {
 		return fmt.Errorf("repository %q is not normalized", publication.Repository)
 	}
-	if err := ValidateRepository(publication.Repository); err != nil {
+	if err := gitref.ValidateRepository(publication.Repository); err != nil {
 		return fmt.Errorf("repository is invalid: %w", err)
 	}
-	if publication.Branch != TrimRefPadding(publication.Branch) {
+	if publication.Branch != gitref.TrimRefPadding(publication.Branch) {
 		return fmt.Errorf("branch %q is not normalized", publication.Branch)
 	}
 	if err := gitref.ValidateCommitID(publication.Commit); err != nil {
@@ -423,18 +401,7 @@ func validateTreeHash(hash string) error {
 	if len(digest) != 64 {
 		return fmt.Errorf("a sha256 digest is 64 hexadecimal characters")
 	}
-	return requireHex(digest)
-}
-
-func requireHex(value string) error {
-	for _, r := range value {
-		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
-		default:
-			return fmt.Errorf("%q is not lowercase hexadecimal", value)
-		}
-	}
-	return nil
+	return gitref.ValidateLowerHex(digest)
 }
 
 // Sort orders entries by skill name so the serialized document is stable.

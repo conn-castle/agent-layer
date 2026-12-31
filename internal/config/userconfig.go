@@ -16,7 +16,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -112,7 +111,7 @@ func LoadAndComposeUserConfig(ctx context.Context, project *ProjectConfig, opts 
 	}
 	var loadedUser *LoadedUserConfig
 	if err := lockUser(ctx, opts.LockSystem, resolvedDir, func() error {
-		pending, stagingErr := skilljournal.HasPendingStagingInDir(resolvedDir)
+		pending, stagingErr := UserPaths(resolvedDir).PendingImportStaging()
 		if stagingErr != nil {
 			return stagingErr
 		}

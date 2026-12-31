@@ -9,8 +9,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -90,7 +90,7 @@ func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error)
 		lock = projectlock.WithDirContext
 	}
 	return lock(ctx, projectlock.RealSystem{}, root, func() error {
-		if err := skilljournal.RecoverBothInDir(paths.BaseDir); err != nil {
+		if err := skillmigration.RecoverBoth(paths); err != nil {
 			return err
 		}
 		if s.instructions {

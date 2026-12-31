@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 )
 
 // StatusEntry is one resolved skill's local, network-free status.
@@ -69,7 +69,7 @@ func buildStatus(st *state) (*Status, error) {
 		}
 		if len(st.entriesForBlock(st.lock.Skills, block)) == 0 {
 			ref := block.Ref
-			if skilllock.TrimRefPadding(ref) == "" {
+			if gitref.TrimRefPadding(ref) == "" {
 				ref = "(default branch)"
 			}
 			status.MissingRefEvidence = append(status.MissingRefEvidence,

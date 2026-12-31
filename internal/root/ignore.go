@@ -80,11 +80,5 @@ func checkIgnore(ctx context.Context, dir string, input []byte, args ...string) 
 // while preserving GIT_DISCOVERY_ACROSS_FILESYSTEM so cross-mount subprojects
 // match FindGitRoot when the user explicitly opted into crossing mounts.
 func checkIgnoreEnv(environ []string) []string {
-	env := gitenv.FilterNonInteractive(environ)
-	for _, entry := range environ {
-		if strings.HasPrefix(entry, "GIT_DISCOVERY_ACROSS_FILESYSTEM=") {
-			env = append(env, entry)
-		}
-	}
-	return env
+	return gitenv.FilterNonInteractive(environ, "GIT_DISCOVERY_ACROSS_FILESYSTEM")
 }

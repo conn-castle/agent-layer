@@ -32,9 +32,14 @@ func ValidateCommitID(commit string) error {
 	if len(commit) != 40 && len(commit) != 64 {
 		return fmt.Errorf("a git object id is 40 or 64 hexadecimal characters")
 	}
-	for _, r := range commit {
+	return ValidateLowerHex(commit)
+}
+
+// ValidateLowerHex requires every character to be a lowercase hexadecimal digit.
+func ValidateLowerHex(value string) error {
+	for _, r := range value {
 		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return fmt.Errorf("%q is not lowercase hexadecimal", commit)
+			return fmt.Errorf("%q is not lowercase hexadecimal", value)
 		}
 	}
 	return nil

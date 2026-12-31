@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 )
@@ -18,13 +19,13 @@ func TestRetargetRecognizesChangedResolvedRef(t *testing.T) {
 	} {
 		block := config.SkillImport{Ref: tt.ref}
 		locked := skilllock.Entry{ConfiguredRef: tt.ref, ResolvedRef: tt.lockedResolved}
-		if !isRetarget(block, locked, gitrepo.Resolution{Ref: tt.resolved, Kind: skilllock.RefKindBranch}) {
+		if !isRetarget(block, locked, gitrepo.Resolution{Ref: tt.resolved, Kind: gitref.RefKindBranch}) {
 			t.Fatalf("%s was not a retarget", tt.name)
 		}
 	}
 	block := config.SkillImport{Ref: "v1"}
 	locked := skilllock.Entry{ConfiguredRef: "v1", ResolvedRef: "v1"}
-	if isRetarget(block, locked, gitrepo.Resolution{Ref: "v1", Kind: skilllock.RefKindTag}) {
+	if isRetarget(block, locked, gitrepo.Resolution{Ref: "v1", Kind: gitref.RefKindTag}) {
 		t.Fatal("an unchanged explicit ref was a retarget")
 	}
 }

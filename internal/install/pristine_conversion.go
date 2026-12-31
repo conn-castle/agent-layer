@@ -15,7 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
+	"github.com/conn-castle/agent-layer/internal/skillmigration"
 )
 
 // PristineConverter imports unmodified shipped copies during al upgrade. The
@@ -372,7 +372,7 @@ type conversionRestore struct {
 func (r conversionRestore) covers(name string) bool {
 	paths := config.DefaultPaths("")
 	tier := filepath.ToSlash(paths.ImportedSkillsDir)
-	if skilljournal.LegacyInstruction(name) != "" {
+	if skillmigration.LegacyInstruction(name) != "" {
 		tier = filepath.ToSlash(paths.ImportedInstructionsDir)
 	}
 	held, captured := r.tiers[tier]
