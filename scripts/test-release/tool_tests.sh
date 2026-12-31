@@ -1,20 +1,14 @@
 # Helper functions for Go tool tests in scripts/test-release.sh.
 
-run_go_tool_unit_tests() {
-  section "Go Tool Tests: unit"
+run_go_tool_tests() {
+  section "Go Tool Tests"
 
-  # Most internal/tools packages (and their tests) are guarded by the `tools`
-  # build tag, so `go test ./...` (used by make coverage) skips them. Run them
-  # all explicitly here so they actually execute in CI.
+  # Regular go test ./... skips packages behind the tools build tag.
   if (cd "$ROOT_DIR" && go test -tags tools ./internal/tools/...); then
     pass "internal/tools unit tests passed"
   else
     fail "internal/tools unit tests failed"
   fi
-}
-
-run_go_tool_tests_checktestevents() {
-  section "Go Tool Tests: checktestevents recipes"
 
   # Exercise the real recipes with a successful gotestsum run whose package
   # never finishes.

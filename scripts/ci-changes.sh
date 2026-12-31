@@ -298,24 +298,8 @@ if [[ -z "$repo" ]]; then
   emit_result "true" "$primary_website" "$primary_release_script" "push history verification unavailable (fail closed)"
 fi
 
-if ! push_runs_json="$(main_push_ci_runs "$repo")"; then
-  emit_result "true" "$primary_website" "$primary_release_script" "main push runs lookup failed (fail closed)"
-fi
-
-if ! parent_ok="$(
-  jq -r --arg base_sha "$base_sha" '
-    (.workflow_runs // [])
-    | any(.event == "push" and .head_branch == "main" and .head_sha == $base_sha and .status == "completed" and .conclusion == "success")
-  ' <<<"$push_runs_json" 2>/dev/null
-)"; then
-  emit_result "true" "$primary_website" "$primary_release_script" "main parent run parse failed (fail closed)"
-fi
-if [[ "$parent_ok" != "true" ]]; then
-  emit_result "true" "$primary_website" "$primary_release_script" "parent commit ${base_sha:0:12} has no passing push CI on main (fail closed)"
-fi
-
-if ! push_candidates="$(main_push_ci_candidates "$push_runs_json" "$head_sha")"; then
-  emit_result "true" "$primary_website" "$primary_release_script" "main push candidates parse failed (fail closed)"
+if ! push_candidates="$(main_push_ci_candidates "$repo" "$head_sha" "$base_sha")"; then
+  emit_result "true" "$primary_website" "$primary_release_script" "main push history verification failed (fail closed)"
 fi
 
 reuse_prior_full_run "main push" "$push_candidates"

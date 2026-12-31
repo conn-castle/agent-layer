@@ -1,40 +1,17 @@
 #!/usr/bin/env bash
-# Guard and regenerate the agent-layer-web checkout for release.yml's publish job.
-#
-# Usage (RELEASE_TAG must be set; agent-layer-web must be checked out at the
-# repository root):
-#   scripts/publish-website-update.sh guard <base-sha>
-#   scripts/publish-website-update.sh regenerate <base-sha> <state-file>
-#
-# guard fails when agent-layer-web gained a release newer than RELEASE_TAG since
-# <base-sha>; an empty <base-sha> counts every newer release as gained.
-# regenerate runs the guard, rebuilds, validates, and commits the website, then
-# writes "ready" (commit created) or "no-changes" to <state-file>.
-#
-# Website dependencies and build scripts are repository-controlled code, so every
-# command runs without WEB_PUSH_TOKEN and git runs without repository hooks.
-set -euo pipefail
-
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-web_dir="${repo_root}/agent-layer-web"
-
-usage() {
-  echo "Usage: $0 guard <base-sha> | regenerate <base-sha> <state-file>" >&2
-  exit 2
-}
+# Sourced by release.yml from the repository root. Run these functions in agent-layer-web.
 
 git_no_token() {
   env -u WEB_PUSH_TOKEN git -c core.hooksPath=/dev/null "$@"
 }
 
 guard_no_newer_release_added() {
-  env -u WEB_PUSH_TOKEN python3 - "${RELEASE_TAG}" "${web_dir}" "${base_sha}" <<'PY'
+  env -u WEB_PUSH_TOKEN python3 - "${RELEASE_TAG}" "$1" <<'PY'
 import json, pathlib, re, subprocess, sys
 tag = sys.argv[1].lstrip("v")
 target = tuple(int(x) for x in tag.split("."))
-web_dir = pathlib.Path(sys.argv[2])
-base_sha = sys.argv[3].strip()
-vpath = web_dir / "versions.json"
+base_sha = sys.argv[2].strip()
+vpath = pathlib.Path("versions.json")
 if not vpath.exists():
     sys.exit(0)
 def parse_newer(raw_json):
@@ -48,7 +25,7 @@ current_newer = parse_newer(vpath.read_text())
 base_newer = set()
 if base_sha:
     proc = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(web_dir), "show", f"{base_sha}:versions.json"],
+        ["git", "-c", "core.hooksPath=/dev/null", "show", f"{base_sha}:versions.json"],
         capture_output=True, text=True
     )
     if proc.returncode == 0 and proc.stdout.strip():
@@ -60,39 +37,22 @@ if added_newer:
 PY
 }
 
+# Set refresh_state for the staging step or push retry.
 regenerate_website() {
   echo "Regenerating and validating website update against current agent-layer-web/main..."
-  guard_no_newer_release_added
-  cd "${web_dir}"
   env -u WEB_PUSH_TOKEN npm ci
-  cd "${repo_root}"
-  env -u WEB_PUSH_TOKEN AL_NO_NETWORK=1 go run ./cmd/publish-site \
-    --tag "${RELEASE_TAG}" \
-    --repo-b-dir "agent-layer-web"
-  cd "${web_dir}"
+  (
+    cd "${repo_root}"
+    env -u WEB_PUSH_TOKEN AL_NO_NETWORK=1 go run ./cmd/publish-site \
+      --tag "${RELEASE_TAG}" --repo-b-dir "agent-layer-web"
+  )
   env -u WEB_PUSH_TOKEN npm run build
-  env -u WEB_PUSH_TOKEN python3 "${repo_root}/scripts/check-website-assets.py" "${web_dir}/build"
+  env -u WEB_PUSH_TOKEN python3 "${repo_root}/scripts/check-website-assets.py" build
   git_no_token add -A
   if git_no_token diff --cached --quiet; then
-    echo "no-changes" > "${state_file}"
+    refresh_state="no-changes"
   else
     git_no_token commit -m "Publish site for ${RELEASE_TAG}"
-    echo "ready" > "${state_file}"
+    refresh_state="ready"
   fi
 }
-
-: "${RELEASE_TAG:?RELEASE_TAG is required}"
-case "${1:-}" in
-  guard)
-    [[ $# -eq 2 ]] || usage
-    base_sha="$2"
-    guard_no_newer_release_added
-    ;;
-  regenerate)
-    [[ $# -eq 3 && -n "$3" ]] || usage
-    base_sha="$2"
-    state_file="$3"
-    regenerate_website
-    ;;
-  *) usage ;;
-esac

@@ -892,47 +892,48 @@ EOF
 }
 
 run_publish_website_update_tests() {
-  local fixture web base_sha expected state
-  fixture=$(mktemp -d "$tmp_dir/publish-website.XXXXXX")
-  web="$fixture/agent-layer-web"
-  mkdir -p "$fixture/scripts" "$fixture/bin" "$web"
+  local fixture="$tmp_dir/publish-website" expected
+  local web="$fixture/agent-layer-web"
+  mkdir -p "$fixture/scripts" "$fixture/bin" "$fixture/website-update"
+  release_workflow_run_script "$1" "Stage website update for publication" >"$fixture/stage.sh"
   cp "$ROOT_DIR/scripts/publish-website-update.sh" "$fixture/scripts/"
   printf 'import os, sys\nsys.exit("WEB_PUSH_TOKEN" in os.environ)\n' >"$fixture/scripts/check-website-assets.py"
-  # The mock publisher and npm reject the push token; the website repo's own hook rejects commits.
   printf '#!/bin/sh\n[ -z "${WEB_PUSH_TOKEN+set}" ] || exit 1\n' | tee "$fixture/bin/npm" >"$fixture/bin/go"
   echo 'echo "$*" > agent-layer-web/published' >>"$fixture/bin/go"
-  git -C "$web" init -q
+
+  # Move main past a no-changes build with an existing newer release.
+  git init -q "$web"
   git -C "$web" config user.name "Test"
   git -C "$web" config user.email "test@example.invalid"
-  echo '["1.2.4", "1.2.2"]' >"$web/versions.json"
-  git -C "$web" add -A && git -C "$web" commit -qm base
-  base_sha=$(git -C "$web" rev-parse HEAD)
+  echo '["1.2.4"]' >"$web/versions.json"
+  git -C "$web" add versions.json
+  git -C "$web" commit -qm base
+  git -C "$web" rev-parse HEAD >"$fixture/website-update/base_sha.txt"
+  touch "$fixture/website-update/no-changes"
+  git -C "$web" commit -qm moved --allow-empty
   printf '#!/bin/sh\nexit 1\n' >"$web/.git/hooks/pre-commit"
   chmod +x "$fixture/bin/npm" "$fixture/bin/go" "$web/.git/hooks/pre-commit"
 
-  publish_website() {
-    PATH="$fixture/bin:$PATH" WEB_PUSH_TOKEN=secret RELEASE_TAG=v1.2.3 \
-      "$fixture/scripts/publish-website-update.sh" "$@" >"$fixture/out" 2>&1
-  }
+  stage_website() (
+    cd "$fixture" || exit 1
+    PATH="$fixture/bin:$PATH" RUNNER_TEMP="$fixture" WEB_PUSH_TOKEN=secret RELEASE_TAG=v1.2.3 bash stage.sh >out 2>&1
+  )
   for expected in ready no-changes; do
-    state=""
-    if publish_website regenerate "$base_sha" "$fixture/state"; then state=$(<"$fixture/state"); fi
-    if [[ "$state" == "$expected" && -z "$(git -C "$web" status --porcelain)" ]]; then
-      pass "publish-website: regenerate reports $expected without exposing the push token or running website hooks"
+    if stage_website && grep -Fxq "$expected" "$fixture/website-stage-state" &&
+       [[ -z "$(git -C "$web" status --porcelain)" ]]; then
+      pass "publish-website: staged $expected without exposing the push token or running hooks"
     else
-      fail "publish-website: regenerate reported '$state' (want $expected)"
+      fail "publish-website: expected $expected with a clean checkout"
       cat "$fixture/out"
     fi
   done
-  echo '["1.3.0", "1.2.4", "1.2.2"]' >"$web/versions.json"
-  if ! publish_website regenerate "$base_sha" "$fixture/state" && grep -Fq "['1.3.0']" "$fixture/out"; then
-    pass "publish-website: rejects only releases newer than the tag added since the base commit"
+  echo '["1.3.0", "1.2.4"]' >"$web/versions.json"
+  if ! stage_website && grep -Fq "['1.3.0']" "$fixture/out"; then
+    pass "publish-website: rejects only newer releases added since the base commit"
   else
-    fail "publish-website: must reject a newer release added since the base commit"
+    fail "publish-website: expected rejection of newly added 1.3.0"
     cat "$fixture/out"
   fi
-
-  rm -rf "$fixture"
 }
 
 run_release_workflow_security_tests() {
@@ -1128,5 +1129,5 @@ run_release_workflow_security_tests() {
   run_release_actor_guard_tests "$workflow"
   run_verify_release_ci_tests
   run_ci_changes_tests
-  run_publish_website_update_tests
+  run_publish_website_update_tests "$publish_job"
 }

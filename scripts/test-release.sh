@@ -79,8 +79,7 @@ run_codesign_requirement_test
 run_release_vulnerability_gate_test
 run_release_preflight_test
 run_upgrade_docs_script_tests
-run_go_tool_unit_tests
-run_go_tool_tests_checktestevents
+run_go_tool_tests
 run_make_test_recipe_status_tests
 
 # -----------------------------------------------------------------------------

@@ -81,12 +81,11 @@ run_has_full_code_checks() {
 # main commit whose push CI executed all required full code checks, and that
 # every file changed since that verified baseline is strictly docs-only.
 verify_docs_only_push_baseline() {
-  local target_commit="$1" push_runs_json candidates base_run_id base_sha
-  if ! push_runs_json="$(main_push_ci_runs "${repo}")"; then
+  local target_commit="$1" candidates base_run_id base_sha
+  if ! candidates="$(main_push_ci_candidates "${repo}" "${target_commit}")"; then
     echo "WARN: failed to query main push CI history while verifying docs-only baseline; failing closed" >&2
     return 1
   fi
-  candidates="$(main_push_ci_candidates "${push_runs_json}" "${target_commit}")" || return 1
   while IFS=$'\t' read -r base_run_id base_sha; do
     [[ -n "${base_run_id}" && -n "${base_sha}" ]] || continue
     git cat-file -e "${base_sha}^{commit}" 2>/dev/null || continue

@@ -621,7 +621,7 @@ jobs:
         run: |
           set -euo pipefail
           repo_root="$(pwd)"
-          publish_website="${repo_root}/scripts/publish-website-update.sh"
+          source ./scripts/publish-website-update.sh
           state_file="${RUNNER_TEMP}/website-stage-state"
           base_file="${RUNNER_TEMP}/website-stage-base-sha"
           bundle_path="${repo_root}/website-update/website-update.bundle"
@@ -636,7 +636,7 @@ jobs:
 
           current_sha="$(git rev-parse HEAD)"
           printf '%s\n' "${current_sha}" > "${base_file}"
-          "${publish_website}" guard "${base_sha}"
+          guard_no_newer_release_added "${base_sha}"
 
           if [[ -f "${repo_root}/website-update/no-changes" ]]; then
             if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
@@ -644,17 +644,10 @@ jobs:
               echo "no-changes" > "${state_file}"
               exit 0
             fi
-            echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); regenerating..."
-            "${publish_website}" regenerate "${base_sha}" "${state_file}"
-            exit 0
-          fi
-
-          if [[ ! -f "${bundle_path}" ]]; then
+          elif [[ ! -f "${bundle_path}" ]]; then
             echo "::error::Missing staged website bundle: ${bundle_path}"
             exit 1
-          fi
-
-          if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
+          elif [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
             git -c core.hooksPath=/dev/null fetch "${bundle_path}" HEAD:refs/heads/staged-release
             git -c core.hooksPath=/dev/null cherry-pick staged-release
             echo "Staged website bundle applied cleanly on unchanged base ${current_sha}."
@@ -663,7 +656,8 @@ jobs:
           fi
 
           echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); regenerating against current main..."
-          "${publish_website}" regenerate "${base_sha}" "${state_file}"
+          regenerate_website
+          echo "${refresh_state}" > "${state_file}"
 
       - name: Checkout homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -821,21 +815,12 @@ jobs:
               "$@"
           }
 
-          git_no_token() {
-            env -u WEB_PUSH_TOKEN git -c core.hooksPath=/dev/null "$@"
-          }
-
-          # Regenerate and validate against latest origin/main without exposing WEB_PUSH_TOKEN
-          # or enabling repo-controlled git hooks. Sets refresh_state to "no-changes" or "ready".
-          refresh_state=""
-          refresh_state_file="${RUNNER_TEMP}/website-refresh-state"
+          source ./scripts/publish-website-update.sh
           refresh_and_validate_website() {
-            refresh_state=""
             git_no_token reset --hard origin/main
             git_no_token clean -fd
-            env -u WEB_PUSH_TOKEN "${repo_root}/scripts/publish-website-update.sh" regenerate \
-              "${build_base_sha:-${staged_base_sha}}" "${refresh_state_file}"
-            refresh_state="$(<"${refresh_state_file}")"
+            guard_no_newer_release_added "${build_base_sha:-${staged_base_sha}}"
+            regenerate_website
           }
 
           cd "${repo_root}/agent-layer-web"
