@@ -112,7 +112,7 @@ func TestHistoricalCanonicalMatrixReusePromotesCorrectedResultIntoStudyReport(t 
 	environments := map[string]string{obsidianAutoTOCTask: "env-1"}
 
 	source, _ := writeStudyEvidenceAt(t, repository, "matrices", obsidianAutoTOCTask, obsidianAutoTOCChecksum, true)
-	if err := writeJSON(filepath.Join(source.StateDir, "manifest.json"), matrixArmManifest{
+	if err := writeJSON(filepath.Join(source.StateDir, "manifest.json"), studyArmManifest{
 		SchemaVersion: matrixManifestSchema, SelectionID: selectionID, Mode: source.Mode,
 		Model: source.Loaded.Model.PublishedIdentifier, Reasoning: source.Loaded.Effort,
 		TaskChecksums: checksums, Repetitions: repetitionsForTasks(tasks),
@@ -127,7 +127,7 @@ func TestHistoricalCanonicalMatrixReusePromotesCorrectedResultIntoStudyReport(t 
 	if err := ensureStudyArmManifest(selectionID, tasks, checksums, &destination); err != nil {
 		t.Fatal(err)
 	}
-	if err := reuseMatchingMatrixEvidence(repository, selectionID, tasks, checksums, environments, &destination); err != nil {
+	if err := reuseMatchingEvidence(repository, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, &destination); err != nil {
 		t.Fatal(err)
 	}
 

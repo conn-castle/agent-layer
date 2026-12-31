@@ -473,59 +473,30 @@ class CertifiedDockerEnvironment(DockerEnvironment):
                 source_dir=self.environment_dir,
                 target_dir=tests_dir,
             )
-        await self.upload_file(self._readiness_script, REMOTE_READINESS_SCRIPT)
-        result = await self.exec(
-            f"bash {shlex.quote(REMOTE_READINESS_SCRIPT)}",
-            user=0,
+        await self._run_task_program(
+            self._readiness_script, REMOTE_READINESS_SCRIPT, "Task environment readiness"
         )
+        if self._is_agent_environment and self._agent_readiness_script is not None:
+            await self._run_task_program(
+                self._agent_readiness_script, REMOTE_AGENT_READINESS_SCRIPT, "Task agent readiness"
+            )
+        if self._startup_script is not None:
+            await self._run_task_program(
+                self._startup_script, REMOTE_STARTUP_SCRIPT, "Task startup"
+            )
+
+    async def _run_task_program(self, script: Path, remote_path: str, label: str) -> None:
+        """Upload and run one task program as root, failing on a nonzero exit."""
+        await self.upload_file(script, remote_path)
+        result = await self.exec(f"bash {shlex.quote(remote_path)}", user=0)
         output = "\n".join(
             part.strip() for part in (result.stdout, result.stderr) if part and part.strip()
         )
         if result.return_code != 0:
             detail = f": {output}" if output else ""
-            raise RuntimeError(
-                f"Task environment readiness program exited with code {result.return_code}{detail}"
-            )
+            raise RuntimeError(f"{label} program exited with code {result.return_code}{detail}")
         if output:
-            self.logger.info("Task environment readiness output:\n%s", output)
-        if self._is_agent_environment and self._agent_readiness_script is not None:
-            await self.upload_file(
-                self._agent_readiness_script, REMOTE_AGENT_READINESS_SCRIPT
-            )
-            result = await self.exec(
-                f"bash {shlex.quote(REMOTE_AGENT_READINESS_SCRIPT)}",
-                user=0,
-            )
-            output = "\n".join(
-                part.strip()
-                for part in (result.stdout, result.stderr)
-                if part and part.strip()
-            )
-            if result.return_code != 0:
-                detail = f": {output}" if output else ""
-                raise RuntimeError(
-                    f"Task agent readiness program exited with code {result.return_code}{detail}"
-                )
-            if output:
-                self.logger.info("Task agent readiness output:\n%s", output)
-        if self._startup_script is not None:
-            await self.upload_file(self._startup_script, REMOTE_STARTUP_SCRIPT)
-            result = await self.exec(
-                f"bash {shlex.quote(REMOTE_STARTUP_SCRIPT)}",
-                user=0,
-            )
-            output = "\n".join(
-                part.strip()
-                for part in (result.stdout, result.stderr)
-                if part and part.strip()
-            )
-            if result.return_code != 0:
-                detail = f": {output}" if output else ""
-                raise RuntimeError(
-                    f"Task startup program exited with code {result.return_code}{detail}"
-                )
-            if output:
-                self.logger.info("Task startup output:\n%s", output)
+            self.logger.info("%s output:\n%s", label, output)
 
     async def stop(self, delete: bool) -> None:
         """Tear down trial resources without removing shared cached task images."""

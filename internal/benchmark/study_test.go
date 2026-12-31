@@ -701,7 +701,7 @@ func TestStudyReuseSurvivesCompositionAndDisplayNameChanges(t *testing.T) {
 	if err := ensureStudyArmManifest(selectionID, tasks, checksums, &destination); err != nil {
 		t.Fatal(err)
 	}
-	if err := reuseMatchingStudyEvidence(repository, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, &destination); err != nil {
+	if err := reuseMatchingEvidence(repository, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, &destination); err != nil {
 		t.Fatal(err)
 	}
 	state, _, err := inspectStudyCell(destination, "first-task", 1, checksums["first-task"], environments["first-task"])
@@ -739,19 +739,15 @@ func TestLegacyMatrixArmManifestIsReadOnlyRecoveryInput(t *testing.T) {
 	arm := matrixArmFixture(root, "Legacy", ArmBaseline, model, effort, tasks)
 	arm.AgentTimeoutMultiplier = skillsAgentTimeoutFactor
 	legacyRoot := filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "matrices", selectionID, "arms", "legacy")
-	legacy := matrixArmManifest{SchemaVersion: matrixManifestSchema, SelectionID: selectionID, Label: arm.Label, Mode: arm.Mode, Model: model.PublishedIdentifier, Reasoning: effort, TaskChecksums: checksums, Repetitions: repetitionsForTasks(tasks), AgentTimeoutMultiplier: skillsAgentTimeoutFactor}
+	legacy := studyArmManifest{SchemaVersion: matrixManifestSchema, SelectionID: selectionID, Label: arm.Label, Mode: arm.Mode, Model: model.PublishedIdentifier, Reasoning: effort, TaskChecksums: checksums, Repetitions: repetitionsForTasks(tasks), AgentTimeoutMultiplier: skillsAgentTimeoutFactor}
 	if err := writeJSON(filepath.Join(legacyRoot, "manifest.json"), legacy); err != nil {
 		t.Fatal(err)
 	}
-	loaded, found, err := reusableLegacyMatrixArmManifest(legacyRoot)
-	if err != nil || !found || !compatibleLegacyMatrixArmManifest(loaded, selectionID, tasks, checksums, &arm, legacyRoot) {
+	loaded, found, err := reusableArmManifest(legacyRoot, true)
+	if err != nil || !found || !compatibleArmManifest(loaded, true, selectionID, tasks, checksums, &arm, legacyRoot) {
 		t.Fatalf("legacy manifest recovery = %#v, %t, %v", loaded, found, err)
 	}
-	studyManifest, found, err := reusableStudyArmManifest(legacyRoot)
-	if err != nil || !found {
-		t.Fatalf("study manifest reader = found=%t err=%v", found, err)
-	}
-	if compatibleStudyArmManifest(studyManifest, selectionID, tasks, checksums, &arm) {
+	if compatibleArmManifest(loaded, false, selectionID, tasks, checksums, &arm, legacyRoot) {
 		t.Fatal("legacy matrix schema was accepted as a study manifest")
 	}
 }

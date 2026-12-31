@@ -127,23 +127,10 @@ type matrixArm struct {
 	IgnoreProviderClientInManifest bool
 }
 
-type matrixArmManifest struct {
-	SchemaVersion          string            `json:"schema_version"`
-	SelectionID            string            `json:"selection_id"`
-	CreatedAt              time.Time         `json:"created_at"`
-	Label                  string            `json:"label"`
-	Mode                   string            `json:"mode"`
-	Model                  string            `json:"model"`
-	Reasoning              string            `json:"reasoning"`
-	ProviderClient         string            `json:"provider_client_version"`
-	TaskChecksums          map[string]string `json:"task_checksums"`
-	Repetitions            map[string]int    `json:"repetitions"`
-	AgentTimeoutMultiplier float64           `json:"agent_timeout_multiplier,omitempty"`
-	TreatmentHash          string            `json:"treatment_manifest_hash,omitempty"`
-}
-
 // studyArmManifest is the immutable manifest written by the public study
-// runner. matrixArmManifest above is intentionally legacy-reader-only.
+// runner. It also reads predecessor matrix-arm manifests, which use
+// matrixManifestSchema, omit adapter_sha256, and may omit
+// agent_timeout_multiplier.
 type studyArmManifest struct {
 	SchemaVersion          string            `json:"schema_version"`
 	SelectionID            string            `json:"selection_id"`
@@ -254,45 +241,21 @@ func validMatrixSelectionSchemaVersion(version int) bool {
 }
 
 func validateMatrixSelection(selection matrixSelection) error {
-	if selection.Schema == sweRebenchSelectionSchema {
-		return validateSWERebenchMatrixSelection(selection)
+	validateHeader := validateDeepSWESelectionHeader
+	if selection.isSWERebench() {
+		validateHeader = validateSWERebenchSelectionHeader
 	}
-	if selection.Schema != matrixSelectionSchema ||
-		!validMatrixSelectionSchemaVersion(selection.SchemaVersion) ||
-		selection.Dataset != "" || selection.Selector.CostSource != "" ||
-		selection.Snapshot.URL != DeepSWETrialsSourceURL || len(selection.Snapshot.SHA256) != 64 ||
-		selection.Selector.BudgetUSD <= 0 || selection.Selector.IterationsPerTask < 1 ||
-		selection.Selector.IterationsPerTask > 4 || selection.EstimatedPublishedSpendUSD <= 0 ||
-		selection.EstimatedPublishedSpendUSD-selection.Selector.BudgetUSD > 1e-9 || len(selection.Tasks) == 0 {
-		return fmt.Errorf("unsupported or invalid DeepSWE benchmark selection")
+	if err := validateHeader(selection); err != nil {
+		return err
 	}
-	// Schema v1 is accepted solely for immutable historical selections. The
-	// manual-exclusion extension was introduced with v2, so treating it as v1
-	// would create a new, non-historical selection under the old contract.
-	if selection.SchemaVersion == matrixSelectionSchemaVersionV1 && len(selection.ManualExclusions) > 0 {
-		return fmt.Errorf("benchmark selection schema v1 does not support manual exclusions")
-	}
-	model, effort, err := ParseModelSelection(modelNameForPublished(selection.Selector.Model) + ":" + selection.Selector.Reasoning)
+	model, err := parseCanonicalSelector(selection)
 	if err != nil {
-		return fmt.Errorf(
-			"benchmark selection selector model %q with reasoning %q is invalid (historical identifiers: %s; new identities use provider/model): %w",
-			selection.Selector.Model,
-			selection.Selector.Reasoning,
-			strings.Join(historicalPublishedModelIdentifiers(), ", "),
-			err,
-		)
+		return err
 	}
-	if model.PublishedIdentifier != selection.Selector.Model || effort != selection.Selector.Reasoning {
-		return fmt.Errorf(
-			"benchmark selection selector model %q with reasoning %q must use exact canonical spelling (historical identifiers: %s)",
-			selection.Selector.Model,
-			selection.Selector.Reasoning,
-			strings.Join(historicalPublishedModelIdentifiers(), ", "),
-		)
-	}
+	source := selection.benchmarkSource()
 	seen, excluded := map[string]bool{}, map[string]bool{}
 	for _, task := range selection.ManualExclusions {
-		if !validTaskName(BenchmarkSourceDeepSWE, task) || excluded[task] {
+		if !validTaskName(source, task) || excluded[task] {
 			return fmt.Errorf("benchmark selection contains invalid manual exclusions")
 		}
 		excluded[task] = true
@@ -300,11 +263,17 @@ func validateMatrixSelection(selection matrixSelection) error {
 	var weight, cost float64
 	var publishedConfigurationID string
 	for _, task := range selection.Tasks {
-		if !validTaskName(BenchmarkSourceDeepSWE, task.ID) || seen[task.ID] || excluded[task.ID] || task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) || !finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) || task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {
+		if selection.isSWERebench() && isSWERebenchOfflineUngradableTask(task.ID) {
+			return fmt.Errorf("benchmark selection task %q requires verifier network access in %s and cannot be graded offline", task.ID, SWERebenchV2Dataset)
+		}
+		if !validTaskName(source, task.ID) || seen[task.ID] || excluded[task.ID] ||
+			task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) ||
+			!finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) ||
+			task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {
 			return fmt.Errorf("benchmark selection contains an invalid task allocation")
 		}
-		if selection.SchemaVersion == matrixSelectionSchemaVersion {
-			if err := validatePublishedTaskVariance(task.PublishedVariance, selection.Selector.Model, selection.Selector.Reasoning); err != nil {
+		if selection.supportsPublishedProxy() {
+			if err := validatePublishedTaskVariance(task.PublishedVariance, selection, model); err != nil {
 				return fmt.Errorf("benchmark selection task %q: %w", task.ID, err)
 			}
 			if publishedConfigurationID == "" {
@@ -325,9 +294,27 @@ func validateMatrixSelection(selection matrixSelection) error {
 	return nil
 }
 
-func validateSWERebenchMatrixSelection(selection matrixSelection) error {
-	if selection.Schema != sweRebenchSelectionSchema ||
-		selection.SchemaVersion != sweRebenchSelectionSchemaVersion ||
+func validateDeepSWESelectionHeader(selection matrixSelection) error {
+	if selection.Schema != matrixSelectionSchema ||
+		!validMatrixSelectionSchemaVersion(selection.SchemaVersion) ||
+		selection.Dataset != "" || selection.Selector.CostSource != "" ||
+		selection.Snapshot.URL != DeepSWETrialsSourceURL || len(selection.Snapshot.SHA256) != 64 ||
+		selection.Selector.BudgetUSD <= 0 || selection.Selector.IterationsPerTask < 1 ||
+		selection.Selector.IterationsPerTask > 4 || selection.EstimatedPublishedSpendUSD <= 0 ||
+		selection.EstimatedPublishedSpendUSD-selection.Selector.BudgetUSD > 1e-9 || len(selection.Tasks) == 0 {
+		return fmt.Errorf("unsupported or invalid DeepSWE benchmark selection")
+	}
+	// Schema v1 is accepted solely for immutable historical selections. The
+	// manual-exclusion extension was introduced with v2, so treating it as v1
+	// would create a new, non-historical selection under the old contract.
+	if selection.SchemaVersion == matrixSelectionSchemaVersionV1 && len(selection.ManualExclusions) > 0 {
+		return fmt.Errorf("benchmark selection schema v1 does not support manual exclusions")
+	}
+	return nil
+}
+
+func validateSWERebenchSelectionHeader(selection matrixSelection) error {
+	if selection.SchemaVersion != sweRebenchSelectionSchemaVersion ||
 		selection.Dataset != SWERebenchV2Dataset ||
 		selection.Snapshot.URL != SWERebenchV2TrajectoriesSourceURL ||
 		!validLowerHex64(selection.Snapshot.SHA256) ||
@@ -339,62 +326,37 @@ func validateSWERebenchMatrixSelection(selection matrixSelection) error {
 		len(selection.Tasks) == 0 {
 		return fmt.Errorf("unsupported or invalid SWE-rebench benchmark selection")
 	}
-	model, effort, err := ParseModelSelection(modelNameForPublished(selection.Selector.Model) + ":" + selection.Selector.Reasoning)
-	if err != nil {
-		return fmt.Errorf(
-			"benchmark selection selector model %q with reasoning %q is invalid: %w",
-			selection.Selector.Model,
-			selection.Selector.Reasoning,
-			err,
-		)
-	}
-	if model.PublishedIdentifier != selection.Selector.Model || effort != selection.Selector.Reasoning {
-		return fmt.Errorf(
-			"benchmark selection selector model %q with reasoning %q must use exact canonical spelling",
-			selection.Selector.Model,
-			selection.Selector.Reasoning,
-		)
-	}
-	seen, excluded := map[string]bool{}, map[string]bool{}
-	for _, task := range selection.ManualExclusions {
-		if !validTaskName(BenchmarkSourceSWERebenchV2, task) || excluded[task] {
-			return fmt.Errorf("benchmark selection contains invalid manual exclusions")
-		}
-		excluded[task] = true
-	}
-	var weight, cost float64
-	var publishedConfigurationID string
-	for _, task := range selection.Tasks {
-		if isSWERebenchOfflineUngradableTask(task.ID) {
-			return fmt.Errorf("benchmark selection task %q requires verifier network access in %s and cannot be graded offline", task.ID, SWERebenchV2Dataset)
-		}
-		if !validTaskName(BenchmarkSourceSWERebenchV2, task.ID) || seen[task.ID] || excluded[task.ID] ||
-			task.Repetitions != selection.Selector.IterationsPerTask || task.Weight <= 0 || !finite(task.Weight) ||
-			!finite(task.Calibration.Intercept) || !finite(task.Calibration.Slope) ||
-			task.PublishedMeanCostUSD <= 0 || !finite(task.PublishedMeanCostUSD) {
-			return fmt.Errorf("benchmark selection contains an invalid task allocation")
-		}
-		if err := validateSWERebenchPublishedTaskVariance(task.PublishedVariance, model, selection.Selector.Model, selection.Selector.Reasoning); err != nil {
-			return fmt.Errorf("benchmark selection task %q: %w", task.ID, err)
-		}
-		if publishedConfigurationID == "" {
-			publishedConfigurationID = task.PublishedVariance.ConfigurationID
-		} else if task.PublishedVariance.ConfigurationID != publishedConfigurationID {
-			return fmt.Errorf("benchmark selection published evidence mixes configuration identities %q and %q", publishedConfigurationID, task.PublishedVariance.ConfigurationID)
-		}
-		seen[task.ID] = true
-		weight += task.Weight
-		cost += task.PublishedMeanCostUSD * float64(task.Repetitions)
-	}
-	if math.Abs(weight-1) > 1e-9 || math.Abs(cost-selection.EstimatedPublishedSpendUSD) > 1e-9 {
-		return fmt.Errorf("benchmark selection weights or costs do not reconcile")
-	}
 	return nil
 }
 
-func validateSWERebenchPublishedTaskVariance(evidence *matrixPublishedTaskVariance, model Model, selectorModel, selectorReasoning string) error {
+// parseCanonicalSelector resolves the selection's selector model and requires
+// its exact canonical spelling. Only DeepSWE selections may name historical
+// identifiers, so only their errors list them.
+func parseCanonicalSelector(selection matrixSelection) (Model, error) {
+	selector := selection.Selector
+	var invalidHint, spellingHint string
+	if !selection.isSWERebench() {
+		identifiers := strings.Join(historicalPublishedModelIdentifiers(), ", ")
+		invalidHint = fmt.Sprintf(" (historical identifiers: %s; new identities use provider/model)", identifiers)
+		spellingHint = fmt.Sprintf(" (historical identifiers: %s)", identifiers)
+	}
+	model, effort, err := ParseModelSelection(modelNameForPublished(selector.Model) + ":" + selector.Reasoning)
+	if err != nil {
+		return Model{}, fmt.Errorf("benchmark selection selector model %q with reasoning %q is invalid%s: %w", selector.Model, selector.Reasoning, invalidHint, err)
+	}
+	if model.PublishedIdentifier != selector.Model || effort != selector.Reasoning {
+		return Model{}, fmt.Errorf("benchmark selection selector model %q with reasoning %q must use exact canonical spelling%s", selector.Model, selector.Reasoning, spellingHint)
+	}
+	return model, nil
+}
+
+func validatePublishedTaskVariance(evidence *matrixPublishedTaskVariance, selection matrixSelection, model Model) error {
+	selector := selection.Selector
 	if evidence == nil {
-		return fmt.Errorf("SWE-rebench selection requires pinned published variance evidence")
+		if selection.isSWERebench() {
+			return fmt.Errorf("SWE-rebench selection requires pinned published variance evidence")
+		}
+		return fmt.Errorf("schema v3 requires pinned published variance evidence")
 	}
 	if evidence.SampleSize < 2 {
 		return fmt.Errorf("published sample size must be at least 2, got %d", evidence.SampleSize)
@@ -405,12 +367,21 @@ func validateSWERebenchPublishedTaskVariance(evidence *matrixPublishedTaskVarian
 	if strings.TrimSpace(evidence.PublishedModel) == "" || strings.TrimSpace(evidence.PublishedReasoning) == "" || strings.TrimSpace(evidence.ConfigurationID) == "" {
 		return fmt.Errorf("published configuration identity is invalid")
 	}
+	if !selection.isSWERebench() && evidence.ConfigurationID != evidence.PublishedModel+"::"+evidence.PublishedReasoning {
+		return fmt.Errorf("published configuration identity %q is incoherent with published model %q and reasoning %q", evidence.ConfigurationID, evidence.PublishedModel, evidence.PublishedReasoning)
+	}
 	if evidence.VarianceEstimator != publishedVarianceEstimator || evidence.VarianceDenominator != publishedVarianceDenominator {
 		return fmt.Errorf("published variance estimator must be %s with denominator %s", publishedVarianceEstimator, publishedVarianceDenominator)
 	}
-	reasoningMatches := evidence.PublishedReasoning == selectorReasoning || (evidence.PublishedReasoning == "n/a" && selectorReasoning == effortNone)
-	if !reasoningMatches || dispatchModel(model) != evidence.PublishedModel {
-		return fmt.Errorf("published evidence for %s (%s/%s) does not correspond to selector %s/%s", evidence.ConfigurationID, evidence.PublishedModel, evidence.PublishedReasoning, selectorModel, selectorReasoning)
+	if selection.isSWERebench() {
+		reasoningMatches := evidence.PublishedReasoning == selector.Reasoning || (evidence.PublishedReasoning == "n/a" && selector.Reasoning == effortNone)
+		if !reasoningMatches || dispatchModel(model) != evidence.PublishedModel {
+			return fmt.Errorf("published evidence for %s (%s/%s) does not correspond to selector %s/%s", evidence.ConfigurationID, evidence.PublishedModel, evidence.PublishedReasoning, selector.Model, selector.Reasoning)
+		}
+		return nil
+	}
+	if evidence.PublishedReasoning != selector.Reasoning || selectorModelForPublishedConfiguration(evidence.PublishedModel, evidence.PublishedReasoning) != selector.Model {
+		return fmt.Errorf("published evidence for %s does not correspond to selector %s/%s", evidence.ConfigurationID, selector.Model, selector.Reasoning)
 	}
 	return nil
 }
@@ -425,32 +396,6 @@ func validLowerHex64(value string) bool {
 		}
 	}
 	return true
-}
-
-func validatePublishedTaskVariance(evidence *matrixPublishedTaskVariance, selectorModel, selectorReasoning string) error {
-	if evidence == nil {
-		return fmt.Errorf("schema v3 requires pinned published variance evidence")
-	}
-	if evidence.SampleSize < 2 {
-		return fmt.Errorf("published sample size must be at least 2, got %d", evidence.SampleSize)
-	}
-	if !finite(evidence.SampleVariance) || evidence.SampleVariance < 0 {
-		return fmt.Errorf("published sample variance must be finite and non-negative")
-	}
-	if strings.TrimSpace(evidence.PublishedModel) == "" || strings.TrimSpace(evidence.PublishedReasoning) == "" || strings.TrimSpace(evidence.ConfigurationID) == "" {
-		return fmt.Errorf("published configuration identity is invalid")
-	}
-	expectedID := evidence.PublishedModel + "::" + evidence.PublishedReasoning
-	if evidence.ConfigurationID != expectedID {
-		return fmt.Errorf("published configuration identity %q is incoherent with published model %q and reasoning %q", evidence.ConfigurationID, evidence.PublishedModel, evidence.PublishedReasoning)
-	}
-	if evidence.VarianceEstimator != publishedVarianceEstimator || evidence.VarianceDenominator != publishedVarianceDenominator {
-		return fmt.Errorf("published variance estimator must be %s with denominator %s", publishedVarianceEstimator, publishedVarianceDenominator)
-	}
-	if evidence.PublishedReasoning != selectorReasoning || selectorModelForPublishedConfiguration(evidence.PublishedModel, evidence.PublishedReasoning) != selectorModel {
-		return fmt.Errorf("published evidence for %s does not correspond to selector %s/%s", evidence.ConfigurationID, selectorModel, selectorReasoning)
-	}
-	return nil
 }
 
 // selectorModelForPublishedConfiguration maps a DeepSWE published configuration
