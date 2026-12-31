@@ -26,6 +26,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -857,10 +858,10 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedbridge.Handshake, command
 		args = append(args, "-c", entry)
 	}
 	if len(servers) > 0 {
-		// The bridge answers Muse's permission hook, approving only these
+		// The container's al answers Muse's permission hook, approving only these
 		// servers' tools. Muse connects run-setting MCP servers only in a
 		// trusted workspace; the workspace is empty, so trust loads nothing.
-		hook := strings.Join([]string{isolatedbridge.BinaryPath, isolatedbridge.Command, isolatedbridge.MuseMCPAllowFlag, strings.Join(servers, ",")}, " ")
+		hook := strings.Join([]string{isolatedbridge.BinaryPath, musepolicy.AllowMCPCommand, strings.Join(servers, ",")}, " ")
 		args = append(args, "-c", fmt.Sprintf(`hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":%q}]}]}`, hook), "--trust-workspace")
 	}
 	h.ProviderArgs = args

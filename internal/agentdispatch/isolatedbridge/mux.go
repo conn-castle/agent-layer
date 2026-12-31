@@ -28,11 +28,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 )
 
-// Hidden command and mode flags used inside the container.
+// Hidden command and mode flag used inside the container.
 const (
-	Command          = "__dispatch-isolated-bridge"
-	mcpSocketFlag    = "--mcp-socket"
-	MuseMCPAllowFlag = "--muse-mcp-allow"
+	Command       = "__dispatch-isolated-bridge"
+	mcpSocketFlag = "--mcp-socket"
 )
 
 // Container paths provided by the image and the host's mounts.

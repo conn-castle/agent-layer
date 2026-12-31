@@ -264,6 +264,7 @@ func TestShouldBypassDispatch(t *testing.T) {
 		{name: "No subcommand", args: []string{"al"}, want: false},
 		{name: "Init command", args: []string{"al", "init"}, want: true},
 		{name: "Offline inspect", args: []string{"al", "--quiet", "inspect", "--json"}, want: true},
+		{name: "Isolated Muse hook", args: []string{"al", "__dispatch-muse-mcp-allow", "demo"}, want: true},
 		{name: "Update command", args: []string{"al", "update"}, want: true},
 		{name: "Upgrade command", args: []string{"al", "upgrade"}, want: true},
 		{name: "Non-init command", args: []string{"al", "doctor"}, want: false},
@@ -644,7 +645,7 @@ func TestRunMainIsolatedBridgeBypassesDispatchAndRefusesNonContainerPath(t *test
 		t.Fatal("isolated bridge must bypass version dispatch")
 		return nil
 	}
-	for _, mode := range [][]string{nil, {"--mcp-socket", "/nonexistent.sock"}, {"--muse-mcp-allow", "tools"}} {
+	for _, mode := range [][]string{nil, {"--mcp-socket", "/nonexistent.sock"}} {
 		var out bytes.Buffer
 		code := 0
 		runMain(context.Background(), append([]string{"al", "__dispatch-isolated-bridge"}, mode...), &out, &out, func(c int) { code = c })

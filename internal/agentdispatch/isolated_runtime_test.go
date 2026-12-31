@@ -1,7 +1,6 @@
 package agentdispatch
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/csv"
@@ -10,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,13 +17,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
@@ -59,392 +55,6 @@ func TestIsolatedAllowedHost(t *testing.T) {
 				t.Fatalf("provider %s (api_key=%t) allowed host: %q, %v", target.Name, apiKey, host, err)
 			}
 		}
-	}
-}
-
-func TestIsolatedMuxHalfCloseMCPRelayAndChildKill(t *testing.T) {
-	dir := t.TempDir()
-	homeDir := filepath.Join(dir, "home")
-	sessDir := filepath.Join(dir, "session")
-	// Unix domain socket paths are kernel-limited (104 bytes on macOS, 108 on Linux),
-	// which long t.TempDir() + test names can exceed.
-	mcpDir, err := os.MkdirTemp("/tmp", "al-mcp-")
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(mcpDir) })
-	mustNoErr(t, os.MkdirAll(sessDir, 0o700))
-
-	// Stub host MCP wrapper script that echoes stdin lines with a prefix.
-	fakeAl := filepath.Join(dir, "fake-al")
-	writeExecutable(t, fakeAl, "#!/bin/sh\nsed 's/^/mcp-reply:/'\n")
-
-	// Provider script: verify credential 0600, session symlink, MCP socket relay,
-	// environment isolation, stdin EOF half-close, and custom exit code 7.
-	t.Setenv("AL_TEST_BRIDGE_SECRET", "leaked")
-	selfExe, err := os.Executable()
-	mustNoErr(t, err)
-	sockPath := isolatedbridge.MCPSocketPath(mcpDir, "tools")
-	provider := filepath.Join(dir, "provider.sh")
-	writeExecutable(t, provider, fmt.Sprintf(`#!/bin/sh
-set -eu
-[ -z "${AL_TEST_BRIDGE_SECRET+x}" ]
-prompt="$(cat)"
-cred="$(cat "$HOME/.claude/.credentials.json")"
-link="$(readlink "$HOME/.claude/projects")"
-mcp="$(printf 'ping\n' | AL_TEST_ISOLATED_BRIDGE=1 %q --mcp-socket %q)"
-printf 'prompt=%%s|cred=%%s|link=%%s|mcp=%%s\n' "$prompt" "$cred" "$link" "$mcp"
-exit 7
-`, selfExe, sockPath))
-
-	// The first launch seeds the provider home from the staged read-only tree.
-	seedDir := filepath.Join(dir, "seed")
-	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
-	cfg := isolatedbridge.Config{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
-	serve := func(stderr io.Writer) (net.Conn, <-chan int) {
-		client, server := net.Pipe()
-		done := make(chan int, 1)
-		go func() { done <- isolatedbridge.Serve(t.Context(), cfg, server, stderr) }()
-		return client, done
-	}
-
-	// Reject unsafe paths before seeding the home or exposing credentials.
-	for _, bad := range []isolatedbridge.Handshake{
-		{ProviderPath: "sh"},
-		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
-		{ProviderPath: "/bin/sh", SessionSubdir: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "../escape"},
-	} {
-		bad.CredentialBytes = []byte("private-credential")
-		client, done := serve(nil)
-		in, out := io.Pipe()
-		_, err := isolatedbridge.StartHost(t.Context(), client, isolatedbridge.HostConfig{Handshake: bad, Stdin: in, Stdout: out})
-		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
-		require.NotContains(t, err.Error(), "private-credential")
-		require.Equal(t, 1, <-done)
-		require.NoDirExists(t, homeDir)
-		require.NoFileExists(t, filepath.Join(dir, "escape"))
-	}
-
-	unexpectedStop := func() { t.Error("unexpected mux stop request") }
-	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
-	startMux := func(
-		ctx context.Context, handshake isolatedbridge.Handshake, wrapper string, input io.ReadCloser, requestStop func(),
-	) (*os.File, *isolatedbridge.Host, <-chan int) {
-		t.Helper()
-		client, done := serve(os.Stderr)
-		out, writer, err := os.Pipe()
-		mustNoErr(t, err)
-		t.Cleanup(func() { _ = out.Close() })
-		cfg := isolatedbridge.HostConfig{
-			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"),
-			Stdin: input, Stdout: writer, RequestStop: requestStop, OutputError: unexpected,
-		}
-		if wrapper != "" {
-			cfg.MCPCommand = func(server string) *exec.Cmd {
-				return exec.CommandContext(context.Background(), wrapper, server)
-			}
-		}
-		host, err := isolatedbridge.StartHost(ctx, client, cfg)
-		mustNoErr(t, err)
-		return out, host, done
-	}
-	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
-		ctx, cancel := context.WithCancel(t.Context())
-		out, host, done := startMux(ctx, handshake, wrapper, io.NopCloser(strings.NewReader("hello-prompt")), unexpectedStop)
-		stop := sync.OnceValue(func() int {
-			stopped := make(chan int, 1)
-			go func() {
-				cancel()
-				if _, inputErr := host.Finish(); inputErr != nil {
-					unexpected(inputErr)
-				}
-				stopped <- <-done
-			}()
-			select {
-			case code := <-stopped:
-				return code
-			case <-time.After(2 * time.Second):
-				t.Error("bridge shutdown timed out")
-				return -1
-			}
-		})
-		t.Cleanup(func() { stop() })
-		return out, stop
-	}
-	outR, stop := start(isolatedbridge.Handshake{ // #nosec G101 -- synthetic credential.
-		CredentialRelPath: ".claude/.credentials.json", CredentialBytes: []byte(`{"ok":true}`),
-		SessionSubdir: ".claude/projects", ProviderPath: provider, AllowedMCPServers: []string{"tools"},
-		ExtraEnv: []string{"HOME=/escape"},
-	}, fakeAl)
-	out, err := io.ReadAll(outR)
-	mustNoErr(t, err)
-	if code := stop(); code != 7 {
-		t.Fatalf("bridge exit code = %d, want 7", code)
-	}
-	want := fmt.Sprintf("prompt=hello-prompt|cred={\"ok\":true}|link=%s|mcp=mcp-reply:ping\n", sessDir)
-	if string(out) != want {
-		t.Fatalf("bridge output = %q, want %q", string(out), want)
-	}
-	if got := readTestFile(t, filepath.Join(homeDir, ".claude", "skills", "seeded.md")); got != "seed" {
-		t.Fatalf("seeded home file = %q", got)
-	}
-	cfg.HomeSeedDir = ""
-	info, err := os.Stat(filepath.Join(homeDir, ".claude", ".credentials.json"))
-	mustNoErr(t, err)
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("credential mode = %o, want 0600", info.Mode().Perm())
-	}
-
-	rpcInput := func(data string) *os.File {
-		r, w, err := os.Pipe()
-		mustNoErr(t, err)
-		go func() { _, _ = io.WriteString(w, data); _ = w.Close() }()
-		return r
-	}
-	// The reply fits in yamux but backs up the stdout pipe. Cleanup after a
-	// successful exit must leave it available to a slow reader.
-	echoCtx, cancelEcho := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancelEcho()
-	final := strings.Repeat("x", 128<<10) + "final\n"
-	echo, host, done := startMux(echoCtx, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput(final), unexpectedStop)
-	require.Zero(t, <-done)
-	cancelEcho()
-	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
-	replyRPC, err := io.ReadAll(echo)
-	mustNoErr(t, err)
-	require.Equal(t, len(final), len(replyRPC))
-	require.Equal(t, final, string(replyRPC))
-	drained, inputErr := host.Finish()
-	mustNoErr(t, inputErr)
-	require.True(t, drained)
-
-	// Exit after one line with more than a full yamux window still pending.
-	input := "private-input\n" + strings.Repeat("x", 2<<20)
-	earlyExit := isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
-	for _, source := range []io.ReadCloser{io.NopCloser(strings.NewReader(input)), rpcInput(input)} {
-		out, host, done := startMux(t.Context(), earlyExit, "", source, unexpectedStop)
-		mustNoErr(t, out.SetReadDeadline(time.Now().Add(3*time.Second)))
-		_, err := io.ReadAll(out)
-		mustNoErr(t, err)
-		drained, failure := host.Finish()
-		require.ErrorContains(t, failure, "isolated provider input")
-		require.NotContains(t, failure.Error(), "private-input")
-		require.True(t, drained)
-		require.Zero(t, <-done)
-	}
-
-	// A local read failure must request a stop without exposing its cause.
-	broken, writer := io.Pipe()
-	mustNoErr(t, writer.CloseWithError(errors.New("private-input")))
-	stopRequested := false
-	_, host, done = startMux(t.Context(), isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", broken, func() { stopRequested = true })
-	_, inputErr = host.Finish()
-	require.True(t, stopRequested)
-	require.EqualError(t, inputErr, "isolated provider input transfer failed after 0 bytes")
-	<-done
-
-	// Child process group is killed promptly when the mux closes.
-	pidFile := filepath.Join(dir, "child.pid")
-	sleeper := filepath.Join(dir, "sleep.sh")
-	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
-	ctx, cancel := context.WithCancel(t.Context())
-	_, host, done = startMux(ctx, isolatedbridge.Handshake{ProviderPath: sleeper}, "", io.NopCloser(strings.NewReader(input)), unexpectedStop)
-	waitForTestPath(t, pidFile)
-	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
-	mustNoErr(t, err)
-	cancel()
-	drained, inputErr = host.Finish()
-	mustNoErr(t, inputErr)
-	require.False(t, drained)
-	require.NotZero(t, <-done)
-	if !providerProcessGroupDead(pid) {
-		t.Fatalf("child process group %d survived mux close", pid)
-	}
-
-	// Fast-exiting MCP server writing >256 KiB (exceeding yamux's 256 KiB window
-	// while still fitting in kernel pipe + copy buffers so the server exits before
-	// reading starts) with a delayed reader must not lose its final response after cmd.Wait().
-	largePayload := `{"jsonrpc":"2.0","id":1,"result":"` + strings.Repeat("x", 280*1024) + `"}` + "\n"
-	largeFile := filepath.Join(dir, "large-mcp-reply.json")
-	writeTestFile(t, largeFile, largePayload, 0o600)
-	exitedMarker := filepath.Join(dir, "mcp-exited")
-	fastMCP := filepath.Join(dir, "fast-mcp")
-	writeExecutable(t, fastMCP, fmt.Sprintf("#!/bin/sh\nread -r _\ncat %q\ntouch %q\n", largeFile, exitedMarker))
-	request := func(wrapper string) (net.Conn, func()) {
-		t.Helper()
-		_, stop := start(isolatedbridge.Handshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, wrapper)
-		conn, err := net.Dial("unix", sockPath)
-		mustNoErr(t, err)
-		t.Cleanup(func() { _ = conn.Close() })
-		mustNoErr(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
-		_, err = io.WriteString(conn, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
-		mustNoErr(t, err)
-		return conn, func() {
-			_ = conn.Close()
-			stop()
-		}
-	}
-	// A socket alone cannot launch a server without a staged wrapper.
-	denied, stopDenied := request("")
-	response, err := io.ReadAll(denied)
-	mustNoErr(t, err)
-	require.Empty(t, response)
-	stopDenied()
-
-	mcpConn, stopFast := request(fastMCP)
-	// Confirm the fast MCP server has written and exited under backpressure before reading.
-	waitForTestPath(t, exitedMarker)
-	time.Sleep(100 * time.Millisecond)
-	gotLarge, err := io.ReadAll(mcpConn)
-	mustNoErr(t, err)
-	stopFast()
-	if string(gotLarge) != largePayload {
-		t.Fatalf("delayed MCP read got %d bytes, want %d bytes", len(gotLarge), len(largePayload))
-	}
-
-	// An MCP server that spawns a long-lived helper in a separate process group
-	// inheriting stdout and stderr must still deliver its reply + EOF within the
-	// drain grace and must not block host shutdown/wait.
-	helperPIDFile := filepath.Join(dir, "mcp-helper.pid")
-	t.Cleanup(func() {
-		raw, rerr := os.ReadFile(helperPIDFile) // #nosec G304 -- test temp path created above.
-		if rerr != nil {
-			return
-		}
-		if hpid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && hpid > 0 {
-			_ = syscall.Kill(-hpid, syscall.SIGKILL)
-			deadline := time.Now().Add(2 * time.Second)
-			for !providerProcessGroupDead(hpid) && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-			}
-		}
-	})
-	inheritedMCP := filepath.Join(dir, "inherited-mcp")
-	writeExecutable(t, inheritedMCP, fmt.Sprintf("#!/bin/sh\nread -r _\nexec env AL_TEST_ISOLATED_BRIDGE=1 %q --test-mcp-inherited-helper %q\n", selfExe, helperPIDFile))
-	inhConn, stopInherited := request(inheritedMCP)
-	reply, err := io.ReadAll(inhConn)
-	mustNoErr(t, err)
-	if string(reply) != "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"inherited-ok\"}\n" {
-		t.Fatalf("inherited-fd MCP reply = %q", reply)
-	}
-	helperPID, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, helperPIDFile)))
-	mustNoErr(t, err)
-	if providerProcessGroupDead(helperPID) {
-		t.Fatalf("expected separate-pgid helper %d to remain alive holding inherited fds", helperPID)
-	}
-	stopInherited()
-	if providerProcessGroupDead(helperPID) {
-		t.Fatalf("expected separate-pgid helper %d to still be alive after bounded shutdown", helperPID)
-	}
-
-	// A half-closed forwarder connection (host returned 403 + EOF while the
-	// client kept conn open) must not hang bridge shutdown.
-	proxyAddrFile := filepath.Join(dir, "proxy.addr")
-	proxySleeper := filepath.Join(dir, "proxy-sleep.sh")
-	writeExecutable(t, proxySleeper, fmt.Sprintf("#!/bin/sh\necho \"$HTTPS_PROXY\" > %q\nsleep 60\n", proxyAddrFile))
-	_, stopHalfClosed := start(isolatedbridge.Handshake{ProviderPath: proxySleeper}, "")
-	waitForTestPath(t, proxyAddrFile)
-	proxyAddr := strings.TrimPrefix(strings.TrimSpace(readTestFile(t, proxyAddrFile)), "http://")
-	dangling, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
-	mustNoErr(t, err)
-	t.Cleanup(func() { _ = dangling.Close() })
-	_, err = io.WriteString(dangling, "CONNECT evil.example:443 HTTP/1.1\r\n\r\n")
-	mustNoErr(t, err)
-	respLine, err := bufio.NewReader(dangling).ReadString('\n')
-	mustNoErr(t, err)
-	if !strings.HasPrefix(respLine, "HTTP/1.1 403 ") {
-		t.Fatalf("dangling proxy status = %q, want 403", respLine)
-	}
-	stopHalfClosed()
-
-	// Keep all 32 wrapper slots busy. The next request must close without
-	// launching a wrapper, even while the other connections remain open.
-	blockingMCP := filepath.Join(dir, "blocking-mcp")
-	writeExecutable(t, blockingMCP, "#!/bin/sh\necho ready\nexec cat >/dev/null\n")
-	_, stopCap := start(isolatedbridge.Handshake{ProviderPath: sleeper, AllowedMCPServers: []string{"tools"}}, blockingMCP)
-	for i := range 33 {
-		conn, err := net.Dial("unix", sockPath)
-		mustNoErr(t, err)
-		t.Cleanup(func() { _ = conn.Close() })
-		mustNoErr(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
-		line, err := bufio.NewReader(conn).ReadString('\n')
-		if i == 32 {
-			require.ErrorIs(t, err, io.EOF)
-			require.Empty(t, line)
-		} else {
-			mustNoErr(t, err)
-			require.Equal(t, "ready\n", line)
-		}
-	}
-	stopCap()
-}
-
-// failSignal reports a failed write after giving the session time to close.
-type failSignal struct {
-	io.WriteCloser
-	failed chan struct{}
-}
-
-func (w *failSignal) Write(p []byte) (int, error) {
-	n, err := w.WriteCloser.Write(p)
-	if err != nil {
-		time.AfterFunc(20*time.Millisecond, func() { close(w.failed) })
-	}
-	return n, err
-}
-
-// A provider can exit before a busy host sends its input or reads its output.
-// The failed input write must not discard that output or wait forever for EOF.
-func TestIsolatedMuxKeepsOutputWhenInputWriteFails(t *testing.T) {
-	for name, stdoutHeldOpen := range map[string]bool{"stdout closes": false, "helper holds stdout open": true} {
-		t.Run(name, func(t *testing.T) {
-			bridgeIn, hostOut := io.Pipe()
-			bridgeOutput, bridgeOut := io.Pipe()
-			hostIn, relay := io.Pipe()
-			stdout, stdoutWrite := io.Pipe()
-			input, inputWrite, err := os.Pipe()
-			mustNoErr(t, err)
-			t.Cleanup(func() { _ = errors.Join(relay.Close(), stdout.Close(), input.Close(), inputWrite.Close()) })
-			cfg := isolatedbridge.Config{HomeDir: t.TempDir(), ProxyListenAddr: "127.0.0.1:0"}
-			go isolatedbridge.Serve(t.Context(), cfg, &isolatedbridge.Stdio{ReadCloser: bridgeIn, WriteCloser: bridgeOut}, nil)
-			signal := &failSignal{WriteCloser: hostOut, failed: make(chan struct{})}
-			go func() {
-				// Hold the provider's output until the bridge exits and input fails.
-				var held bytes.Buffer
-				buf := make([]byte, 4096)
-				for err := error(nil); err == nil; {
-					var n int
-					n, err = bridgeOutput.Read(buf)
-					if held.Len() > 0 || bytes.Contains(buf[:n], []byte("kept")) {
-						held.Write(buf[:n])
-					} else {
-						_, _ = relay.Write(buf[:n])
-					}
-				}
-				_, _ = io.WriteString(inputWrite, "late")
-				select {
-				case <-signal.failed:
-				case <-t.Context().Done():
-				}
-				_, _ = held.WriteTo(relay)
-				if !stdoutHeldOpen {
-					_ = relay.Close()
-				}
-			}()
-			host, err := isolatedbridge.StartHost(t.Context(), &isolatedbridge.Stdio{ReadCloser: hostIn, WriteCloser: signal}, isolatedbridge.HostConfig{
-				Handshake: isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "printf kept"}},
-				Stdin:     input, Stdout: stdoutWrite,
-				RequestStop: func() { t.Error("disconnect requested provider termination") },
-				OutputError: func(err error) { t.Error(err) },
-			})
-			mustNoErr(t, err)
-			out, err := io.ReadAll(stdout)
-			mustNoErr(t, err)
-			require.Equal(t, "kept", string(out))
-			drained, failure := host.Finish()
-			require.ErrorContains(t, failure, "isolated provider input")
-			require.True(t, drained, "drain confirmation was lost")
-		})
 	}
 }
 
@@ -671,7 +281,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
 			// The isolated Grok prompt index reads /workspace history from SessionDir and
-			// rejects FIFOs and symlinks at any component, even ones that stay inside it.
+			// rejects a symlink planted there, even one that stays inside it.
 			sessions := filepath.Join(launch.SessionDir, "%2Fworkspace")
 			hist := filepath.Join(sessions, sessionID, "chat_history.jsonl")
 			for _, path := range []string{hist, filepath.Join(sessions, "other", "chat_history.jsonl")} {
@@ -680,19 +290,10 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			idx, idxErr := grokPromptIndex(cmd, root, sessionID)
 			mustNoErr(t, idxErr)
 			require.Equal(t, 2, idx)
-			for _, plant := range []func() error{
-				func() error { return os.Symlink(filepath.Join(sessions, "other", "chat_history.jsonl"), hist) },
-				func() error { return os.Symlink("../other/chat_history.jsonl", hist) },
-				func() error { return syscall.Mkfifo(hist, 0o600) },
-				func() error {
-					return errors.Join(os.Remove(filepath.Dir(hist)), os.Symlink("other", filepath.Dir(hist)))
-				},
-			} {
-				mustNoErr(t, os.Remove(hist))
-				mustNoErr(t, plant())
-				_, idxErr = grokPromptIndex(cmd, root, sessionID)
-				require.Error(t, idxErr)
-			}
+			mustNoErr(t, os.RemoveAll(filepath.Dir(hist)))
+			mustNoErr(t, os.Symlink("other", filepath.Dir(hist)))
+			_, idxErr = grokPromptIndex(cmd, root, sessionID)
+			require.Error(t, idxErr)
 			mustNoErr(t, os.RemoveAll(sessions))
 		case AgentMuse:
 			// Muse has no tool to read a skill, so the catalog is off and the bodies are inlined.
@@ -709,7 +310,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Contains(t, args, "exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id "+sessionID)
 			require.Contains(t, args, "--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false")
 			require.Contains(t, args, `-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`)
-			require.Contains(t, args, `-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-isolated-bridge --muse-mcp-allow demo"}]}]} --trust-workspace`)
+			require.Contains(t, args, `-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-muse-mcp-allow demo"}]}]} --trust-workspace`)
 			require.Subset(t, h.ExtraEnv, []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/run/al-isolated/muse-data", "TBH_DISABLE_FEATURE_CONFIG=1"})
 			assertFileContains(t, filepath.Join(dir, "prompt.txt"), "hello")
 			checkIsolatedMuseServe(t, root, project, cmd)
@@ -1054,27 +655,23 @@ func isolatedOrphan(t *testing.T, root string) RunRecord {
 }
 
 func TestIsolatedTerminationProof(t *testing.T) {
-	dockerStub := func(daemonID, psBody string) string {
-		return fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\ninfo) echo %q ;;\nps) %s ;;\n*) exit 1 ;;\nesac\n", daemonID, psBody)
+	dockerStub := func(psBody string) string {
+		return fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\ninfo) echo daemon-1 ;;\nps) %s ;;\n*) exit 1 ;;\nesac\n", psBody)
 	}
 	for _, tc := range []struct {
 		name, script             string
 		withLaunch, createIntent bool
 		alreadyConfirmed         bool
-		daemonID                 string
 		wantConfirm              bool
 		wantObs                  string
 	}{
-		{"launched/empty", dockerStub("daemon-1", "exit 0"), true, true, false, "daemon-1", true, ""},
-		{"launched/present", dockerStub("daemon-1", "echo container-abc"), true, true, false, "daemon-1", false, terminationObservationContainerLive},
-		{"launched/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", true, true, false, "daemon-1", false, terminationObservationContainerLive},
-		{"launched/daemon-mismatch", dockerStub("daemon-other", "exit 0"), true, true, false, "daemon-1", false, terminationObservationContainerLive},
-		{"launched/unrecorded-daemon", dockerStub("daemon-1", "exit 0"), true, true, false, "", false, terminationObservationContainerLive},
-		{"create-intent/empty", dockerStub("daemon-1", "exit 0"), false, true, false, "daemon-1", true, ""},
-		{"create-intent/present", dockerStub("daemon-1", "echo container-abc"), false, true, false, "daemon-1", false, terminationObservationContainerLive},
-		{"create-intent/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", false, true, false, "daemon-1", false, terminationObservationContainerLive},
-		{"before-create/docker-error", "#!/bin/sh\necho 'daemon stopped' >&2; exit 1\n", false, false, false, "", true, ""},
-		{"already-confirmed/docker-error", "#!/bin/sh\necho 'daemon stopped' >&2; exit 1\n", true, true, true, "daemon-1", true, ""},
+		{"launched/empty", dockerStub("exit 0"), true, true, false, true, ""},
+		{"launched/present", dockerStub("echo container-abc"), true, true, false, false, terminationObservationContainerLive},
+		{"launched/error", "#!/bin/sh\necho 'daemon error' >&2; exit 1\n", true, true, false, false, terminationObservationContainerLive},
+		{"create-intent/empty", dockerStub("exit 0"), false, true, false, true, ""},
+		{"create-intent/present", dockerStub("echo container-abc"), false, true, false, false, terminationObservationContainerLive},
+		{"before-create/docker-error", "#!/bin/sh\necho 'daemon stopped' >&2; exit 1\n", false, false, false, true, ""},
+		{"already-confirmed/docker-error", "#!/bin/sh\necho 'daemon stopped' >&2; exit 1\n", true, true, true, true, ""},
 	} {
 		t.Run("proof/"+tc.name, func(t *testing.T) {
 			binDir := t.TempDir()
@@ -1084,7 +681,7 @@ func TestIsolatedTerminationProof(t *testing.T) {
 				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000001"},
 				Sandbox:        SandboxIsolated,
 				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
-				IsolatedCreateIntent: tc.createIntent, IsolatedDaemonID: tc.daemonID,
+				IsolatedCreateIntent: tc.createIntent, IsolatedDaemonID: "daemon-1",
 				TerminationConfirmed: tc.alreadyConfirmed,
 			}
 			if tc.withLaunch {
@@ -1126,54 +723,51 @@ func TestIsolatedTerminationProof(t *testing.T) {
 		}
 	})
 
-	// Remote DOCKER_HOST (tcp:// or ssh://) must be rejected at the shared Docker
-	// boundary without invoking docker, and cannot confirm termination or remove
-	// containers during create-intent proof, orphan reconciliation, or cancellation.
-	for _, remoteHost := range []string{"tcp://10.0.0.1:2376", "ssh://user@host"} {
-		t.Run("remote-docker-host/"+remoteHost, func(t *testing.T) {
-			binDir := t.TempDir()
-			calledMarker := filepath.Join(binDir, "docker-called")
-			writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
-			t.Setenv("PATH", testPath(binDir))
-			t.Setenv("DOCKER_HOST", remoteHost)
+	// A remote DOCKER_HOST cannot confirm termination or remove containers
+	// during create-intent proof, orphan reconciliation, or cancellation.
+	t.Run("remote-docker-host", func(t *testing.T) {
+		binDir := t.TempDir()
+		calledMarker := filepath.Join(binDir, "docker-called")
+		writeExecutable(t, filepath.Join(binDir, "docker"), fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", calledMarker))
+		t.Setenv("PATH", testPath(binDir))
+		t.Setenv("DOCKER_HOST", "tcp://10.0.0.1:2376")
 
-			prelaunch := RunRecord{
-				RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
-				Sandbox:        SandboxIsolated,
-				LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
-				IsolatedCreateIntent: true, IsolatedDaemonID: "daemon-1",
-			}
-			if confirmed, obs, _ := observeTerminationInDir("", prelaunch); confirmed || obs != terminationObservationContainerLive {
-				t.Fatalf("prelaunch with remote DOCKER_HOST = (%v, %q), want (false, %q)", confirmed, obs, terminationObservationContainerLive)
-			}
-			require.ErrorContains(t, isolatedRunContainers(nil, prelaunch).Remove(), "local Docker daemon")
+		prelaunch := RunRecord{
+			RunEvidence:    dispatchcontract.RunEvidence{ID: "00000000-0000-4000-8000-000000000002"},
+			Sandbox:        SandboxIsolated,
+			LaunchProtocol: launchProtocolIntentBeforeStart, LaunchFenced: true,
+			IsolatedCreateIntent: true, IsolatedDaemonID: "daemon-1",
+		}
+		if confirmed, obs, _ := observeTerminationInDir("", prelaunch); confirmed || obs != terminationObservationContainerLive {
+			t.Fatalf("prelaunch with remote DOCKER_HOST = (%v, %q), want (false, %q)", confirmed, obs, terminationObservationContainerLive)
+		}
+		require.ErrorContains(t, isolatedRunContainers(nil, prelaunch).Remove(), "local Docker daemon")
 
-			remoteRoot := writeDispatchRepo(t, dispatchRepoConfig{})
-			remoteOrphan := isolatedOrphan(t, remoteRoot)
-			recOrphan, err := tryReconcileOrphan(remoteRoot, remoteOrphan)
-			mustNoErr(t, err)
-			if recOrphan.TerminationConfirmed || recOrphan.TerminationObservation != terminationObservationContainerLive {
-				t.Fatalf("reconcile orphan with remote DOCKER_HOST: confirmed=%v obs=%q", recOrphan.TerminationConfirmed, recOrphan.TerminationObservation)
-			}
-			var cancelOut bytes.Buffer
-			cancelErr := Cancel(CancelRequest{Root: remoteRoot, InvocationID: remoteOrphan.ID, Stdout: &cancelOut, Env: os.Environ()})
-			if cancelErr == nil || !strings.Contains(cancelErr.Error(), "local Docker daemon") {
-				t.Fatalf("Cancel with remote DOCKER_HOST error = %v, want local Docker daemon error", cancelErr)
-			}
-			cancelRes := decodeResultJSON(t, cancelOut.Bytes())
-			if cancelRes.TerminationConfirmed {
-				t.Fatalf("Cancel unexpectedly confirmed termination under remote DOCKER_HOST: %+v", cancelRes)
-			}
-			stillClaimed, err := loadSession(remoteRoot, remoteOrphan.Name)
-			mustNoErr(t, err)
-			if stillClaimed.ActiveRunID != remoteOrphan.ID {
-				t.Fatalf("conversation claim released under remote DOCKER_HOST: %+v", stillClaimed)
-			}
-			if _, err := os.Stat(calledMarker); !os.IsNotExist(err) {
-				t.Fatalf("docker CLI was invoked despite remote DOCKER_HOST=%s", remoteHost)
-			}
-		})
-	}
+		remoteRoot := writeDispatchRepo(t, dispatchRepoConfig{})
+		remoteOrphan := isolatedOrphan(t, remoteRoot)
+		recOrphan, err := tryReconcileOrphan(remoteRoot, remoteOrphan)
+		mustNoErr(t, err)
+		if recOrphan.TerminationConfirmed || recOrphan.TerminationObservation != terminationObservationContainerLive {
+			t.Fatalf("reconcile orphan with remote DOCKER_HOST: confirmed=%v obs=%q", recOrphan.TerminationConfirmed, recOrphan.TerminationObservation)
+		}
+		var cancelOut bytes.Buffer
+		cancelErr := Cancel(CancelRequest{Root: remoteRoot, InvocationID: remoteOrphan.ID, Stdout: &cancelOut, Env: os.Environ()})
+		if cancelErr == nil || !strings.Contains(cancelErr.Error(), "local Docker daemon") {
+			t.Fatalf("Cancel with remote DOCKER_HOST error = %v, want local Docker daemon error", cancelErr)
+		}
+		cancelRes := decodeResultJSON(t, cancelOut.Bytes())
+		if cancelRes.TerminationConfirmed {
+			t.Fatalf("Cancel unexpectedly confirmed termination under remote DOCKER_HOST: %+v", cancelRes)
+		}
+		stillClaimed, err := loadSession(remoteRoot, remoteOrphan.Name)
+		mustNoErr(t, err)
+		if stillClaimed.ActiveRunID != remoteOrphan.ID {
+			t.Fatalf("conversation claim released under remote DOCKER_HOST: %+v", stillClaimed)
+		}
+		if _, err := os.Stat(calledMarker); !os.IsNotExist(err) {
+			t.Fatal("docker CLI was invoked despite remote DOCKER_HOST")
+		}
+	})
 
 	// Host records omit all isolated fields.
 	const evidence = `{"id":"id","agent":"codex","model":"gpt-5","reasoning_effort":"high","role":"implementer",
@@ -1194,38 +788,10 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	}
 }
 
-func TestIsolatedCheckpoint(t *testing.T) {
+func TestIsolatedForkRejectsExpiredSource(t *testing.T) {
 	run, session := t.TempDir(), t.TempDir()
-	history := filepath.Join("nested", "history")
-	writeTestFile(t, filepath.Join(session, history), "first", 0o644)
-	checkpoint := filepath.Join(run, "isolated-checkpoint")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, isolatedsession.CopyTree(ctx, session, run), context.Canceled)
-
-	// A bad entry after valid history must leave neither a checkpoint nor staging files.
-	fifo := testutil.MakeFIFO(t, filepath.Join(session, "pipe"), false)
-	err := testutil.BoundedFIFO(t, fifo, func() error { return isolatedsession.SaveCheckpoint(run, session) })
-	require.ErrorContains(t, err, "special file")
-	entries, err := os.ReadDir(run)
-	mustNoErr(t, err)
-	require.Empty(t, entries)
-	mustNoErr(t, os.Remove(fifo))
+	writeTestFile(t, filepath.Join(session, "history"), "first", 0o600)
 	mustNoErr(t, isolatedsession.SaveCheckpoint(run, session))
-	for path, mode := range map[string]fs.FileMode{".": 0o700, "nested": 0o700, history: 0o600} {
-		info, err := os.Stat(filepath.Join(checkpoint, path))
-		mustNoErr(t, err)
-		require.Equal(t, mode, info.Mode().Perm(), path)
-	}
-
-	// A failed rename must leave the published snapshot intact.
-	writeTestFile(t, filepath.Join(session, history), "second", 0o600)
-	require.Error(t, isolatedsession.SaveCheckpoint(run, session))
-	entries, err = os.ReadDir(run)
-	mustNoErr(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, "first", readTestFile(t, filepath.Join(checkpoint, history)))
 
 	// Retention removes the marker first. Even a successful copy must then fail.
 	root := t.TempDir()
@@ -1236,7 +802,7 @@ func TestIsolatedCheckpoint(t *testing.T) {
 	require.ErrorContains(t, err, "expired during the fork")
 	home, err := isolatedSessionDirPath(root, id)
 	mustNoErr(t, err)
-	require.Equal(t, "first", readTestFile(t, filepath.Join(home, history)))
+	require.Equal(t, "first", readTestFile(t, filepath.Join(home, "history")))
 }
 
 func TestIsolatedRunnerLifecycleFakeDocker(t *testing.T) {

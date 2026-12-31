@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1418,6 +1419,30 @@ echo '{"type":"turn.completed"}'`, false)
 echo '{"type":"thread.started","thread_id":"tid-other-fixture-key"}'
 echo '{"type":"turn.completed"}'`, false)
 	require.ErrorContains(t, err, "identifier")
+}
+
+// A helper that outlives the probe must neither fail it nor keep running.
+func TestVersionProbeStopsDescendants(t *testing.T) {
+	dir := t.TempDir()
+	pidFile, probe := filepath.Join(dir, "helper.pid"), filepath.Join(dir, "codex")
+	writeExecutable(t, probe, fmt.Sprintf("#!/bin/sh\nsleep 60 &\necho $! > %q\necho codex 1.2.3\n[ -z \"$HANG\" ] || wait\n", pidFile))
+	got, err := providerVersion(probe, AgentCodex)
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3", got)
+	waitForProviderProcessExit(t, waitForProviderChildPID(t, pidFile))
+
+	t.Setenv("HANG", "1")
+	mustNoErr(t, os.Remove(pidFile))
+	ctx, cancel := context.WithCancel(t.Context())
+	failed := make(chan error, 1)
+	go func() {
+		_, err := providerVersionWithContext(ctx, probe, AgentCodex)
+		failed <- err
+	}()
+	pid := waitForProviderChildPID(t, pidFile)
+	cancel()
+	require.ErrorIs(t, <-failed, context.Canceled)
+	waitForProviderProcessExit(t, pid)
 }
 
 func TestAPIKeyVersionProbe(t *testing.T) {
