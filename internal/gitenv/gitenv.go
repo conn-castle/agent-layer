@@ -15,10 +15,10 @@ import (
 )
 
 // discoveryVariables are the environment variables that override how git decides
-// which repository it is operating on. Credentials, transport settings, and
-// configuration overrides are deliberately absent: they do not redirect git to a
-// different repository, and dropping them would change behavior the caller asked
-// for.
+// which repository or ref namespace it is operating on. Credentials, transport
+// settings, and configuration overrides are deliberately absent: they do not
+// redirect git to a different repository, and dropping them would change
+// behavior the caller asked for.
 var discoveryVariables = []string{
 	"GIT_DIR",
 	"GIT_WORK_TREE",
@@ -26,9 +26,20 @@ var discoveryVariables = []string{
 	"GIT_INDEX_FILE",
 	"GIT_OBJECT_DIRECTORY",
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_NAMESPACE",
 	"GIT_CEILING_DIRECTORIES",
 	"GIT_DISCOVERY_ACROSS_FILESYSTEM",
 	"GIT_PREFIX",
+}
+
+// nonInteractiveDefaults disable interactive credential/SSH prompts and
+// optional index locks so git subprocesses fail fast instead of blocking or
+// contending on locks.
+var nonInteractiveDefaults = []struct{ name, value string }{
+	{"GIT_TERMINAL_PROMPT", "0"},
+	{"GIT_ASKPASS", ""},
+	{"SSH_ASKPASS", ""},
+	{"GIT_OPTIONAL_LOCKS", "0"},
 }
 
 // WithoutDiscovery returns the current process environment with every
@@ -44,6 +55,39 @@ func WithoutDiscovery() []string {
 // configuration overrides.
 func FilterDiscovery(environ []string) []string {
 	return withoutDiscovery(environ)
+}
+
+// NonInteractive returns the current process environment with discovery
+// variables removed and interactive prompts and optional index locks disabled.
+func NonInteractive() []string {
+	return FilterNonInteractive(os.Environ())
+}
+
+// FilterNonInteractive returns a copy of environ with discovery variables
+// removed and interactive prompts and optional index locks disabled.
+func FilterNonInteractive(environ []string) []string {
+	base := withoutDiscovery(environ)
+	cleaned := make([]string, 0, len(base)+len(nonInteractiveDefaults))
+	for _, entry := range base {
+		name, _, found := strings.Cut(entry, "=")
+		if found && isNonInteractiveVar(name) {
+			continue
+		}
+		cleaned = append(cleaned, entry)
+	}
+	for _, item := range nonInteractiveDefaults {
+		cleaned = append(cleaned, item.name+"="+item.value)
+	}
+	return cleaned
+}
+
+func isNonInteractiveVar(name string) bool {
+	for _, item := range nonInteractiveDefaults {
+		if item.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutDiscovery filters an explicit environment, so the behavior is testable

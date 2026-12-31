@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
@@ -57,7 +56,7 @@ func (p Policy) writeMCPConfig(sys System, root string, project *config.ProjectC
 		// Muse does not expand HTTP header placeholders. Its entries contain
 		// resolved values, just as the historical private settings file did.
 		mode = 0o600
-		if err := protectMuseMCPOutput(root, project.Env); err != nil {
+		if err := protectMuseMCPOutput(root); err != nil {
 			return err
 		}
 	}
@@ -201,7 +200,7 @@ func cleanMCPConfig(sys System, root string) error {
 
 // Non-Git projects need no Git executable. A marker (including a gitfile)
 // requires authoritative index/ignore checks before writing resolved values.
-func protectMuseMCPOutput(root string, env map[string]string) error {
+func protectMuseMCPOutput(root string) error {
 	physical, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("locate Muse MCP output: %w", err)
@@ -213,13 +212,9 @@ func protectMuseMCPOutput(root string, env map[string]string) error {
 	if !found {
 		return nil
 	}
-	runner, err := gitrepo.NewRunner(env)
-	if err != nil {
-		return fmt.Errorf("verify private Muse MCP output: %w", err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ignored, err := runner.IgnoredWorktreePath(ctx, root, projection.ProjectMCPPath)
+	ignored, err := projectroot.IgnoredWorktreePath(ctx, root, projection.ProjectMCPPath)
 	if err != nil {
 		return fmt.Errorf("verify private Muse MCP output: %w", err)
 	}

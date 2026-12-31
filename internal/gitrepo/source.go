@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
@@ -113,7 +113,7 @@ func (r *Runner) remoteBranchCommit(ctx context.Context, dir string, repository 
 // or a tag; an ambiguous name is an actionable error rather than a silent
 // preference.
 func (s *Source) Resolve(ctx context.Context, ref string) (Resolution, error) {
-	configured := skilllock.TrimRefPadding(ref)
+	configured := gitref.TrimRefPadding(ref)
 	if configured == "" {
 		branch, err := s.DefaultBranch(ctx)
 		if err != nil {
@@ -126,10 +126,10 @@ func (s *Source) Resolve(ctx context.Context, ref string) (Resolution, error) {
 		if !exists {
 			return Resolution{}, fmt.Errorf("default branch %q of %s does not exist", branch, s.repository)
 		}
-		return Resolution{Ref: branch, Kind: skilllock.RefKindBranch, Commit: commit}, nil
+		return Resolution{Ref: branch, Kind: gitref.RefKindBranch, Commit: commit}, nil
 	}
 
-	if IsCommitID(configured) {
+	if gitref.IsCommitID(configured) {
 		// Every other commit value in this package comes from git, which prints
 		// object ids in lowercase, and the lockfile only accepts lowercase hex.
 		// Normalizing here keeps a configured id comparable with any later
@@ -138,7 +138,7 @@ func (s *Source) Resolve(ctx context.Context, ref string) (Resolution, error) {
 		if err := s.ensureCommit(ctx, commit); err != nil {
 			return Resolution{}, err
 		}
-		return Resolution{Ref: commit, Kind: skilllock.RefKindCommit, Commit: commit}, nil
+		return Resolution{Ref: commit, Kind: gitref.RefKindCommit, Commit: commit}, nil
 	}
 
 	output, err := s.runner.run(ctx, s.dir, "ls-remote", "--", s.repository.git,
@@ -167,13 +167,13 @@ func (s *Source) Resolve(ctx context.Context, ref string) (Resolution, error) {
 	case branchCommit != "" && tagCommit != "":
 		return Resolution{}, fmt.Errorf("ref %q is both a branch and a tag in %s; use the full object id to select one", configured, s.repository)
 	case branchCommit != "":
-		return Resolution{Ref: configured, Kind: skilllock.RefKindBranch, Commit: branchCommit}, nil
+		return Resolution{Ref: configured, Kind: gitref.RefKindBranch, Commit: branchCommit}, nil
 	case tagCommit != "":
 		commit := tagPeeled
 		if commit == "" {
 			commit = tagCommit
 		}
-		return Resolution{Ref: configured, Kind: skilllock.RefKindTag, Commit: commit}, nil
+		return Resolution{Ref: configured, Kind: gitref.RefKindTag, Commit: commit}, nil
 	default:
 		return Resolution{}, fmt.Errorf("ref %q does not exist in %s", configured, s.repository)
 	}

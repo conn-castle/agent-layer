@@ -1,6 +1,7 @@
 package root
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -270,4 +271,45 @@ func TestParseWorktreeList(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorktreeIgnoreHelpers(t *testing.T) {
+	repo := testutil.InitGitRepo(t, t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.local\n!keep.local\nonlydir/\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "project"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "project", "tracked.local"), []byte("tracked\n"), 0o600))
+	testutil.RunGit(t, repo, "add", "-f", "project/tracked.local")
+	testutil.RunGit(t, repo, "commit", "--quiet", "-m", "track ignored file")
+
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, dir string
+		paths     []string
+		want      bool
+	}{
+		{name: "all ignored", paths: []string{"first.local", "second.local"}, want: true},
+		{name: "partially ignored", paths: []string{"first.local", "second.txt"}},
+		{name: "tracked despite matching rule", paths: []string{"first.local", "project/tracked.local"}},
+		{name: "relative to subdirectory", dir: "project", paths: []string{"first.local", "second.local"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := IgnoredWorktreePaths(ctx, filepath.Join(repo, tc.dir), tc.paths)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	ignored, err := IgnoredWorktreePath(ctx, repo, "first.local")
+	require.NoError(t, err)
+	require.True(t, ignored)
+	ignored, err = IgnoredWorktreePath(ctx, repo, "project/tracked.local")
+	require.NoError(t, err)
+	require.False(t, ignored)
+
+	pattern, err := WorktreeIgnorePattern(ctx, repo, "first.local")
+	require.NoError(t, err)
+	require.Equal(t, "*.local", pattern)
+	pattern, err = WorktreeIgnorePattern(ctx, repo, "keep.local")
+	require.NoError(t, err)
+	require.Empty(t, pattern)
 }

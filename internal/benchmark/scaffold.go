@@ -10,8 +10,7 @@ import (
 	"syscall"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/gitrepo"
-	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
@@ -251,7 +250,7 @@ func readFrozenSkillsSource(path, skills, instructions string) (map[string]skill
 			return nil, fmt.Errorf("frozen instruction differs from source provenance")
 		}
 	}
-	if source.Repository == "" || strings.TrimSpace(source.Repository) != source.Repository || strings.Contains(source.Repository, "${") || skilllock.ValidateRepository(source.Repository) != nil || !gitrepo.IsCommitID(source.Commit) || !validFrozenRef(source.ResolvedRef) || (source.ConfiguredRef != "" && !validFrozenRef(source.ConfiguredRef)) || len(source.Trees) == 0 {
+	if source.Repository == "" || strings.TrimSpace(source.Repository) != source.Repository || strings.Contains(source.Repository, "${") || gitref.ValidateRepository(source.Repository) != nil || !gitref.IsCommitID(source.Commit) || !validFrozenRef(source.ResolvedRef) || (source.ConfiguredRef != "" && !validFrozenRef(source.ConfiguredRef)) || len(source.Trees) == 0 {
 		return nil, fmt.Errorf("invalid external skill source provenance")
 	}
 	if err := validateSnapshotDirectory(skills); err != nil {
