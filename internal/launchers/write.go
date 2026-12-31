@@ -43,36 +43,39 @@ func VSCodeTemplateFiles(root string) []VSCodeLauncherFile {
 	}
 }
 
-var readTemplate = templates.Read
+type templateReader func(string) ([]byte, error)
 
 // WriteVSCodeLaunchers generates VS Code launchers for macOS and Linux:
 // - .agent-layer/open-vscode.command (macOS Terminal script)
 // - .agent-layer/open-vscode.app (macOS app bundle - no Terminal window)
 // - .agent-layer/open-vscode.desktop (Linux desktop entry)
 func WriteVSCodeLaunchers(sys System, root string) error {
-	paths := VSCodePaths(root)
+	return writeVSCodeLaunchers(sys, VSCodePaths(root), templates.Read)
+}
+
+func writeVSCodeLaunchers(sys System, paths VSCodeLauncherPaths, readTemplate templateReader) error {
 	if err := sys.MkdirAll(paths.AgentLayerDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, paths.AgentLayerDir, err)
 	}
 
-	if err := writeTemplateFile(sys, paths.Command, openVSCodeCommandTemplatePath, 0o755); err != nil {
+	if err := writeTemplateFile(sys, readTemplate, paths.Command, openVSCodeCommandTemplatePath, 0o755); err != nil {
 		return err
 	}
 
-	if err := writeVSCodeAppBundle(sys, paths); err != nil {
+	if err := writeVSCodeAppBundle(sys, paths, readTemplate); err != nil {
 		return err
 	}
 
-	if err := writeTemplateFile(sys, paths.Shell, openVSCodeShellTemplatePath, 0o755); err != nil {
+	if err := writeTemplateFile(sys, readTemplate, paths.Shell, openVSCodeShellTemplatePath, 0o755); err != nil {
 		return err
 	}
 
-	return writeVSCodeDesktopEntry(sys, paths)
+	return writeVSCodeDesktopEntry(sys, paths, readTemplate)
 }
 
 // writeVSCodeDesktopEntry embeds a fallback for launchers that cannot expand %k.
 // Keep the path in a separate argument so it is never interpreted as shell code.
-func writeVSCodeDesktopEntry(sys System, paths VSCodeLauncherPaths) error {
+func writeVSCodeDesktopEntry(sys System, paths VSCodeLauncherPaths, readTemplate templateReader) error {
 	data, err := readTemplate(openVSCodeDesktopTemplatePath)
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadTemplateFailedFmt, openVSCodeDesktopTemplatePath, err)
@@ -95,30 +98,18 @@ func writeVSCodeDesktopEntry(sys System, paths VSCodeLauncherPaths) error {
 }
 
 // writeVSCodeAppBundle creates a macOS .app bundle that launches VS Code without opening Terminal.
-func writeVSCodeAppBundle(sys System, paths VSCodeLauncherPaths) error {
+func writeVSCodeAppBundle(sys System, paths VSCodeLauncherPaths, readTemplate templateReader) error {
 	if err := sys.MkdirAll(paths.AppMacOS, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, paths.AppMacOS, err)
 	}
 
-	writes := []struct {
-		destPath     string
-		templatePath string
-		perm         os.FileMode
-	}{
-		{paths.AppInfoPlist, openVSCodeAppInfoTemplatePath, 0o644},
-		{paths.AppExec, openVSCodeAppExecTemplatePath, 0o755},
+	if err := writeTemplateFile(sys, readTemplate, paths.AppInfoPlist, openVSCodeAppInfoTemplatePath, 0o644); err != nil {
+		return err
 	}
-
-	for _, w := range writes {
-		if err := writeTemplateFile(sys, w.destPath, w.templatePath, w.perm); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return writeTemplateFile(sys, readTemplate, paths.AppExec, openVSCodeAppExecTemplatePath, 0o755)
 }
 
-func writeTemplateFile(sys System, destinationPath string, templatePath string, perm os.FileMode) error {
+func writeTemplateFile(sys System, readTemplate templateReader, destinationPath string, templatePath string, perm os.FileMode) error {
 	data, err := readTemplate(templatePath)
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadTemplateFailedFmt, templatePath, err)

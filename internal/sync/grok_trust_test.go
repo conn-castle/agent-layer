@@ -23,7 +23,7 @@ func TestWriteGrokTrustedFoldersSeedsMissingEntry(t *testing.T) {
 		t.Fatalf("writeGrokTrustedFolders: %v", err)
 	}
 
-	absRoot, err := grokTrustedFolderRoot(root)
+	absRoot, err := grokTrustedFolderRoot(RealSystem{}, root)
 	if err != nil {
 		t.Fatalf("abs: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestGrokTrustedFolderRootResolvesSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := grokTrustedFolderRoot(linkedRoot)
+	got, err := grokTrustedFolderRoot(RealSystem{}, linkedRoot)
 	if err != nil {
 		t.Fatalf("grokTrustedFolderRoot: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 func TestWriteGrokTrustedFoldersPreservesExistingEntry(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	absRoot, err := grokTrustedFolderRoot(root)
+	absRoot, err := grokTrustedFolderRoot(RealSystem{}, root)
 	if err != nil {
 		t.Fatalf("abs: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestWriteGrokTrustedFoldersAppendsOtherFolders(t *testing.T) {
 	if !strings.Contains(got, `[folders."/other/repo"]`) || !strings.Contains(got, "trusted = true") {
 		t.Fatalf("expected existing other folder preserved, got:\n%s", got)
 	}
-	absRoot, err := grokTrustedFolderRoot(root)
+	absRoot, err := grokTrustedFolderRoot(RealSystem{}, root)
 	if err != nil {
 		t.Fatalf("abs: %v", err)
 	}

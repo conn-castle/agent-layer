@@ -9,6 +9,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 )
 
 const codexStatuslineSourceName = "codex-statusline.toml"
@@ -46,36 +47,36 @@ func codexAgentSpecificForOutput(sys system, root string, cfg *config.Config, in
 // removeCodexStatusLine removes only the terminal-only status line while
 // preserving unrelated user-provided tui settings in a shared IDE projection.
 func removeCodexStatusLine(agentSpecific map[string]any) {
-	tui, ok := agentSpecific[codexTUIKey].(map[string]any)
+	tui, ok := agentSpecific[codexmerge.TUIKey].(map[string]any)
 	if !ok {
 		return
 	}
-	delete(tui, codexStatusLineKey)
+	delete(tui, codexmerge.StatusLineKey)
 	if len(tui) == 0 {
-		delete(agentSpecific, codexTUIKey)
+		delete(agentSpecific, codexmerge.TUIKey)
 	}
 }
 
 func codexAgentSpecificDefinesStatusLine(agentSpecific map[string]any) bool {
-	tui, ok := agentSpecific[codexTUIKey].(map[string]any)
+	tui, ok := agentSpecific[codexmerge.TUIKey].(map[string]any)
 	if !ok {
 		return false
 	}
-	_, ok = tui[codexStatusLineKey]
+	_, ok = tui[codexmerge.StatusLineKey]
 	return ok
 }
 
 func injectCodexStatusLine(agentSpecific map[string]any, statusLine []string) error {
 	tui := make(map[string]any)
-	if existing, ok := agentSpecific[codexTUIKey]; ok {
+	if existing, ok := agentSpecific[codexmerge.TUIKey]; ok {
 		existingTUI, ok := existing.(map[string]any)
 		if !ok {
 			return fmt.Errorf(messages.SyncCodexStatuslineTUITableConflict)
 		}
 		tui = existingTUI
 	}
-	tui[codexStatusLineKey] = statusLine
-	agentSpecific[codexTUIKey] = tui
+	tui[codexmerge.StatusLineKey] = statusLine
+	agentSpecific[codexmerge.TUIKey] = tui
 	return nil
 }
 
@@ -96,7 +97,7 @@ func parseCodexStatuslineSource(data []byte, source string) ([]string, error) {
 	if err := toml.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf(messages.SyncCodexStatuslineInvalidTOMLFmt, source, err)
 	}
-	tuiValue, ok := raw[codexTUIKey]
+	tuiValue, ok := raw[codexmerge.TUIKey]
 	if !ok {
 		return nil, fmt.Errorf(messages.SyncCodexStatuslineStatusLineMissingFmt, source)
 	}
@@ -108,7 +109,7 @@ func parseCodexStatuslineSource(data []byte, source string) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf(messages.SyncCodexStatuslineOnlyStatusLineFmt, source)
 	}
-	statusLineValue, ok := tui[codexStatusLineKey]
+	statusLineValue, ok := tui[codexmerge.StatusLineKey]
 	if !ok {
 		return nil, fmt.Errorf(messages.SyncCodexStatuslineStatusLineMissingFmt, source)
 	}

@@ -27,7 +27,7 @@ func TestSplitCodexHeaders_AuthorizationStatic(t *testing.T) {
 
 func TestCodexTrustedProjectRoot_RejectsEmptyRoot(t *testing.T) {
 	t.Parallel()
-	if _, err := codexTrustedProjectRoot("   "); err == nil {
+	if _, err := codexTrustedProjectRoot(RealSystem{}, "   "); err == nil {
 		t.Fatalf("expected error for blank repo root")
 	}
 }
@@ -35,7 +35,7 @@ func TestCodexTrustedProjectRoot_RejectsEmptyRoot(t *testing.T) {
 func TestCodexTrustedProjectRoot_RejectsMissingRoot(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "missing")
-	if _, err := codexTrustedProjectRoot(root); err == nil || !strings.Contains(err.Error(), "failed to resolve repo root") {
+	if _, err := codexTrustedProjectRoot(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "failed to resolve repo root") {
 		t.Fatalf("missing repo root error = %v", err)
 	}
 }
@@ -52,7 +52,7 @@ func TestCodexTrustedProjectRoot_ResolvesSymlinks(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	got, err := codexTrustedProjectRoot(linkedRoot)
+	got, err := codexTrustedProjectRoot(RealSystem{}, linkedRoot)
 	if err != nil {
 		t.Fatalf("codexTrustedProjectRoot: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestCodexTrustedProjectRoot_RejectsUnsafeSymlinkTarget(t *testing.T) {
 				t.Skipf("symlinks unavailable: %v", err)
 			}
 
-			if _, err := codexTrustedProjectRoot(linkedRoot); err == nil || !strings.Contains(err.Error(), test.wantMessage) {
+			if _, err := codexTrustedProjectRoot(RealSystem{}, linkedRoot); err == nil || !strings.Contains(err.Error(), test.wantMessage) {
 				t.Fatalf("unsafe symlink target error = %v, want message containing %q", err, test.wantMessage)
 			}
 		})
@@ -107,7 +107,7 @@ func TestCodexTrustedProjectRoot_CanonicalizesDarwinPrivateTmp(t *testing.T) {
 		}
 	})
 
-	got, err := codexTrustedProjectRoot(root)
+	got, err := codexTrustedProjectRoot(RealSystem{}, root)
 	if err != nil {
 		t.Fatalf("codexTrustedProjectRoot: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestCodexTrustedProjectRoot_RejectsControlChars(t *testing.T) {
 	for _, ctrl := range []rune{0x00, '\a', '\v', 0x1b, 0x85} {
 		t.Run(fmt.Sprintf("U+%04X", ctrl), func(t *testing.T) {
 			root := filepath.Join(base, "repo"+string(ctrl)+"x")
-			if _, err := codexTrustedProjectRoot(root); err == nil || !strings.Contains(err.Error(), "contains a control character") {
+			if _, err := codexTrustedProjectRoot(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "contains a control character") {
 				t.Fatalf("control-character path error = %v", err)
 			}
 		})
@@ -145,7 +145,7 @@ func TestCodexTrustedProjectRoot_RejectsControlChars(t *testing.T) {
 func TestCodexTrustedProjectRoot_RejectsInvalidUTF8(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "repo\xffx")
-	if _, err := codexTrustedProjectRoot(root); err == nil || !strings.Contains(err.Error(), "contains invalid UTF-8 bytes") {
+	if _, err := codexTrustedProjectRoot(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "contains invalid UTF-8 bytes") {
 		t.Fatalf("invalid-UTF-8 path error = %v", err)
 	}
 }
@@ -160,7 +160,7 @@ func TestCodexTrustedProjectRoot_AcceptsPrintablePath(t *testing.T) {
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := codexTrustedProjectRoot(root)
+	resolved, err := codexTrustedProjectRoot(RealSystem{}, root)
 	if err != nil {
 		t.Fatalf("unexpected error for printable path: %v", err)
 	}

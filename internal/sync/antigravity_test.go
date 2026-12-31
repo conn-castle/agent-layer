@@ -15,6 +15,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -871,7 +872,7 @@ func TestWriteAntigravityChimePluginWritesManagedFiles(t *testing.T) {
 			require.Equal(t, map[string]any{"agent-layer-chime": map[string]any{
 				"enabled": true,
 				"Stop": []any{map[string]any{
-					"type": "command", "command": agentLayerAntigravityChimeCommand, "timeout": float64(5),
+					"type": "command", "command": chime.AntigravityHookCommand, "timeout": float64(5),
 				}},
 			}}, hooksConfig)
 		})

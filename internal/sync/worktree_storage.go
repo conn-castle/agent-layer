@@ -124,9 +124,9 @@ var linkedWorktreeSyncInputFiles = []string{
 	"codex-statusline.toml",
 }
 
-func linkedWorktreeSyncStampPath(configRoot, workspaceRoot string) string {
+func linkedWorktreeSyncStampPath(sys system, configRoot, workspaceRoot string) string {
 	canonical := filepath.Clean(workspaceRoot)
-	if resolved, err := filepath.EvalSymlinks(canonical); err == nil {
+	if resolved, err := sys.EvalSymlinks(canonical); err == nil {
 		canonical = filepath.Clean(resolved)
 	} else if abs, err := filepath.Abs(canonical); err == nil {
 		canonical = filepath.Clean(abs)
@@ -184,7 +184,7 @@ func linkedWorktreeSyncFingerprint(sys system, configRoot, workspaceRoot string,
 		writeHashField(h, []byte(skill.Tree.Hash()))
 	}
 	writeHashField(h, []byte("dev:"+versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot)))
-	herdrDev, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot)
+	herdrDev, err := canonicalHerdRDevelopmentExecutable(sys, configRoot, workspaceRoot)
 	if err != nil {
 		return linkedWorktreeSyncStamp{}, err
 	}
@@ -278,7 +278,7 @@ func isSHA256Hex(s string) bool {
 }
 
 func readLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string) (linkedWorktreeSyncStamp, bool, error) {
-	raw, err := readRegularFile(sys, linkedWorktreeSyncStampPath(configRoot, workspaceRoot))
+	raw, err := readRegularFile(sys, linkedWorktreeSyncStampPath(sys, configRoot, workspaceRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return linkedWorktreeSyncStamp{}, false, nil
@@ -289,7 +289,7 @@ func readLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string) (
 }
 
 func writeLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string, stamp linkedWorktreeSyncStamp) error {
-	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
+	stampPath := linkedWorktreeSyncStampPath(sys, configRoot, workspaceRoot)
 	if err := sys.MkdirAll(filepath.Dir(stampPath), 0o750); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(stampPath), err)
 	}
@@ -304,7 +304,7 @@ func writeLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string, 
 // generated files in workspaceRoot are modified so a partial or interrupted
 // sync/refresh cannot leave a stale stamp trusting partially written outputs.
 func invalidateLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string) error {
-	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
+	stampPath := linkedWorktreeSyncStampPath(sys, configRoot, workspaceRoot)
 	info, err := sys.Lstat(stampPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -363,7 +363,7 @@ func syncLinkedWorktreeSharedStorage(sys system, configRoot, workspaceRoot strin
 		if _, err := ensureRealDirectory(sys, mainDir); err != nil {
 			return fmt.Errorf("prepare main shared storage %s: %w", mainDir, err)
 		}
-		canonicalTarget, err := filepath.EvalSymlinks(mainDir)
+		canonicalTarget, err := sys.EvalSymlinks(mainDir)
 		if err != nil {
 			return fmt.Errorf("resolve main shared storage %s: %w", mainDir, err)
 		}

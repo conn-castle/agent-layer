@@ -5,7 +5,11 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
+
+const stopHookKey = "Stop"
 
 func injectClaudeChimeHook(settings map[string]any) error {
 	existingHooks, present := settings[hooksKey]
@@ -31,12 +35,12 @@ func injectClaudeChimeHook(settings map[string]any) error {
 
 func appendClaudeChimeStopHook(existing any) []any {
 	values, _ := existing.([]any)
-	managedCommands := managedChimeCommandVariants(agentLayerClaudeChimeCommand)
-	out, _, _ := filterHookGroupHandlers(values, func(handler any) bool {
-		return chimeHandlerMatchesAny(handler, managedCommands)
+	managedCommands := chime.CommandVariants(chime.ClaudeHookCommand)
+	out, _, _ := nativehook.FilterGroupHandlers(values, func(handler any) bool {
+		return chime.MatchesAny(handler, managedCommands)
 	}, nil)
 	return append(out, map[string]any{
-		hooksKey: []any{chimeHandler(agentLayerClaudeChimeCommand)},
+		hooksKey: []any{chimeHandler(chime.ClaudeHookCommand)},
 	})
 }
 
@@ -58,7 +62,7 @@ func cleanClaudeChimeHook(sys system, root string) error {
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if !containsChimeCommandText(string(data), agentLayerClaudeChimeCommand) {
+	if !containsChimeCommandText(string(data), chime.ClaudeHookCommand) {
 		return nil
 	}
 	settings, err := decodeJSONObject(data)
@@ -100,9 +104,9 @@ func removeClaudeChimeHook(settings map[string]any) (bool, error) {
 		return false, fmt.Errorf(messages.SyncChimeListConflictFmt, ".claude/settings.json hooks.Stop")
 	}
 
-	commands := managedChimeCommandVariants(agentLayerClaudeChimeCommand)
-	filteredStop, changed, err := filterHookGroupHandlers(stopEntries, func(handler any) bool {
-		return chimeHandlerMatchesAny(handler, commands)
+	commands := chime.CommandVariants(chime.ClaudeHookCommand)
+	filteredStop, changed, err := nativehook.FilterGroupHandlers(stopEntries, func(handler any) bool {
+		return chime.MatchesAny(handler, commands)
 	}, fmt.Errorf(messages.SyncChimeListConflictFmt, ".claude/settings.json hooks.Stop.hooks"))
 	if err != nil {
 		return false, err

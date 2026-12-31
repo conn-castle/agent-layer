@@ -72,3 +72,30 @@ func requireContainedPath(sys system, root, path string, links linkPolicy) error
 	}
 	return nil
 }
+
+// requireRealParents rejects a target reached through anything but real
+// directories below root, naming the conflicting parent with conflictFmt.
+// Missing parents are permitted. Callers inspect the target itself.
+func requireRealParents(sys system, root, target, conflictFmt string) error {
+	err := requireContainedPath(sys, root, filepath.Dir(target), rejectLinks)
+	if conflict, ok := errors.AsType[*pathConflictError](err); ok {
+		return fmt.Errorf(conflictFmt, conflict.path)
+	}
+	return err
+}
+
+// regularFileExists reports whether path is a regular file, without following
+// links. Any other existing entry fails with conflictFmt.
+func regularFileExists(sys system, path, conflictFmt string) (bool, error) {
+	info, err := sys.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf(conflictFmt, path)
+	}
+	return true, nil
+}

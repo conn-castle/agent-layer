@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/herdr"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -143,7 +145,7 @@ func TestRunWithProjectWarnsWhenCodexTitleRecoveryIsExplicitlyDisabled(t *testin
 				writeExistingCodexConfig(t, root, codexPartialHeader+"\n[tui]\nterminal_title = []\n")
 			} else {
 				project.Config.Agents.Codex.AgentSpecific = map[string]any{
-					codexTUIKey: map[string]any{codexTerminalTitleKey: []any{}},
+					codexmerge.TUIKey: map[string]any{herdr.CodexTitleKey: []any{}},
 				}
 			}
 			result, err := RunWithProject(RealSystem{}, root, project)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 // askUserQuestionTool is the Claude Code tool blocked when
@@ -132,8 +133,8 @@ func appendAskUserQuestionHook(existing any) []any {
 			handlers, _ := m[hooksKey].([]any)
 			for _, value := range handlers {
 				if handler, ok := value.(map[string]any); ok && len(handler) == 2 &&
-					handler[chimeHandlerTypeKey] == chimeHandlerCommandType &&
-					handler[chimeHandlerCommandKey] == askUserQuestionHookCommand {
+					handler[nativehook.TypeKey] == nativehook.CommandType &&
+					handler[nativehook.CommandKey] == askUserQuestionHookCommand {
 					return out
 				}
 			}
@@ -143,8 +144,8 @@ func appendAskUserQuestionHook(existing any) []any {
 		matcherKey: askUserQuestionTool,
 		hooksKey: []any{
 			map[string]any{
-				chimeHandlerTypeKey:    chimeHandlerCommandType,
-				chimeHandlerCommandKey: askUserQuestionHookCommand,
+				nativehook.TypeKey:    nativehook.CommandType,
+				nativehook.CommandKey: askUserQuestionHookCommand,
 			},
 		},
 	})

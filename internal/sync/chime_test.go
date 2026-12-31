@@ -7,17 +7,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 )
+
+const agentLayerChimeMarker = "agent-layer-chime"
 
 func TestProjectedChimeCommandsFailOpen(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name, provider, command, successOutput string
 	}{
-		{"claude", "claude", agentLayerClaudeChimeCommand, ""},
-		{"codex", "codex", agentLayerCodexChimeCommand, "{}\n"},
-		{"antigravity", "antigravity", agentLayerAntigravityChimeCommand, "{\"decision\":\"allow\"}\n"},
-		{"grok", "grok", agentLayerGrokChimeCommand, ""},
+		{"claude", "claude", chime.ClaudeHookCommand, ""},
+		{"codex", "codex", chime.CodexHookCommand, "{}\n"},
+		{"antigravity", "antigravity", chime.AntigravityHookCommand, "{\"decision\":\"allow\"}\n"},
+		{"grok", "grok", chime.GrokHookCommand, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

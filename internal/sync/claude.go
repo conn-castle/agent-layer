@@ -10,13 +10,15 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 const claudeDirectory = ".claude"
 
 // writeClaudeSettingsForWorkspace generates .claude/settings.json.
 func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
-	settings, err := buildClaudeSettingsForWorkspace(configRoot, workspaceRoot, project)
+	settings, err := buildClaudeSettingsForWorkspace(sys, configRoot, workspaceRoot, project)
 	if err != nil {
 		return err
 	}
@@ -35,7 +37,7 @@ func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot strin
 	return writeGeneratedJSON(sys, path, data, 0o644)
 }
 
-func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *config.ProjectConfig) (map[string]any, error) {
+func buildClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) (map[string]any, error) {
 	settings := make(map[string]any)
 	if allow := projection.ClaudeAllowRules(
 		project.Config,
@@ -58,15 +60,15 @@ func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *
 	// by writeClaudeStatuslineForWorkspace before settings are written in the same sync.
 	if project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {
 		settings["statusLine"] = map[string]any{
-			chimeHandlerTypeKey:    chimeHandlerCommandType,
-			chimeHandlerCommandKey: "bash " + shellSingleQuote(claudeStatuslinePath(workspaceRoot)),
+			nativehook.TypeKey:    nativehook.CommandType,
+			nativehook.CommandKey: "bash " + shellSingleQuote(claudeStatuslinePath(workspaceRoot)),
 		}
 	}
 
 	if err := ensureNoLegacyAgentSpecificChime(
 		"agents.claude.agent_specific.hooks",
 		project.Config.Agents.Claude.AgentSpecific[hooksKey],
-		agentLayerClaudeChimeCommand,
+		chime.ClaudeHookCommand,
 	); err != nil {
 		return nil, err
 	}
@@ -79,7 +81,7 @@ func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *
 		}
 	}
 	if config.IsAgentEnabled(project.Config.Agents.Claude.Enabled) {
-		if err := injectClaudeHerdRHookAtRoot(settings, configRoot, workspaceRoot); err != nil {
+		if err := injectClaudeHerdRHookAtRoot(sys, settings, configRoot, workspaceRoot); err != nil {
 			return nil, err
 		}
 	}

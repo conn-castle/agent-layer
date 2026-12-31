@@ -1310,7 +1310,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 	}
 
 	// Cleared, malformed legacy, or unreadable sync stamps must reconcile stale personal outputs when disabled.
-	stampPath := linkedWorktreeSyncStampPath(mainDir, extWT)
+	stampPath := linkedWorktreeSyncStampPath(RealSystem{}, mainDir, extWT)
 	for _, corrupt := range []string{"missing", "garbage", "dir"} {
 		t.Setenv(config.EnvNoUserConfig, "")
 		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)

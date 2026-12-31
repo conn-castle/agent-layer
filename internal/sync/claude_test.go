@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -66,7 +67,7 @@ func TestBuildClaudeSettings(t *testing.T) {
 		map[string]any{"type": "command", "command": "true"},
 		map[string]any{"type": "command", "command": askUserQuestionHookCommand, "async": true},
 	}}
-	managedStop := hookGroup(map[string]any{"type": "command", "command": agentLayerClaudeChimeCommand, "timeout": 5})
+	managedStop := hookGroup(map[string]any{"type": "command", "command": chime.ClaudeHookCommand, "timeout": 5})
 	userStop := hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": int64(3)})
 	malformed := map[string]any{"hooks": "keep malformed hooks value"}
 	disableToggles := map[string]any{
@@ -164,7 +165,7 @@ func TestBuildClaudeSettings(t *testing.T) {
 func TestBuildClaudeSettingsErrors(t *testing.T) {
 	t.Parallel()
 	const none = config.ApprovalModeNone
-	legacy := stopHooks(hookGroup(chimeHandler(agentLayerClaudeChimeCommand)))
+	legacy := stopHooks(hookGroup(chimeHandler(chime.ClaudeHookCommand)))
 	for _, tc := range []struct {
 		name    string
 		project *config.ProjectConfig
@@ -210,13 +211,13 @@ func TestBuildClaudeSettingsAgentSpecificMergeDoesNotMutateConfig(t *testing.T) 
 func TestInjectClaudeChimeHookDedupesManagedHandlers(t *testing.T) {
 	t.Parallel()
 	// Injection edits groups in place, so inputs and expectations never share one.
-	current := func() map[string]any { return hookGroup(chimeHandler(agentLayerClaudeChimeCommand)) }
+	current := func() map[string]any { return hookGroup(chimeHandler(chime.ClaudeHookCommand)) }
 	user := func() map[string]any {
 		return hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": 3})
 	}
 	for name, tc := range map[string]struct{ existing, want []any }{
 		"exact handler":      {[]any{current()}, []any{current()}},
-		"legacy and current": {[]any{current(), hookGroup(chimeHandler(legacyAgentLayerClaudeChimeCommand)), user()}, []any{user(), current()}},
+		"legacy and current": {[]any{current(), hookGroup(chimeHandler(chime.LegacyClaudeHookCommand)), user()}, []any{user(), current()}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -289,11 +290,11 @@ func TestCleanClaudeChimeHookRemovesEscapedHandlers(t *testing.T) {
 	// JSON permits any mix of raw and escaped characters, in either hex case.
 	escape := func(command string, oldnew ...string) string { return strings.NewReplacer(oldnew...).Replace(command) }
 	for name, command := range map[string]string{
-		"current":          escape(agentLayerClaudeChimeCommand, ">", `\u003e`),
-		"unmarked current": escape(unmarked(agentLayerClaudeChimeCommand), ">", `\u003e`),
-		"legacy":           escape(legacyAgentLayerClaudeChimeCommand, ">", `\u003e`),
-		"unmarked legacy":  escape(unmarked(legacyAgentLayerClaudeChimeCommand), ">", `\u003e`),
-		"unicode prefix":   escape(agentLayerClaudeChimeCommand, "a", `\u0061`, ">", `\u003E`),
+		"current":          escape(chime.ClaudeHookCommand, ">", `\u003e`),
+		"unmarked current": escape(unmarked(chime.ClaudeHookCommand), ">", `\u003e`),
+		"legacy":           escape(chime.LegacyClaudeHookCommand, ">", `\u003e`),
+		"unmarked legacy":  escape(unmarked(chime.LegacyClaudeHookCommand), ">", `\u003e`),
+		"unicode prefix":   escape(chime.ClaudeHookCommand, "a", `\u0061`, ">", `\u003E`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -308,7 +309,7 @@ func TestCleanClaudeChimeHookRemovesEscapedHandlers(t *testing.T) {
 
 	// A lone, unmarked legacy handler in Go-encoded JSON leaves no hooks.
 	root := t.TempDir()
-	legacy := unmarked(legacyAgentLayerClaudeChimeCommand)
+	legacy := unmarked(chime.LegacyClaudeHookCommand)
 	content, err := json.Marshal(stopHooks(hookGroup(chimeHandler(legacy))))
 	require.NoError(t, err)
 	require.NotContains(t, string(content), legacy)
@@ -320,18 +321,18 @@ func TestCleanClaudeChimeHookRemovesEscapedHandlers(t *testing.T) {
 func TestCleanClaudeChimeHookPreservesAugmentedMatchingHandler(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	managed := `{"type":"command","command":"` + legacyAgentLayerClaudeChimeCommand + `","timeout":5}`
+	managed := `{"type":"command","command":"` + chime.LegacyClaudeHookCommand + `","timeout":5}`
 	augmented := strings.Replace(managed, "}", `,"description":"user-owned"}`, 1)
 	settingsPath := seedSettings(t, root, ".claude", `{"hooks":{"Stop":[{"hooks":[`+augmented+`,`+managed+`]}]}}`)
 	require.NoError(t, cleanClaudeChimeHook(RealSystem{}, root))
 	require.JSONEq(t, `{"hooks":{"Stop":[{"hooks":[`+augmented+`]}]}}`, readFileForTest(t, settingsPath))
 }
 
-const chimeSettings = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + agentLayerClaudeChimeCommand + `","timeout":5}]}]}}`
+const chimeSettings = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + chime.ClaudeHookCommand + `","timeout":5}]}]}}`
 
 func TestCleanClaudeChimeHookLeavesSettingsUntouched(t *testing.T) {
 	t.Parallel()
-	const note = `"note":"` + agentLayerClaudeChimeCommand + `"`
+	const note = `"note":"` + chime.ClaudeHookCommand + `"`
 	escapedNote := func(oldnew ...string) string { return strings.NewReplacer(oldnew...).Replace(note) }
 	for name, tc := range map[string]struct {
 		content string
@@ -409,9 +410,9 @@ func TestCleanClaudeChimeHookSymlinkedSettings(t *testing.T) {
 func TestRemoveClaudeChimeHookFiltersEarlierGroupsBeforeMalformedHandlerList(t *testing.T) {
 	t.Parallel()
 	userHandler := map[string]any{"type": "command", "command": "user stop"}
-	earlier := map[string]any{hooksKey: []any{chimeHandler(agentLayerClaudeChimeCommand), userHandler}}
+	earlier := map[string]any{hooksKey: []any{chimeHandler(chime.ClaudeHookCommand), userHandler}}
 	malformed := map[string]any{hooksKey: "bad"}
-	laterHandlers := []any{chimeHandler(agentLayerClaudeChimeCommand)}
+	laterHandlers := []any{chimeHandler(chime.ClaudeHookCommand)}
 	later := map[string]any{hooksKey: laterHandlers}
 	stop := []any{earlier, malformed, later}
 	hooks := map[string]any{stopHookKey: stop}
@@ -446,16 +447,16 @@ func TestRemoveClaudeChimeHookFiltersEarlierGroupsBeforeMalformedHandlerList(t *
 
 func TestChimeHandlerMatchesAnyRequiresExactManagedHandler(t *testing.T) {
 	t.Parallel()
-	const managed = agentLayerClaudeChimeCommand
+	const managed = chime.ClaudeHookCommand
 	for name, tc := range map[string]struct {
 		handler any
 		want    bool
 	}{
 		"non-map":         {handler: "not a hook"},
-		"extra key":       {handler: map[string]any{"type": "command", "command": managed, "timeout": agentLayerChimeTimeout, "description": "user-owned"}},
-		"missing command": {handler: map[string]any{"type": "command", "timeout": agentLayerChimeTimeout, "note": "not generated"}},
-		"wrong type":      {handler: map[string]any{"type": "prompt", "command": managed, "timeout": agentLayerChimeTimeout}},
-		"wrong command":   {handler: map[string]any{"type": "command", "command": "echo user", "timeout": agentLayerChimeTimeout}},
+		"extra key":       {handler: map[string]any{"type": "command", "command": managed, "timeout": chime.HookTimeoutSeconds, "description": "user-owned"}},
+		"missing command": {handler: map[string]any{"type": "command", "timeout": chime.HookTimeoutSeconds, "note": "not generated"}},
+		"wrong type":      {handler: map[string]any{"type": "prompt", "command": managed, "timeout": chime.HookTimeoutSeconds}},
+		"wrong command":   {handler: map[string]any{"type": "command", "command": "echo user", "timeout": chime.HookTimeoutSeconds}},
 		"string timeout":  {handler: map[string]any{"type": "command", "command": managed, "timeout": "5"}},
 		"int timeout":     {handler: map[string]any{"type": "command", "command": managed, "timeout": 5}, want: true},
 		"int64 timeout":   {handler: map[string]any{"type": "command", "command": managed, "timeout": int64(5)}, want: true},
@@ -463,7 +464,7 @@ func TestChimeHandlerMatchesAnyRequiresExactManagedHandler(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tc.want, chimeHandlerMatchesAny(tc.handler, map[string]struct{}{managed: {}}))
+			require.Equal(t, tc.want, chime.MatchesAny(tc.handler, map[string]struct{}{managed: {}}))
 		})
 	}
 }

@@ -5,19 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
-	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/herdr"
-	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
-	"github.com/conn-castle/agent-layer/internal/tomlpatch"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const (
-	agentLayerHerdRMarker = "agent-layer-herdr"
-	herdrCommandHookType  = `type = "command"`
 	// HerdR persists session changes with a five-second debounce. Four bounded
 	// verification attempts fit below this native-hook timeout without leaving
 	// verification detached from the hook that reported the command.
@@ -27,43 +22,36 @@ const (
 	herdrAgyProvider        = "agy"
 	herdrGrokProvider       = "grok"
 	herdrEnabledKey         = "enabled"
-	codexHerdRBeginMarker   = "# BEGIN Agent Layer-managed HerdR recovery hook."
-	codexHerdREndMarker     = "# END Agent Layer-managed HerdR recovery hook."
 )
 
 // herdrCommand is materialized during sync, rather than relying on a native
 // hook retaining Agent Layer's environment. A development sync records the
 // exact absolute source executable and bypass flag; release syncs use the
 // normal `al` resolution. This deliberately does not persist any other env.
-func herdrCommand(provider string, arguments ...string) (string, error) {
-	return herdrCommandWithDevRoots(provider, arguments, arguments)
-}
-
-func herdrCommandForWorkspace(provider, configRoot, workspaceRoot string) (string, error) {
-	return herdrCommandWithDevRoots(provider, []string{configRoot}, []string{configRoot, workspaceRoot})
-}
-
-func herdrCommandWithDevRoots(provider string, arguments []string, devRoots []string) (string, error) {
+// The first root is the config directory passed to the hook. All roots
+// participate in selecting a development executable.
+func herdrCommand(sys system, provider string, roots ...string) (string, error) {
 	argumentsText := ""
-	for index, argument := range arguments {
-		if canonical, err := filepath.EvalSymlinks(argument); index == 0 && err == nil {
-			argument = canonical
+	if len(roots) > 0 {
+		root := roots[0]
+		if canonical, err := sys.EvalSymlinks(root); err == nil {
+			root = canonical
 		}
-		argumentsText += " " + shellSingleQuote(argument)
+		argumentsText = " " + shellSingleQuote(root)
 	}
-	executable, err := canonicalHerdRDevelopmentExecutable(devRoots...)
+	executable, err := canonicalHerdRDevelopmentExecutable(sys, roots...)
 	if err != nil {
 		return "", err
 	}
 	if executable != "" {
 		quoted := shellSingleQuote(executable)
-		return fmt.Sprintf("AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_DEV_EXECUTABLE=%s exec %s hook herdr %s%s # %s", quoted, quoted, provider, argumentsText, agentLayerHerdRMarker), nil
+		return fmt.Sprintf("AL_DEV_BYPASS_VERSION_DISPATCH=1 AL_DEV_EXECUTABLE=%s exec %s hook herdr %s%s # %s", quoted, quoted, provider, argumentsText, nativehook.HerdRMarker), nil
 	}
-	return fmt.Sprintf("exec al hook herdr %s%s # %s", provider, argumentsText, agentLayerHerdRMarker), nil
+	return fmt.Sprintf("exec al hook herdr %s%s # %s", provider, argumentsText, nativehook.HerdRMarker), nil
 }
 
 // canonicalHerdRDevelopmentExecutable validates and canonicalizes root-scoped dev selection.
-func canonicalHerdRDevelopmentExecutable(roots ...string) (string, error) {
+func canonicalHerdRDevelopmentExecutable(sys system, roots ...string) (string, error) {
 	executable := versiondispatch.DevelopmentExecutableForRoots(roots...)
 	if executable == "" {
 		return "", nil
@@ -71,7 +59,7 @@ func canonicalHerdRDevelopmentExecutable(roots ...string) (string, error) {
 	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(roots...); err != nil {
 		return "", err
 	}
-	canonical, err := filepath.EvalSymlinks(executable)
+	canonical, err := sys.EvalSymlinks(executable)
 	if err != nil {
 		return "", fmt.Errorf("selected development executable %q is missing or unusable: %w", executable, err)
 	}
@@ -79,26 +67,11 @@ func canonicalHerdRDevelopmentExecutable(roots ...string) (string, error) {
 }
 
 func herdrHandler(command string) map[string]any {
-	return map[string]any{chimeHandlerTypeKey: chimeHandlerCommandType, chimeHandlerCommandKey: command, chimeHandlerTimeoutKey: herdrTimeout}
+	return map[string]any{nativehook.TypeKey: nativehook.CommandType, nativehook.CommandKey: command, nativehook.TimeoutKey: herdrTimeout}
 }
 
-func isHerdRHandler(value any) bool {
-	handler, ok := value.(map[string]any)
-	if !ok {
-		return false
-	}
-	if handler[chimeHandlerTypeKey] != chimeHandlerCommandType {
-		return false
-	}
-	command, _ := handler[chimeHandlerCommandKey].(string)
-	// Release and development hooks have always emitted this terminal marker.
-	// A marker in an argument or filename does not establish hook ownership.
-	return strings.HasSuffix(command, " # "+agentLayerHerdRMarker)
-}
-
-func injectClaudeHerdRHookAtRoot(settings map[string]any, configRoot string, devRoots ...string) error {
-	roots := append([]string{configRoot}, devRoots...)
-	command, err := herdrCommandWithDevRoots("claude", []string{configRoot}, roots)
+func injectClaudeHerdRHookAtRoot(sys system, settings map[string]any, roots ...string) error {
+	command, err := herdrCommand(sys, "claude", roots...)
 	if err != nil {
 		return err
 	}
@@ -118,7 +91,7 @@ func injectEventHook(settings map[string]any, event, command string) error {
 			return fmt.Errorf("hooks must be a table")
 		}
 	}
-	entries, _, err := removeManagedHandlers(hooks[event])
+	entries, _, err := nativehook.RemoveHerdRHandlers(hooks[event])
 	if err != nil {
 		return fmt.Errorf("hooks.%s: %w", event, err)
 	}
@@ -126,21 +99,10 @@ func injectEventHook(settings map[string]any, event, command string) error {
 	return nil
 }
 
-func removeManagedHandlers(value any) ([]any, bool, error) {
-	if value == nil {
-		return nil, false, nil
-	}
-	entries, ok := value.([]any)
-	if !ok {
-		return nil, false, fmt.Errorf("must be an array")
-	}
-	return filterHookGroupHandlers(entries, isHerdRHandler, nil)
-}
-
 // Preserve diagnostics for malformed files bearing the literal marker. Only
 // decoded handlers or keys establish ownership for cleanup.
 func herdrCleanupDiagnostic(data []byte, err error) error {
-	if !bytes.Contains(data, []byte(agentLayerHerdRMarker)) {
+	if !bytes.Contains(data, []byte(nativehook.HerdRMarker)) {
 		return nil
 	}
 	return err
@@ -164,7 +126,7 @@ func cleanClaudeHerdRHook(sys system, root string) error {
 	if !ok {
 		return nil
 	}
-	entries, changed, err := removeManagedHandlers(hooks["SessionStart"])
+	entries, changed, err := nativehook.RemoveHerdRHandlers(hooks["SessionStart"])
 	if err != nil {
 		return herdrCleanupDiagnostic(data, err)
 	}
@@ -197,11 +159,11 @@ func writeAgyHerdRHook(sys system, root string) error {
 	// Shared main-checkout Antigravity hooks stay independent of worktree-rooted
 	// development executables so main and sibling worktrees never exec a deleted
 	// worktree's dev binary.
-	command, err := herdrCommand(herdrAgyProvider, root)
+	command, err := herdrCommand(sys, herdrAgyProvider, root)
 	if err != nil {
 		return err
 	}
-	document[agentLayerHerdRMarker] = map[string]any{herdrEnabledKey: true, "PreInvocation": []any{herdrHandler(command)}}
+	document[nativehook.HerdRMarker] = map[string]any{herdrEnabledKey: true, "PreInvocation": []any{herdrHandler(command)}}
 	if err := sys.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -218,10 +180,10 @@ func cleanAgyHerdRHook(sys system, root string) error {
 	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Antigravity hooks %s: %w", path, err))
 	}
-	if _, ok := document[agentLayerHerdRMarker]; !ok {
+	if _, ok := document[nativehook.HerdRMarker]; !ok {
 		return nil
 	}
-	delete(document, agentLayerHerdRMarker)
+	delete(document, nativehook.HerdRMarker)
 	if len(document) == 0 {
 		return sys.Remove(path)
 	}
@@ -271,7 +233,7 @@ func cleanProviderHerdRHook(sys system, root, provider string) error {
 	var malformed error
 	changed := false
 	for event, entries := range hooks {
-		kept, removed, err := removeManagedHandlers(entries)
+		kept, removed, err := nativehook.RemoveHerdRHandlers(entries)
 		if err != nil {
 			malformed = fmt.Errorf("clean %s hooks.%s: %w", provider, event, err)
 			continue
@@ -306,7 +268,7 @@ func cleanProviderHerdRHook(sys system, root, provider string) error {
 	return writeJSONObjectFile(sys, path, document, 0o600)
 }
 
-func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot string, devRoots ...string) error {
+func injectMuseHerdRHook(sys system, document map[string]any, enabled bool, roots ...string) error {
 	raw, exists := document[hooksKey]
 	hooks := map[string]any{}
 	if exists {
@@ -317,13 +279,12 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot strin
 		}
 	}
 	for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
-		entries, _, err := removeManagedHandlers(hooks[event])
+		entries, _, err := nativehook.RemoveHerdRHandlers(hooks[event])
 		if err != nil {
 			return fmt.Errorf("muse hooks.%s: %w", event, err)
 		}
 		if enabled {
-			roots := append([]string{configRoot}, devRoots...)
-			command, err := herdrCommandWithDevRoots("muse", []string{configRoot}, roots)
+			command, err := herdrCommand(sys, "muse", roots...)
 			if err != nil {
 				return err
 			}
@@ -339,76 +300,6 @@ func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot strin
 		delete(document, hooksKey)
 	} else {
 		document[hooksKey] = hooks
-	}
-	return nil
-}
-
-func applyCodexHerdRHook(editor *tomlpatch.Editor, path string, enabled bool, roots ...string) (bool, error) {
-	// Markers inside multiline strings are user content, not an owned block.
-	start, end := -1, -1
-	var markerErr error
-	tomlpatch.WalkLinesOutsideMultiline(editor.Lines, func(index int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
-		switch strings.TrimSpace(line) {
-		case codexHerdRBeginMarker:
-			if start >= 0 {
-				markerErr = fmt.Errorf("duplicate HerdR hook markers in %s", path)
-				return tomlpatch.LineWalkResult{Stop: true}
-			}
-			start = index
-		case codexHerdREndMarker:
-			if start < 0 || end >= 0 {
-				markerErr = fmt.Errorf("invalid HerdR hook markers in %s", path)
-				return tomlpatch.LineWalkResult{Stop: true}
-			}
-			end = index
-		}
-		return tomlpatch.LineWalkResult{}
-	})
-	if markerErr != nil {
-		return false, markerErr
-	}
-	if start >= 0 && end < 0 {
-		return false, fmt.Errorf("unterminated HerdR hook marker in %s", path)
-	}
-	changed := false
-	var preserved []string
-	if start >= 0 {
-		preserved = preserveCodexNativeHookState(editor.Lines[start+1 : end])
-		editor.Lines = slices.Delete(editor.Lines, start, end+1)
-		changed = true
-	}
-	if !enabled {
-		if len(preserved) > 0 {
-			editor.AppendBlock(preserved)
-		}
-		return changed, nil
-	}
-	if editor.HasRootAssignment(hooksKey) {
-		return false, fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, hooksKey)
-	}
-	var args []string
-	if len(roots) > 0 && roots[0] != "" {
-		args = []string{roots[0]}
-	}
-	command, err := herdrCommandWithDevRoots("codex", args, roots)
-	if err != nil {
-		return false, err
-	}
-	editor.AppendBlock([]string{codexHerdRBeginMarker,
-		"[[hooks.SessionStart]]", "[[hooks.SessionStart.hooks]]", herdrCommandHookType, fmt.Sprintf("command = %q", command), fmt.Sprintf("timeout = %d", herdrTimeout),
-		"[[hooks.UserPromptSubmit]]", "[[hooks.UserPromptSubmit.hooks]]", herdrCommandHookType, fmt.Sprintf("command = %q", command), fmt.Sprintf("timeout = %d", herdrTimeout),
-		codexHerdREndMarker})
-	if len(preserved) > 0 {
-		editor.AppendBlock(preserved)
-	}
-	return true, nil
-}
-
-func preserveCodexNativeHookState(lines []string) []string {
-	for index, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "[hooks.state") {
-			return append([]string(nil), lines[index:]...)
-		}
 	}
 	return nil
 }

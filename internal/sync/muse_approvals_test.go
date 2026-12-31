@@ -15,6 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 func TestMuseApprovalsSyncPreservesUserHooksAndRevokesOwnedRules(t *testing.T) {
@@ -145,7 +146,7 @@ func TestMuseApprovalHookRegistrationIsStableAcrossModeAndClientChanges(t *testi
 			require.Len(t, entries, 1)
 			require.Equal(t, "mcp__.*", entries[0].Matcher)
 			require.Len(t, entries[0].Hooks, 1)
-			require.Equal(t, chimeHandlerCommandType, entries[0].Hooks[0].Type)
+			require.Equal(t, nativehook.CommandType, entries[0].Hooks[0].Type)
 			require.Equal(t, expectedCommand, entries[0].Hooks[0].Command)
 		})
 	}

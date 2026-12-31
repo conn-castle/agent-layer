@@ -2,6 +2,7 @@ package sync
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -21,12 +22,15 @@ type skillFS interface {
 }
 
 // system is the path-based filesystem seam that lets package tests inject
-// faults. Symlink resolution and operations pinned to an open directory use the
-// OS directly: their guarantees depend on real descriptors.
+// faults. Shared containment checks, no-follow reads, and operations pinned to
+// an open directory use the OS directly: their guarantees depend on real
+// descriptors or a complete ancestor walk.
 type system interface {
 	skillFS
 	Stat(name string) (os.FileInfo, error)
 	Remove(name string) error
+	EvalSymlinks(path string) (string, error)
+	EnsurePrivateDir(path string) error
 }
 
 // realSystem implements system using the OS.
@@ -38,6 +42,8 @@ func (realSystem) Symlink(oldname, newname string) error        { return os.Syml
 func (realSystem) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
 func (realSystem) Chmod(path string, perm os.FileMode) error    { return os.Chmod(path, perm) }
 func (realSystem) Remove(name string) error                     { return os.Remove(name) }
+func (realSystem) EvalSymlinks(path string) (string, error)     { return filepath.EvalSymlinks(path) }
+func (realSystem) EnsurePrivateDir(path string) error           { return fsutil.EnsurePrivateDir(path) }
 func (realSystem) RemoveAll(path string) error                  { return os.RemoveAll(path) }
 func (realSystem) Rename(oldpath string, newpath string) error  { return os.Rename(oldpath, newpath) }
 

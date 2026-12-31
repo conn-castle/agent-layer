@@ -9,7 +9,6 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
@@ -33,13 +32,13 @@ const grokCompatKeyClaude = "claude"
 const grokCompatKeyAgents = "agents"
 
 func (p Policy) writeGrokTrustedFoldersForWorkspace(sys system, configRoot, workspaceRoot string) error {
-	absRoot, err := grokTrustedFolderRoot(workspaceRoot)
+	absRoot, err := grokTrustedFolderRoot(sys, workspaceRoot)
 	if err != nil {
 		return err
 	}
 
 	homeDir := filepath.Join(configRoot, ".grok-config")
-	if err := fsutil.EnsurePrivateDir(homeDir); err != nil {
+	if err := sys.EnsurePrivateDir(homeDir); err != nil {
 		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)
 	}
 
@@ -72,7 +71,7 @@ func (p Policy) writeGrokTrustedFoldersForWorkspace(sys system, configRoot, work
 	return nil
 }
 
-func grokTrustedFolderRoot(root string) (string, error) {
+func grokTrustedFolderRoot(sys system, root string) (string, error) {
 	if strings.TrimSpace(root) == "" {
 		return "", fmt.Errorf("%s", messages.SyncGrokTrustRootRequired)
 	}
@@ -80,7 +79,7 @@ func grokTrustedFolderRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf(messages.SyncGrokTrustRootResolveFailedFmt, root, err)
 	}
-	canonicalRoot, err := filepath.EvalSymlinks(absRoot)
+	canonicalRoot, err := sys.EvalSymlinks(absRoot)
 	if err != nil {
 		return "", fmt.Errorf(messages.SyncGrokTrustRootResolveFailedFmt, absRoot, err)
 	}
@@ -103,12 +102,12 @@ type grokHomeCompatFile struct {
 // GROK_HOME config so Grok does not load .claude/CLAUDE.md alongside AGENTS.md.
 func writeGrokHomeClaudeCompat(sys system, root string) error {
 	homeDir := filepath.Join(root, ".grok-config")
-	if err := fsutil.EnsurePrivateDir(homeDir); err != nil {
+	if err := sys.EnsurePrivateDir(homeDir); err != nil {
 		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)
 	}
 
 	path := filepath.Join(homeDir, "config.toml")
-	exists, err := validateGrokConfigFile(sys, path)
+	exists, err := regularFileExists(sys, path, messages.SyncGrokConfigTargetConflictFmt)
 	if err != nil {
 		return err
 	}

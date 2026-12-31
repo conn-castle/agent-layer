@@ -19,39 +19,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-const codexHeader = `# ` + projection.GeneratedFileMarker + ` — MAY CONTAIN SECRETS
-# This file is gitignored. Do not commit or share it.
-# Source: .agent-layer/config.toml
-# Regenerate: al sync
-
-`
-
-const codexHeaderWithStatusline = `# GENERATED FILE — MAY CONTAIN SECRETS
-# This file is gitignored. Do not commit or share it.
-# Sources:
-# - .agent-layer/config.toml
-# - .agent-layer/codex-statusline.toml
-# Regenerate: al sync
-
-`
-
-const codexPartialHeader = `# PARTIALLY GENERATED FILE - MAY CONTAIN SECRETS
-# This file is gitignored. Do not commit or share it.
-# Agent Layer refreshes known managed entries from .agent-layer/config.toml.
-# Agent Layer-owned entries (model, approvals, statusline, feature toggles, mcp_servers, and this repo's project trust) are refreshed or replaced from source; unrelated Codex/user runtime entries are preserved.
-# Removed arbitrary passthrough entries outside known Agent Layer-owned paths may need manual cleanup.
-# Regenerate managed entries: al sync
-
-`
-
-const (
-	codexAgentLayerToolNamespace     = "mcp__agent_layer"
-	codexCodeModeKey                 = "code_mode"
-	codexDirectOnlyToolNamespacesKey = "direct_only_tool_namespaces"
-)
+const codexAgentLayerToolNamespace = "mcp__agent_layer"
 
 func (p Policy) shouldWriteMainCodexHome(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
 	cfg := project.Config.Agents.Codex
@@ -112,7 +85,7 @@ func (p Policy) writeCodexConfigAtTarget(
 	if err != nil {
 		return nil, err
 	}
-	content, warning, err := mergeCodexConfig(path, existing, managed)
+	content, warning, err := codexmerge.Merge(path, existing, managed)
 	if err != nil {
 		return nil, err
 	}
@@ -121,6 +94,48 @@ func (p Policy) writeCodexConfigAtTarget(
 	}
 
 	return warning, nil
+}
+
+func readExistingCodexConfig(sys system, path string) (string, error) {
+	data, err := readRegularFile(sys, path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf(messages.SyncReadFailedFmt, path, err)
+	}
+	return string(data), nil
+}
+
+// cleanCodexChimeHook removes both managed hooks when Codex is disabled.
+// A linked config is left alone unless we would have to rewrite it.
+func cleanCodexChimeHook(sys system, root string) error {
+	target, exists, err := existingChimeCleanupTarget(sys, root, projection.CodexConfigPath)
+	if err != nil || !exists {
+		return err
+	}
+	path := target.path
+	existing, err := readExistingCodexConfig(sys, path)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(existing) == "" {
+		return nil
+	}
+	content, changed, err := codexmerge.RemoveManagedHooks(path, existing)
+	if !changed {
+		return err
+	}
+	if writeErr := target.checkWritable(); writeErr != nil {
+		return writeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := sys.WriteFileAtomic(path, []byte(content), target.mode); err != nil {
+		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
+	}
+	return nil
 }
 
 // codexHerdRTitleDisabledWarning reads the just-synced project-local config,
@@ -292,17 +307,17 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 	project *config.ProjectConfig,
 	placeholderEnv map[string]string,
 	includeCLISettings bool,
-) (codexManagedConfig, error) {
-	trustedRoot, err := codexTrustedProjectRoot(targetRoot)
+) (codexmerge.Managed, error) {
+	trustedRoot, err := codexTrustedProjectRoot(sys, targetRoot)
 	if err != nil {
-		return codexManagedConfig{}, err
+		return codexmerge.Managed{}, err
 	}
 	sharedTarget := filepath.Clean(targetRoot) == filepath.Clean(configRoot)
 	var worktreeTrustRoot string
 	if sharedTarget && filepath.Clean(workspaceRoot) != filepath.Clean(configRoot) {
-		worktreeTrustRoot, err = codexTrustedProjectRoot(workspaceRoot)
+		worktreeTrustRoot, err = codexTrustedProjectRoot(sys, workspaceRoot)
 		if err != nil {
-			return codexManagedConfig{}, err
+			return codexmerge.Managed{}, err
 		}
 	}
 
@@ -310,24 +325,24 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 	if err := ensureNoLegacyAgentSpecificChime(
 		"agents.codex.agent_specific.hooks",
 		project.Config.Agents.Codex.AgentSpecific[hooksKey],
-		agentLayerCodexChimeCommand,
+		chime.CodexHookCommand,
 	); err != nil {
-		return codexManagedConfig{}, err
+		return codexmerge.Managed{}, err
 	}
 
 	agentSpecific, _, err := codexAgentSpecificForOutput(sys, configRoot, &project.Config, includeCLISettings)
 	if err != nil {
-		return codexManagedConfig{}, err
+		return codexmerge.Managed{}, err
 	}
 	if _, ok := projection.BuiltInDispatchServer(project.Config, projection.ClientCodex); ok {
 		agentSpecific, err = injectCodexAgentLayerDirectToolNamespace(agentSpecific)
 		if err != nil {
-			return codexManagedConfig{}, err
+			return codexmerge.Managed{}, err
 		}
 	}
 
 	var builder strings.Builder
-	builder.WriteString(codexPartialHeader)
+	builder.WriteString(codexmerge.Header)
 
 	if includeCLISettings {
 		if project.Config.Agents.Codex.Model != "" && !config.HasProviderPassthroughKey(agentSpecific, config.CodexModelKey) {
@@ -355,81 +370,35 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 
 	herdREnabled := config.IsAgentEnabled(project.Config.Agents.Codex.Enabled)
 
-	// Write agent-specific root keys/tables before managed MCP tables so any
-	// scalar overrides remain at the TOML root.
-	managedHookEvents := codexManagedHookEvents(chimeEnabled, herdREnabled)
-	// Normalize a copy only for rendering; the merge reads title precedence
-	// directly from the original agent_specific and native configuration.
-	outputSpecific := agentSpecific
-	if herdREnabled {
-		title, err := codexManagedTerminalTitle(agentSpecific, nil)
-		if err != nil {
-			return codexManagedConfig{}, err
-		}
-		outputSpecific = maps.Clone(agentSpecific)
-		if outputSpecific == nil {
-			outputSpecific = map[string]any{}
-		}
-		tui, _ := agentSpecific[codexTUIKey].(map[string]any)
-		tui = maps.Clone(tui)
-		if tui == nil {
-			tui = map[string]any{}
-		}
-		tui[codexTerminalTitleKey] = title
-		outputSpecific[codexTUIKey] = tui
+	// Write passthrough scalars before the managed tables so they stay at the root.
+	outputSpecific, err := codexmerge.ForOutput(agentSpecific, chimeEnabled, herdREnabled)
+	if err != nil {
+		return codexmerge.Managed{}, err
 	}
-
-	if err := appendCodexAgentSpecific(&builder, withoutEmptyCodexHookEvents(outputSpecific, managedHookEvents)); err != nil {
-		return codexManagedConfig{}, err
+	if err := appendCodexAgentSpecific(&builder, outputSpecific); err != nil {
+		return codexmerge.Managed{}, err
 	}
 	if err := appendCodexTrustedProject(&builder, trustedRoot, agentSpecific, false); err != nil {
-		return codexManagedConfig{}, err
+		return codexmerge.Managed{}, err
 	}
 	if worktreeTrustRoot != "" && worktreeTrustRoot != trustedRoot {
 		if err := appendCodexTrustedProject(&builder, worktreeTrustRoot, agentSpecific, true); err != nil {
-			return codexManagedConfig{}, err
+			return codexmerge.Managed{}, err
 		}
 	}
 
 	if chimeEnabled {
-		appendCodexSectionBreak(&builder)
-		appendCodexChimeBlock(&builder)
+		appendCodexBlock(&builder, codexmerge.ChimeBlock())
 	}
-	// Shared main-home Codex config (<configRoot>/.codex/config.toml) must stay
-	// independent of worktree-rooted development executables so main and sibling
-	// worktrees never execute a deleted worktree's dev binary. Worktree-local
-	// disposable layers (<workspaceRoot>/.codex/config.toml) honor dev builds
-	// rooted in either checkout. The MCP builders below take the target root and
-	// configRoot as their two provenance roots, which yields main only for the
-	// shared home and worktree plus main for the worktree layer. The HerdR hook
-	// pairs configRoot with hookDevRoot for the same result.
-	hookDevRoot := configRoot
-	if !sharedTarget {
-		hookDevRoot = workspaceRoot
-	}
+	// The shared home targets configRoot, so neither its hook nor its MCP
+	// launchers can select a development executable from a disposable worktree.
+	var herdRCommand string
 	if herdREnabled {
-		var command string
-		var err error
-		if sharedTarget {
-			command, err = herdrCommand("codex", configRoot)
-		} else {
-			command, err = herdrCommandForWorkspace("codex", configRoot, workspaceRoot)
-		}
+		herdRCommand, err = herdrCommand(sys, "codex", configRoot, targetRoot)
 		if err != nil {
-			return codexManagedConfig{}, err
+			return codexmerge.Managed{}, err
 		}
-		appendCodexSectionBreak(&builder)
-		builder.WriteString(codexHerdRBeginMarker)
-		builder.WriteByte('\n')
-		builder.WriteString("[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\n")
-		builder.WriteString(`type = "command"` + "\n")
-		fmt.Fprintf(&builder, "command = %q\n", command)
-		fmt.Fprintf(&builder, "timeout = %d\n", herdrTimeout)
-		builder.WriteString("[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\n")
-		builder.WriteString(`type = "command"` + "\n")
-		fmt.Fprintf(&builder, "command = %q\n", command)
-		fmt.Fprintf(&builder, "timeout = %d\n", herdrTimeout)
-		builder.WriteString(codexHerdREndMarker + "\n")
+		appendCodexBlock(&builder, codexmerge.HerdRBlock(herdRCommand))
 	}
 
 	launcherOpts := p.dispatchLauncherOptions()
@@ -440,15 +409,15 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 	if config.HasProviderPassthroughKey(agentSpecific, config.CodexMCPServersKey) {
 		builtIn, ok, err := projection.RootedBuiltInDispatchServerForRoots(project.Config, projection.ClientCodex, targetRoot, configRoot, launcherOpts)
 		if err != nil {
-			return codexManagedConfig{}, err
+			return codexmerge.Managed{}, err
 		}
 		if ok {
 			servers, isTable := agentSpecific[config.CodexMCPServersKey].(map[string]any)
 			if !isTable {
-				return codexManagedConfig{}, errors.New("agents.codex.agent_specific.mcp_servers must be a table")
+				return codexmerge.Managed{}, errors.New("agents.codex.agent_specific.mcp_servers must be a table")
 			}
 			if _, exists := servers[projection.BuiltInDispatchServerID]; exists {
-				return codexManagedConfig{}, fmt.Errorf("agents.codex.agent_specific.mcp_servers.%s is reserved for Agent Dispatch", projection.BuiltInDispatchServerID)
+				return codexmerge.Managed{}, fmt.Errorf("agents.codex.agent_specific.mcp_servers.%s is reserved for Agent Dispatch", projection.BuiltInDispatchServerID)
 			}
 			resolved = []projection.ResolvedMCPServer{builtIn}
 		}
@@ -464,7 +433,7 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 			launcherOpts,
 		)
 		if err != nil {
-			return codexManagedConfig{}, err
+			return codexmerge.Managed{}, err
 		}
 
 	}
@@ -480,7 +449,7 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 		switch server.Transport {
 		case config.TransportHTTP:
 			if err := writeCodexHTTPServer(&builder, server, placeholderEnv); err != nil {
-				return codexManagedConfig{}, err
+				return codexmerge.Managed{}, err
 			}
 		case config.TransportStdio:
 			var forwarded []string
@@ -500,83 +469,29 @@ func (p Policy) buildCodexManagedConfigAtTarget(
 					forwarded = slices.Compact(forwarded)
 					wrapped, err := projection.RootedMCPExecServer(projection.ClientCodex, server.ID, targetRoot, configRoot, launcherOpts)
 					if err != nil {
-						return codexManagedConfig{}, fmt.Errorf(messages.SyncMCPServerErrorFmt, server.ID, err)
+						return codexmerge.Managed{}, fmt.Errorf(messages.SyncMCPServerErrorFmt, server.ID, err)
 					}
 					server = wrapped
 					break
 				}
 			}
 			if err := writeCodexStdioServer(&builder, server, placeholderEnv, forwarded); err != nil {
-				return codexManagedConfig{}, err
+				return codexmerge.Managed{}, err
 			}
 		default:
-			return codexManagedConfig{}, fmt.Errorf(messages.MCPServerUnsupportedTransportFmt, server.ID, server.Transport)
+			return codexmerge.Managed{}, fmt.Errorf(messages.MCPServerUnsupportedTransportFmt, server.ID, server.Transport)
 		}
 	}
 
-	return codexManagedConfig{
+	return codexmerge.Managed{
 		Content:            builder.String(),
 		TrustedRoot:        trustedRoot,
 		WorktreeTrustRoot:  worktreeTrustRoot,
 		PruneWorktreeTrust: sharedTarget,
-		ProjectRoot:        configRoot,
-		WorkspaceRoot:      hookDevRoot,
 		AgentSpecific:      agentSpecific,
 		ChimeEnabled:       chimeEnabled,
-		HerdREnabled:       herdREnabled,
+		HerdRCommand:       herdRCommand,
 	}, nil
-}
-
-// codexManagedHookEvents lists the hook events that receive a managed
-// [[hooks.<event>]] array table: Stop for the chime, and SessionStart plus
-// UserPromptSubmit for HerdR.
-func codexManagedHookEvents(chimeEnabled bool, herdREnabled bool) []string {
-	var events []string
-	if chimeEnabled {
-		events = append(events, codexStopKey)
-	}
-	if herdREnabled {
-		events = append(events, codexSessionStartKey, codexUserPromptKey)
-	}
-	return events
-}
-
-// isEmptyCodexHookList reports whether value is an explicitly empty hook list.
-func isEmptyCodexHookList(value any) bool {
-	entries, ok := value.([]any)
-	return ok && len(entries) == 0
-}
-
-// withoutEmptyCodexHookEvents returns agentSpecific without explicitly empty
-// hooks.<event> lists for events that also receive a managed [[hooks.<event>]]
-// array table. TOML cannot declare `<event> = []` alongside that array table,
-// and an empty user list contributes no handlers, so the managed entry alone is
-// the combined list. agentSpecific itself is left unchanged for the merge path.
-func withoutEmptyCodexHookEvents(agentSpecific map[string]any, events []string) map[string]any {
-	hooks, ok := agentSpecific[hooksKey].(map[string]any)
-	if !ok {
-		return agentSpecific
-	}
-	var filtered map[string]any
-	for _, event := range events {
-		if !isEmptyCodexHookList(hooks[event]) {
-			continue
-		}
-		if filtered == nil {
-			filtered = maps.Clone(hooks)
-		}
-		delete(filtered, event)
-	}
-	if filtered == nil {
-		return agentSpecific
-	}
-	out := maps.Clone(agentSpecific)
-	if len(filtered) == 0 {
-		delete(out, hooksKey)
-	} else {
-		out[hooksKey] = filtered
-	}
-	return out
 }
 
 // injectCodexAgentLayerDirectToolNamespace keeps Agent Dispatch outside Codex
@@ -586,17 +501,17 @@ func injectCodexAgentLayerDirectToolNamespace(agentSpecific map[string]any) (map
 	if agentSpecific == nil {
 		agentSpecific = make(map[string]any)
 	}
-	features, err := codexAgentSpecificTable(agentSpecific, codexFeaturesKey, "agents.codex.agent_specific.features")
+	features, err := codexAgentSpecificTable(agentSpecific, codexmerge.FeaturesKey, "agents.codex.agent_specific.features")
 	if err != nil {
 		return nil, err
 	}
-	codeMode, err := codexAgentSpecificTable(features, codexCodeModeKey, "agents.codex.agent_specific.features.code_mode")
+	codeMode, err := codexAgentSpecificTable(features, codexmerge.CodeModeKey, "agents.codex.agent_specific.features.code_mode")
 	if err != nil {
 		return nil, err
 	}
 
 	var namespaces []string
-	if configured, ok := codeMode[codexDirectOnlyToolNamespacesKey]; ok {
+	if configured, ok := codeMode[codexmerge.DirectOnlyToolNamespacesKey]; ok {
 		switch values := configured.(type) {
 		case []string:
 			namespaces = append(namespaces, values...)
@@ -604,19 +519,19 @@ func injectCodexAgentLayerDirectToolNamespace(agentSpecific map[string]any) (map
 			for _, value := range values {
 				namespace, ok := value.(string)
 				if !ok {
-					return nil, fmt.Errorf("agents.codex.agent_specific.features.code_mode.%s must contain only strings", codexDirectOnlyToolNamespacesKey)
+					return nil, fmt.Errorf("agents.codex.agent_specific.features.code_mode.%s must contain only strings", codexmerge.DirectOnlyToolNamespacesKey)
 				}
 				namespaces = append(namespaces, namespace)
 			}
 		default:
-			return nil, fmt.Errorf("agents.codex.agent_specific.features.code_mode.%s must be an array of strings", codexDirectOnlyToolNamespacesKey)
+			return nil, fmt.Errorf("agents.codex.agent_specific.features.code_mode.%s must be an array of strings", codexmerge.DirectOnlyToolNamespacesKey)
 		}
 	}
 	if slices.Contains(namespaces, codexAgentLayerToolNamespace) {
-		codeMode[codexDirectOnlyToolNamespacesKey] = namespaces
+		codeMode[codexmerge.DirectOnlyToolNamespacesKey] = namespaces
 		return agentSpecific, nil
 	}
-	codeMode[codexDirectOnlyToolNamespacesKey] = append(namespaces, codexAgentLayerToolNamespace)
+	codeMode[codexmerge.DirectOnlyToolNamespacesKey] = append(namespaces, codexAgentLayerToolNamespace)
 	return agentSpecific, nil
 }
 
@@ -633,7 +548,7 @@ func codexAgentSpecificTable(parent map[string]any, key string, path string) (ma
 	return table, nil
 }
 
-func codexTrustedProjectRoot(root string) (string, error) {
+func codexTrustedProjectRoot(sys system, root string) (string, error) {
 	if strings.TrimSpace(root) == "" {
 		return "", errors.New(messages.SyncCodexTrustRootRequired)
 	}
@@ -644,7 +559,7 @@ func codexTrustedProjectRoot(root string) (string, error) {
 	if err := validateCodexTrustedProjectRoot(absRoot); err != nil {
 		return "", err
 	}
-	canonicalRoot, err := filepath.EvalSymlinks(absRoot)
+	canonicalRoot, err := sys.EvalSymlinks(absRoot)
 	if err != nil {
 		return "", fmt.Errorf(messages.SyncCodexTrustRootResolveFailedFmt, absRoot, err)
 	}
@@ -683,10 +598,14 @@ func appendCodexTrustedProject(builder *strings.Builder, repoRoot string, agentS
 	if definesProject {
 		return nil
 	}
-	appendCodexSectionBreak(builder)
-	block := renderProjectBlock(repoRoot, map[string]any{providertrust.CodexTrustLevelKey: providertrust.CodexTrustLevelTrusted}, trackedWorktreeTrust)
-	builder.WriteString(strings.Join(block, "\n") + "\n")
+	block := codexmerge.ProjectBlock(repoRoot, map[string]any{providertrust.CodexTrustLevelKey: providertrust.CodexTrustLevelTrusted}, trackedWorktreeTrust)
+	appendCodexBlock(builder, block)
 	return nil
+}
+
+func appendCodexBlock(builder *strings.Builder, lines []string) {
+	appendCodexSectionBreak(builder)
+	builder.WriteString(strings.Join(lines, "\n") + "\n")
 }
 
 func appendCodexSectionBreak(builder *strings.Builder) {
@@ -701,20 +620,8 @@ func appendCodexSectionBreak(builder *strings.Builder) {
 	builder.WriteString("\n\n")
 }
 
-func appendCodexChimeBlock(builder *strings.Builder) {
-	builder.WriteString(codexChimeBeginMarker)
-	builder.WriteByte('\n')
-	builder.WriteString("[[hooks.Stop]]\n")
-	builder.WriteString("[[hooks.Stop.hooks]]\n")
-	builder.WriteString("type = \"command\"\n")
-	fmt.Fprintf(builder, "command = %q\n", agentLayerCodexChimeCommand)
-	fmt.Fprintf(builder, "timeout = %d\n", agentLayerChimeTimeout)
-	builder.WriteString(codexChimeEndMarker)
-	builder.WriteByte('\n')
-}
-
 func codexAgentSpecificDefinesProject(agentSpecific map[string]any, repoRoot string) (bool, error) {
-	projects, ok := agentSpecific[codexProjectsKey]
+	projects, ok := agentSpecific[config.CodexProjectsKey]
 	if !ok {
 		return false, nil
 	}

@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -24,7 +26,13 @@ func TestWriteCodexConfig_MergesSharedStateAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonical root: %v", err)
 	}
-	writeExistingCodexConfig(t, root, "# user note\n"+codexHeader+`
+	writeExistingCodexConfig(t, root, `# user note
+# GENERATED FILE — MAY CONTAIN SECRETS
+# This file is gitignored. Do not commit or share it.
+# Source: .agent-layer/config.toml
+# Regenerate: al sync
+
+
 model = "old-model"
 features = { apps = false, plugins = false, browser_use = false, custom = true }
 tui.status_line = ["old-status"]
@@ -755,7 +763,7 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 	t.Parallel()
 	root := t.TempDir()
 	userGroup := "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = \"echo user\"\ntimeout = 2\ntype = \"command\"\n"
-	unmarkedChime := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = %q\ntimeout = 5\ntype = \"command\"\n", agentLayerCodexChimeCommand)
+	unmarkedChime := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = %q\ntimeout = 5\ntype = \"command\"\n", chime.CodexHookCommand)
 	// Shape left by earlier releases: duplicated user groups split by another table,
 	// an unmarked chime copy, and the marked chime block.
 	writeExistingCodexConfig(t, root, codexPartialHeader+"\n[hooks]\n"+userGroup+"\n[notice]\nhide = true\n\n"+
@@ -884,7 +892,7 @@ type = "command"
 command = %q
 timeout = 5
 description = "user-owned"
-`, agentLayerCodexChimeCommand)
+`, chime.CodexHookCommand)
 
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("write enabled=%t", enabled), func(t *testing.T) {
@@ -1081,7 +1089,7 @@ func TestWriteCodexConfig_ChimeMigratesLegacyDirectSoundGroups(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			group := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 5\n", legacyAgentLayerCodexChimeCommand)
+			group := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 5\n", chime.LegacyCodexHookCommand)
 			if marked {
 				group = codexChimeBeginMarker + "\n" + group + codexChimeEndMarker + "\n"
 			}
@@ -1214,7 +1222,7 @@ func TestWriteCodexConfig_ChimeRejectsLegacyAgentSpecificHook(t *testing.T) {
 			Agents: config.AgentsConfig{
 				Codex: config.CodexConfig{AgentSpecific: map[string]any{
 					"hooks": map[string]any{
-						"Stop": []any{map[string]any{"hooks": []any{chimeHandler(agentLayerCodexChimeCommand)}}},
+						"Stop": []any{map[string]any{"hooks": []any{chimeHandler(chime.CodexHookCommand)}}},
 					},
 				}},
 			},
@@ -1477,58 +1485,6 @@ func TestWriteCodexConfig_AgentSpecificManagedScalarTableFails(t *testing.T) {
 	}
 }
 
-func TestMergeCodexConfig_FailsOnInvalidManagedFragment(t *testing.T) {
-	t.Parallel()
-	_, _, err := mergeCodexConfig("config.toml", "", codexManagedConfig{
-		Content:     "[broken\n",
-		TrustedRoot: t.TempDir(),
-	})
-	if err == nil || !strings.Contains(err.Error(), "generated Codex config is invalid TOML") {
-		t.Fatalf("expected invalid managed fragment error, got %v", err)
-	}
-}
-
-func TestMergeCodexConfig_PreservesNestedInlineFloatAndMultilineBlankLines(t *testing.T) {
-	t.Parallel()
-	existing := codexPartialHeader + "\ndeveloper_instructions = \"\"\"\nPara 1\n\n\nPara 2\n\"\"\"\n\n[features]\ncode_mode = { ratio = 1.0, enabled = true }\n"
-	managed := codexManagedConfig{
-		Content:     codexPartialHeader + "\n[features.code_mode]\ndirect_only_tool_namespaces = [\"mcp__agent_layer\"]\n",
-		TrustedRoot: t.TempDir(),
-	}
-	merged, _, err := mergeCodexConfig("config.toml", existing, managed)
-	if err != nil {
-		t.Fatalf("mergeCodexConfig: %v", err)
-	}
-	parsed := parseCodexConfig(t, merged)
-	if got := parsed["developer_instructions"]; got != "Para 1\n\n\nPara 2\n" {
-		t.Fatalf("developer_instructions = %q, want preserved triple newline", got)
-	}
-	if ratio, ok := tomlpatch.ValueAtPath(parsed, []string{"features", "code_mode", "ratio"}); !ok || ratio != float64(1.0) {
-		t.Fatalf("features.code_mode.ratio = %#v (%T), want float64(1.0)", ratio, ratio)
-	}
-}
-
-func TestCodexPathHandledElsewhere_ClassifiesManagedAndPassthroughPaths(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		path []string
-		want bool
-	}{
-		{path: []string{config.CodexModelKey}, want: true},
-		{path: []string{config.CodexProjectsKey, "/repo"}, want: true},
-		{path: []string{"features", config.CodexFeatureAppsKey}, want: true},
-		{path: []string{"features", "custom"}, want: false},
-		{path: []string{"tui", "status_line"}, want: true},
-		{path: []string{"tui", "notifications"}, want: false},
-		{path: []string{"custom", "leaf"}, want: false},
-	}
-	for _, tt := range tests {
-		if got := codexPathHandledElsewhere(tt.path); got != tt.want {
-			t.Fatalf("codexPathHandledElsewhere(%#v) = %v, want %v", tt.path, got, tt.want)
-		}
-	}
-}
-
 func writeExistingCodexConfig(t *testing.T, root string, content string) {
 	t.Helper()
 	path := filepath.Join(root, ".codex", "config.toml")
@@ -1569,12 +1525,12 @@ func codexAgentSpecificStopForTest(command string) map[string]any {
 	}}}
 }
 
-func assertCodexStopEntries(t *testing.T, content string, command string, chime bool) {
+func assertCodexStopEntries(t *testing.T, content string, command string, chimeEnabled bool) {
 	t.Helper()
 	value, ok := tomlpatch.ValueAtPath(parseCodexConfig(t, content), []string{"hooks", "Stop"})
 	entries, array := value.([]any)
 	wantChime := 0
-	if chime {
+	if chimeEnabled {
 		wantChime = 1
 	}
 	if !ok || !array || len(entries) != 1+wantChime {
@@ -1597,7 +1553,7 @@ func assertCodexStopEntries(t *testing.T, content string, command string, chime 
 		if reflect.DeepEqual(handler, map[string]any{"type": "command", "command": command, "timeout": int64(2)}) {
 			userCount++
 		}
-		if chimeHandlerMatchesAny(handler, managedChimeCommandVariants(agentLayerCodexChimeCommand)) {
+		if chime.MatchesAny(handler, chime.CommandVariants(chime.CodexHookCommand)) {
 			chimeCount++
 		}
 	}
@@ -1612,7 +1568,5 @@ func assertCodexStopEntries(t *testing.T, content string, command string, chime 
 }
 
 func codexChimeBlockForTest() string {
-	var builder strings.Builder
-	appendCodexChimeBlock(&builder)
-	return builder.String()
+	return strings.Join(codexmerge.ChimeBlock(), "\n") + "\n"
 }
