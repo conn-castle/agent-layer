@@ -53,11 +53,20 @@ func PIDLive(pid int) (bool, error) {
 
 // GroupStopped checks an unreaped leader and its original group while
 // RetainChildProcesses is active. Avoid a full scan while the leader runs.
-func GroupStopped(pgid int) (bool, error) {
+func GroupStopped(pgid int) (bool, error) { return groupStopped(pgid, false) }
+
+// groupStopped checks whether the unreaped leader and its original group have
+// stopped. killed reports that SIGKILL was delivered to the leader and group
+// without error (on Linux without a subreaper, this relies on SIGKILL/fork
+// serialization for signalable members and accepts that unsignalable
+// descendants reaped before Getpgid cannot be distinguished from host churn).
+func groupStopped(pgid int, killed bool) (bool, error) {
 	if live, err := PIDLive(pgid); err != nil || live {
 		return false, err
 	}
-	return confirmStopped(pgid, groupState)
+	return confirmStopped(pgid, func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
+		return groupState(id, dead, confirm, killed)
+	})
 }
 
 // A member can fork after the listing and exit before its state is read.
@@ -286,7 +295,7 @@ func stopGroup(leader *os.Process, sig syscall.Signal) error {
 	signalErr := send()
 	deadline := time.Now().Add(cleanupAllowance)
 	for {
-		done, err := GroupStopped(pgid)
+		done, err := groupStopped(pgid, sig == syscall.SIGKILL && signalErr == nil)
 		if err == nil && done {
 			return nil
 		}

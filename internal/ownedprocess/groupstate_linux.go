@@ -72,10 +72,18 @@ func readProcStat(pid int) (state byte, start string, err error) {
 }
 
 // groupState observes the leader and its original group without reaping.
-// During a confirmation pass without child-subreaper retention, any vanished
+// During a confirmation pass without child-subreaper retention, a vanished
 // non-leader PID conservatively treats the group as still active so a member
-// that forked and was reaped by init mid-scan cannot pass confirmation.
-func groupState(pgid int, dead map[int]string, confirm bool) (leaderLive, groupLive bool, err error) {
+// that forked and was reaped by init mid-scan cannot pass confirmation. When
+// killed is true (SIGKILL was delivered without error), PIDs that vanish before
+// Getpgid observes their group (ESRCH) are ignored so unrelated host churn does
+// not veto confirmation; PIDs already seen in pgid that vanish before stat is
+// read still force a retry. Because Linux kill(-pgid, SIGKILL) succeeds if any
+// member (such as the unreaped leader) is signalable, this accepts the residual
+// limitation that an unsignalable (e.g., setuid) descendant forking and being
+// reaped before Getpgid on both passes cannot be distinguished from unrelated
+// host churn without a subreaper.
+func groupState(pgid int, dead map[int]string, confirm, killed bool) (leaderLive, groupLive bool, err error) {
 	rejectVanished := false
 	if confirm {
 		subreaper, err := childSubreaperState()
@@ -84,12 +92,12 @@ func groupState(pgid int, dead map[int]string, confirm bool) (leaderLive, groupL
 		}
 		rejectVanished = subreaper == 0
 	}
-	return scanProc("/proc", pgid, dead, rejectVanished)
+	return scanProc("/proc", pgid, dead, rejectVanished, killed)
 }
 
 // scanProc skips unobservable unrelated processes, but fails closed for members
 // of the owned group or an unreaped leader that has moved to another group.
-func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (leaderLive, groupLive bool, err error) {
+func scanProc(root string, pgid int, dead map[int]string, rejectVanished, killed bool) (leaderLive, groupLive bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, false, fmt.Errorf("observe owned process group: %w", err)
@@ -103,7 +111,12 @@ func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (
 		// busy host. The unreaped leader is always observed, even if it moved.
 		actualGroup, groupErr := syscall.Getpgid(pid)
 		if errors.Is(groupErr, syscall.ESRCH) {
-			if rejectVanished && pid != pgid {
+			// Linux serializes a group SIGKILL against fork, so afterwards no
+			// signalable member can fork a survivor and unrelated host churn is
+			// ignored (accepting that unsignalable, e.g. setuid, descendants
+			// reaped before Getpgid are indistinguishable from unrelated churn
+			// without a subreaper).
+			if rejectVanished && !killed && pid != pgid {
 				return false, true, nil
 			}
 			continue

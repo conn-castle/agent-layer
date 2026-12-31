@@ -59,7 +59,7 @@ func RetainChildProcesses() (func() error, error) {
 
 // groupState observes the leader by PID, even if it moved groups, and the
 // members of its original group, without reaping.
-func groupState(pgid int, dead map[int]string, _ bool) (leaderLive, groupLive bool, err error) {
+func groupState(pgid int, dead map[int]string, _, _ bool) (leaderLive, groupLive bool, err error) {
 	leader, err := unix.SysctlKinfoProcSlice("kern.proc.pid", pgid)
 	if err != nil && !errors.Is(err, syscall.ESRCH) {
 		return false, false, fmt.Errorf("observe process %d: %w", pgid, err)
