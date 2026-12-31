@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
@@ -73,20 +76,7 @@ func TestProviderTerminationWaitsForZombieReaping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(cmd.Process.Pid)).Output() // #nosec G204 -- test-owned PID.
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("test process did not become a zombie")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForProcessZombie(t, cmd.Process.Pid)
 	termination.request()
 	select {
 	case <-termination.done:
@@ -420,6 +410,65 @@ func TestAwaitProviderCompletionReapsZombieLeaderBeforeRequestingTermination(t *
 		}
 		waitForProviderProcessExit(t, childPID)
 		waitForProviderProcessGroupExit(t, record.ProcessGroupID)
+	})
+}
+
+func TestProviderTerminationKillProofWindow(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) (*exec.Cmd, RunRecord) {
+		t.Helper()
+		readyPath := filepath.Join(t.TempDir(), "ready")
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; touch "$1"; exec sleep 30`, "sh", readyPath)
+		prepareProviderProcessGroup(cmd)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := cmd.Process.Pid
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		waitForTestPath(t, readyPath)
+		return cmd, RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: ownedprocess.StartIdentity(pid)}
+	}
+
+	t.Run("tolerates post-SIGKILL lag beyond SIGTERM grace", func(t *testing.T) {
+		t.Parallel()
+		cmd, record := start(t)
+		termination, err := newStartedProviderTermination(cmd, record, 50*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		termination.request()
+		// SIGTERM is ignored; after 50ms SIGKILL kills the process into a zombie
+		// whose unreaped group stays live to simulate post-SIGKILL kernel lag.
+		waitForProcessZombie(t, record.PID)
+		require.True(t, ownedprocess.ProvenDead(record.PID, record.ProcessStartIdentity))
+		require.False(t, ownedprocess.GroupDead(record.ProcessGroupID))
+		lag := providerTerminationGrace + 200*time.Millisecond
+		select {
+		case <-termination.done:
+			t.Fatalf("termination gave up before %s post-SIGKILL lag elapsed: %v", lag, termination.err)
+		case <-time.After(lag):
+		}
+		if err := cmd.Wait(); err == nil {
+			t.Fatal("SIGKILLed test process exited cleanly")
+		}
+		reapAt := time.Now()
+		if err := termination.providerStopped(); err != nil {
+			t.Fatalf("termination failed after delayed post-SIGKILL death: %v", err)
+		}
+		if elapsed := time.Since(reapAt); elapsed > 500*time.Millisecond {
+			t.Fatalf("termination took %s to observe death after group cleared", elapsed)
+		}
+		require.True(t, ownedprocess.GroupDead(record.ProcessGroupID))
+		state, err := ownedprocess.ObservePID(record.PID)
+		require.NoError(t, err)
+		require.Equal(t, ownedprocess.PIDDead, state)
+	})
+
+	t.Run("fails loudly when group remains live past proof window", func(t *testing.T) {
+		t.Parallel()
+		_, record := start(t)
+		err := record.processGroup().Terminate(50 * time.Millisecond)
+		require.ErrorContains(t, err, fmt.Sprintf("provider process group %d remained live 5s after SIGKILL", record.PID))
 	})
 }
 

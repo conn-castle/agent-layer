@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -230,26 +229,13 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = stdin.Close(); _ = stdout.Close() }()
-	// On the deadline, close both protocol pipes even if a host descendant
-	// keeps them open. Only an I/O failed by that close is a timeout; an EOF
-	// that arrived first is a host that exited on its own.
-	var deadlineClosed atomic.Bool
-	done, watched := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(watched)
-		select {
-		case <-ctx.Done():
-			deadlineClosed.Store(true)
-			_ = stdout.Close()
-			_ = stdin.Close()
-		case <-done:
-		}
-	}()
+	// Only a local close interrupts I/O with os.ErrClosed. EOF means the host
+	// exited on its own, even if the deadline elapsed before we handled it.
+	closePipes := func() { _ = stdout.Close(); _ = stdin.Close() }
+	defer closePipes()
+	stopDeadline := context.AfterFunc(ctx, closePipes)
 	baseline, err = queryMuseRecoveryBaseline(stdin, stdout, command.SessionID)
-	close(done)
-	<-watched
-	timedOut := deadlineClosed.Load() && errors.Is(err, os.ErrClosed)
+	timedOut := !stopDeadline() && errors.Is(err, os.ErrClosed)
 	elapsed := time.Since(started).Round(time.Millisecond)
 	_ = stdin.Close()
 	if err != nil && !timedOut && isMuseTransportError(err) {
@@ -261,8 +247,7 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 	waitErr := wait()
 	if err == nil {
 		// This read stopped the host itself, so only a failed stop is reported.
-		var cleanupErr *ownedprocess.CleanupError
-		if errors.As(waitErr, &cleanupErr) {
+		if cleanupErr, ok := errors.AsType[*ownedprocess.CleanupError](waitErr); ok {
 			return nil, cleanupErr
 		}
 		return baseline, nil
@@ -279,10 +264,9 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 	if isMuseTransportError(err) {
 		// Report the host's own exit code; a kill by this read's cleanup is not one.
 		status := ""
-		var exitErr *exec.ExitError
 		if waitErr == nil {
 			status = " (exit status 0)"
-		} else if errors.As(waitErr, &exitErr) && exitErr.Exited() {
+		} else if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok && exitErr.Exited() {
 			status = fmt.Sprintf(" (exit status %d)", exitErr.ExitCode())
 		}
 		return nil, fmt.Errorf("muse serve stopped before answering %s after %s%s: %w%s", step, elapsed, status, err, detail)

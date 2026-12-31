@@ -212,23 +212,19 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 }
 
 func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string) error {
-	ownership, err := ownedprocess.ObserveOwnership(pid, startIdentity)
-	if ownership == ownedprocess.OwnershipOwned {
+	state, err := ownedprocess.ObserveIdentity(pid, startIdentity)
+	if state == ownedprocess.PIDAlive {
 		// The process may have exited while its start identity was read.
-		var state ownedprocess.PIDState
 		state, err = ownedprocess.ObservePID(pid)
-		switch state {
-		case ownedprocess.PIDAlive:
+		if state == ownedprocess.PIDAlive {
 			return nil
-		case ownedprocess.PIDDead, ownedprocess.PIDZombie:
-			ownership = ownedprocess.OwnershipDead
 		}
 	}
 	subject := fmt.Sprintf("session MCP server %q", serverName)
 	if role != "" {
 		subject += " " + role
 	}
-	if ownership == ownedprocess.OwnershipDead {
+	if state == ownedprocess.PIDDead || state == ownedprocess.PIDZombie {
 		return fmt.Errorf("%s exited before inference started", subject)
 	}
 	if err != nil {
@@ -509,15 +505,17 @@ func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) er
 	return errors.Join(errs...)
 }
 
+func sessionMCPGroup(proc mcpprocs.Process) (ownedprocess.Group, bool) {
+	group := ownedprocess.Group{PID: proc.PID, PGID: proc.ProcessGroupID, Start: proc.ProcessStartIdentity}
+	return group, group.Validate() == nil
+}
+
 func terminateSessionMCPProcess(proc mcpprocs.Process, grace time.Duration) error {
-	if proc.PID <= 0 || proc.ProcessGroupID <= 0 || proc.PID != proc.ProcessGroupID || proc.ProcessStartIdentity == "" {
+	group, valid := sessionMCPGroup(proc)
+	if !valid {
 		return fmt.Errorf("session MCP server %q has invalid process group ownership identity", proc.Server)
 	}
-	group := ownedprocess.Group{PID: proc.PID, PGID: proc.ProcessGroupID, Start: proc.ProcessStartIdentity}
-	if group.Reused() {
-		return nil
-	}
-	if ownedprocess.GroupDead(proc.ProcessGroupID) && ownedprocess.ProvenDead(proc.PID, proc.ProcessStartIdentity) {
+	if group.ProvenDead() {
 		return nil
 	}
 	if err := group.Terminate(grace); err != nil {
@@ -553,16 +551,8 @@ func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
 		return false
 	}
 	for _, proc := range procs {
-		if proc.PID <= 0 || proc.ProcessGroupID <= 0 || proc.PID != proc.ProcessGroupID || proc.ProcessStartIdentity == "" {
-			return false
-		}
-		if (ownedprocess.Group{PID: proc.PID, PGID: proc.ProcessGroupID, Start: proc.ProcessStartIdentity}).Reused() {
-			continue
-		}
-		if !ownedprocess.GroupDead(proc.ProcessGroupID) {
-			return false
-		}
-		if !ownedprocess.ProvenDead(proc.PID, proc.ProcessStartIdentity) {
+		group, valid := sessionMCPGroup(proc)
+		if !valid || !group.ProvenDead() {
 			return false
 		}
 	}

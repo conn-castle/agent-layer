@@ -168,8 +168,8 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 		t.Fatalf("cancelled record = %#v", record)
 	}
 	retainedDuringGrace := mustLoadSession(t, root, session.Name)
-	ownership, err := ownedprocess.ObserveOwnership(record.PID, record.ProcessStartIdentity)
-	if retainedDuringGrace.ActiveRunID != run.Record.ID || err != nil || ownership != ownedprocess.OwnershipOwned {
+	ownership, err := ownedprocess.ObserveIdentity(record.PID, record.ProcessStartIdentity)
+	if retainedDuringGrace.ActiveRunID != run.Record.ID || err != nil || ownership != ownedprocess.PIDAlive {
 		t.Fatalf("cancel released a claim during the graceful shutdown window: session = %#v, record = %#v", retainedDuringGrace, record)
 	}
 	select {

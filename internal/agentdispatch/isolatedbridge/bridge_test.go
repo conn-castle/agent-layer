@@ -1,12 +1,12 @@
 package isolatedbridge
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -63,9 +63,9 @@ func TestInputFailureRequestsStopWithoutExposingCause(t *testing.T) {
 	<-done
 }
 
-// Every case leaves a descendant in the provider's group that ignores SIGTERM.
 func TestServeStopsProviderGroup(t *testing.T) {
-	const descendant = `trap '' TERM; echo $$ > child.tmp; mv child.tmp child; `
+	// The descendant inherits ignored SIGTERM. On disconnect only the
+	// leader can exit gracefully, and its trap distinguishes TERM from KILL.
 	for _, tc := range []struct {
 		name, child, leader string
 		disconnect          bool
@@ -73,39 +73,34 @@ func TestServeStopsProviderGroup(t *testing.T) {
 		drained             bool
 		output              string
 	}{
-		{"disconnect is graceful then forced", "exec sleep 30", `trap 'echo graceful > stopped; exit 7' TERM; echo ready; while :; do sleep 0.05; done`, true, 7, false, "ready\n"},
+		{"disconnect is graceful then forced", "exec sleep 30", "wait", true, 7, false, ""},
 		{"late descendant output drains", "sleep 0.3; echo late", "echo early; exit 3", false, 3, true, "early\nlate\n"},
 		{"held stdout is cut off", "exec sleep 30", "echo early; exit 3", false, 3, false, "early\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			client, done := serve(t, dir)
+			client, done := serve(t, t.TempDir())
 			stdout, hostOut := io.Pipe()
-			script := "cd " + dir + "\n(exec sh -c '" + strings.ReplaceAll(descendant+tc.child, "'", `'\''`) + "') &\nwhile [ ! -f child ]; do sleep 0.01; done\n" + tc.leader
+			script := "trap '' TERM; (" + tc.child + ") & trap 'exit 7' TERM; echo $!; " + tc.leader
 			host, err := StartHost(t.Context(), client, HostConfig{
 				Handshake: Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", script}},
 				Stdin:     io.NopCloser(strings.NewReader("")), Stdout: hostOut,
 			})
 			require.NoError(t, err)
-			first := make([]byte, len("ready\n"))
-			_, err = io.ReadFull(stdout, first)
+			out := bufio.NewReader(stdout)
+			var pid int
+			_, err = fmt.Fscanln(out, &pid)
 			require.NoError(t, err)
 			if tc.disconnect {
 				require.NoError(t, client.Close())
 			}
-			rest, _ := io.ReadAll(stdout)
-			require.Equal(t, tc.output, string(first)+string(rest))
+			output, err := io.ReadAll(out)
+			require.NoError(t, err)
+			require.Equal(t, tc.output, string(output))
 			require.Equal(t, tc.code, <-done)
-			drained, _ := host.Finish()
+			drained, err := host.Finish()
+			require.NoError(t, err)
 			require.Equal(t, tc.drained, drained)
-			if tc.disconnect {
-				require.FileExists(t, filepath.Join(dir, "stopped"))
-			}
-			data, err := os.ReadFile(filepath.Join(dir, "child")) // #nosec G304 -- test-owned path.
-			require.NoError(t, err)
-			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			require.NoError(t, err)
 			require.Eventually(t, func() bool { return ownedprocess.ProvenDead(pid, "") }, 5*time.Second, 10*time.Millisecond)
 		})
 	}

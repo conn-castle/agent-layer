@@ -165,9 +165,6 @@ func reapOwnedProviderLeader(cmd *exec.Cmd, start string) (bool, error) {
 		return true, nil
 	}
 	pid := cmd.Process.Pid
-	if (ownedprocess.Group{PID: pid, PGID: pid, Start: start}).Reused() {
-		return false, ownedprocess.ErrGroupIdentityMismatch
-	}
 	if current := ownedprocess.StartIdentity(pid); current != "" && start != "" && current != start {
 		return false, ownedprocess.ErrGroupIdentityMismatch
 	}

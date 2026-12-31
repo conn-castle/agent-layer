@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -16,10 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
 func TestPIDLiveRejectsInvalidPIDs(t *testing.T) {
+	for pid, want := range map[int]PIDState{0: PIDUnknown, math.MaxInt32: PIDDead, os.Getpid(): PIDAlive} {
+		state, err := ObservePID(pid)
+		require.NoError(t, err)
+		require.Equal(t, want, state)
+	}
 	pids := []int{-1, 0}
 	tooLarge := int64(math.MaxInt32) + 1
 	if strconv.IntSize == 64 {
@@ -68,6 +73,31 @@ func TestTerminateGroup(t *testing.T) {
 	pgid := cmd.Process.Pid
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 
+	t.Run("recorded ownership", func(t *testing.T) {
+		group := Group{PID: pgid, PGID: pgid, Start: StartIdentity(pgid)}
+		require.NoError(t, group.Verify())
+		require.False(t, group.Reused())
+
+		reused := Group{PID: pgid, PGID: pgid, Start: group.Start + "-other"}
+		require.True(t, reused.Reused())
+		for _, bad := range []Group{
+			reused, {}, {PGID: pgid, Start: group.Start}, {PID: pgid, PGID: pgid},
+			{PID: math.MaxInt32, PGID: pgid, Start: group.Start},
+		} {
+			for _, err := range []error{bad.Verify(), bad.Signal(syscall.SIGKILL), bad.Terminate(0)} {
+				require.ErrorContains(t, err, "ownership identity", bad)
+				if bad == reused {
+					require.ErrorIs(t, err, ErrGroupIdentityMismatch)
+				}
+			}
+		}
+		for start, want := range map[string]PIDState{group.Start: PIDAlive, reused.Start: PIDDead, "": PIDUnknown} {
+			got, err := ObserveIdentity(pgid, start)
+			require.NoError(t, err)
+			require.Equal(t, want, got, start)
+		}
+	})
+
 	if stopped, err := GroupStopped(pgid); err != nil || stopped {
 		t.Fatalf("GroupStopped(%d) = %t, %v; want running group", pgid, stopped, err)
 	}
@@ -79,84 +109,6 @@ func TestTerminateGroup(t *testing.T) {
 	}
 	if stopped, err := GroupStopped(pgid); err != nil || !stopped {
 		t.Fatalf("GroupStopped(%d) after TerminateGroup = %t, %v; want stopped", pgid, stopped, err)
-	}
-}
-
-// startRecordedGroup starts a group leader that ignores SIGTERM. Until the
-// caller waits, a killed leader stays a zombie that still holds its group.
-func startRecordedGroup(t *testing.T) (*exec.Cmd, Group) {
-	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", `trap '' TERM; printf 'ready\n' >&3; exec sleep 30`)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	ready := fixtureReadiness(t, cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	ready()
-	pid := cmd.Process.Pid
-	group := Group{PID: pid, PGID: pid, Start: StartIdentity(pid)}
-	if err := group.Verify(); err != nil {
-		t.Fatal(err)
-	}
-	return cmd, group
-}
-
-func TestGroupNeverSignalsReusedPID(t *testing.T) {
-	_, group := startRecordedGroup(t)
-	recorded := group
-	recorded.Start += "-other"
-	for name, err := range map[string]error{
-		"verify": recorded.Verify(), "signal": recorded.Signal(syscall.SIGKILL), "terminate": recorded.Terminate(0),
-	} {
-		if !errors.Is(err, ErrGroupIdentityMismatch) {
-			t.Errorf("%s = %v, want identity mismatch", name, err)
-		}
-	}
-	if !recorded.Reused() || group.Reused() {
-		t.Errorf("reused = %t for another identity and %t for its own", recorded.Reused(), group.Reused())
-	}
-	// A record that never identified this group must not signal it either.
-	for _, bad := range []Group{{}, {PGID: group.PGID, Start: group.Start}, {PID: group.PID, PGID: group.PGID}, {PID: math.MaxInt32, PGID: group.PGID, Start: group.Start}} {
-		for name, err := range map[string]error{"verify": bad.Verify(), "signal": bad.Signal(syscall.SIGKILL), "terminate": bad.Terminate(0)} {
-			if err == nil || !strings.Contains(err.Error(), "ownership identity") {
-				t.Errorf("%s %+v = %v, want an identity error", name, bad, err)
-			}
-		}
-	}
-	for start, want := range map[string]Ownership{group.Start: OwnershipOwned, recorded.Start: OwnershipDead, "": OwnershipUnknown} {
-		if got, err := ObserveOwnership(group.PID, start); got != want || err != nil {
-			t.Errorf("ownership of %q = %q, %v, want %q", start, got, err, want)
-		}
-	}
-	if state, err := ObservePID(group.PID); state != PIDAlive || err != nil {
-		t.Fatalf("reused process = %q, %v, want it left alive", state, err)
-	}
-}
-
-func TestGroupTerminateRequiresDeathProof(t *testing.T) {
-	cmd, group := startRecordedGroup(t)
-	want := fmt.Sprintf("provider process group %d remained live 50ms after SIGKILL", group.PGID)
-	if err := group.terminate(20*time.Millisecond, 50*time.Millisecond); err == nil || err.Error() != want {
-		t.Fatalf("terminate = %v, want %q", err, want)
-	}
-	if state, err := ObservePID(group.PID); state != PIDZombie || err != nil || !ProvenDead(group.PID, group.Start) || GroupDead(group.PGID) {
-		t.Fatalf("killed leader = %q, %v, want a zombie that holds its group", state, err)
-	}
-	// Reaping can lag well behind SIGKILL.
-	done := make(chan error, 1)
-	go func() { done <- group.Terminate(0) }()
-	select {
-	case err := <-done:
-		t.Fatalf("terminate returned before the group died: %v", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	_ = cmd.Wait()
-	if err := <-done; err != nil || !GroupDead(group.PGID) {
-		t.Fatalf("terminate after reaping = %v", err)
-	}
-	if state, err := ObservePID(group.PID); state != PIDDead || err != nil {
-		t.Fatalf("reaped leader = %q, %v", state, err)
 	}
 }
 

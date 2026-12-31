@@ -71,7 +71,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 	if err != nil {
 		applyTerminationObservation(current, terminationObservationUnconfirmed, err)
 	}
-	if ownership != ownedprocess.OwnershipDead {
+	if ownership != ownedprocess.PIDDead {
 		return
 	}
 	if current.ProviderLaunchIntent && current.PID == 0 && current.ProcessStartIdentity == "" {
@@ -138,23 +138,19 @@ func tryReleaseIfConfirmed(root string, record RunRecord) error {
 // could still publish its result is provably gone. A reaped provider PID alone
 // is normal during the window between provider exit and the worker's terminal
 // record write, so a live worker always outweighs a dead provider.
-func invocationOwnership(record RunRecord) (ownedprocess.Ownership, error) {
+func invocationOwnership(record RunRecord) (ownedprocess.PIDState, error) {
 	if record.SupervisorPID != 0 {
-		supervisor, err := ownedprocess.ObserveOwnership(record.SupervisorPID, record.SupervisorStartIdentity)
-		if supervisor != ownedprocess.OwnershipDead {
+		supervisor, err := ownedprocess.ObserveIdentity(record.SupervisorPID, record.SupervisorStartIdentity)
+		if supervisor != ownedprocess.PIDDead || record.PID == 0 {
 			return supervisor, err
 		}
-		if record.PID != 0 {
-			return ownedprocess.ObserveOwnership(record.PID, record.ProcessStartIdentity)
-		}
-		return ownedprocess.OwnershipDead, nil
 	}
 	if record.PID != 0 {
-		return ownedprocess.ObserveOwnership(record.PID, record.ProcessStartIdentity)
+		return ownedprocess.ObserveIdentity(record.PID, record.ProcessStartIdentity)
 	}
 	// No worker or provider identity was ever published: only the recorded
 	// launcher's death proves the invocation was abandoned pre-publication.
-	return ownedprocess.ObserveOwnership(record.LauncherPID, record.LauncherStartIdentity)
+	return ownedprocess.ObserveIdentity(record.LauncherPID, record.LauncherStartIdentity)
 }
 
 func filepathForRun(root string, id string) string {
@@ -320,8 +316,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedp
 				// processes or isolated containers remain live, allow Cancel to
 				// clean them up.
 				if (!sessionMCPProcessesStopped(dir) || isolatedContainerTracked(current)) &&
-					(current.beforeLaunch() || ownedprocess.ProvenDead(current.PID, current.ProcessStartIdentity)) &&
-					(ownedprocess.GroupDead(current.ProcessGroupID) || current.processGroup().Reused()) {
+					(current.beforeLaunch() || current.processGroup().ProvenDead()) {
 					return nil
 				}
 				group, groupErr := cancellationProcessGroup(dir, env, current)
@@ -352,8 +347,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedp
 				// and only tracked session MCP processes or isolated containers
 				// remain, allow Cancel to transition to cancelled and remove them.
 				if (!sessionMCPProcessesStopped(dir) || isolatedContainerTracked(current)) &&
-					ownedprocess.ProvenDead(current.PID, current.ProcessStartIdentity) &&
-					(ownedprocess.GroupDead(current.ProcessGroupID) || current.processGroup().Reused()) {
+					current.processGroup().ProvenDead() {
 					break
 				}
 				return wrapExitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has no live owned process to cancel", current.ID), groupErr)

@@ -68,18 +68,16 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 	if command.Provider != AgentMuse || command.SessionID == "" {
 		return nil, errors.New("muse approval observer requires a Muse command with a session ID")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	cmd, release, err := newMuseServeCommand(command, root)
 	if err != nil {
-		cancel()
 		return nil, fmt.Errorf("prepare Muse approval observer: %w", err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	stdin, stdout, wait, err := startMuseHost(ctx, cmd)
 	if err != nil {
 		cancel()
 		action := "start Muse approval observer"
-		var pipeErr *museHostPipeError
-		if errors.As(err, &pipeErr) {
+		if pipeErr, ok := errors.AsType[*museHostPipeError](err); ok {
 			action = "open Muse approval observer " + pipeErr.pipe
 		}
 		return nil, errors.Join(fmt.Errorf("%s: %w", action, err), release())
@@ -95,33 +93,19 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 			observer.ready <- err
 		}
 		protocolErr := observeMuseApprovals(ctx, stdin, stdout, command.SessionID, command.RunMode, reportReady)
-		reportReady(protocolErr)
 		stopped := ctx.Err() != nil
-		if protocolErr != nil && !stopped {
-			// The observer host is otherwise long-lived. Stop it before waiting
-			// when the protocol has reached a terminal finding or failure.
-			cancel()
-		}
+		reportReady(protocolErr)
+		observer.cancel()
 		waitErr := wait()
-		_ = stdin.Close()
-		_ = stdout.Close()
 		observer.finish(museObserverResult(stopped, protocolErr, waitErr, release()))
 	}()
 	select {
 	case err := <-observer.ready:
 		if err != nil {
-			cancel()
-			_ = observer.wait()
-			return nil, err
+			return nil, observer.wait()
 		}
 	case <-time.After(museObserverReadyTimeout):
-		cancel()
-		// Close the pipes as well as stopping the host: a descendant that
-		// left its process group can keep the pipe write ends open, which would
-		// leave the goroutine blocked in Decode and wait() hung in turn.
-		_ = stdin.Close()
-		_ = stdout.Close()
-		stopErr := observer.wait()
+		stopErr := observer.stop()
 		return nil, errors.Join(fmt.Errorf("muse approval observer did not complete initialization within %s", museObserverReadyTimeout), stopErr)
 	}
 	return observer, nil
@@ -130,8 +114,7 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 // museObserverResult is what an ended observer reports. A host that could not be
 // proven stopped is always a finding.
 func museObserverResult(stopped bool, protocolErr, waitErr, releaseErr error) error {
-	var cleanupErr *ownedprocess.CleanupError
-	unproven := errors.As(waitErr, &cleanupErr)
+	cleanupErr, unproven := errors.AsType[*ownedprocess.CleanupError](waitErr)
 	switch {
 	case stopped && unproven:
 		return cleanupErr

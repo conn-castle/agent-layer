@@ -1426,9 +1426,7 @@ func TestVersionProbeStopsDescendants(t *testing.T) {
 	pidFile, probe := filepath.Join(dir, "helper.pid"), filepath.Join(dir, "codex")
 	requireStopped := func(pid int) {
 		t.Helper()
-		status, err := ownedprocess.ObservePID(pid)
-		require.NoError(t, err)
-		require.Equal(t, ownedprocess.PIDDead, status)
+		require.True(t, ownedprocess.ProvenDead(pid, ""), "probe descendant %d is still live", pid)
 	}
 	script := fmt.Sprintf("#!/bin/sh\nsleep 60 &\necho $! > %q\necho codex 1.2.3\n", pidFile)
 	writeExecutable(t, probe, script)
