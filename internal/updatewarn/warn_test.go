@@ -145,6 +145,15 @@ func TestWarnIfOutdated_NilWriterDoesNotPanic(t *testing.T) {
 	WarnIfOutdatedWithOptions(context.Background(), "v1.0.0", nil, Options{Check: check})
 }
 
+func TestWarnIfOutdated_ZeroOptionsUseLiveCheck(t *testing.T) {
+	var stderr bytes.Buffer
+	// The live check rejects an invalid version before any network I/O.
+	WarnIfOutdatedWithOptions(context.Background(), "invalid", &stderr, Options{})
+	if !strings.Contains(stderr.String(), "failed to check for updates") {
+		t.Fatalf("expected the live check's error, got %q", stderr.String())
+	}
+}
+
 func TestCachedWarningRefreshesAfterEveryCheck(t *testing.T) {
 	for _, cacheErr := range []error{nil, errors.New("missing or corrupt cache")} {
 		check := func(context.Context, string) (update.CheckResult, error) {

@@ -22,7 +22,7 @@ type CheckFunc func(ctx context.Context, currentVersion string) (update.CheckRes
 
 // Options configures a live update notice.
 type Options struct {
-	// Check performs the live release check.
+	// Check performs the live release check. Nil means update.Check.
 	Check CheckFunc
 	// IgnoreSuppress emits the notice even when EnvSuppress is set.
 	IgnoreSuppress bool
@@ -54,7 +54,7 @@ func suppressed(ignoreSuppress bool) bool {
 // WarnIfOutdated emits update warnings to stderr when a newer release is available.
 // It is a best-effort warning and never returns an error.
 func WarnIfOutdated(ctx context.Context, currentVersion string, stderr io.Writer) {
-	WarnIfOutdatedWithOptions(ctx, currentVersion, stderr, Options{Check: update.Check})
+	WarnIfOutdatedWithOptions(ctx, currentVersion, stderr, Options{})
 }
 
 // WarnIfOutdatedWithOptions is WarnIfOutdated with an explicit release check
@@ -67,7 +67,11 @@ func WarnIfOutdatedWithOptions(ctx context.Context, currentVersion string, stder
 		stderr = io.Discard
 	}
 
-	result, err := opts.Check(ctx, currentVersion)
+	check := opts.Check
+	if check == nil {
+		check = update.Check
+	}
+	result, err := check(ctx, currentVersion)
 	if err != nil {
 		if update.IsRateLimitError(err) {
 			return
