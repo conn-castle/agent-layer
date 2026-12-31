@@ -485,6 +485,16 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 			wantTitle: []any{"session-id", "project-name", "thread-id"},
 		},
 		{
+			name:      "existing identity stays after spinner",
+			existing:  codexPartialHeader + "\n[tui]\nterminal_title = ['spinner', 'thread-id', 'project-name']\n",
+			wantTitle: []any{"spinner", "thread-id", "project-name"},
+		},
+		{
+			name:      "late alias moves after activity",
+			existing:  codexPartialHeader + "\n[tui]\nterminal_title = ['activity', 'project-name', 'thread-name', 'session-id']\n",
+			wantTitle: []any{"activity", "session-id", "project-name", "thread-name"},
+		},
+		{
 			name:      "existing title retains user order after activity",
 			existing:  codexPartialHeader + "\n[tui]\nterminal_title = [\"activity\", \"project-name\", \"thread-name\"]\n",
 			wantTitle: []any{"activity", "thread-id", "project-name", "thread-name"},

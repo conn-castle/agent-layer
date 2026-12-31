@@ -169,6 +169,8 @@ func TestSyncLinkedWorktreeLayoutsAndSharedStorage(t *testing.T) {
 
 func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
+	require.Empty(t, linkedworktree.InspectWarnings(mainDir, mainDir+"/."))
+	require.Empty(t, linkedworktree.InspectWarnings(mainDir, extWT))
 	localWorking := filepath.Join(extWT, ".agent-layer", "working")
 	if err := os.MkdirAll(localWorking, 0o750); err != nil {
 		t.Fatal(err)
@@ -192,6 +194,8 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 	if !hasConflict || hasGitignore {
 		t.Fatal("expected a storage conflict and no gitignore warning while Git ignores the paths")
 	}
+	require.NoError(t, os.Remove(filepath.Join(extWT, ".gitignore")))
+	require.NotNil(t, linkedworktree.GitignoreWarning(mainDir, extWT))
 }
 
 func TestCheckLinkedWorktreeCodexTrust(t *testing.T) {
@@ -232,6 +236,25 @@ func TestCheckLinkedWorktreeCodexTrust(t *testing.T) {
 	check("", managed, managed)
 	require.NoError(t, os.WriteFile(managed, []byte(mainConfig), 0o600))
 	check("", "") // Trust inherited from the main checkout.
+
+	const entry = "[projects.%q]\ntrust_level = %q\n"
+	mainTrust := fmt.Sprintf(entry, main, "trusted")
+	for _, content := range []string{mainTrust, fmt.Sprintf(entry, wt, "trusted")} {
+		require.NoError(t, os.WriteFile(external, []byte(content), 0o600))
+		check(foreign, "")
+	}
+	for content, untrusted := range map[string]bool{
+		"":                                    false,
+		"[":                                   false,
+		fmt.Sprintf(entry, main, "untrusted"): false,
+		mainTrust + fmt.Sprintf(entry, wt, "untrusted"): true,
+	} {
+		require.NoError(t, os.WriteFile(external, []byte(content), 0o600))
+		got := providertrust.CheckLinkedWorktreeCodexTrustForAgents(main, wt, []string{"CODEX_HOME=" + foreign}, project.Env, project.Config.Agents)
+		require.Len(t, got, 1)
+		require.Equal(t, untrusted, got[0].Untrusted, content)
+		require.Contains(t, got[0].Fix(), wt)
+	}
 }
 
 func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {

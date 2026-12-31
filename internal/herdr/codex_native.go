@@ -1,11 +1,13 @@
 package herdr
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +23,44 @@ var (
 	codexTitleID  = regexp.MustCompile(`(?i)(?:^|[^0-9a-f-])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{5}(?:[0-9a-f]{7}|\.\.\.))`)
 	codexThreadID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
+
+// CodexTitleKey names the [tui] setting and the corresponding HerdR pane field.
+const CodexTitleKey = "terminal_title"
+
+// CodexTerminalTitle puts the first identity before variable-length items so
+// codexTitleMatchesHook can find it even when Codex truncates the title.
+// An explicit empty list disables title tracking.
+func CodexTerminalTitle(value any, exists bool) ([]any, error) {
+	const threadID = "thread-id"
+	if !exists {
+		return []any{"activity", threadID, "thread-name", "project-name"}, nil
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, errors.New("must be a list of non-empty title items")
+	}
+	if len(items) == 0 {
+		return []any{}, nil
+	}
+	title := make([]any, 0, len(items)+1)
+	identity := ""
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, errors.New("must contain only non-empty title items")
+		}
+		if identity == "" && (name == threadID || name == "session-id") {
+			identity = name
+			continue
+		}
+		title = append(title, name)
+	}
+	insert := 0
+	for insert < len(title) && (title[insert] == "activity" || title[insert] == "spinner") {
+		insert++
+	}
+	return slices.Insert(title, insert, any(cmp.Or(identity, threadID))), nil
+}
 
 // codexTitleMatchesHook uses the first AL-projected identity token. Native
 // title projection puts it before thread names, branch text and later aliases.
@@ -157,7 +197,7 @@ func codexContextMatchesPane(launch launchContext, hookID string, deadline time.
 	if err != nil {
 		return err
 	}
-	if err := codexTitleMatchesHook(stringValue(pane["terminal_title"]), hookID); err != nil {
+	if err := codexTitleMatchesHook(stringValue(pane[CodexTitleKey]), hookID); err != nil {
 		return err
 	}
 	return codexPaneHasForegroundLaunch(launch, pane, socketPath, deadline)

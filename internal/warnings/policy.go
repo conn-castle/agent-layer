@@ -9,6 +9,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 // CheckPolicy returns static policy warnings that do not require network calls.
@@ -66,6 +67,32 @@ func CheckPolicy(project *config.ProjectConfig) []Warning {
 	}
 
 	return dedupePolicyWarnings(results)
+}
+
+// AntigravityHTTPMCPWarnings flags per-worktree URLs and headers in
+// Antigravity's shared MCP config.
+func AntigravityHTTPMCPWarnings(project *config.ProjectConfig) []Warning {
+	if !project.IsLinkedWorktree() || !config.IsAgentEnabled(project.Config.Agents.Antigravity.Enabled) {
+		return nil
+	}
+	var out []Warning
+	for _, server := range project.Config.MCP.Servers {
+		if !server.EnabledOnHost() || !server.AppliesToClient(projection.ClientAntigravity) {
+			continue
+		}
+		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
+			continue
+		}
+		out = append(out, Warning{
+			Code:     CodeLinkedWorktreeAntigravityHTTPMCP,
+			Subject:  server.ID,
+			Message:  fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, server.ID),
+			Fix:      messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix,
+			Source:   SourceInternal,
+			Severity: SeverityWarning,
+		})
+	}
+	return out
 }
 
 func claudeReasoningEffortUnknownWarning(effort string) *Warning {
