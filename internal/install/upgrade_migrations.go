@@ -153,8 +153,71 @@ func (inst *installer) prepareUpgradeMigrations() error {
 	if err != nil {
 		return err
 	}
+	if err := inst.refuseLinkedConfigMigrations(plan.executable); err != nil {
+		return err
+	}
 	inst.migrations = &plan
 	return nil
+}
+
+// refuseLinkedConfigMigrations stops before any project write when config.toml
+// is a symlink and a migration would change it: the atomic replace would
+// disconnect the link from its target. If no operation applies to the current
+// config, the whole chain is a no-op and the link is left alone.
+func (inst *installer) refuseLinkedConfigMigrations(ops []upgradeMigrationOperation) error {
+	cfgPath := filepath.Join(inst.root, filepath.FromSlash(upgradeMigrationConfigPath))
+	info, err := inst.sys.Lstat(cfgPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf(messages.InstallFailedStatFmt, cfgPath, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+	data, err := inst.sys.ReadFile(cfgPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // Migrations skip a dangling link.
+	}
+	if err != nil {
+		return fmt.Errorf(messages.InstallFailedReadFmt, cfgPath, err)
+	}
+	var cfg map[string]any
+	if err := tomlv2.Unmarshal(data, &cfg); err != nil {
+		return fmt.Errorf("decode config %s for migration: %w", cfgPath, err)
+	}
+	var edits []string
+	for _, op := range ops {
+		var key, edit string
+		appliesWhenSet := true
+		switch op.Kind {
+		case upgradeMigrationKindConfigRenameKey:
+			key, edit = op.From, fmt.Sprintf("rename %s to %s", op.From, op.To)
+		case upgradeMigrationKindConfigDeleteKey:
+			key, edit = op.Key, "remove "+op.Key
+		case upgradeMigrationKindConfigSetDefault:
+			key, edit = op.Key, fmt.Sprintf("set %s (default: %s)", op.Key, op.Value)
+			appliesWhenSet = false
+		default:
+			continue
+		}
+		parts, err := splitMigrationKeyPath(key)
+		if err != nil {
+			return err
+		}
+		_, isSet, err := getNestedConfigValue(cfg, parts)
+		if err != nil {
+			return err
+		}
+		if isSet == appliesWhenSet {
+			edits = append(edits, "  - "+edit)
+		}
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	return fmt.Errorf(messages.InstallMigrationLinkedConfigFmt, upgradeMigrationConfigPath, strings.Join(edits, "\n"))
 }
 
 func (inst *installer) planUpgradeMigrations() (migrationPlan, error) {

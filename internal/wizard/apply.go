@@ -127,6 +127,9 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 		return err
 	}
 	if configChanged {
+		if err := refuseLinkedConfig(configPath); err != nil {
+			return err
+		}
 		restore, err := r.backupDocument(root, configBackupName, configPath, rawConfig, configPerm)
 		if err != nil {
 			return fmt.Errorf(messages.WizardBackupConfigFailedFmt, err)
@@ -158,6 +161,19 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 		}
 	}
 
+	return nil
+}
+
+// refuseLinkedConfig stops a config change before any write when configPath is
+// a symlink, because the atomic replace would disconnect it from its target.
+func refuseLinkedConfig(configPath string) error {
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf(messages.WizardLinkedConfigFmt, configPath)
+	}
 	return nil
 }
 

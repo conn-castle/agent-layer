@@ -77,6 +77,25 @@ func TestRunProfile_Apply(t *testing.T) {
 	}
 }
 
+func TestRunProfile_ApplyRefusesLinkedConfig(t *testing.T) {
+	root := t.TempDir()
+	setupRepo(t, root)
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
+	target := filepath.Join(root, "real.toml")
+	require.NoError(t, os.WriteFile(target, []byte(basicAgentConfig()), 0o600))
+	require.NoError(t, os.Symlink(target, configPath))
+	profilePath := filepath.Join(root, "profile.toml")
+	require.NoError(t, os.WriteFile(profilePath, []byte(basicAgentConfig()+"# changed\n"), 0o600))
+
+	err := RunProfile(t.Context(), root, nil, "", profilePath, true, nil)
+	require.ErrorContains(t, err, "symbolic link")
+	_, err = os.Readlink(configPath)
+	require.NoError(t, err)
+	data, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, basicAgentConfig(), string(data))
+}
+
 func TestRunProfile_ApplyWarnsWhenExistingConfigIsInvalidTOML(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)

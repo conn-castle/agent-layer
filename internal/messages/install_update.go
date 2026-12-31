@@ -50,6 +50,7 @@ const (
 	InstallFailedRestoreSymlinkFmt                   = "restore symlink %s: %w"
 	InstallUnknownPlanDiffModeFmt                    = "unknown plan diff mode %q"
 	InstallMigrationSkipDanglingSymlinkFmt           = "skipped %s: dangling symlink, watermarked-delete refuses to remove without verifying target content; resolve manually\n"
+	InstallMigrationLinkedConfigFmt                  = "cannot migrate %s because it is a symbolic link; nothing was upgraded. Make these changes in the link target, or replace the link with a regular file, then rerun 'al upgrade':\n%s"
 	InstallMigrationSkipGeneratedDirFmt              = "skipped %s: generated-artifact deletion refuses to remove directories without explicit generated ownership proof\n"
 
 	// UpdateCreateRequestErrFmt formats request creation errors.

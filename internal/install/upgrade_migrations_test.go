@@ -353,6 +353,33 @@ func TestConfigKeyMigrationsPreserveComments(t *testing.T) {
 	assertFileContent(t, cfgPath, inline)
 }
 
+func TestUpgradeRefusesToMigrateLinkedConfig(t *testing.T) {
+	root := seedRepoForTest(t, "1.13.1")
+	link := filepath.Join(root, ".agent-layer", "config.toml")
+	target := filepath.Join(root, "real.toml")
+	require.NoError(t, os.Rename(link, target))
+	require.NoError(t, os.Symlink("../real.toml", link))
+	before := readTestFile(t, target)
+	upgrade := func() error {
+		return Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.14.0"})
+	}
+
+	err := upgrade()
+	require.ErrorContains(t, err, "symbolic link")
+	require.ErrorContains(t, err, "set agents.grok.local_config_dir (default: true)")
+	assertFileContent(t, target, before)
+	requireAbsent(t, filepath.Join(root, upgradeSnapshotDirRelPath))
+
+	// Following the printed step lets the upgrade finish with the link intact.
+	edited := strings.Replace(before, "[agents.grok]\n", "[agents.grok]\nlocal_config_dir = true\n", 1)
+	writeTestFile(t, target, edited)
+	require.NoError(t, upgrade())
+	assertFileContent(t, target, edited)
+	dest, err := os.Readlink(link)
+	require.NoError(t, err)
+	require.Equal(t, "../real.toml", dest)
+}
+
 func TestConfigMigrationsSkipMissingConfig(t *testing.T) {
 	for _, op := range []upgradeMigrationOperation{
 		// Invalid key paths pin that the missing-file check precedes key parsing.

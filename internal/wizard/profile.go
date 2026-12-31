@@ -138,6 +138,9 @@ func (r *runner) writeProfileConfig(ctx context.Context, root, configPath, profi
 	if bytes.Equal(currentConfig, profileBytes) {
 		return nil
 	}
+	if err := refuseLinkedConfig(configPath); err != nil {
+		return err
+	}
 	configPerm, err := filePermOr(configPath, 0o644)
 	if err != nil {
 		return err

@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.
 - `al wizard` now preserves user-authored `dispatch-agent` and `benchmark` skills on deselection. It still recognizes unmodified catalog installs from earlier releases.
+- `al upgrade` migrations and `al wizard` no longer replace a symlinked `.agent-layer/config.toml` with a regular file. When they would change it, they stop before writing and explain how to edit the link target or replace the link (#710).
 - `al upgrade` readiness checks now recognize generated files by the same ownership rules as `al sync`, so user files that only mention an Agent Layer marker are no longer reported as stale.
 
 ### Documentation
