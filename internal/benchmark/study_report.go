@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/benchmark/reporthtml"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
@@ -260,6 +261,61 @@ func buildStudyReport(study preparedStudy, preparation matrixPreparation) (Study
 		return StudyReport{}, "", "", err
 	}
 	return report, jsonPath, htmlPath, nil
+}
+
+// renderStudyReportHTML projects the canonical report onto the values the HTML
+// document presents.
+func renderStudyReportHTML(report StudyReport) ([]byte, error) {
+	view := reporthtml.Report{
+		BenchmarkName: benchmarkDisplayName(report.Selection.BenchmarkSource), Dataset: report.Selection.Dataset,
+		StudyID: report.StudyID, SelectionID: report.SelectionID, GeneratedAt: report.GeneratedAt,
+		SelectorModel: report.Selection.Model, SelectorReasoning: report.Selection.Reasoning,
+		SnapshotURL: report.Selection.SnapshotURL, SnapshotSHA: report.Selection.SnapshotSHA,
+		ReproductionCommand: report.Execution.Command, CLI: report.Execution.CLI,
+		Harness:         strings.TrimSpace(report.Execution.Harness + " " + report.Execution.HarnessVersion),
+		TaskConcurrency: report.Execution.TaskConcurrency, TaskArchitecture: report.Execution.TaskContainerArchitecture,
+		ObservedCost: reporthtml.CostRange(studyReportCost(report)),
+		HolmMethod:   report.HolmFamily.Method, HolmSize: report.HolmFamily.Size, Limitations: report.Limitations,
+		UsesPublishedProxy: usesPublishedProxy(report.Comparisons),
+		PublishedProxy:     (*reporthtml.PublishedProxy)(firstPublishedProxyProvenance(report.Comparisons)),
+	}
+	if view.ReproductionCommand == "" {
+		view.ReproductionCommand = "al benchmark run <study.toml>"
+	}
+	if view.CLI == "" {
+		view.CLI = studyReportCLI
+	}
+	if view.Harness == "" {
+		view.Harness = "DataCurve Pier " + PierVersion
+	}
+	if view.TaskArchitecture == "" {
+		view.TaskArchitecture = benchmarkTaskContainerArchitecture
+	}
+	for _, experiment := range report.Experiments {
+		item := reporthtml.Experiment{
+			Name: experiment.Name, Model: experiment.Model, Reasoning: experiment.Reasoning,
+			CompletedCells: experiment.CompletedCells, RequiredCells: experiment.RequiredCells, Score: experiment.Score,
+			ObservedCost: reporthtml.CostRange(experiment.ObservedCost), ComparabilityWarnings: experiment.ComparabilityWarnings,
+		}
+		for _, task := range experiment.Tasks {
+			item.Tasks = append(item.Tasks, reporthtml.Task{
+				Task: task.Task, Weight: task.Weight,
+				RepetitionsRequired: task.RepetitionsRequired, RepetitionsCompleted: task.RepetitionsCompleted,
+				ResolvedMean: task.ResolvedMean, F2PMean: task.F2PMean, SampleVariance: task.SampleVariance,
+				CalibratedMean: task.CalibratedMean, ObservedCost: reporthtml.CostRange(task.ObservedCost),
+			})
+		}
+		view.Experiments = append(view.Experiments, item)
+	}
+	for _, comparison := range report.Comparisons {
+		view.Comparisons = append(view.Comparisons, reporthtml.Comparison{
+			Left: comparison.Left, Right: comparison.Right, Available: comparison.Available,
+			UnavailableReason: comparison.UnavailableReason, InferenceSource: comparison.InferenceSource,
+			Difference: comparison.Difference, DegreesOfFreedom: comparison.DegreesOfFreedom,
+			RawTwoSidedPValue: comparison.RawTwoSidedPValue, HolmAdjustedPValue: comparison.HolmAdjustedPValue,
+		})
+	}
+	return reporthtml.Render(view)
 }
 
 func buildStudyExperimentReport(experiment preparedStudyExperiment, arm matrixArm, selection matrixSelection, preparation matrixPreparation, workers int) (StudyExperimentReport, error) {
@@ -682,6 +738,15 @@ func usesPublishedProxy(comparisons []StudyComparisonReport) bool {
 		}
 	}
 	return false
+}
+
+func firstPublishedProxyProvenance(comparisons []StudyComparisonReport) *StudyPublishedProxyProvenance {
+	for _, comparison := range comparisons {
+		if comparison.Available && comparison.InferenceSource == inferenceSourcePublishedProxy && comparison.PublishedProxy != nil {
+			return comparison.PublishedProxy
+		}
+	}
+	return nil
 }
 
 func studyPublishedVariance(evidence *matrixPublishedTaskVariance) *StudyPublishedVariance {
