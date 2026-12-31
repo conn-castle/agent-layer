@@ -85,49 +85,38 @@ func ScanLineForComment(line string, state StringState) (commentPos int, nextSta
 // scanLine finds the first delimiter outside strings, counting unmatched
 // brackets before it and tracking string state across lines.
 func scanLine(line string, state StringState, delimiter, opener, closer byte) (position int, depth int, nextState StringState) {
-	stops := string([]byte{delimiter, opener, closer})
-	for i := 0; ; i++ {
-		i, state = scanUntil(line, i, state, stops)
-		if i < 0 {
-			return -1, depth, state
-		}
-		switch line[i] {
-		case delimiter:
-			return i, depth, state
-		case opener:
-			depth++
-		case closer:
-			depth--
-		}
-	}
-}
-
-// scanUntil returns the index at or after i of the first byte of stops outside
-// TOML strings, or -1, along with the string state where scanning ended.
-func scanUntil(s string, i int, state StringState, stops string) (int, StringState) {
-	for i < len(s) {
-		ch := s[i]
-		if ch == '\\' && i+1 < len(s) && (state == StateBasic || state == StateMultiBasic) {
-			i += 2
-			continue
+	i := 0
+	for i < len(line) {
+		ch := line[i]
+		if state == StateBasic || state == StateMultiBasic {
+			if ch == '\\' && i+1 < len(line) {
+				i += 2
+				continue
+			}
 		}
 		switch state {
 		case StateNone:
-			switch {
-			case strings.IndexByte(stops, ch) >= 0:
-				return i, state
-			case strings.HasPrefix(s[i:], tripleBasicQuote):
-				state = StateMultiBasic
-				i += 3
-				continue
-			case strings.HasPrefix(s[i:], tripleLiteralQuote):
-				state = StateMultiLiteral
-				i += 3
-				continue
-			case ch == '"':
+			switch ch {
+			case delimiter:
+				return i, depth, state
+			case '"':
+				if len(line) > i+2 && line[i:i+3] == tripleBasicQuote {
+					state = StateMultiBasic
+					i += 3
+					continue
+				}
 				state = StateBasic
-			case ch == '\'':
+			case '\'':
+				if len(line) > i+2 && line[i:i+3] == tripleLiteralQuote {
+					state = StateMultiLiteral
+					i += 3
+					continue
+				}
 				state = StateLiteral
+			case opener:
+				depth++
+			case closer:
+				depth--
 			}
 		case StateBasic:
 			if ch == '"' {
@@ -137,12 +126,14 @@ func scanUntil(s string, i int, state StringState, stops string) (int, StringSta
 			if ch == '\'' {
 				state = StateNone
 			}
-		case StateMultiBasic, StateMultiLiteral:
-			quote := byte('"')
-			if state == StateMultiLiteral {
-				quote = '\''
+		case StateMultiBasic:
+			if n := multilineCloseLen(line, i, '"'); n > 0 {
+				state = StateNone
+				i += n
+				continue
 			}
-			if n := multilineCloseLen(s, i, quote); n > 0 {
+		case StateMultiLiteral:
+			if n := multilineCloseLen(line, i, '\''); n > 0 {
 				state = StateNone
 				i += n
 				continue
@@ -150,7 +141,7 @@ func scanUntil(s string, i int, state StringState, stops string) (int, StringSta
 		}
 		i++
 	}
-	return -1, state
+	return -1, depth, state
 }
 
 // multilineCloseLen returns the number of bytes in s[i:] that end a multiline
@@ -310,9 +301,9 @@ func ParseKeyValueWithState(line string, key string, state StringState) (string,
 	return key, strings.TrimSpace(value), true
 }
 
-// FindKeyLine returns the first active or commented line for key.
+// FindKeyLine returns the first active or commented line for key in one section.
 func FindKeyLine(lines []string, key string) (KeyLine, bool) {
-	if matches := findKeyMatches(lines, key); len(matches) > 0 {
+	if matches := findKeyMatches(lines, 0, key); len(matches) > 0 {
 		return matches[0].KeyLine, true
 	}
 	return KeyLine{}, false
@@ -324,16 +315,20 @@ type keyMatch struct {
 	LineRange
 }
 
-// findKeyMatches returns every active or commented line for key in order.
-func findKeyMatches(lines []string, key string) []keyMatch {
+// findKeyMatches scans one section, returning document ranges in source order.
+func findKeyMatches(lines []string, start int, key string) []keyMatch {
 	var matches []keyMatch
+	lines = lines[start:]
 	WalkLinesOutsideMultiline(lines, func(i int, line string, state StringState) LineWalkResult {
+		if _, _, header := ParseHeader(line); i > 0 && header {
+			return LineWalkResult{Stop: true}
+		}
 		end := i
 		if _, ok := AssignmentKeyPath(line, state); ok {
 			end = MultilineValueEndIndex(lines, i)
 		}
 		if parsed, ok := ParseKeyLineWithState(line, key, state); ok {
-			matches = append(matches, keyMatch{parsed, LineRange{i, end}})
+			matches = append(matches, keyMatch{parsed, LineRange{start + i, start + end}})
 		}
 		return LineWalkResult{AdvanceTo: end}
 	})

@@ -21,6 +21,7 @@ type Editor struct {
 // Table spans a header and its body up to the next header or end of file.
 type Table struct {
 	LineRange
+	Name    string // Header spelling before parsing the dotted path.
 	Path    []string
 	Parsed  bool
 	IsArray bool
@@ -154,7 +155,7 @@ func (e *Editor) insertLiteral(path []string, literal string, comments ...string
 	pos := int(table.Raw.Offset) + 1
 	insert := FormatDottedKeyPath(rest) + " = " + literal
 	if first := table.Child(); first != nil {
-		pos = inlineEntryStart(first)
+		pos = int(first.Raw.Offset)
 		insert += ", "
 	}
 	e.replaceLines(target.LineRange, source[:pos]+insert+source[pos:])
@@ -237,7 +238,7 @@ func (e *Editor) SetSectionKey(section []string, key string, value any) bool {
 	}
 	literal := FormatValue(value)
 	formattedKey := FormatKey(key)
-	matches := e.tableKeyMatches(table, formattedKey)
+	matches := findKeyMatches(e.Lines, table.Start, formattedKey)
 	var active []LineRange
 	for _, match := range matches {
 		if !match.Commented {
@@ -256,59 +257,43 @@ func (e *Editor) SetSectionKey(section []string, key string, value any) bool {
 	return true
 }
 
-// KeyStyle controls the canonical form and position of an edited table key.
-type KeyStyle struct {
-	// Template holds the lines of a table whose line for the key supplies the
-	// indentation and inline comment. Without one, the existing line does.
-	Template []string
-	// After names the key to insert a missing key after. The key goes directly
-	// under the header when After is empty or absent.
-	After string
-}
-
-// SetTableKey writes key = value in table, collapsing every active and
-// commented line for key into one. It keeps table's range current; other Table
-// values are stale afterwards.
-func (e *Editor) SetTableKey(table *Table, key string, value any, style KeyStyle) {
-	base, ok := FindKeyLine(style.Template, key)
-	if !ok {
-		base, _ = FindKeyLine(e.TableLines(*table), key)
+// SetFirstTableKey edits a section or array element starting at line zero,
+// leaving nested tables alone. A nil value comments the key out. The template
+// supplies indentation, comments and defaults. Missing keys follow afterKey
+// or the header.
+func (e *Editor) SetFirstTableKey(template *Editor, key string, value any, afterKey string) {
+	matches := findKeyMatches(e.Lines, 0, key)
+	var base KeyLine
+	if template != nil {
+		base, _ = FindKeyLine(template.Lines, key)
 	}
-	e.replaceTableKey(table, key, style.After, BuildKeyLine(base, key, FormatValue(value), false))
-}
-
-// CommentTableKey replaces key with a commented line, using the template's line
-// when it has one. It does nothing when neither table nor template has key.
-func (e *Editor) CommentTableKey(table *Table, key string, style KeyStyle) {
-	if base, ok := FindKeyLine(style.Template, key); ok {
-		e.replaceTableKey(table, key, style.After, EnsureCommented(base.Raw))
-		return
-	}
-	matches := e.tableKeyMatches(*table, key)
-	if len(matches) == 0 {
-		return
-	}
-	var commented []string
-	for _, line := range e.Lines[matches[0].Start : matches[0].End+1] {
-		commented = append(commented, EnsureCommented(line))
-	}
-	e.replaceTableKey(table, key, style.After, commented...)
-}
-
-// replaceTableKey puts lines where key's active line is, or its first commented
-// line, and removes the other lines for key. A missing key is inserted.
-func (e *Editor) replaceTableKey(table *Table, key string, after string, lines ...string) {
-	before := len(e.Lines)
-	defer func() { table.End += len(e.Lines) - before }()
-	matches := e.tableKeyMatches(*table, key)
-	if len(matches) == 0 {
-		insertAt := table.Start + 1
-		if anchors := e.tableKeyMatches(*table, after); len(anchors) > 0 {
-			insertAt = anchors[0].End + 1
+	var lines []string
+	switch {
+	case value != nil:
+		if base.Raw == "" && len(matches) > 0 {
+			base = matches[0].KeyLine
 		}
-		e.Lines = slices.Insert(e.Lines, insertAt, lines...)
+		lines = []string{BuildKeyLine(base, key, FormatValue(value), false)}
+	case base.Raw != "":
+		lines = []string{EnsureCommented(base.Raw)}
+	case len(matches) > 0:
+		lines = slices.Clone(e.Lines[matches[0].Start : matches[0].End+1])
+		for i, line := range lines {
+			lines[i] = EnsureCommented(line)
+		}
+	default:
 		return
 	}
+
+	if len(matches) == 0 {
+		at := min(1, len(e.Lines))
+		if anchors := findKeyMatches(e.Lines, 0, afterKey); len(anchors) > 0 {
+			at = anchors[0].End + 1
+		}
+		e.Lines = slices.Insert(e.Lines, at, lines...)
+		return
+	}
+	// Collapse duplicates at the active assignment, or the first example.
 	target := max(0, slices.IndexFunc(matches, func(m keyMatch) bool { return !m.Commented }))
 	for i, match := range slices.Backward(matches) {
 		if i == target {
@@ -319,28 +304,18 @@ func (e *Editor) replaceTableKey(table *Table, key string, after string, lines .
 	}
 }
 
-// RemoveTableKey removes every active assignment in table at or beneath key,
+// RemoveTableKeys removes active assignments at or beneath the specified keys,
 // including multiline values. It keeps table's range current.
-func (e *Editor) RemoveTableKey(table *Table, key ...string) {
+func (e *Editor) RemoveTableKeys(table *Table, keys ...string) {
 	before := len(e.Lines)
 	var ranges []LineRange
 	for info := range Assignments(e.Lines) {
-		if table.contains(info.Start) && PathHasPrefix(info.KeyPath, key) {
+		if table.contains(info.Start) && slices.Contains(keys, info.KeyPath[0]) {
 			ranges = append(ranges, info.LineRange)
 		}
 	}
 	e.RemoveRanges(ranges)
 	table.End += len(e.Lines) - before
-}
-
-// tableKeyMatches returns findKeyMatches for table as document line ranges.
-func (e *Editor) tableKeyMatches(table Table, key string) []keyMatch {
-	matches := findKeyMatches(e.Lines[table.Start:table.End+1], key)
-	for i := range matches {
-		matches[i].Start += table.Start
-		matches[i].End += table.Start
-	}
-	return matches
 }
 
 // RemovePath deletes an assignment at exact path or removes the nested key from
@@ -370,7 +345,7 @@ func (e *Editor) removeInlinePath(path []string) bool {
 		return true
 	}
 	for _, entry := range slices.Backward(entries) {
-		source = cutInlineEntry(source, inlineEntryStart(entry.node))
+		source = cutInlineEntry(source, entry.node.Raw)
 	}
 	e.replaceLines(target.LineRange, source)
 	return true
@@ -440,18 +415,13 @@ func (e *Editor) renameKey(from []string, to []string) error {
 		entries, _ := inlineEntries(table, target.FullPath, from, false)
 		for _, entry := range slices.Backward(entries) {
 			if !sameParent {
-				start := inlineEntryStart(entry.node)
-				end, _ := valueEnd(source, start)
-				_, value, _ := splitAssignment(source[start:end])
+				raw := entry.node.Raw
+				_, value, _ := splitAssignment(source[raw.Offset : raw.Offset+raw.Length])
 				moved = append(moved, assignment{path: renamed(entry.path), literal: strings.TrimSpace(value)})
 				continue
 			}
-			key := entry.node.Key()
-			for range last - entry.depth + 1 {
-				key.Next()
-			}
-			raw := key.Node().Raw
-			source = source[:raw.Offset] + FormatKey(to[len(to)-1]) + source[raw.Offset+raw.Length:]
+			raw := entry.key
+			source = source[:raw.Offset] + FormatKey(to[last]) + source[raw.Offset+raw.Length:]
 		}
 		if sameParent {
 			e.replaceLines(target.LineRange, source)
@@ -462,8 +432,7 @@ func (e *Editor) renameKey(from []string, to []string) error {
 		for _, table := range e.Tables() {
 			if table.Parsed && PathHasPrefix(table.Path, from) {
 				line := e.Lines[table.Start]
-				name, _, _ := ParseHeader(line)
-				e.Lines[table.Start] = strings.Replace(line, name, FormatDottedKeyPath(renamed(table.Path)), 1)
+				e.Lines[table.Start] = strings.Replace(line, table.Name, FormatDottedKeyPath(renamed(table.Path)), 1)
 			}
 		}
 		intoInline := len(e.ancestorAssignment(to).FullPath) > 0
@@ -473,31 +442,30 @@ func (e *Editor) renameKey(from []string, to []string) error {
 			if !info.StandardContext || !PathHasPrefix(info.FullPath, from) {
 				continue
 			}
-			lhs, value, _ := splitAssignment(strings.Join(e.Lines[info.Start:info.End+1], "\n"))
 			if sameParent {
-				key := strings.TrimSpace(lhs)
-				path := slices.Clone(info.KeyPath)
-				path[last-len(info.TablePath)] = to[len(to)-1]
-				e.replaceLines(info.LineRange, strings.Replace(lhs, key, FormatDottedKeyPath(path), 1)+"="+value)
+				line := e.Lines[info.Start]
+				key, _, _ := splitAssignment(line)
+				info.KeyPath[last-len(info.TablePath)] = to[last]
+				e.Lines[info.Start] = strings.Replace(line, strings.TrimSpace(key), FormatDottedKeyPath(info.KeyPath), 1)
 				continue
 			}
-			value = strings.TrimSpace(value)
-			if intoInline {
-				end, _ := valueEnd(value, 0)
-				moved = append(moved, assignment{path: renamed(info.FullPath), literal: value[:end]})
-				if comment := strings.TrimSpace(value[end:]); comment != "" {
-					e.replaceLines(info.LineRange, comment)
-				} else {
-					e.RemoveRanges([]LineRange{info.LineRange})
-				}
-				continue
-			}
+			source := strings.Join(e.Lines[info.Start:info.End+1], "\n")
 			start := info.Start
-			for start > 0 && outside[start-1] && strings.HasPrefix(strings.TrimSpace(e.Lines[start-1]), "#") {
-				start--
+			var keep []string
+			if intoInline {
+				var comment string
+				source, comment = splitTrailingComment(source)
+				if comment != "" {
+					keep = []string{comment}
+				}
+			} else {
+				for start > 0 && outside[start-1] && strings.HasPrefix(strings.TrimSpace(e.Lines[start-1]), "#") {
+					start--
+				}
 			}
-			moved = append(moved, assignment{renamed(info.FullPath), value, slices.Clone(e.Lines[start:info.Start])})
-			e.RemoveRanges([]LineRange{{start, info.End}})
+			_, value, _ := splitAssignment(source)
+			moved = append(moved, assignment{renamed(info.FullPath), strings.TrimSpace(value), slices.Clone(e.Lines[start:info.Start])})
+			e.Lines = slices.Replace(e.Lines, start, info.End+1, keep...)
 		}
 	}
 	// Entries were collected last to first because each lands above the previous.
@@ -515,15 +483,11 @@ func (e *Editor) renameKey(from []string, to []string) error {
 func (e *Editor) pruneEmptyParents(path []string) {
 	for n := len(path) - 1; n > 0; n-- {
 		header, declared := e.FindTable(path[:n])
-		contents := len(e.rangesForNamespace(path[:n]))
-		if declared {
-			contents--
-		}
-		if contents > 0 {
-			return
-		}
 		if !declared {
 			continue
+		}
+		if len(e.rangesForNamespace(path[:n])) > 1 { // More than the header itself.
+			return
 		}
 		at := header.Start
 		if comment := InlineComment(e.Lines[at], StateNone); comment != "" {
@@ -622,10 +586,9 @@ func (e *Editor) RemoveRanges(ranges []LineRange) {
 // RewriteAssignment replaces an assignment's value, preserving its left-hand
 // side and any comment after the value.
 func (e *Editor) RewriteAssignment(r LineRange, literal string) {
-	lhs, value, _ := splitAssignment(strings.Join(e.Lines[r.Start:r.End+1], "\n"))
-	end, _ := valueEnd(value, 0)
+	lhs, _, _ := splitAssignment(e.Lines[r.Start])
 	newLine := strings.TrimRight(lhs, " \t") + " = " + literal
-	if comment := strings.TrimSpace(value[end:]); comment != "" {
+	if _, comment := splitTrailingComment(strings.Join(e.Lines[r.Start:r.End+1], "\n")); comment != "" {
 		newLine += " " + comment
 	}
 	if strings.HasSuffix(e.Lines[r.End], "\r") {
@@ -646,7 +609,7 @@ func (e *Editor) Tables() []Table {
 				tables[len(tables)-1].End = i - 1
 			}
 			path, parsed := ParseKeyPath(name)
-			tables = append(tables, Table{LineRange: LineRange{i, len(e.Lines) - 1}, Path: path, Parsed: parsed, IsArray: isArray})
+			tables = append(tables, Table{LineRange: LineRange{i, len(e.Lines) - 1}, Name: name, Path: path, Parsed: parsed, IsArray: isArray})
 		}
 		return LineWalkResult{}
 	})
@@ -669,19 +632,16 @@ func (e *Editor) FindTable(path []string) (Table, bool) {
 // element of its array even when unrelated tables appear in between.
 func (e *Editor) TableGroups() [][]Table {
 	var groups [][]Table
+tables:
 	for _, table := range e.Tables() {
-		owner := -1
 		for i, group := range slices.Backward(groups) {
-			if group[0].IsArray && group[0].Parsed && len(table.Path) > len(group[0].Path) && PathHasPrefix(table.Path, group[0].Path) {
-				owner = i
-				break
+			parent := group[0]
+			if parent.IsArray && parent.Parsed && len(table.Path) > len(parent.Path) && PathHasPrefix(table.Path, parent.Path) {
+				groups[i] = append(group, table)
+				continue tables
 			}
 		}
-		if owner >= 0 {
-			groups[owner] = append(groups[owner], table)
-		} else {
-			groups = append(groups, []Table{table})
-		}
+		groups = append(groups, []Table{table})
 	}
 	return groups
 }
@@ -706,9 +666,9 @@ func (e *Editor) Preamble() []string {
 // TableAssignment returns the active assignment of an unescaped key segment
 // directly in table, which may be an array table.
 func (e *Editor) TableAssignment(table Table, key string) (LineRange, bool) {
-	for info := range Assignments(e.Lines) {
-		if table.contains(info.Start) && slices.Equal(info.KeyPath, []string{key}) {
-			return info.LineRange, true
+	for _, match := range findKeyMatches(e.Lines, table.Start, FormatKey(key)) {
+		if !match.Commented {
+			return match.LineRange, true
 		}
 	}
 	return LineRange{}, false
@@ -941,12 +901,11 @@ func mergeLineRanges(ranges []LineRange) []LineRange {
 	return merged
 }
 
-// inlineEntry is a key/value of a possibly nested inline table. Its key starts
-// at segment depth of the entry's full path.
+// inlineEntry records an assignment and the key segment matched for renaming.
 type inlineEntry struct {
-	node  *unstable.Node
-	path  []string
-	depth int
+	node *unstable.Node
+	path []string
+	key  unstable.Range
 }
 
 // inlineEntries returns the entries of table, whose full path is base, at or
@@ -955,9 +914,12 @@ type inlineEntry struct {
 func inlineEntries(table *unstable.Node, base []string, path []string, prune bool) (matches []inlineEntry, emptied bool) {
 	kept := false
 	for entries := table.Children(); entries.Next(); {
-		entry := inlineEntry{node: entries.Node(), path: slices.Clone(base), depth: len(base)}
+		entry := inlineEntry{node: entries.Node(), path: slices.Clone(base)}
 		for key := entry.node.Key(); key.Next(); {
 			entry.path = append(entry.path, string(key.Node().Data))
+			if len(entry.path) == len(path) {
+				entry.key = key.Node().Raw
+			}
 		}
 		if PathHasPrefix(entry.path, path) {
 			matches = append(matches, entry)
@@ -976,18 +938,30 @@ func inlineEntries(table *unstable.Node, base []string, path []string, prune boo
 	return matches, len(matches) > 0 && !kept
 }
 
-func inlineEntryStart(entry *unstable.Node) int {
-	key := entry.Key()
-	key.Next()
-	return int(key.Node().Raw.Offset)
+// A KeyValue node spans the entire assignment, including multiline values,
+// but excludes any trailing comment. An unfinished value has no trailing comment.
+func splitTrailingComment(source string) (string, string) {
+	var parser unstable.Parser
+	parser.Reset([]byte(source + "\n"))
+	if !parser.NextExpression() {
+		return source, ""
+	}
+	raw := parser.Expression().Raw
+	end := raw.Offset + raw.Length
+	return source[:end], strings.TrimSpace(source[end:])
 }
 
-// cutInlineEntry removes the inline table entry at start and its separator.
-func cutInlineEntry(source string, start int) string {
-	end, delimiter := valueEnd(source, start)
-	before, after := source[:start], source[end:]
-	if source[delimiter] == ',' {
-		after = source[end:delimiter] + strings.TrimLeft(source[delimiter+1:], " \t")
+// cutInlineEntry removes an inline assignment and its separator. A comma may
+// follow whitespace and whole comments in a multiline table.
+func cutInlineEntry(source string, raw unstable.Range) string {
+	before, after := source[:raw.Offset], source[raw.Offset+raw.Length:]
+	rest := strings.TrimLeft(after, " \t\r\n")
+	for strings.HasPrefix(rest, "#") {
+		_, rest, _ = strings.Cut(rest, "\n")
+		rest = strings.TrimLeft(rest, " \t\r\n")
+	}
+	if strings.HasPrefix(rest, ",") {
+		after = after[:len(after)-len(rest)] + strings.TrimLeft(rest[1:], " \t")
 	} else {
 		// A comma left on an earlier line is a valid trailing comma.
 		before = strings.TrimSuffix(strings.TrimRight(before, " \t"), ",")
@@ -998,38 +972,4 @@ func cutInlineEntry(source string, start int) string {
 		return before[:lineStart] + next
 	}
 	return before + after
-}
-
-// valueEnd scans source from start, at a value or an inline entry's key, and
-// returns the offsets just past the value and of the comma or closing brace that
-// follows it, or len(source) when there is none.
-func valueEnd(source string, start int) (end int, delimiter int) {
-	depth := 0
-	end = -1
-	for at := start; ; at++ {
-		at, _ = scanUntil(source, at, StateNone, "#,[]{}")
-		if at < 0 {
-			at = len(source)
-		}
-		// An unclosed value ends with the source.
-		terminates := at == len(source) || depth == 0 && (source[at] == ',' || source[at] == '}')
-		if end < 0 && (terminates || depth == 0 && source[at] == '#') {
-			end = start + len(strings.TrimRight(source[start:at], " \t\r\n"))
-		}
-		if terminates {
-			return end, at
-		}
-		switch source[at] {
-		case '#':
-			newline := strings.IndexByte(source[at:], '\n')
-			if newline < 0 {
-				newline = len(source) - at - 1
-			}
-			at += newline
-		case '[', '{':
-			depth++
-		case ']', '}':
-			depth--
-		}
-	}
 }

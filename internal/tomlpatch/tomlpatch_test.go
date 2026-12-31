@@ -145,37 +145,33 @@ func TestWalkLinesOutsideMultiline_AdvanceAndStop(t *testing.T) {
 func TestEditorSetAndCommentTableKey(t *testing.T) {
 	t.Parallel()
 	const other = "\n[other]\nmodel = 1"
-	template := []string{"[t]", `  model = "template" # template note`, "statusline = false"}
+	template := NewEditor("[t]\n  model = \"template\" # template note\nstatusline = false")
 	for _, tc := range []struct {
 		name, input string
 		key         string
 		value       any // nil comments the key out
-		style       KeyStyle
+		template    *Editor
+		after       string
 		want        string
 	}{
-		{"collapses duplicates into template form", "[t]\n# model = \"a\"\nx = 1\nmodel = \"b\" # mine", "model", "new", KeyStyle{Template: template},
+		{"collapses duplicates into template form", "[t]\n# model = \"a\"\nx = 1\nmodel = \"b\" # mine", "model", "new", template, "",
 			"[t]\nx = 1\n  model = \"new\" # template note"},
-		{"keeps existing form without template", "[t]\n  model = \"a\" # keep", "model", "new", KeyStyle{}, "[t]\n  model = \"new\" # keep"},
-		{"inserts after a multiline anchor", "[t]\nargs = [\n  \"a\",\n]\nx = 1", "model", "new", KeyStyle{After: "args"},
+		{"keeps existing form without template", "[t]\n  model = \"a\" # keep", "model", "new", nil, "", "[t]\n  model = \"new\" # keep"},
+		{"inserts after a multiline anchor", "[t]\nargs = [\n  \"a\",\n]\nx = 1", "model", "new", nil, "args",
 			"[t]\nargs = [\n  \"a\",\n]\nmodel = \"new\"\nx = 1"},
-		{"inserts under the header without anchor", "[t]\nx = 1", "model", "new", KeyStyle{After: "missing"}, "[t]\nmodel = \"new\"\nx = 1"},
-		{"ignores text in strings", "[t]\nx = \"\"\"\nmodel = 1\n\"\"\"\nmodel = 2", "model", "new", KeyStyle{}, "[t]\nx = \"\"\"\nmodel = 1\n\"\"\"\nmodel = \"new\""},
-		{"replaces a whole multiline value", "[t]\nmodel = \"\"\"\na\"\"\"\nx = 1", "model", "new", KeyStyle{}, "[t]\nmodel = \"new\"\nx = 1"},
-		{"comments existing line", "[t]\n  model = \"a\" # keep", "model", nil, KeyStyle{}, "[t]\n  # model = \"a\" # keep"},
-		{"comments every line of a value", "[t]\nmodel = [\n  1,\n]", "model", nil, KeyStyle{}, "[t]\n# model = [\n  # 1,\n# ]"},
-		{"inserts commented template line", "[t]\nx = 1", "statusline", nil, KeyStyle{Template: template, After: "x"}, "[t]\nx = 1\n# statusline = false"},
-		{"comments nothing when absent", "[t]\nx = 1", "model", nil, KeyStyle{}, "[t]\nx = 1"},
+		{"inserts under the header without anchor", "[t]\nx = 1", "model", "new", nil, "missing", "[t]\nmodel = \"new\"\nx = 1"},
+		{"ignores text in strings", "[t]\nx = \"\"\"\nmodel = 1\n\"\"\"\nmodel = 2", "model", "new", nil, "", "[t]\nx = \"\"\"\nmodel = 1\n\"\"\"\nmodel = \"new\""},
+		{"replaces a whole multiline value", "[t]\nmodel = \"\"\"\na\"\"\"\nx = 1", "model", "new", nil, "", "[t]\nmodel = \"new\"\nx = 1"},
+		{"comments existing line", "[t]\n  model = \"a\" # keep", "model", nil, nil, "", "[t]\n  # model = \"a\" # keep"},
+		{"comments every line of a value", "[t]\nmodel = [\n  1,\n]", "model", nil, nil, "", "[t]\n# model = [\n  # 1,\n# ]"},
+		{"inserts commented template line", "[t]\nx = 1", "statusline", nil, template, "x", "[t]\nx = 1\n# statusline = false"},
+		{"comments nothing when absent", "[t]\nx = 1", "model", nil, nil, "", "[t]\nx = 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			editor := NewEditor(tc.input + other)
-			table := editor.Tables()[0]
-			if tc.value == nil {
-				editor.CommentTableKey(&table, tc.key, tc.style)
-			} else {
-				editor.SetTableKey(&table, tc.key, tc.value, tc.style)
-			}
+			editor.SetFirstTableKey(tc.template, tc.key, tc.value, tc.after)
 			require.Equal(t, tc.want+other, strings.Join(editor.Lines, "\n"))
-			require.Equal(t, tc.want, strings.Join(editor.TableLines(table), "\n"))
+			require.Equal(t, tc.want, strings.Join(editor.TableLines(editor.Tables()[0]), "\n"))
 		})
 	}
 }
@@ -200,6 +196,7 @@ func TestEditorRenameAndDeleteKey(t *testing.T) {
 		{"delete key prunes parents", "[a]\n[a.b]\n# note\nold = 1\n" + next, "a.b.old", "", "# note\n" + next},
 		{"delete dotted keys", "a.old.x = 1\na.old.y = 2\na.z = 3 # z\n", "a.old", "", "a.z = 3 # z\n"},
 		{"delete inline keeps comments", "a = {\n  # z\n  z = 1.0, # one\n  old = \"},\"\n}\n", "a.old", "", "a = {\n  # z\n  z = 1.0, # one\n}\n"},
+		{"delete before comma on next line", "a = { old = [1, 2] # why,\n  , z = 1 }\n", "a.old", "", "a = {  # why,\n  z = 1 }\n"},
 		{"delete first inline entry", "a = { old = { b = [1] }, z = 'x' }\n", "a.old.b", "", "a = { z = 'x' }\n"},
 		{"delete only inline entry", "a = { old = 1 }\n" + next, "a.old", "", next},
 		{"delete absent key", "[a]\nx = 1\n", "a.old", "", "[a]\nx = 1\n"},
@@ -573,7 +570,7 @@ func TestKeyLineRendering_PreservesIndentAndComments(t *testing.T) {
 	}
 }
 
-func TestEditorRemoveTableKey(t *testing.T) {
+func TestEditorRemoveTableKeys(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name  string
@@ -623,7 +620,7 @@ func TestEditorRemoveTableKey(t *testing.T) {
 		next := []string{"[next]", tt.key + " = 1"}
 		editor := &Editor{Lines: slices.Concat(tt.lines, next)}
 		table := editor.Tables()[0]
-		editor.RemoveTableKey(&table, tt.key)
+		editor.RemoveTableKeys(&table, tt.key)
 		require.Equal(t, slices.Concat(tt.want, next), editor.Lines, tt.name)
 		require.Equal(t, tt.want, editor.TableLines(table), tt.name)
 	}

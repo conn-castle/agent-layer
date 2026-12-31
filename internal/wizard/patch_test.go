@@ -239,9 +239,10 @@ other = true
 
 func sectionLines(t *testing.T, content, name string) []string {
 	t.Helper()
-	section, ok := openTable(tomlpatch.NewEditor(content), name)
+	editor := tomlpatch.NewEditor(content)
+	section, ok := editor.FindTable(strings.Split(name, "."))
 	require.True(t, ok, name)
-	return section.lines()
+	return editor.TableLines(section)
 }
 
 func TestPatchConfig_AntigravityModelBlankCommentsExistingModel(t *testing.T) {
@@ -1482,7 +1483,7 @@ Authorization = "keep"
 
 			var kept []string
 			for _, table := range block.Tables()[1:] {
-				kept = append(kept, blockName(table))
+				kept = append(kept, tomlpatch.FormatDottedKeyPath(table.Path))
 			}
 			assert.Equal(t, tt.wantKept, kept)
 			joined := strings.Join(block.Lines, "\n")

@@ -14,12 +14,6 @@ import (
 // skillImportsTableName is the array-of-tables name that holds import blocks.
 const skillImportsTableName = "skills.imports"
 
-// importTable is one array table with its decoded import.
-type importTable struct {
-	tomlpatch.Table
-	parsed SkillImport
-}
-
 // SetSkillImportSelectors returns config TOML content whose `[[skills.imports]]`
 // block matching identity declares exactly selectors, preserving every
 // unrelated line, comment, and formatting choice.
@@ -41,22 +35,19 @@ func setImportSelectors(content string, identity SkillImportBlockIdentity, selec
 		table = "instructions.imports"
 	}
 	editor := tomlpatch.NewEditor(content)
-	blocks, err := findImportTables(editor, table)
+	match, err := findImportTable(editor, table, identity)
 	if err != nil {
 		return "", err
 	}
-	for _, block := range blocks {
-		if block.parsed.Identity() != identity {
-			continue
-		}
+	if match != nil {
 		if len(selectors) == 0 {
-			editor.RemoveTable(block.Table)
+			editor.RemoveTable(*match)
 			return strings.Join(editor.Lines, "\n"), nil
 		}
 		if instruction != nil {
 			return "", fmt.Errorf("instruction %s is already configured", identity.FileSelector)
 		}
-		if err := setTableSelectors(editor, block.Table, selectors); err != nil {
+		if err := setTableSelectors(editor, *match, selectors); err != nil {
 			return "", err
 		}
 		return strings.Join(editor.Lines, "\n"), nil
@@ -115,14 +106,13 @@ func (cfg *Config) ImportBlocks(instructions bool) []SkillImport {
 // findArrayTables returns the array tables whose header spells name exactly.
 func findArrayTables(editor *tomlpatch.Editor, name string) []tomlpatch.Table {
 	return slices.DeleteFunc(editor.Tables(), func(table tomlpatch.Table) bool {
-		header, isArray, _ := tomlpatch.ParseHeader(editor.Lines[table.Start])
-		return !isArray || header != name
+		return !table.IsArray || table.Name != name
 	})
 }
 
-// findImportTables decodes each visible import with the configuration schema.
-func findImportTables(editor *tomlpatch.Editor, name string) ([]importTable, error) {
-	var imports []importTable
+// findImportTable validates every visible import and returns the first match.
+func findImportTable(editor *tomlpatch.Editor, name string, identity SkillImportBlockIdentity) (*tomlpatch.Table, error) {
+	var match *tomlpatch.Table
 	for _, table := range findArrayTables(editor, name) {
 		var cfg Config
 		if err := toml.Unmarshal([]byte(strings.Join(editor.TableLines(table), "\n")), &cfg); err != nil {
@@ -132,9 +122,11 @@ func findImportTables(editor *tomlpatch.Editor, name string) ([]importTable, err
 		if len(parsed) != 1 {
 			return nil, fmt.Errorf("expected one %s block, found %d", name, len(parsed))
 		}
-		imports = append(imports, importTable{Table: table, parsed: parsed[0]})
+		if match == nil && parsed[0].Identity() == identity {
+			match = &table
+		}
 	}
-	return imports, nil
+	return match, nil
 }
 
 // setTableSelectors rewrites the table's `selectors` assignment in place.
@@ -144,27 +136,28 @@ func setTableSelectors(editor *tomlpatch.Editor, table tomlpatch.Table, selector
 		return fmt.Errorf(messages.ConfigSkillImportSelectorsAssignmentMissing)
 	}
 	line := editor.Lines[assignment.Start]
-	literal, err := renderSelectors(line[:len(line)-len(strings.TrimLeft(line, " \t"))], selectors)
+	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	rendered, err := renderSelectors(indent, selectors)
 	if err != nil {
 		return err
 	}
-	editor.RewriteAssignment(assignment, literal)
+	editor.RewriteAssignment(assignment, strings.Join(rendered, "\n"))
 	return nil
 }
 
 // renderSelectors renders a deterministic multi-line selectors array.
-func renderSelectors(indent string, selectors []string) (string, error) {
-	var out strings.Builder
-	out.WriteString("[\n")
+func renderSelectors(indent string, selectors []string) ([]string, error) {
+	out := make([]string, 0, len(selectors)+2)
+	out = append(out, "[")
 	for _, selector := range selectors {
 		literal, err := tomlpatch.FormatString(selector)
 		if err != nil {
-			return "", fmt.Errorf("selector %q cannot be written to config.toml: %w", selector, err)
+			return nil, fmt.Errorf("selector %q cannot be written to config.toml: %w", selector, err)
 		}
-		out.WriteString(indent + "  " + literal + ",\n")
+		out = append(out, indent+"  "+literal+",")
 	}
-	out.WriteString(indent + "]")
-	return out.String(), nil
+	out = append(out, indent+"]")
+	return out, nil
 }
 
 // renderSkillImportBlock renders a new `[[skills.imports]]` block, omitting
@@ -174,15 +167,16 @@ func renderSkillImportBlock(identity SkillImportBlockIdentity, selectors []strin
 	if err != nil {
 		return nil, fmt.Errorf("repository cannot be written to config.toml: %w", err)
 	}
+	lines := []string{
+		"[[" + skillImportsTableName + "]]",
+		"repository = " + repository,
+	}
 	renderedSelectors, err := renderSelectors("", selectors)
 	if err != nil {
 		return nil, err
 	}
-	lines := []string{
-		"[[" + skillImportsTableName + "]]",
-		"repository = " + repository,
-		"selectors = " + renderedSelectors,
-	}
+	renderedSelectors[0] = "selectors = " + renderedSelectors[0]
+	lines = append(lines, renderedSelectors...)
 	appendOptional := func(key string, value string) error {
 		// Identity values are already normalized; a Unicode-whitespace ref or
 		// branch is a real Git name and must still be written.
