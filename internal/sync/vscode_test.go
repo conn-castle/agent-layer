@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -109,6 +110,40 @@ func TestWriteVSCodeSettings(t *testing.T) {
 		require.Contains(t, first, fmt.Sprintf("%q: %t", location, enabled))
 	}
 	require.Equal(t, first, writeVSCodeSettingsForTest(t, root, project), "re-sync must be idempotent")
+}
+
+func TestWriteVSCodeSettingsFileMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		linked           bool
+		existing, synced os.FileMode
+	}{
+		{name: "new", synced: 0o644},
+		{name: "private", existing: 0o600, synced: 0o600},
+		{name: "private link", linked: true, existing: 0o600, synced: 0o600},
+		{name: "read-only link", linked: true, existing: 0o444, synced: 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			path := filepath.Join(root, ".vscode", "settings.json")
+			if tc.existing != 0 {
+				seedSettings(t, root, ".vscode", "{}\n")
+				require.NoError(t, os.Chmod(path, tc.existing))
+			}
+			if tc.linked {
+				require.NoError(t, os.Rename(path, path+".target"))
+				require.NoError(t, os.Symlink(path+".target", path))
+			}
+			for _, sync := range []string{"first sync", "no-op re-sync"} {
+				writeVSCodeSettingsForTest(t, root, vscodeProject(config.ApprovalModeCommands, "git status"))
+				info, err := os.Lstat(path)
+				require.NoError(t, err)
+				require.Equal(t, tc.synced, info.Mode(), sync)
+			}
+		})
+	}
 }
 
 func TestVSCodeSettingsYOLO(t *testing.T) {

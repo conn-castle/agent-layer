@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
@@ -23,10 +24,16 @@ func writeVSCodeSettings(sys system, root string, project *config.ProjectConfig)
 		return fmt.Errorf("prepare VS Code settings directory: %w", err)
 	}
 
-	existing, err := readRegularFile(sys, path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	existing, mode, err := fsutil.ReadRegularFileWithMode(path)
+	if errors.Is(err, os.ErrNotExist) {
+		mode = 0o644
+	} else if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
+	// Keep the source's group and other access so private settings stay private.
+	// The merged file is a new file owned by this user, who must be able to edit
+	// it even when the source was a read-only link target.
+	mode = mode.Perm() | 0o600
 
 	updated, err := vscodesettings.Merge(string(existing), settings)
 	if err != nil {
@@ -36,7 +43,7 @@ func writeVSCodeSettings(sys system, root string, project *config.ProjectConfig)
 		return err
 	}
 
-	if err := sys.WriteFileAtomic(path, []byte(updated), 0o644); err != nil {
+	if err := sys.WriteFileAtomic(path, []byte(updated), mode); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 
