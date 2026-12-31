@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 const (
@@ -78,13 +80,6 @@ func codexTitleMatchesHook(title, hookID string) error {
 		return errCodexPaneNoMatch
 	}
 	return errCodexPaneTitlePending
-}
-
-// codexRunRecords snapshots canonical launch records for live-pane recovery.
-func codexRunRecords(root string) (map[string][]string, error) {
-	return runRecordPaths(root, func(name string) bool {
-		return strings.HasSuffix(name, launchContextSuffix) && strings.HasPrefix(name, launchContextPrefix)
-	})
 }
 
 func liveCodexLaunchRecords(root string, paths map[string][]string) ([]launchContext, error) {
@@ -217,7 +212,7 @@ func codexTitlePaintDeadline(deadline time.Time) time.Time {
 func codexLaunchTitleDisabled(root string, record launchContext) (bool, error) {
 	if record.WorkspaceRoot != "" {
 		if canonicalWS, err := canonicalDirectory(record.WorkspaceRoot); err == nil {
-			wsPath := filepath.Join(canonicalWS, ".codex", "config.toml")
+			wsPath := filepath.Join(canonicalWS, projection.CodexConfigPath)
 			data, readErr := os.ReadFile(wsPath) // #nosec G304 -- canonical launch workspace root and fixed Codex path.
 			if readErr == nil {
 				return CodexTitleDisabled(data)
@@ -238,7 +233,7 @@ func codexProjectTitleDisabled(root string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("resolve HerdR project root: %w", err)
 	}
-	path := filepath.Join(canonicalRoot, ".codex", "config.toml")
+	path := filepath.Join(canonicalRoot, projection.CodexConfigPath)
 	data, err := os.ReadFile(path) // #nosec G304 -- canonical project root and fixed Codex path.
 	if os.IsNotExist(err) {
 		return false, nil

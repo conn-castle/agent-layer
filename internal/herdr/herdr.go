@@ -86,13 +86,27 @@ const (
 	reportAttempts     = 4
 )
 
-var (
-	persistPollEvery = 100 * time.Millisecond
-	persistWait      = 7 * time.Second
-)
+// hookHandler carries the injectable dependencies of one hook invocation.
+type hookHandler struct {
+	persistPollEvery time.Duration
+	persistWait      time.Duration
+	readDir          func(string) ([]os.DirEntry, error)
+}
+
+func newHookHandler() hookHandler {
+	return hookHandler{
+		persistPollEvery: 100 * time.Millisecond,
+		persistWait:      7 * time.Second,
+		readDir:          os.ReadDir,
+	}
+}
 
 // HandleForRoot binds a generated project hook to its AL terminal launch.
 func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, environ []string) error {
+	return newHookHandler().handleForRoot(provider, root, in, out, errOut, environ)
+}
+
+func (h hookHandler) handleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, environ []string) error {
 	deadline := time.Now().Add(hookWorkBudget)
 	spec, ok := providers[provider]
 	if !ok {
@@ -103,7 +117,7 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 	}
 	env := environment(environ)
 	if root != "" && provider == providerCodex {
-		err := handleCodexRooted(root, spec, in, env, deadline)
+		err := h.handleCodexRooted(root, spec, in, env, deadline)
 		if err != nil {
 			err = recordCodexRecoveryFailure(root, err)
 			if errOut != nil {
@@ -122,7 +136,7 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 	var err error
 	if root != "" {
 		var found bool
-		launch, found, err = resolveLaunchContext(root, provider)
+		launch, found, err = h.resolveLaunchContext(root, provider)
 		if err != nil {
 			return err
 		}
@@ -191,7 +205,7 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 			return nil
 		}
 	}
-	if err := reportAndVerify(spec, id, argv, env, deadline, canonicalPane, nil); err != nil {
+	if err := h.reportAndVerify(spec, id, argv, env, deadline, canonicalPane, nil); err != nil {
 		if errOut != nil {
 			_, _ = fmt.Fprintf(errOut, "agent-layer HerdR recovery (%s): %v\n", provider, err)
 		}
@@ -203,7 +217,7 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 // handleCodexRooted binds the event ID to the projected title of each live
 // recorded foreground pane. Hook ancestry and inherited pane markers do not
 // identify a conversation when a shared daemon serves multiple TUIs.
-func handleCodexRooted(root string, spec providerSpec, in io.Reader, env map[string]string, deadline time.Time) error {
+func (h hookHandler) handleCodexRooted(root string, spec providerSpec, in io.Reader, env map[string]string, deadline time.Time) error {
 	payload, err := decodePayload(in)
 	if err != nil {
 		return fmt.Errorf("read codex HerdR hook event: %w", err)
@@ -219,7 +233,7 @@ func handleCodexRooted(root string, spec providerSpec, in io.Reader, env map[str
 	if err != nil {
 		return fmt.Errorf("resolve HerdR project root: %w", err)
 	}
-	paths, err := codexRunRecords(root)
+	paths, err := h.runRecordPaths(root, isLaunchContextName)
 	if err != nil {
 		return err
 	}
@@ -270,7 +284,7 @@ func handleCodexRooted(root string, spec providerSpec, in io.Reader, env map[str
 			if storedErr != nil {
 				err = fmt.Errorf("check Codex HerdR stored resume command: %w", storedErr)
 			} else if !stored {
-				err = reportAndVerify(spec, id, argv, candidateEnv, deadline, canonicalPane, revalidate)
+				err = h.reportAndVerify(spec, id, argv, candidateEnv, deadline, canonicalPane, revalidate)
 			}
 		}
 		if err != nil {
@@ -480,7 +494,7 @@ func withRecoveryGeneration(argv []string, generation string) []string {
 // report. A nil callback keeps the historical provider behavior. A false
 // result is a safe no-op: the foreground selected a different conversation
 // while a prior report was waiting for HerdR's persistent writer.
-func reportAndVerify(spec providerSpec, id string, argv []string, env map[string]string, deadline time.Time, canonicalPane string, revalidate func() (bool, error)) error {
+func (h hookHandler) reportAndVerify(spec providerSpec, id string, argv []string, env map[string]string, deadline time.Time, canonicalPane string, revalidate func() (bool, error)) error {
 	if canonicalPane == "" {
 		var err error
 		canonicalPane, err = canonicalPaneID(env[EnvSocketPath], env[EnvPaneID], deadline)
@@ -528,7 +542,7 @@ func reportAndVerify(spec providerSpec, id string, argv []string, env map[string
 		} else if result, _ := response["result"].(map[string]any); result["applied"] == false {
 			lastErr = errors.New("HerdR did not apply the session report")
 		} else {
-			if ok, checkErr := awaitStoredResume(path, canonicalPane, spec, argv, deadline); checkErr != nil {
+			if ok, checkErr := h.awaitStoredResume(path, canonicalPane, spec, argv, deadline); checkErr != nil {
 				lastErr = checkErr
 			} else if ok {
 				return nil
@@ -536,7 +550,7 @@ func reportAndVerify(spec providerSpec, id string, argv []string, env map[string
 				lastErr = errors.New("HerdR accepted the report but did not persist its resume command before the bounded wait")
 			}
 		}
-		time.Sleep(persistPollEvery)
+		time.Sleep(h.persistPollEvery)
 	}
 	return fmt.Errorf("resume command was not stored after retries: %w", lastErr)
 }
@@ -545,9 +559,9 @@ func reportAndVerify(spec providerSpec, id string, argv []string, env map[string
 // accepted report. It intentionally does not issue a newer sequence during
 // this interval: HerdR's actual Ok response has no applied field and its
 // session writer may be waiting for the native debounce interval.
-func awaitStoredResume(path, paneID string, spec providerSpec, argv []string, workDeadline time.Time) (bool, error) {
+func (h hookHandler) awaitStoredResume(path, paneID string, spec providerSpec, argv []string, workDeadline time.Time) (bool, error) {
 	var lastErr error
-	deadline := time.Now().Add(persistWait)
+	deadline := time.Now().Add(h.persistWait)
 	if workDeadline.Before(deadline) {
 		deadline = workDeadline
 	}
@@ -559,10 +573,10 @@ func awaitStoredResume(path, paneID string, spec providerSpec, argv []string, wo
 		if err != nil {
 			lastErr = err
 		}
-		if time.Now().Add(persistPollEvery).After(deadline) {
+		if time.Now().Add(h.persistPollEvery).After(deadline) {
 			return false, lastErr
 		}
-		time.Sleep(persistPollEvery)
+		time.Sleep(h.persistPollEvery)
 	}
 }
 
