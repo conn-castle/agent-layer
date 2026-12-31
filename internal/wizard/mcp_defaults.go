@@ -61,15 +61,15 @@ func loadCatalogMCPServers() ([]config.MCPServer, error) {
 	return doc.MCP.Servers, nil
 }
 
-// loadCatalogDocument returns the parsed line-based TOML document for the wizard catalog file.
-// The wizard uses this document to source default-shaped [[mcp.servers]] blocks while preserving
-// comments and formatting. Errors loudly when the catalog is missing or unreadable.
-func loadCatalogDocument() (tomlpatch.Document, error) {
+// loadCatalogEditor returns an editor over the wizard catalog file, which the wizard uses to source
+// default-shaped [[mcp.servers]] blocks while preserving comments and formatting. Errors loudly when
+// the catalog is missing or unreadable.
+func loadCatalogEditor() (*tomlpatch.Editor, error) {
 	data, err := templates.Read(catalogTemplatePath)
 	if err != nil {
-		return tomlpatch.Document{}, fmt.Errorf(messages.WizardLoadMCPCatalogFailedFmt, err)
+		return nil, fmt.Errorf(messages.WizardLoadMCPCatalogFailedFmt, err)
 	}
-	return tomlpatch.ParseDocument(string(data)), nil
+	return tomlpatch.NewEditor(string(data)), nil
 }
 
 // customMCPServers returns config MCP servers whose id is not a catalog default,

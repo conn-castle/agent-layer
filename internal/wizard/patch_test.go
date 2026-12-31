@@ -2,7 +2,6 @@ package wizard
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 	"testing"
 
@@ -238,6 +237,13 @@ other = true
 	assert.Contains(t, out, "other = true")
 }
 
+func sectionLines(t *testing.T, content, name string) []string {
+	t.Helper()
+	section, ok := openTable(tomlpatch.NewEditor(content), name)
+	require.True(t, ok, name)
+	return section.lines()
+}
+
 func TestPatchConfig_AntigravityModelBlankCommentsExistingModel(t *testing.T) {
 	content := `
 [agents.antigravity]
@@ -250,10 +256,7 @@ model = "Gemini 3.1 Pro (High)"
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 
-	doc := tomlpatch.ParseDocument(out)
-	antigravityBlock := doc.Sections["agents.antigravity"]
-	require.NotNil(t, antigravityBlock)
-	modelLine, ok := tomlpatch.FindKeyLine(antigravityBlock.Lines, "model")
+	modelLine, ok := tomlpatch.FindKeyLine(sectionLines(t, out, "agents.antigravity"), "model")
 	require.True(t, ok)
 	assert.True(t, modelLine.Commented, "blank selection should comment the typed model line")
 }
@@ -833,38 +836,10 @@ func TestPatchConfig_HeaderWithInlineComment(t *testing.T) {
 	}
 }
 
-func TestExtraArrayBlocks(t *testing.T) {
-	arrays := map[string][]*tomlpatch.Block{
-		"mcp.servers": {
-			{Name: "mcp.servers", Lines: []string{"[[mcp.servers]]", `id = "test"`}},
-		},
-		"custom.items": {
-			{Name: "custom.items", Lines: []string{"[[custom.items]]", "a = 1"}},
-			{Name: "custom.items", Lines: []string{"[[custom.items]]", "b = 2"}},
-		},
-		"another": {
-			{Name: "another", Lines: []string{"[[another]]", "x = 1"}},
-		},
-	}
-
-	extra := extraArrayBlocks(arrays)
-
-	// Should not include mcp.servers
-	for _, block := range extra {
-		assert.NotEqual(t, "mcp.servers", block.Name)
-	}
-
-	// Should include custom.items (2 blocks) and another (1 block)
-	assert.Len(t, extra, 3)
-
-	// Should be sorted by name
-	names := make([]string, len(extra))
-	for i, block := range extra {
-		names[i] = block.Name
-	}
-	assert.True(t, sort.SliceIsSorted(names, func(i, j int) bool {
-		return names[i] < names[j]
-	}), "extra arrays should be sorted by name")
+func TestPatchConfig_ExtraBlocksSortedAfterTemplateSections(t *testing.T) {
+	out, err := PatchConfig("[[custom.items]]\na = 1\n[zeta]\n[[custom.items]]\nb = 2\n[custom.items.sub]\n[[another]]\nx = 1\n[alpha]\n", NewChoices())
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(out, "\n\n[alpha]\n\n[zeta]\n\n[[another]]\nx = 1\n\n[[custom.items]]\na = 1\n\n[[custom.items]]\nb = 2\n[custom.items.sub]"), out)
 }
 
 func TestDefaultServerIDs_SkipsEmptyIDs(t *testing.T) {
@@ -876,8 +851,7 @@ func TestDefaultServerIDs_SkipsEmptyIDs(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_StdioRemovesHeaders(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "myserver"`,
@@ -899,8 +873,7 @@ func TestSanitizeMCPServerBlock_StdioRemovesHeaders(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_StdioRemovesURLAndHTTPTransport(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "broken"`,
@@ -921,8 +894,7 @@ func TestSanitizeMCPServerBlock_StdioRemovesURLAndHTTPTransport(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_HTTPRemovesCommandArgsEnv(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "httpserver"`,
@@ -945,8 +917,7 @@ func TestSanitizeMCPServerBlock_HTTPRemovesCommandArgsEnv(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_PreservesCommentedLines(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "myserver"`,
@@ -967,8 +938,7 @@ func TestSanitizeMCPServerBlock_PreservesCommentedLines(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_NoTransportDoesNothing(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "notransport"`,
@@ -984,8 +954,7 @@ func TestSanitizeMCPServerBlock_NoTransportDoesNothing(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_StdioRemovesDottedHeaders(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "myserver"`,
@@ -1009,8 +978,7 @@ func TestSanitizeMCPServerBlock_StdioRemovesDottedHeaders(t *testing.T) {
 }
 
 func TestSanitizeMCPServerBlock_HTTPRemovesDottedEnv(t *testing.T) {
-	block := &tomlpatch.Block{
-		Name: "mcp.servers",
+	block := &tomlpatch.Editor{
 		Lines: []string{
 			"[[mcp.servers]]",
 			`id = "myhttp"`,
@@ -1096,7 +1064,7 @@ headers = { Authorization = "Bearer ${TOKEN}" }
 
 func TestPatchConfig_SanitizesDottedHeadersOnStdioServer(t *testing.T) {
 	// Regression: dotted-key headers (headers.Foo = "bar") were invisible
-	// to tomlpatch.RemoveKeyFromBlock because tomlpatch.ParseKeyLineWithState only matched
+	// to transport sanitizing because tomlpatch.ParseKeyLineWithState only matched
 	// "key = value" format, not "key.subkey = value".
 	content := `
 [mcp]
@@ -1508,15 +1476,13 @@ Authorization = "keep"
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			doc := tomlpatch.ParseDocument(tt.content)
-			require.Len(t, doc.Arrays[mcpServersSection], 1)
-			block := doc.Arrays[mcpServersSection][0].Clone()
+			block := tomlpatch.NewEditor(tt.content)
 
 			sanitizeMCPServerBlock(block)
 
 			var kept []string
-			for _, subTable := range block.SubTables {
-				kept = append(kept, subTable.Name)
+			for _, table := range block.Tables()[1:] {
+				kept = append(kept, blockName(table))
 			}
 			assert.Equal(t, tt.wantKept, kept)
 			joined := strings.Join(block.Lines, "\n")
@@ -1540,8 +1506,7 @@ enabled = true
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 
-	doc := tomlpatch.ParseDocument(out)
-	section := strings.Join(doc.Sections["agents.claude"].Lines, "\n")
+	section := strings.Join(sectionLines(t, out, "agents.claude"), "\n")
 	assert.Contains(t, section, "local_config_dir = true")
 	assert.NotContains(t, section, "# local_config_dir")
 }
@@ -1559,8 +1524,7 @@ local_config_dir = true
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 
-	doc := tomlpatch.ParseDocument(out)
-	section := strings.Join(doc.Sections["agents.claude"].Lines, "\n")
+	section := strings.Join(sectionLines(t, out, "agents.claude"), "\n")
 	assert.Contains(t, section, "# local_config_dir")
 	assert.NotContains(t, section, "local_config_dir = true")
 }
@@ -1578,8 +1542,7 @@ enabled = true
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 
-	doc := tomlpatch.ParseDocument(out)
-	section := strings.Join(doc.Sections["agents.codex"].Lines, "\n")
+	section := strings.Join(sectionLines(t, out, "agents.codex"), "\n")
 	assert.Contains(t, section, "local_config_dir = true")
 	assert.NotContains(t, section, "# local_config_dir")
 }
@@ -1597,8 +1560,7 @@ local_config_dir = true
 	out, err := PatchConfig(content, choices)
 	require.NoError(t, err)
 
-	doc := tomlpatch.ParseDocument(out)
-	section := strings.Join(doc.Sections["agents.codex"].Lines, "\n")
+	section := strings.Join(sectionLines(t, out, "agents.codex"), "\n")
 	assert.Contains(t, section, "# local_config_dir")
 	assert.NotContains(t, section, "local_config_dir = true")
 }
@@ -1609,14 +1571,14 @@ func TestPatchConfig_GrokLocalConfigDir(t *testing.T) {
 	choices.GrokLocalConfigDir = true
 	out, err := PatchConfig("\n[agents.grok]\nenabled = true\n# local_config_dir = false\n", choices)
 	require.NoError(t, err)
-	section := strings.Join(tomlpatch.ParseDocument(out).Sections["agents.grok"].Lines, "\n")
+	section := strings.Join(sectionLines(t, out, "agents.grok"), "\n")
 	assert.Contains(t, section, "local_config_dir = true")
 	assert.NotContains(t, section, "# local_config_dir")
 
 	choices.GrokLocalConfigDir = false
 	out, err = PatchConfig(out, choices)
 	require.NoError(t, err)
-	section = strings.Join(tomlpatch.ParseDocument(out).Sections["agents.grok"].Lines, "\n")
+	section = strings.Join(sectionLines(t, out, "agents.grok"), "\n")
 	assert.Contains(t, section, "# local_config_dir")
 	assert.NotContains(t, section, "local_config_dir = true")
 }
@@ -2540,9 +2502,9 @@ KEEP = "value"
 Old = "remove"
 # keep catalog comment
 `
-	current := tomlpatch.ParseDocument(currentContent)
-	template := tomlpatch.ParseDocument(templateContent)
-	catalog := tomlpatch.ParseDocument(catalogContent)
+	current := tomlpatch.NewEditor(currentContent)
+	template := tomlpatch.NewEditor(templateContent)
+	catalog := tomlpatch.NewEditor(catalogContent)
 	choices := NewChoices()
 	choices.ApprovalModeTouched, choices.ApprovalMode = true, "all"
 	choices.EnabledAgentsTouched = true
@@ -2558,7 +2520,7 @@ Old = "remove"
 	output, err := assembleCanonicalConfig(current, template, catalog, choices)
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(output, "\n"), `model = "updated"`)
-	assert.Equal(t, tomlpatch.ParseDocument(currentContent), current)
-	assert.Equal(t, tomlpatch.ParseDocument(templateContent), template)
-	assert.Equal(t, tomlpatch.ParseDocument(catalogContent), catalog)
+	assert.Equal(t, tomlpatch.NewEditor(currentContent), current)
+	assert.Equal(t, tomlpatch.NewEditor(templateContent), template)
+	assert.Equal(t, tomlpatch.NewEditor(catalogContent), catalog)
 }

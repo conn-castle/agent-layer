@@ -681,6 +681,35 @@ func TestConfigRenameMigrationDropsSourceWhenDestinationMatches(t *testing.T) {
 	}
 }
 
+func TestConfigKeyMigrationsPreserveComments(t *testing.T) {
+	const before = "# top\r\n[from] # header\r\n# note\r\nkey = 'x' # tail\r\n\r\n# docs\r\n[to]\r\nold = 1 # gone\r\nkeep = 0x10\r\n"
+	const after = "# top\r\n# header\r\n\r\n# docs\r\n[to]\r\n# note\r\nkey = 'x' # tail\r\nkeep = 0x10\r\n"
+	root := t.TempDir()
+	cfgPath := writeMigrationConfigForTest(t, root, before)
+	inst := &installer{root: root, sys: RealSystem{}}
+	for _, op := range []upgradeMigrationOperation{
+		{Kind: upgradeMigrationKindConfigRenameKey, From: "from.key", To: "to.key"},
+		{Kind: upgradeMigrationKindConfigDeleteKey, Key: "to.old"},
+	} {
+		if changed, err := inst.executeUpgradeMigrationOperation(op); err != nil || !changed {
+			t.Fatalf("%s = changed %v, error %v", op.Kind, changed, err)
+		}
+	}
+	if data, err := os.ReadFile(cfgPath); err != nil || string(data) != after { // #nosec G304 -- test-owned path.
+		t.Fatalf("config = %q, %v; want %q", data, err, after)
+	}
+
+	// A table cannot move into an inline table without rewriting its values.
+	const inline = "to = { a = 1 }\n[from]\nkey = 1\n"
+	cfgPath = writeMigrationConfigForTest(t, root, inline)
+	if _, err := inst.executeConfigRenameKeyMigration("from", "to.from"); err == nil || !strings.Contains(err.Error(), "edit it manually") {
+		t.Fatalf("unrepresentable rename error = %v", err)
+	}
+	if data, err := os.ReadFile(cfgPath); err != nil || string(data) != inline { // #nosec G304 -- test-owned path.
+		t.Fatalf("failed rename changed config: %q, %v", data, err)
+	}
+}
+
 func TestConfigMigrationsSkipMissingConfig(t *testing.T) {
 	ops := []upgradeMigrationOperation{
 		// Invalid key paths pin that the missing-file check precedes key parsing.

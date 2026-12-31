@@ -673,9 +673,7 @@ enabled = false
 	assert.Contains(t, string(data), "apps = true")
 	assert.Contains(t, string(data), "plugins = false")
 	assert.Contains(t, string(data), "browser_use = false")
-	codexBlock, exists := tomlpatch.ParseDocument(string(data)).Sections[codexSection]
-	require.True(t, exists)
-	assert.False(t, tomlpatch.HasActiveKey(codexBlock.Lines, "statusline"))
+	assert.False(t, tomlpatch.HasActiveKey(sectionLines(t, string(data), codexSection), "statusline"))
 }
 
 // TestPromptModels_FeatureTogglesPreSelectAndRoundTrip proves the checkbox->

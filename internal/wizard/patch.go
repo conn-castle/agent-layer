@@ -2,7 +2,7 @@
 //
 // # TOML Parsing Strategy
 //
-// This package uses the line-based TOML parser and patcher in internal/tomlpatch
+// This package uses the line-based tomlpatch.Editor in internal/tomlpatch
 // instead of the go-toml library's tree manipulation for config updates. This is
 // intentional for several reasons:
 //
@@ -20,7 +20,6 @@ package wizard
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -59,37 +58,34 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf(messages.WizardReadConfigTemplateFailedFmt, err)
 	}
-	templateContent := string(templateBytes)
+	template := tomlpatch.NewEditor(string(templateBytes))
 
-	catalogDoc, err := loadCatalogDocument()
+	catalog, err := loadCatalogEditor()
 	if err != nil {
 		return "", err
 	}
 
+	current := tomlpatch.NewEditor(content)
 	if choices.UserConfigChanged {
 		// Edit by path so an inline or dotted user_config keeps its form and exclusions.
-		editor := tomlpatch.NewEditor(content)
-		editor.SetPathValue([]string{"user_config", enabledKey}, choices.UserConfigEnabled)
-		content = strings.Join(editor.Lines, "\n")
+		current.SetPathValue([]string{"user_config", enabledKey}, choices.UserConfigEnabled)
 	}
-	templateDoc := tomlpatch.ParseDocument(templateContent)
-	currentDoc := tomlpatch.ParseDocument(content)
-	if err := applyCodexAppsUpdate(&currentDoc, choices); err != nil {
+	if err := applyCodexAppsUpdate(current, choices); err != nil {
 		return "", err
 	}
-	if err := applyCodexPluginsUpdate(&currentDoc, choices); err != nil {
+	if err := applyCodexPluginsUpdate(current, choices); err != nil {
 		return "", err
 	}
-	if err := applyCodexBrowserUpdate(&currentDoc, choices); err != nil {
+	if err := applyCodexBrowserUpdate(current, choices); err != nil {
 		return "", err
 	}
-	applyClaudeAgentSpecificUpdate(&currentDoc, choices)
+	applyClaudeAgentSpecificUpdate(current, choices)
 
 	if choices.EnabledMCPServersTouched && len(choices.DefaultMCPServers) == 0 {
 		return "", fmt.Errorf(messages.WizardDefaultMCPServersRequired)
 	}
 
-	output, err := assembleCanonicalConfig(currentDoc, templateDoc, catalogDoc, choices)
+	output, err := assembleCanonicalConfig(current, template, catalog, choices)
 	if err != nil {
 		return "", err
 	}
@@ -104,60 +100,159 @@ func PatchConfig(content string, choices *Choices) (string, error) {
 }
 
 // assembleCanonicalConfig renders updated config content in template order.
-// currentDoc holds the existing config; templateDoc provides the canonical ordering and section formatting;
-// catalogDoc provides default-shaped [[mcp.servers]] blocks; choices supplies wizard selections.
+// current holds the existing config; template provides the canonical ordering and section formatting;
+// catalog provides default-shaped [[mcp.servers]] blocks; choices supplies wizard selections.
+// The editors are not modified.
 // Returns the ordered lines or an error when required template blocks are missing.
-func assembleCanonicalConfig(currentDoc tomlpatch.Document, templateDoc tomlpatch.Document, catalogDoc tomlpatch.Document, choices *Choices) ([]string, error) {
-	preamble := choosePreamble(currentDoc.Preamble, templateDoc.Preamble)
-	output := make([]string, 0, len(preamble))
-	output = append(output, preamble...)
+func assembleCanonicalConfig(current, template, catalog *tomlpatch.Editor, choices *Choices) ([]string, error) {
+	output := choosePreamble(current.Preamble(), template.Preamble())
+	templateSections := sectionNames(template)
+	appendExtras := func(keep func(name string, isArray bool) bool) {
+		for _, lines := range sortedBlocks(current, keep) {
+			tomlpatch.AppendBlock(&output, lines)
+		}
+	}
 
-	removeWarnings := choices.WarningsEnabledTouched && !choices.WarningsEnabled
-
-	for _, name := range orderedWizardSections(templateDoc.Order) {
-		if name == warningsSection && removeWarnings {
-			if block := disabledWarningsBlock(currentDoc.Sections[name]); block != nil {
-				tomlpatch.AppendBlock(&output, block.Lines)
+	for _, name := range orderedWizardSections(templateSections) {
+		templateTable, _ := openTable(template, name)
+		section, exists := openTable(current, name)
+		if name == warningsSection && choices.WarningsEnabledTouched && !choices.WarningsEnabled {
+			if exists {
+				tomlpatch.AppendBlock(&output, disabledWarningsLines(section.lines()))
 			}
 			continue
 		}
-		block := selectSectionBlock(currentDoc.Sections[name], templateDoc.Sections[name])
-		if block == nil {
-			continue
+		if !exists {
+			section = templateTable
 		}
-		updated := block.Clone()
-		applySectionUpdates(name, updated, templateDoc.Sections[name], choices)
-		tomlpatch.AppendBlock(&output, updated.Lines)
+		updated := newTableEditor(section.lines(), templateTable.lines())
+		applySectionUpdates(name, updated, choices)
+		tomlpatch.AppendBlock(&output, updated.lines())
 
 		if name == codexSection {
-			for _, block := range extraSectionBlocks(currentDoc.Sections, templateDoc.Sections, true) {
-				tomlpatch.AppendBlock(&output, block.Lines)
-			}
+			appendExtras(func(name string, isArray bool) bool {
+				return !isArray && !slices.Contains(templateSections, name) && isCodexAgentSpecificSection(name)
+			})
 		}
 
 		if name == mcpSection {
-			serverBlocks, err := buildMCPServerBlocks(currentDoc, catalogDoc, choices)
+			servers, err := buildMCPServerBlocks(current, catalog, choices)
 			if err != nil {
 				return nil, err
 			}
-			for _, serverBlock := range serverBlocks {
-				tomlpatch.AppendBlock(&output, serverBlock.RenderedLines())
+			for _, server := range servers {
+				tomlpatch.AppendBlock(&output, server.Lines)
 			}
 		}
 	}
 
-	extraSections := extraSectionBlocks(currentDoc.Sections, templateDoc.Sections, false)
-	for _, block := range extraSections {
-		tomlpatch.AppendBlock(&output, block.Lines)
-	}
-
+	appendExtras(func(name string, isArray bool) bool {
+		return !isArray && !slices.Contains(templateSections, name) && !isCodexAgentSpecificSection(name)
+	})
 	// Preserve non-mcp.servers array-of-table blocks.
-	extraArrays := extraArrayBlocks(currentDoc.Arrays)
-	for _, block := range extraArrays {
-		tomlpatch.AppendBlock(&output, block.RenderedLines())
-	}
+	appendExtras(func(name string, isArray bool) bool { return isArray && name != mcpServersSection })
 
 	return tomlpatch.TrimTrailingEmptyLines(output), nil
+}
+
+// tableEditor edits the keys of one config table, formatting them like the
+// matching template table when there is one.
+type tableEditor struct {
+	*tomlpatch.Editor
+	table    tomlpatch.Table
+	template []string
+}
+
+// newTableEditor edits a detached table whose first line is its header.
+func newTableEditor(lines, template []string) *tableEditor {
+	editor := &tomlpatch.Editor{Lines: lines}
+	return &tableEditor{Editor: editor, table: editor.Tables()[0], template: template}
+}
+
+// openTable edits the standard table with a dotted name in place.
+func openTable(editor *tomlpatch.Editor, name string) (*tableEditor, bool) {
+	path, _ := tomlpatch.ParseKeyPath(name)
+	table, ok := editor.FindTable(path)
+	return &tableEditor{Editor: editor, table: table}, ok
+}
+
+// ensureTable opens the named table, appending an empty one when absent.
+func ensureTable(editor *tomlpatch.Editor, name string) *tableEditor {
+	if _, exists := openTable(editor, name); !exists {
+		editor.AppendBlock([]string{"[" + name + "]"})
+	}
+	table, _ := openTable(editor, name)
+	return table
+}
+
+func (t *tableEditor) lines() []string {
+	return t.TableLines(t.table)
+}
+
+// set writes key = value, inserting a missing key after afterKey, or directly
+// under the header when afterKey is empty or absent.
+func (t *tableEditor) set(key string, value any, afterKey string) {
+	t.SetTableKey(&t.table, key, value, tomlpatch.KeyStyle{Template: t.template, After: afterKey})
+}
+
+// setOrComment sets key = value when write is true. Otherwise it leaves key as
+// a commented line, inserting nothing when neither table nor template has it.
+func (t *tableEditor) setOrComment(key string, value any, write bool, afterKey string) {
+	if write {
+		t.set(key, value, afterKey)
+		return
+	}
+	t.CommentTableKey(&t.table, key, tomlpatch.KeyStyle{Template: t.template, After: afterKey})
+}
+
+// setOptional sets key, or comments it out when value is empty.
+func (t *tableEditor) setOptional(key, value, afterKey string) {
+	t.setOrComment(key, value, value != "", afterKey)
+}
+
+// firstExistingKey returns the first of keys with an active or commented line,
+// or the last key when none of the earlier ones exist.
+func (t *tableEditor) firstExistingKey(keys ...string) string {
+	for _, key := range keys[:len(keys)-1] {
+		if _, ok := tomlpatch.FindKeyLine(t.lines(), key); ok {
+			return key
+		}
+	}
+	return keys[len(keys)-1]
+}
+
+// blockName returns the canonical dotted name of a table, so equivalent header
+// spellings match without merging literal dots with path separators.
+func blockName(table tomlpatch.Table) string {
+	return tomlpatch.FormatDottedKeyPath(table.Path)
+}
+
+// sectionNames returns the names of editor's standard tables in source order,
+// excluding those nested under an array-of-tables element.
+func sectionNames(editor *tomlpatch.Editor) []string {
+	var names []string
+	for _, group := range editor.TableGroups() {
+		if !group[0].IsArray {
+			names = append(names, blockName(group[0]))
+		}
+	}
+	return names
+}
+
+// sortedBlocks returns the lines of the blocks keep selects, sorted by name.
+// Blocks with the same name stay in source order.
+func sortedBlocks(editor *tomlpatch.Editor, keep func(name string, isArray bool) bool) [][]string {
+	groups := slices.DeleteFunc(editor.TableGroups(), func(group []tomlpatch.Table) bool {
+		return !keep(blockName(group[0]), group[0].IsArray)
+	})
+	slices.SortStableFunc(groups, func(a, b []tomlpatch.Table) int {
+		return strings.Compare(blockName(a[0]), blockName(b[0]))
+	})
+	blocks := make([][]string, len(groups))
+	for i, group := range groups {
+		blocks[i] = editor.TableLines(group...)
+	}
+	return blocks
 }
 
 // warningThresholdKeys are the [warnings] keys controlled by the wizard's warnings prompt.
@@ -170,21 +265,18 @@ var warningThresholdKeys = []string{
 	"mcp_schema_tokens_server_threshold",
 }
 
-// disabledWarningsBlock returns current with the warning thresholds removed, or nil when current is
-// absent or keeps no other keys. Declining warnings must not drop unrelated settings such as
-// noise_mode and version_update_on_sync, nor seed them from the template.
-func disabledWarningsBlock(current *tomlpatch.Block) *tomlpatch.Block {
-	if current == nil {
-		return nil
-	}
-	updated := current.Clone()
+// disabledWarningsLines returns the current [warnings] lines with the thresholds removed, or nil when
+// no other keys remain. Declining warnings must not drop unrelated settings such as noise_mode and
+// version_update_on_sync, nor seed them from the template.
+func disabledWarningsLines(current []string) []string {
+	warnings := newTableEditor(current, nil)
 	for _, key := range warningThresholdKeys {
-		tomlpatch.RemoveKeyFromBlock(updated, key)
+		warnings.RemoveTableKey(&warnings.table, key)
 	}
-	if !tomlpatch.HasAnyActiveKey(updated.Lines) {
+	if !tomlpatch.HasAnyActiveKey(warnings.lines()) {
 		return nil
 	}
-	return updated
+	return warnings.lines()
 }
 
 // choosePreamble returns the preamble lines to keep before the first table.
@@ -218,104 +310,84 @@ func orderedWizardSections(templateOrder []string) []string {
 	return ordered
 }
 
-// selectSectionBlock picks the current block when present, otherwise the template block.
-func selectSectionBlock(current *tomlpatch.Block, template *tomlpatch.Block) *tomlpatch.Block {
-	if current != nil {
-		return current
-	}
-	return template
-}
-
 // applyAgentModelUpdates writes the touched model and reasoning_effort keys for
 // one agent section. reasoning_effort is anchored after model, or after enabled
-// when the block has no model line.
-func applyAgentModelUpdates(block, templateBlock *tomlpatch.Block, choice AgentModelChoice) {
+// when the table has no model line.
+func applyAgentModelUpdates(section *tableEditor, choice AgentModelChoice) {
 	if choice.ModelTouched {
-		setOptionalKeyValue(block, templateBlock, modelKey, choice.Model, enabledKey)
+		section.setOptional(modelKey, choice.Model, enabledKey)
 	}
 	if choice.ReasoningTouched {
-		setOptionalKeyValue(block, templateBlock, "reasoning_effort", choice.Reasoning, firstExistingKey(block, modelKey, enabledKey))
+		section.setOptional("reasoning_effort", choice.Reasoning, section.firstExistingKey(modelKey, enabledKey))
 	}
 }
 
-// firstExistingKey returns the first of keys whose line exists in block, or the
-// last key when none of the earlier ones exist.
-func firstExistingKey(block *tomlpatch.Block, keys ...string) string {
-	for _, key := range keys[:len(keys)-1] {
-		if _, ok := tomlpatch.FindKeyLine(block.Lines, key); ok {
-			return key
-		}
-	}
-	return keys[len(keys)-1]
-}
-
-// applySectionUpdates mutates the block in place based on wizard choices.
-// name identifies the section; templateBlock provides canonical formatting for inserted keys.
-func applySectionUpdates(name string, block *tomlpatch.Block, templateBlock *tomlpatch.Block, choices *Choices) {
+// applySectionUpdates edits the named section in place based on wizard choices.
+func applySectionUpdates(name string, section *tableEditor, choices *Choices) {
 	// Every agent section shares the enabled toggle. It is written first so
 	// agent-specific keys anchored after enabled land in place.
 	if choices.EnabledAgentsTouched && slices.Contains(supportedAgentKeys(), name+"."+enabledKey) {
 		agentID := strings.TrimPrefix(name, "agents.")
-		tomlpatch.SetKeyValue(block, templateBlock, enabledKey, tomlpatch.FormatValue(choices.EnabledAgents[agentID]), "")
+		section.set(enabledKey, choices.EnabledAgents[agentID], "")
 	}
 	switch name {
 	case approvalsSection:
 		if choices.ApprovalModeTouched {
-			tomlpatch.SetKeyValue(block, templateBlock, "mode", tomlpatch.FormatValue(choices.ApprovalMode), "")
+			section.set("mode", choices.ApprovalMode, "")
 		}
 	case statuslineSection:
 		if choices.StatuslineTouched {
-			tomlpatch.SetKeyValue(block, templateBlock, enabledKey, tomlpatch.FormatValue(choices.Statusline), "")
+			section.set(enabledKey, choices.Statusline, "")
 		}
 	case antigravitySection:
 		if !choices.EnabledAgentsTouched || choices.EnabledAgents[AgentAntigravity] {
-			applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentAntigravity])
+			applyAgentModelUpdates(section, choices.AgentModels[AgentAntigravity])
 		}
 	case claudeSection:
-		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentClaude])
+		applyAgentModelUpdates(section, choices.AgentModels[AgentClaude])
 		if choices.ClaudeLocalConfigDirTouched {
-			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.ClaudeLocalConfigDir, modelKey)
+			section.setOrComment("local_config_dir", true, choices.ClaudeLocalConfigDir, modelKey)
 		}
 		if choices.ClaudeDisableQuestionToolTouched {
-			writeOrCommentKey(block, templateBlock, "disable_question_tool", tomlpatch.FormatValue(true), choices.ClaudeDisableQuestionTool, "local_config_dir")
+			section.setOrComment("disable_question_tool", true, choices.ClaudeDisableQuestionTool, "local_config_dir")
 		}
 	case codexSection:
-		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentCodex])
+		applyAgentModelUpdates(section, choices.AgentModels[AgentCodex])
 		if choices.CodexLocalConfigDirTouched {
-			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.CodexLocalConfigDir, "reasoning_effort")
+			section.setOrComment("local_config_dir", true, choices.CodexLocalConfigDir, "reasoning_effort")
 		}
 	case "agents.copilot_cli":
-		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentCopilotCLI])
+		applyAgentModelUpdates(section, choices.AgentModels[AgentCopilotCLI])
 	case "agents.grok":
-		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentGrok])
+		applyAgentModelUpdates(section, choices.AgentModels[AgentGrok])
 		if choices.GrokLocalConfigDirTouched {
-			anchor := firstExistingKey(block, "reasoning_effort", modelKey, enabledKey)
-			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.GrokLocalConfigDir, anchor)
+			anchor := section.firstExistingKey("reasoning_effort", modelKey, enabledKey)
+			section.setOrComment("local_config_dir", true, choices.GrokLocalConfigDir, anchor)
 		}
 		if choices.GrokDisableMemoryTouched {
-			anchor := firstExistingKey(block, "local_config_dir", "reasoning_effort", modelKey, enabledKey)
-			writeOrCommentKey(block, templateBlock, "disable_memory", tomlpatch.FormatValue(true), choices.GrokDisableMemory, anchor)
+			anchor := section.firstExistingKey("local_config_dir", "reasoning_effort", modelKey, enabledKey)
+			section.setOrComment("disable_memory", true, choices.GrokDisableMemory, anchor)
 		}
 	case museSection:
-		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentMuse])
+		applyAgentModelUpdates(section, choices.AgentModels[AgentMuse])
 		if choices.MuseLocalConfigDirTouched {
-			writeOrCommentKey(block, templateBlock, "local_config_dir", tomlpatch.FormatValue(true), choices.MuseLocalConfigDir, "reasoning_effort")
+			section.setOrComment("local_config_dir", true, choices.MuseLocalConfigDir, "reasoning_effort")
 		}
 	case warningsSection:
 		if choices.WarningsEnabledTouched && choices.WarningsEnabled {
-			tomlpatch.SetKeyValue(block, templateBlock, "instruction_token_threshold", tomlpatch.FormatValue(choices.InstructionTokenThreshold), "")
-			tomlpatch.SetKeyValue(block, templateBlock, "mcp_server_threshold", tomlpatch.FormatValue(choices.MCPServerThreshold), "instruction_token_threshold")
-			tomlpatch.SetKeyValue(block, templateBlock, "mcp_tools_total_threshold", tomlpatch.FormatValue(choices.MCPToolsTotalThreshold), "mcp_server_threshold")
-			tomlpatch.SetKeyValue(block, templateBlock, "mcp_server_tools_threshold", tomlpatch.FormatValue(choices.MCPServerToolsThreshold), "mcp_tools_total_threshold")
-			tomlpatch.SetKeyValue(block, templateBlock, "mcp_schema_tokens_total_threshold", tomlpatch.FormatValue(choices.MCPSchemaTokensTotalThreshold), "mcp_server_tools_threshold")
-			tomlpatch.SetKeyValue(block, templateBlock, "mcp_schema_tokens_server_threshold", tomlpatch.FormatValue(choices.MCPSchemaTokensServerThreshold), "mcp_schema_tokens_total_threshold")
+			section.set("instruction_token_threshold", choices.InstructionTokenThreshold, "")
+			section.set("mcp_server_threshold", choices.MCPServerThreshold, "instruction_token_threshold")
+			section.set("mcp_tools_total_threshold", choices.MCPToolsTotalThreshold, "mcp_server_threshold")
+			section.set("mcp_server_tools_threshold", choices.MCPServerToolsThreshold, "mcp_tools_total_threshold")
+			section.set("mcp_schema_tokens_total_threshold", choices.MCPSchemaTokensTotalThreshold, "mcp_server_tools_threshold")
+			section.set("mcp_schema_tokens_server_threshold", choices.MCPSchemaTokensServerThreshold, "mcp_schema_tokens_total_threshold")
 		}
 	}
 }
 
 type mcpBlock struct {
-	id string
-	*tomlpatch.Block
+	id                string
+	*tomlpatch.Editor // the server's array element and its nested tables
 }
 
 // stdioIncompatibleKeys are TOML keys that are not valid for stdio transport MCP servers.
@@ -325,7 +397,7 @@ var stdioIncompatibleKeys = []string{"headers", "url", "http_transport"}
 var httpIncompatibleKeys = []string{"command", "args", envKey}
 
 // buildMCPServerBlocks returns ordered MCP server blocks using catalog order for defaults.
-// currentDoc supplies existing blocks; catalogDoc provides default-shaped catalog blocks;
+// current supplies existing blocks; catalog provides default-shaped catalog blocks;
 // choices controls enabled toggles and which missing defaults to insert.
 //
 // Disable-in-place: when choices.EnabledMCPServersTouched is true and choices.EnabledMCPServers[id]
@@ -333,12 +405,12 @@ var httpIncompatibleKeys = []string{"command", "args", envKey}
 // enabled = false rather than deleted. A default that is absent from config is inserted from the
 // catalog only when the user selected (enabled) it; an unselected missing default stays absent.
 // User-defined non-catalog blocks follow the same never-delete rule (see the trailing loop).
-func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Document, choices *Choices) ([]*tomlpatch.Block, error) {
-	currentBlocks, err := parseMCPBlocks(currentDoc.Arrays[mcpServersSection])
+func buildMCPServerBlocks(current, catalog *tomlpatch.Editor, choices *Choices) ([]mcpBlock, error) {
+	currentBlocks, err := parseMCPBlocks(current)
 	if err != nil {
 		return nil, fmt.Errorf("parse configured MCP servers: %w", err)
 	}
-	catalogBlocks, err := parseMCPBlocks(catalogDoc.Arrays[mcpServersSection])
+	catalogBlocks, err := parseMCPBlocks(catalog)
 	if err != nil {
 		return nil, fmt.Errorf("parse catalog MCP servers: %w", err)
 	}
@@ -363,7 +435,7 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		defaultSet[id] = struct{}{}
 	}
 
-	var ordered []*tomlpatch.Block
+	var ordered []mcpBlock
 	for _, id := range defaultIDs {
 		block, ok := currentByID[id]
 		if !ok {
@@ -382,12 +454,15 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		}
 		// Keep the block and set enabled to the user's choice. Disabling sets
 		// enabled = false rather than deleting the entry.
-		tb := block.Clone()
 		if choices.EnabledMCPServersTouched {
-			tomlpatch.SetKeyValue(tb, catalogByID[id].Block, "enabled", tomlpatch.FormatValue(choices.EnabledMCPServers[id]), "id")
+			var template []string
+			if tpl, exists := catalogByID[id]; exists {
+				template = tpl.TableLines(tpl.Tables()[0])
+			}
+			block.setEnabled(choices.EnabledMCPServers[id], template)
 		}
-		sanitizeMCPServerBlock(tb)
-		ordered = append(ordered, tb)
+		sanitizeMCPServerBlock(block.Editor)
+		ordered = append(ordered, block)
 	}
 
 	for _, block := range currentBlocks {
@@ -396,7 +471,6 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 				continue
 			}
 		}
-		tb := block.Clone()
 		// Honor the custom-server keep/disable decision. Unlike catalog defaults,
 		// a custom server has no template to restore from, so disabling sets
 		// enabled = false rather than pruning the block. Untouched configs pass
@@ -405,63 +479,44 @@ func buildMCPServerBlocks(currentDoc tomlpatch.Document, catalogDoc tomlpatch.Do
 		// forced to false, so we never impose a decision the user did not make.
 		if choices.CustomMCPServersTouched && block.id != "" {
 			if enabled, ok := choices.CustomMCPServersEnabled[block.id]; ok {
-				tomlpatch.SetKeyValue(tb, nil, "enabled", tomlpatch.FormatValue(enabled), "id")
+				block.setEnabled(enabled, nil)
 			}
 		}
-		sanitizeMCPServerBlock(tb)
-		ordered = append(ordered, tb)
+		sanitizeMCPServerBlock(block.Editor)
+		ordered = append(ordered, block)
 	}
 
 	return ordered, nil
+}
+
+func (b mcpBlock) setEnabled(enabled bool, template []string) {
+	b.SetTableKey(&b.Tables()[0], enabledKey, enabled, tomlpatch.KeyStyle{Template: template, After: "id"})
 }
 
 // sanitizeMCPServerBlock removes transport-incompatible fields from a server block,
 // including section-style sub-tables such as [mcp.servers.headers].
 // This allows the wizard to repair configs where, for example, a stdio server
 // has leftover headers from a previous configuration.
-func sanitizeMCPServerBlock(block *tomlpatch.Block) {
+func sanitizeMCPServerBlock(server *tomlpatch.Editor) {
+	table := server.Tables()[0]
 	var incompatibleKeys []string
-	switch tomlpatch.ExtractBlockKeyValue(block.Lines, "transport") {
+	switch tomlpatch.ExtractBlockKeyValue(server.TableLines(table), "transport") {
 	case "stdio":
 		incompatibleKeys = stdioIncompatibleKeys
 	case "http":
 		incompatibleKeys = httpIncompatibleKeys
 	}
 	for _, key := range incompatibleKeys {
-		tomlpatch.RemoveKeyFromBlock(block, key)
+		server.RemoveTableKey(&table, key)
 	}
-	kept := make([]*tomlpatch.Block, 0, len(block.SubTables))
-	for _, subTable := range block.SubTables {
-		path, ok := tomlpatch.ParseKeyPath(subTable.Name)
-		if !ok || len(path) <= 2 || path[0] != mcpSection || path[1] != "servers" || !slices.Contains(incompatibleKeys, path[2]) {
-			kept = append(kept, subTable)
-			continue
-		}
-		// The parser assigns comments and blank lines preceding the next header
-		// to this sub-table; keep them so dropping it does not drop the next
-		// block's leading comment.
-		trailing := trailingCommentLines(subTable.Lines)
-		if len(kept) > 0 {
-			kept[len(kept)-1].Lines = append(kept[len(kept)-1].Lines, trailing...)
-		} else {
-			block.Lines = append(block.Lines, trailing...)
+	var removed []tomlpatch.LineRange
+	for _, nested := range server.Tables()[1:] {
+		if len(nested.Path) > len(table.Path) && slices.Contains(incompatibleKeys, nested.Path[len(table.Path)]) {
+			// Comments at the end of a nested table may document the next header.
+			removed = append(removed, server.TableContent(nested))
 		}
 	}
-	block.SubTables = kept
-}
-
-// trailingCommentLines returns the comment and blank lines after the last
-// content line of a block.
-func trailingCommentLines(lines []string) []string {
-	end := len(lines)
-	for end > 0 {
-		trimmed := strings.TrimSpace(lines[end-1])
-		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-			break
-		}
-		end--
-	}
-	return lines[end:]
+	server.RemoveRanges(removed)
 }
 
 // defaultServerIDs returns default MCP server IDs in template order.
@@ -486,32 +541,26 @@ func defaultServerIDs(choices *Choices, templateBlocks []mcpBlock) []string {
 	return ids
 }
 
-// parseMCPBlocks extracts MCP server IDs and block lines from parsed array blocks.
-func parseMCPBlocks(blocks []*tomlpatch.Block) ([]mcpBlock, error) {
-	result := make([]mcpBlock, 0, len(blocks))
-	for i, block := range blocks {
+// parseMCPBlocks copies each [[mcp.servers]] element, with its nested tables,
+// into its own editor and decodes its ID.
+func parseMCPBlocks(editor *tomlpatch.Editor) ([]mcpBlock, error) {
+	var result []mcpBlock
+	for _, group := range editor.TableGroups() {
+		if !group[0].IsArray || blockName(group[0]) != mcpServersSection {
+			continue
+		}
 		// Decode the body without its array header, retaining the source for edits.
 		var server struct {
 			ID string `toml:"id"`
 		}
 		// Restore the final newline so a CRLF block cannot end in a bare CR.
-		body := strings.Join(block.Lines[1:], "\n") + "\n"
+		body := strings.Join(editor.TableLines(group[0])[1:], "\n") + "\n"
 		if err := toml.Unmarshal([]byte(body), &server); err != nil {
-			return nil, fmt.Errorf("mcp.servers[%d]: %w", i, err)
+			return nil, fmt.Errorf("mcp.servers[%d]: %w", len(result), err)
 		}
-		result = append(result, mcpBlock{id: server.ID, Block: block})
+		result = append(result, mcpBlock{id: server.ID, Editor: &tomlpatch.Editor{Lines: editor.TableLines(group...)}})
 	}
 	return result, nil
-}
-
-// setOptionalKeyValue updates or comments out an optional key based on the provided value.
-// block is updated in place; templateBlock provides a canonical commented line when clearing; afterKey controls insertion order.
-func setOptionalKeyValue(block *tomlpatch.Block, templateBlock *tomlpatch.Block, key string, value string, afterKey string) {
-	if value == "" {
-		tomlpatch.SetCommentedKeyLine(block, templateBlock, key, afterKey)
-		return
-	}
-	tomlpatch.SetKeyValue(block, templateBlock, key, tomlpatch.FormatValue(value), afterKey)
 }
 
 // codexFeaturesSection is the dotted TOML path for the Codex
@@ -521,9 +570,9 @@ const codexFeaturesSection = "agents.codex.agent_specific.features"
 const codexAgentSpecificSectionPrefix = "agents.codex.agent_specific"
 
 // applyCodexAppsUpdate writes choices.CodexApps into the
-// [agents.codex.agent_specific.features] section of doc when CodexAppsTouched.
+// [agents.codex.agent_specific.features] section of editor when CodexAppsTouched.
 // Creates the section when missing so the extra-section preservation flow in
-// assembleCanonicalConfig renders it. Mutates doc in place.
+// assembleCanonicalConfig renders it. Mutates editor in place.
 // Codex's native defaults when a features key is absent: apps is off (Agent
 // Layer also always writes it explicitly), plugins is on. These drive whether a
 // requested state is already satisfied by an inline features table that omits
@@ -533,38 +582,38 @@ const (
 	codexFeatureDefaultPlugins = true
 )
 
-func applyCodexAppsUpdate(doc *tomlpatch.Document, choices *Choices) error {
+func applyCodexAppsUpdate(editor *tomlpatch.Editor, choices *Choices) error {
 	if !choices.CodexAppsTouched {
 		return nil
 	}
-	return applyCodexBooleanFeatureUpdate(doc, choices, config.CodexFeatureAppsKey, choices.CodexApps, codexFeatureDefaultApps)
+	return applyCodexBooleanFeatureUpdate(editor, choices, config.CodexFeatureAppsKey, choices.CodexApps, codexFeatureDefaultApps)
 }
 
 // applyCodexPluginsUpdate writes choices.CodexPlugins into the
-// [agents.codex.agent_specific.features] section of doc when CodexPluginsTouched.
-func applyCodexPluginsUpdate(doc *tomlpatch.Document, choices *Choices) error {
+// [agents.codex.agent_specific.features] section of editor when CodexPluginsTouched.
+func applyCodexPluginsUpdate(editor *tomlpatch.Editor, choices *Choices) error {
 	if !choices.CodexPluginsTouched {
 		return nil
 	}
-	return applyCodexBooleanFeatureUpdate(doc, choices, config.PluginsKey, choices.CodexPlugins, codexFeatureDefaultPlugins)
+	return applyCodexBooleanFeatureUpdate(editor, choices, config.PluginsKey, choices.CodexPlugins, codexFeatureDefaultPlugins)
 }
 
-func applyCodexBooleanFeatureUpdate(doc *tomlpatch.Document, choices *Choices, key string, enabled, defaultEnabled bool) error {
+func applyCodexBooleanFeatureUpdate(editor *tomlpatch.Editor, choices *Choices, key string, enabled, defaultEnabled bool) error {
 	if !codexRuntimeToggleVisible(choices) {
 		return nil
 	}
-	if block, exists := doc.Sections[codexFeaturesSection]; exists {
-		tomlpatch.SetKeyValue(block, nil, key, tomlpatch.FormatValue(enabled), "")
+	if features, exists := openTable(editor, codexFeaturesSection); exists {
+		features.set(key, enabled, "")
 		return nil
 	}
-	if parentBlock, exists := doc.Sections[codexAgentSpecificSectionPrefix]; exists {
+	if parent, exists := openTable(editor, codexAgentSpecificSectionPrefix); exists {
 		dottedKey := "features." + key
-		if tomlpatch.HasActiveKey(parentBlock.Lines, dottedKey) {
-			tomlpatch.SetKeyValue(parentBlock, nil, dottedKey, tomlpatch.FormatValue(enabled), "")
+		if tomlpatch.HasActiveKey(parent.lines(), dottedKey) {
+			parent.set(dottedKey, enabled, "")
 			return nil
 		}
-		if tomlpatch.HasActiveKey(parentBlock.Lines, "features") {
-			if current, exists := codexFeatureValueFromAgentSpecificBlock(parentBlock, key); exists {
+		if tomlpatch.HasActiveKey(parent.lines(), "features") {
+			if current, exists := readCodexFeatureValue(codexAgentSpecificFromTable(parent), key); exists {
 				if current != enabled {
 					return fmt.Errorf(messages.WizardCodexInlineFeaturesUnsupported)
 				}
@@ -579,12 +628,12 @@ func applyCodexBooleanFeatureUpdate(doc *tomlpatch.Document, choices *Choices, k
 			}
 			return fmt.Errorf(messages.WizardCodexInlineFeaturesUnsupported)
 		}
-		if tomlpatch.HasAnyActiveKey(parentBlock.Lines, "features") {
-			tomlpatch.SetKeyValue(parentBlock, nil, dottedKey, tomlpatch.FormatValue(enabled), "")
+		if tomlpatch.HasAnyActiveKey(parent.lines(), "features") {
+			parent.set(dottedKey, enabled, "")
 			return nil
 		}
 	}
-	tomlpatch.SetKeyValue(doc.EnsureSection(codexFeaturesSection), nil, key, tomlpatch.FormatValue(enabled), "")
+	ensureTable(editor, codexFeaturesSection).set(key, enabled, "")
 	return nil
 }
 
@@ -596,48 +645,48 @@ var codexBrowserFeatureKeys = config.CodexBrowserFeatureKeys()
 // [agents.codex.agent_specific.features] table, parallel to applyCodexAppsUpdate
 // (both target the same table). Disabling sets each key false; leaving the
 // toggle off comments any existing keys and adds none. Inline `features = {...}`
-// surfaces a clear error when a change is required. Mutates doc in place.
-func applyCodexBrowserUpdate(doc *tomlpatch.Document, choices *Choices) error {
+// surfaces a clear error when a change is required. Mutates editor in place.
+func applyCodexBrowserUpdate(editor *tomlpatch.Editor, choices *Choices) error {
 	if !choices.CodexDisableBrowserTouched {
 		return nil
 	}
 	if !codexRuntimeToggleVisible(choices) {
 		return nil
 	}
-	if block, exists := doc.Sections[codexFeaturesSection]; exists {
-		applyCodexBrowserKeys(block, "", choices.CodexDisableBrowser)
+	if features, exists := openTable(editor, codexFeaturesSection); exists {
+		applyCodexBrowserKeys(features, "", choices.CodexDisableBrowser)
 		return nil
 	}
-	if parentBlock, exists := doc.Sections[codexAgentSpecificSectionPrefix]; exists {
-		if tomlpatch.HasActiveKey(parentBlock.Lines, "features") {
+	if parent, exists := openTable(editor, codexAgentSpecificSectionPrefix); exists {
+		if tomlpatch.HasActiveKey(parent.lines(), "features") {
 			// An inline `features = {...}` table cannot be edited line-by-line.
 			// Surface the limitation whenever a change is required: when disabling
 			// (we would need to set the keys) or when the inline table already pins
 			// a browser key the toggle would otherwise clear. Matches the apps path.
-			if choices.CodexDisableBrowser || inlineFeaturesHasAnyCodexBrowserKey(parentBlock) {
+			if choices.CodexDisableBrowser || inlineFeaturesHasAnyCodexBrowserKey(parent) {
 				return fmt.Errorf(messages.WizardCodexInlineFeaturesUnsupported)
 			}
 			return nil
 		}
-		if choices.CodexDisableBrowser || tomlpatch.HasAnyActiveKey(parentBlock.Lines, "features") {
-			applyCodexBrowserKeys(parentBlock, "features.", choices.CodexDisableBrowser)
+		if choices.CodexDisableBrowser || tomlpatch.HasAnyActiveKey(parent.lines(), "features") {
+			applyCodexBrowserKeys(parent, "features.", choices.CodexDisableBrowser)
 		}
 		return nil
 	}
 	if !choices.CodexDisableBrowser {
 		return nil
 	}
-	applyCodexBrowserKeys(doc.EnsureSection(codexFeaturesSection), "", true)
+	applyCodexBrowserKeys(ensureTable(editor, codexFeaturesSection), "", true)
 	return nil
 }
 
 // inlineFeaturesHasAnyCodexBrowserKey reports whether an inline
-// `features = {...}` table in block defines any browser/computer-use key. Used
+// `features = {...}` table in table defines any browser/computer-use key. Used
 // to surface WizardCodexInlineFeaturesUnsupported when the line-based patcher
 // cannot edit those pins inside an inline table. Parallels the generic Codex
 // feature reader used for apps/plugins.
-func inlineFeaturesHasAnyCodexBrowserKey(block *tomlpatch.Block) bool {
-	features, ok := codexAgentSpecificFromBlock(block)["features"].(map[string]any)
+func inlineFeaturesHasAnyCodexBrowserKey(table *tableEditor) bool {
+	features, ok := codexAgentSpecificFromTable(table)["features"].(map[string]any)
 	if !ok {
 		return false
 	}
@@ -650,15 +699,11 @@ func inlineFeaturesHasAnyCodexBrowserKey(block *tomlpatch.Block) bool {
 }
 
 // applyCodexBrowserKeys sets (when disabling) or comments (when not) each
-// browser feature key in block. prefix is "" for a dedicated [features] table
+// browser feature key in table. prefix is "" for a dedicated [features] table
 // or "features." for dotted keys under [agents.codex.agent_specific].
-func applyCodexBrowserKeys(block *tomlpatch.Block, prefix string, disable bool) {
+func applyCodexBrowserKeys(table *tableEditor, prefix string, disable bool) {
 	for _, key := range codexBrowserFeatureKeys {
-		if disable {
-			tomlpatch.SetKeyValue(block, nil, prefix+key, tomlpatch.FormatValue(false), "")
-		} else {
-			tomlpatch.SetCommentedKeyLine(block, nil, prefix+key, "")
-		}
+		table.setOrComment(prefix+key, false, disable, "")
 	}
 }
 
@@ -681,7 +726,7 @@ type claudeAgentSpecificKey struct {
 	leafKey         string // key name inside expandedSection
 	parentDotted    string // dotted path under [agents.claude.agent_specific]
 	claudeDotted    string // dotted path under [agents.claude]
-	value           string // TOML literal written when disabling
+	value           any    // written when disabling
 }
 
 func claudeEnvKey(envKey string) claudeAgentSpecificKey {
@@ -690,15 +735,15 @@ func claudeEnvKey(envKey string) claudeAgentSpecificKey {
 		leafKey:         envKey,
 		parentDotted:    "env." + envKey,
 		claudeDotted:    "agent_specific.env." + envKey,
-		value:           tomlpatch.FormatValue(falseValue),
+		value:           falseValue,
 	}
 }
 
 // applyClaudeAgentSpecificUpdate writes the touched Claude disable toggles into
-// doc. It mirrors applyCodexAppsUpdate but operates across the Claude
+// editor. It mirrors applyCodexAppsUpdate but operates across the Claude
 // agent_specific sections so an expanded layout is handled without producing a
-// duplicate-table error. Mutates doc in place.
-func applyClaudeAgentSpecificUpdate(doc *tomlpatch.Document, choices *Choices) {
+// duplicate-table error. Mutates editor in place.
+func applyClaudeAgentSpecificUpdate(editor *tomlpatch.Editor, choices *Choices) {
 	if !claudeDisableTogglesTouched(choices) {
 		return
 	}
@@ -707,18 +752,18 @@ func applyClaudeAgentSpecificUpdate(doc *tomlpatch.Document, choices *Choices) {
 		return
 	}
 	if choices.ClaudeDisableIDEReadingTouched {
-		writeClaudeAgentSpecificKey(doc, claudeEnvKey(claudeIDEReadingEnvKey), choices.ClaudeDisableIDEReading)
+		writeClaudeAgentSpecificKey(editor, claudeEnvKey(claudeIDEReadingEnvKey), choices.ClaudeDisableIDEReading)
 	}
 	if choices.ClaudeDisableConnectorsTouched {
-		writeClaudeAgentSpecificKey(doc, claudeEnvKey(claudeConnectorsEnvKey), choices.ClaudeDisableConnectors)
+		writeClaudeAgentSpecificKey(editor, claudeEnvKey(claudeConnectorsEnvKey), choices.ClaudeDisableConnectors)
 	}
 	if choices.ClaudeDisableMemoryTouched {
-		writeClaudeAgentSpecificKey(doc, claudeAgentSpecificKey{
+		writeClaudeAgentSpecificKey(editor, claudeAgentSpecificKey{
 			expandedSection: claudeAgentSpecificSection,
 			leafKey:         autoMemoryEnabledKey,
 			parentDotted:    autoMemoryEnabledKey,
 			claudeDotted:    "agent_specific.autoMemoryEnabled",
-			value:           tomlpatch.FormatValue(false),
+			value:           false,
 		}, choices.ClaudeDisableMemory)
 	}
 	// The AskUserQuestion toggle is written as a typed agents.claude
@@ -740,43 +785,23 @@ func claudeDisableTogglesTouched(choices *Choices) bool {
 // present, else the [agents.claude.agent_specific] parent section, else the
 // [agents.claude] block as a fully-dotted key. Disabling writes the value;
 // leaving the toggle off comments any existing line and inserts nothing.
-func writeClaudeAgentSpecificKey(doc *tomlpatch.Document, key claudeAgentSpecificKey, disable bool) {
-	if block, exists := doc.Sections[key.expandedSection]; exists {
-		writeOrCommentKey(block, nil, key.leafKey, key.value, disable, enabledKey)
+func writeClaudeAgentSpecificKey(editor *tomlpatch.Editor, key claudeAgentSpecificKey, disable bool) {
+	if table, exists := openTable(editor, key.expandedSection); exists {
+		table.setOrComment(key.leafKey, key.value, disable, enabledKey)
 		return
 	}
-	if block, exists := doc.Sections[claudeAgentSpecificSection]; exists && key.expandedSection != claudeAgentSpecificSection {
-		writeOrCommentKey(block, nil, key.parentDotted, key.value, disable, enabledKey)
+	if table, exists := openTable(editor, claudeAgentSpecificSection); exists && key.expandedSection != claudeAgentSpecificSection {
+		table.setOrComment(key.parentDotted, key.value, disable, enabledKey)
 		return
 	}
 	// The [agents.claude] section is present in every config derived from the
 	// template; creating it is a defensive fallback for hand-edited configs.
-	writeOrCommentKey(doc.EnsureSection(claudeSection), nil, key.claudeDotted, key.value, disable, enabledKey)
+	ensureTable(editor, claudeSection).setOrComment(key.claudeDotted, key.value, disable, enabledKey)
 }
 
-// writeOrCommentKey sets key = value when write is true, otherwise comments
-// any existing uncommented line for key (inserting nothing when absent). Either
-// line is placed after afterKey; when afterKey is not found (for example in a
-// sub-table) the key lands just after the section header.
-func writeOrCommentKey(block, templateBlock *tomlpatch.Block, key string, value string, write bool, afterKey string) {
-	if write {
-		tomlpatch.SetKeyValue(block, templateBlock, key, value, afterKey)
-		return
-	}
-	tomlpatch.SetCommentedKeyLine(block, templateBlock, key, afterKey)
-}
-
-func codexFeatureValueFromAgentSpecificBlock(block *tomlpatch.Block, key string) (bool, bool) {
-	return readCodexFeatureValue(codexAgentSpecificFromBlock(block), key)
-}
-
-// codexAgentSpecificFromBlock decodes the agents.codex.agent_specific table
-// from an [agents.codex.agent_specific] block. Returns nil when block is nil or
-// does not parse.
-func codexAgentSpecificFromBlock(block *tomlpatch.Block) map[string]any {
-	if block == nil {
-		return nil
-	}
+// codexAgentSpecificFromTable decodes the agents.codex.agent_specific table.
+// Returns nil when it does not parse.
+func codexAgentSpecificFromTable(table *tableEditor) map[string]any {
 	var cfg struct {
 		Agents struct {
 			Codex struct {
@@ -784,7 +809,7 @@ func codexAgentSpecificFromBlock(block *tomlpatch.Block) map[string]any {
 			} `toml:"codex"`
 		} `toml:"agents"`
 	}
-	if err := toml.Unmarshal([]byte(strings.Join(block.Lines, "\n")), &cfg); err != nil {
+	if err := toml.Unmarshal([]byte(strings.Join(table.lines(), "\n")), &cfg); err != nil {
 		return nil
 	}
 	return cfg.Agents.Codex.AgentSpecific
@@ -792,36 +817,4 @@ func codexAgentSpecificFromBlock(block *tomlpatch.Block) map[string]any {
 
 func isCodexAgentSpecificSection(name string) bool {
 	return name == codexAgentSpecificSectionPrefix || strings.HasPrefix(name, codexAgentSpecificSectionPrefix+".")
-}
-
-// extraSectionBlocks returns non-template section blocks sorted by name.
-// sections are from the current config; templateSections defines known canonical sections.
-// codexAgentSpecific selects whether to return only Codex agent_specific sections or the other extras.
-func extraSectionBlocks(sections map[string]*tomlpatch.Block, templateSections map[string]*tomlpatch.Block, codexAgentSpecific bool) []*tomlpatch.Block {
-	extra := make([]*tomlpatch.Block, 0)
-	for _, name := range slices.Sorted(maps.Keys(sections)) {
-		if _, exists := templateSections[name]; exists {
-			continue
-		}
-		if isCodexAgentSpecificSection(name) != codexAgentSpecific {
-			continue
-		}
-		extra = append(extra, sections[name].Clone())
-	}
-	return extra
-}
-
-// extraArrayBlocks returns non-mcp.servers array-of-table blocks sorted by name.
-// arrays are from the current config; returns cloned blocks for arrays not handled by MCP logic.
-func extraArrayBlocks(arrays map[string][]*tomlpatch.Block) []*tomlpatch.Block {
-	extra := make([]*tomlpatch.Block, 0)
-	for _, name := range slices.Sorted(maps.Keys(arrays)) {
-		if name == mcpServersSection {
-			continue
-		}
-		for _, block := range arrays[name] {
-			extra = append(extra, block.Clone())
-		}
-	}
-	return extra
 }

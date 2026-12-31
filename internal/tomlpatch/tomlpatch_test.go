@@ -2,6 +2,7 @@ package tomlpatch
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,28 +70,6 @@ func TestMultilineValueEndIndex_BracketDepthIgnoresStringsAndComments(t *testing
 	}
 }
 
-func TestRemoveKeyFromBlock_TripleQuotedArrayValueNotCorrupted(t *testing.T) {
-	t.Parallel()
-	block := &Block{Name: "tui", Lines: []string{
-		"[tui]",
-		`status_line = [ """`,
-		` he said "hi]`,
-		` """,`,
-		`]`,
-		`notifications = true`,
-	}}
-	RemoveKeyFromBlock(block, "status_line")
-	got := strings.Join(block.Lines, "\n")
-	for _, leftover := range []string{"status_line", `"""`, "he said"} {
-		if strings.Contains(got, leftover) {
-			t.Fatalf("expected multiline status_line fully removed, leftover %q in:\n%s", leftover, got)
-		}
-	}
-	if !strings.Contains(got, "notifications = true") {
-		t.Fatalf("expected sibling key preserved, got:\n%s", got)
-	}
-}
-
 func TestParseKeyPath_QuotedSegments(t *testing.T) {
 	t.Parallel()
 	got, ok := ParseKeyPath(`projects."/tmp/repo\"quote]#\\slash"`)
@@ -111,68 +90,19 @@ func TestParseKeyPath_QuotedSegments(t *testing.T) {
 	}
 }
 
-func TestRemoveKeyFromBlock_RemovesMultilineAndQuotedDottedPrefix(t *testing.T) {
+func TestEditorPreamble(t *testing.T) {
 	t.Parallel()
-	block := &Block{
-		Name: "root",
-		Lines: []string{
-			"[root]",
-			`headers = {`,
-			`  "Authorization" = "old",`,
-			`}`,
-			`"headers"."Content-Type" = "application/json"`,
-			`# headers.Keep = "commented"`,
-			`other = true`,
-		},
-	}
-
-	RemoveKeyFromBlock(block, "headers")
-
-	got := strings.Join(block.Lines, "\n")
-	if strings.Contains(got, "Authorization") || strings.Contains(got, "Content-Type") {
-		t.Fatalf("expected active headers entries removed, got:\n%s", got)
-	}
-	if !strings.Contains(got, "# headers.Keep") {
-		t.Fatalf("expected commented header to remain, got:\n%s", got)
-	}
-	if !strings.Contains(got, "other = true") {
-		t.Fatalf("expected unrelated key to remain, got:\n%s", got)
-	}
-}
-
-func TestParseDocument_PreservesCommentsAndRootBeforeTables(t *testing.T) {
-	t.Parallel()
-	content := "# preamble\nmodel = \"gpt\"\n\n[hooks.state]\nlast = \"keep\"\n"
-
-	doc := ParseDocument(content)
-
-	if len(doc.Preamble) < 2 || doc.Preamble[0] != "# preamble" || doc.Preamble[1] != `model = "gpt"` {
-		t.Fatalf("unexpected preamble: %#v", doc.Preamble)
-	}
-	block := doc.Sections["hooks.state"]
-	if block == nil {
-		t.Fatalf("expected hooks.state section in %#v", doc.Sections)
-	}
-	if strings.Join(block.Lines, "\n") != "[hooks.state]\nlast = \"keep\"\n" {
-		t.Fatalf("unexpected hooks.state block: %#v", block.Lines)
-	}
-}
-
-func TestParseDocument_IgnoresHeadersInsideMultilineStrings(t *testing.T) {
-	t.Parallel()
-	content := "notes = \"\"\"\n[hooks.state]\nlast = \"x\"\n\"\"\"\n\n[real]\nkeep = true\n"
-
-	doc := ParseDocument(content)
-
-	if _, embedded := doc.Sections["hooks.state"]; embedded {
-		t.Fatalf("header-looking line inside a multiline string must not become a section: %#v", doc.Sections)
-	}
-	if doc.Sections["real"] == nil {
-		t.Fatalf("expected real section, got %#v", doc.Sections)
-	}
-	joinedPreamble := strings.Join(doc.Preamble, "\n")
-	if !strings.Contains(joinedPreamble, "[hooks.state]") || !strings.Contains(joinedPreamble, `last = "x"`) {
-		t.Fatalf("expected multiline string body kept intact, got:\n%s", joinedPreamble)
+	for _, tc := range []struct{ preamble, tables string }{
+		{"", ""},
+		{"# comment\n# another", ""},
+		{"# comment\nmodel = \"gpt\"\n", "[hooks.state]\nlast = \"keep\"\n"},
+		{"notes = \"\"\"\n[hooks.state]\n\"\"\"\nitems = [\n  [\"real\"]\n]\n", "[real]\nkeep = true\n"},
+	} {
+		editor := NewEditor(tc.preamble)
+		if tc.tables != "" {
+			editor = NewEditor(tc.preamble + "\n" + tc.tables)
+		}
+		require.Equal(t, tc.preamble, strings.Join(editor.Preamble(), "\n"))
 	}
 }
 
@@ -212,50 +142,77 @@ func TestWalkLinesOutsideMultiline_AdvanceAndStop(t *testing.T) {
 	}
 }
 
-func TestBlockMutationHelpers_PreserveCommentsAndOrdering(t *testing.T) {
+func TestEditorSetAndCommentTableKey(t *testing.T) {
 	t.Parallel()
-	block := &Block{
-		Name: "agents.codex",
-		Lines: []string{
-			"[agents.codex]",
-			`enabled = true`,
-			`# model = "old"`,
-			`model = "old" # keep note`,
-			`reasoning_effort = "low"`,
-		},
+	const other = "\n[other]\nmodel = 1"
+	template := []string{"[t]", `  model = "template" # template note`, "statusline = false"}
+	for _, tc := range []struct {
+		name, input string
+		key         string
+		value       any // nil comments the key out
+		style       KeyStyle
+		want        string
+	}{
+		{"collapses duplicates into template form", "[t]\n# model = \"a\"\nx = 1\nmodel = \"b\" # mine", "model", "new", KeyStyle{Template: template},
+			"[t]\nx = 1\n  model = \"new\" # template note"},
+		{"keeps existing form without template", "[t]\n  model = \"a\" # keep", "model", "new", KeyStyle{}, "[t]\n  model = \"new\" # keep"},
+		{"inserts after a multiline anchor", "[t]\nargs = [\n  \"a\",\n]\nx = 1", "model", "new", KeyStyle{After: "args"},
+			"[t]\nargs = [\n  \"a\",\n]\nmodel = \"new\"\nx = 1"},
+		{"inserts under the header without anchor", "[t]\nx = 1", "model", "new", KeyStyle{After: "missing"}, "[t]\nmodel = \"new\"\nx = 1"},
+		{"ignores text in strings", "[t]\nx = \"\"\"\nmodel = 1\n\"\"\"\nmodel = 2", "model", "new", KeyStyle{}, "[t]\nx = \"\"\"\nmodel = 1\n\"\"\"\nmodel = \"new\""},
+		{"replaces a whole multiline value", "[t]\nmodel = \"\"\"\na\"\"\"\nx = 1", "model", "new", KeyStyle{}, "[t]\nmodel = \"new\"\nx = 1"},
+		{"comments existing line", "[t]\n  model = \"a\" # keep", "model", nil, KeyStyle{}, "[t]\n  # model = \"a\" # keep"},
+		{"comments every line of a value", "[t]\nmodel = [\n  1,\n]", "model", nil, KeyStyle{}, "[t]\n# model = [\n  # 1,\n# ]"},
+		{"inserts commented template line", "[t]\nx = 1", "statusline", nil, KeyStyle{Template: template, After: "x"}, "[t]\nx = 1\n# statusline = false"},
+		{"comments nothing when absent", "[t]\nx = 1", "model", nil, KeyStyle{}, "[t]\nx = 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			editor := NewEditor(tc.input + other)
+			table := editor.Tables()[0]
+			if tc.value == nil {
+				editor.CommentTableKey(&table, tc.key, tc.style)
+			} else {
+				editor.SetTableKey(&table, tc.key, tc.value, tc.style)
+			}
+			require.Equal(t, tc.want+other, strings.Join(editor.Lines, "\n"))
+			require.Equal(t, tc.want, strings.Join(editor.TableLines(table), "\n"))
+		})
 	}
-	template := &Block{
-		Name: "agents.codex",
-		Lines: []string{
-			"[agents.codex]",
-			`  model = "template" # template note`,
-			`statusline = false`,
-		},
-	}
+}
 
-	if got := ExtractBlockKeyValue(block.Lines, "model"); got != "old" {
-		t.Fatalf("expected active model value, got %q", got)
+// Rename and delete must handle every form a value can take, keep unrelated
+// text byte for byte, and keep user comments.
+func TestEditorRenameAndDeleteKey(t *testing.T) {
+	t.Parallel()
+	const next = "\n# next table\n[next]\nk = 1\n"
+	for _, tc := range []struct{ name, input, from, to, want string }{
+		{"rename in place", "[a]\n# note\n  old  = [\n  1, # one\n] # tail\n" + next, "a.old", "a.new", "[a]\n# note\n  new  = [\n  1, # one\n] # tail\n" + next},
+		{"rename dotted prefix", "[a]\nold.x = 1 # x\nold.y = 2\n", "a.old", "a.new", "[a]\nnew.x = 1 # x\nnew.y = 2\n"},
+		{"rename tables", "[a.old] # h\nx = 1\n[[a.old.list]]\ny = 1\n" + next, "a.old", "b", "[b] # h\nx = 1\n[[b.list]]\ny = 1\n" + next},
+		{"move with comments and prune parent", "[a] # h\n# note\nold = 'x' # tail\n" + next + "[b]\ny = 1\n", "a.old", "b.new", "# h\n" + next + "[b]\n# note\nnew = 'x' # tail\ny = 1\n"},
+		{"move keeps order", "[a]\nold.x = 1\nold.y = 2\nz = 3\n", "a.old", "b", "[a]\nz = 3\n\n[b]\nx = 1\ny = 2\n"},
+		{"rename inline", "a = { z = 1.0, old = 'x' } # tail\n", "a.old", "a.new", "a = { z = 1.0, new = 'x' } # tail\n"},
+		{"move out of inline", "a = { z = 1.0, old = [1, 2] } # tail\n" + next, "a.old", "next.new", "a = { z = 1.0 } # tail\n\n# next table\n[next]\nnew = [1, 2]\nk = 1\n"},
+		{"move into inline", "old = 'x' # why\na = { z = 1.0 }\n", "old", "a.new", "# why\na = { new = 'x', z = 1.0 }\n"},
+		{"delete table keeps next comments", "[a]\nx = 1\n\n[a.old]\ny = 1\n# y = 2\n" + next, "a.old", "", "[a]\nx = 1\n\n" + next[1:]},
+		{"delete key prunes parents", "[a]\n[a.b]\n# note\nold = 1\n" + next, "a.b.old", "", "# note\n" + next},
+		{"delete dotted keys", "a.old.x = 1\na.old.y = 2\na.z = 3 # z\n", "a.old", "", "a.z = 3 # z\n"},
+		{"delete inline keeps comments", "a = {\n  # z\n  z = 1.0, # one\n  old = \"},\"\n}\n", "a.old", "", "a = {\n  # z\n  z = 1.0, # one\n}\n"},
+		{"delete first inline entry", "a = { old = { b = [1] }, z = 'x' }\n", "a.old.b", "", "a = { z = 'x' }\n"},
+		{"delete only inline entry", "a = { old = 1 }\n" + next, "a.old", "", next},
+		{"delete absent key", "[a]\nx = 1\n", "a.old", "", "[a]\nx = 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			editor := NewEditor(tc.input)
+			if tc.to == "" {
+				editor.DeleteKey(strings.Split(tc.from, "."))
+			} else {
+				require.NoError(t, editor.RenameKey(strings.Split(tc.from, "."), strings.Split(tc.to, ".")))
+			}
+			require.Equal(t, tc.want, editor.String())
+		})
 	}
-	SetKeyValue(block, template, "model", `"gpt-5"`, "enabled")
-	if strings.Count(strings.Join(block.Lines, "\n"), "model") != 1 {
-		t.Fatalf("expected duplicate model lines collapsed, got %#v", block.Lines)
-	}
-	if got := block.Lines[2]; got != `  model = "gpt-5" # template note` {
-		t.Fatalf("expected template indent/comment preserved, got %q", got)
-	}
-
-	SetCommentedKeyLine(block, template, "statusline", "model")
-	if got := block.Lines[3]; got != `# statusline = false` {
-		t.Fatalf("expected statusline inserted after model as commented template line, got %q", got)
-	}
-
-	ReplaceOrInsertLine(block, "reasoning_effort", `reasoning_effort = "high"`, "model")
-	if got := block.Lines[4]; got != `reasoning_effort = "high"` {
-		t.Fatalf("expected existing reasoning line replaced in place, got %#v", block.Lines)
-	}
-	if got := FindInsertIndex(block.Lines, "missing"); got != 1 {
-		t.Fatalf("expected missing anchor to insert after header, got %d", got)
-	}
+	require.Error(t, NewEditor("a = 1").RenameKey([]string{"a"}, []string{"a", "b"}))
 }
 
 func TestMultilineValueEndIndex_CoversStringsArraysAndTables(t *testing.T) {
@@ -306,7 +263,7 @@ func TestMultilineValueEndIndex_CoversStringsArraysAndTables(t *testing.T) {
 	}
 }
 
-func TestRenderAndCloneHelpers_DoNotAliasInputs(t *testing.T) {
+func TestRenderHelpers(t *testing.T) {
 	t.Parallel()
 	if got := FormatValue(`a"b`); got != `"a\"b"` {
 		t.Fatalf("unexpected string literal %q", got)
@@ -316,10 +273,6 @@ func TestRenderAndCloneHelpers_DoNotAliasInputs(t *testing.T) {
 	}
 	if got := FormatValue(42); got != "42" {
 		t.Fatalf("unexpected int literal %q", got)
-	}
-
-	if CloneLines(nil) != nil {
-		t.Fatal("expected nil line clone to remain nil")
 	}
 
 	output := []string{"root = true"}
@@ -451,7 +404,20 @@ func TestScanLineForComment_MultilineEndsWithExtraQuotes(t *testing.T) {
 	}
 }
 
-func TestParseDocument_MultilineEndingInQuotesBeforeLaterMultiline(t *testing.T) {
+// groupHeaders joins each table group's headers with "+" and groups with "|".
+func groupHeaders(editor *Editor) string {
+	var groups []string
+	for _, group := range editor.TableGroups() {
+		var headers []string
+		for _, table := range group {
+			headers = append(headers, editor.Lines[table.Start])
+		}
+		groups = append(groups, strings.Join(headers, "+"))
+	}
+	return strings.Join(groups, "|")
+}
+
+func TestTables_MultilineEndingInQuotesBeforeLaterMultiline(t *testing.T) {
 	t.Parallel()
 	for _, quote := range []string{`"`, `'`} {
 		triple := strings.Repeat(quote, 3)
@@ -464,14 +430,7 @@ func TestParseDocument_MultilineEndingInQuotesBeforeLaterMultiline(t *testing.T)
 			t.Fatalf("fixture must be valid TOML: %v\n%s", err, content)
 		}
 
-		doc := ParseDocument(content)
-
-		if strings.Join(doc.Order, ",") != "a,b" {
-			t.Fatalf("quote %s: Order = %v, want [a b]\n%s", quote, doc.Order, content)
-		}
-		if len(doc.Arrays) != 0 {
-			t.Fatalf("quote %s: header inside later string became an array table: %#v", quote, doc.Arrays)
-		}
+		require.Equal(t, "[a]|[b]", groupHeaders(NewEditor(content)), content)
 	}
 }
 
@@ -489,26 +448,13 @@ func TestMultilineValueEndIndex_ArrayWithStringEndingInQuotes(t *testing.T) {
 	}
 }
 
-func TestMutationHelpers_FallbackBranches(t *testing.T) {
+func TestRenderHelpers_FallbackBranches(t *testing.T) {
 	t.Parallel()
-	block := &Block{Name: "root", Lines: []string{"[root]", "enabled = true"}}
-
-	SetKeyValue(block, nil, "model", `"gpt"`, "enabled")
-	if got := strings.Join(block.Lines, "\n"); !strings.Contains(got, "enabled = true\nmodel = \"gpt\"") {
-		t.Fatalf("expected model inserted after enabled, got:\n%s", got)
-	}
-	SetCommentedKeyLine(block, nil, "model", "")
-	if got := block.Lines[2]; got != `# model = "gpt"` {
-		t.Fatalf("expected existing model commented, got %q", got)
-	}
 	if got := BuildKeyLine(KeyLine{Indent: "\t"}, "debug", "true", true); got != "\t# debug = true" {
 		t.Fatalf("unexpected commented key line %q", got)
 	}
 	if got := EnsureCommented("  # already = true"); got != "  # already = true" {
 		t.Fatalf("already-commented line changed to %q", got)
-	}
-	if got := FindInsertIndex(nil, "enabled"); got != 0 {
-		t.Fatalf("empty insert index = %d, want 0", got)
 	}
 	var output []string
 	AppendBlock(&output, []string{"", ""})
@@ -520,134 +466,32 @@ func TestMutationHelpers_FallbackBranches(t *testing.T) {
 	}
 }
 
-func TestParseDocument_AttachesNestedHeadersToOwningArrayElement(t *testing.T) {
+func TestEditorTableGroups(t *testing.T) {
 	t.Parallel()
-	content := strings.Join([]string{
-		`[[mcp.servers]]`,
-		`id = "alpha"`,
-		`[mcp.servers.headers]`,
-		`Authorization = "alpha"`,
-		``,
-		`[[mcp.servers]]`,
-		`id = "beta"`,
-		`[ mcp . servers . "headers" ]`,
-		`Authorization = "beta"`,
-		``,
-		`[warnings]`,
-		`enabled = true`,
-		``,
-		`[mcp.servers.env]`,
-		`TOKEN = "beta"`,
-		`[[mcp.servers.extra]]`,
-		`name = "nested"`,
-		``,
-		`[mcp]`,
-		`enabled = true`,
-		`[mcp.servers_extra]`,
-		`enabled = false`,
-	}, "\n")
-
-	doc := ParseDocument(content)
-
-	servers := doc.Arrays["mcp.servers"]
-	if len(servers) != 2 {
-		t.Fatalf("expected two mcp.servers elements, got %#v", servers)
-	}
-	subTableText := func(block *Block) []string {
-		var out []string
-		for _, subTable := range block.SubTables {
-			out = append(out, strings.TrimSpace(strings.Join(subTable.Lines, "\n")))
-		}
-		return out
-	}
-	if got := subTableText(servers[0]); len(got) != 1 || got[0] != "[mcp.servers.headers]\nAuthorization = \"alpha\"" {
-		t.Fatalf("unexpected alpha sub-tables: %#v", got)
-	}
-	want := []string{
-		"[ mcp . servers . \"headers\" ]\nAuthorization = \"beta\"",
-		"[mcp.servers.env]\nTOKEN = \"beta\"",
-		"[[mcp.servers.extra]]\nname = \"nested\"",
-	}
-	if got := subTableText(servers[1]); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("unexpected beta sub-tables: %#v", got)
-	}
-	if len(doc.Arrays) != 1 {
-		t.Fatalf("nested array-of-tables must not become a top-level array: %#v", doc.Arrays)
-	}
-	if len(doc.Sections) != 3 || doc.Sections["mcp"] == nil || doc.Sections["mcp.servers_extra"] == nil || doc.Sections["warnings"] == nil {
-		t.Fatalf("expected only ordinary top-level sections: %#v", doc.Sections)
-	}
-	if strings.Join(doc.Order, ",") != "warnings,mcp,mcp.servers_extra" {
-		t.Fatalf("nested headers must not become top-level sections, order: %#v", doc.Order)
-	}
-}
-
-func TestParseDocument_ArrayPathsWithNULKeepOwnDescendants(t *testing.T) {
-	t.Parallel()
-	content := `[[extra."a\u0000b"]]
-id = "quoted-first"
-[[extra.a.b]]
-id = "dotted-first"
-[[extra."a\u0000b"]]
-id = "quoted-last"
-[[extra.a.b]]
-id = "dotted-last"
-[extra."a\u0000b".meta]
-owner = "quoted-last"
-[extra.a.b.meta]
-owner = "dotted-last"
-`
-	doc := ParseDocument(content)
-	for _, tt := range []struct {
-		name string
-		body string
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		want    string
 	}{
-		{name: `extra."a\u0000b"`, body: `owner = "quoted-last"`},
-		{name: "extra.a.b", body: `owner = "dotted-last"`},
+		{"nested headers join the latest element", []string{
+			"[[mcp.servers]]", "[mcp.servers.headers]", "[[mcp.servers]]", `[ mcp . servers . "headers" ]`,
+			"[warnings]", "[mcp.servers.env]", "[[mcp.servers.extra]]", "[mcp]", "[mcp.servers_extra]",
+		}, `[[mcp.servers]]+[mcp.servers.headers]|[[mcp.servers]]+[ mcp . servers . "headers" ]+[mcp.servers.env]+[[mcp.servers.extra]]|[warnings]|[mcp]|[mcp.servers_extra]`},
+		{"NUL in a segment is not a separator", []string{
+			`[[extra."a\u0000b"]]`, "[[extra.a.b]]", `[extra."a\u0000b".meta]`, "[extra.a.b.meta]",
+		}, `[[extra."a\u0000b"]]+[extra."a\u0000b".meta]|[[extra.a.b]]+[extra.a.b.meta]`},
+		{"no tables", nil, ""},
 	} {
-		blocks := doc.Arrays[tt.name]
-		if len(blocks) != 2 {
-			t.Fatalf("expected two %s elements, got %#v", tt.name, blocks)
-		}
-		if len(blocks[0].SubTables) != 0 || len(blocks[1].SubTables) != 1 {
-			t.Fatalf("descendant must belong only to the latest %s element: %#v", tt.name, blocks)
-		}
-		subTable := blocks[1].SubTables[0]
-		if subTable.Name != tt.name+".meta" || strings.TrimSpace(strings.Join(subTable.Lines[1:], "\n")) != tt.body {
-			t.Fatalf("wrong descendant for %s: %#v", tt.name, subTable)
-		}
+		require.Equal(t, tc.want, groupHeaders(&Editor{Lines: tc.headers}), tc.name)
 	}
 }
 
-func TestParseDocument_DuplicateSectionsAndArrays(t *testing.T) {
+func TestParseKeyPath_RejectsInvalid(t *testing.T) {
 	t.Parallel()
-	doc := ParseDocument("[a]\nfirst = true\n\n[a]\nsecond = true\n\n[[mcp.servers]]\nid = \"one\"\n\n[[mcp.servers]]\nid = \"two\"\n")
-
-	if got := strings.Join(doc.Sections["a"].Lines, "\n"); strings.Contains(got, "second") {
-		t.Fatalf("expected first duplicate section to win, got:\n%s", got)
-	}
-	if len(doc.Arrays["mcp.servers"]) != 2 {
-		t.Fatalf("expected two array blocks, got %#v", doc.Arrays["mcp.servers"])
-	}
-	if len(doc.Order) != 1 || doc.Order[0] != "a" {
-		t.Fatalf("unexpected section order %#v", doc.Order)
-	}
-	if _, ok := ParseKeyPath(""); ok {
-		t.Fatal("expected empty key path to fail")
-	}
-	if _, ok := ParseKeyPath(`"bad\q"`); ok {
-		t.Fatal("expected invalid basic-string escape in key path to fail")
-	}
-}
-
-func TestParseDocument_EmptyAndPreambleOnly(t *testing.T) {
-	t.Parallel()
-	if doc := ParseDocument(""); len(doc.Sections) != 0 || len(doc.Arrays) != 0 || len(doc.Order) != 0 {
-		t.Fatalf("empty content parsed to %#v, want no tables", doc)
-	}
-	doc := ParseDocument("# preamble comment\n# another line")
-	if len(doc.Preamble) != 2 || doc.Preamble[0] != "# preamble comment" || len(doc.Sections) != 0 {
-		t.Fatalf("preamble-only content parsed to %#v", doc)
+	for _, path := range []string{"", `"bad\q"`} {
+		if _, ok := ParseKeyPath(path); ok {
+			t.Fatalf("expected key path %q to fail", path)
+		}
 	}
 }
 
@@ -690,15 +534,6 @@ func TestKeyLineHelpers_SkipMultilineStringContent(t *testing.T) {
 	if _, ok := FindKeyLine(lines, "missing"); ok {
 		t.Fatal("expected missing key to be absent")
 	}
-	if got := FindInsertIndex(lines, "key"); got != 5 {
-		t.Fatalf("FindInsertIndex after real key = %d, want 5", got)
-	}
-	if got := FindInsertIndex([]string{"[section]", `description = """`, `after = "fake"`, `"""`}, "after"); got != 1 {
-		t.Fatalf("FindInsertIndex for anchor inside multiline string = %d, want 1", got)
-	}
-	if got := FindInsertIndex(lines, ""); got != 1 {
-		t.Fatalf("FindInsertIndex without anchor = %d, want 1", got)
-	}
 	for _, quote := range []string{`"""`, `'''`} {
 		serverLines := []string{"[[mcp.servers]]", "description = " + quote, `id = "fake-id"`, quote, `# id = "commented"`, `id = "real-id"`}
 		if got := ExtractBlockKeyValue(serverLines, "id"); got != "real-id" {
@@ -711,22 +546,10 @@ func TestKeyLineHelpers_SkipMultilineStringContent(t *testing.T) {
 	if _, _, ok := ParseKeyValueWithState(`id "x"`, "id", StateNone); ok {
 		t.Fatal("expected assignment without = to fail")
 	}
-
-	block := &Block{Name: "section", Lines: CloneLines(lines)}
-	ReplaceOrInsertLine(block, "key", `key = "new"`, "")
-	want := []string{"[section]", `description = """`, `key = "fake"`, `"""`, `key = "new"`}
-	if strings.Join(block.Lines, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("ReplaceOrInsertLine lines = %#v, want %#v", block.Lines, want)
-	}
 }
 
 func TestKeyLineRendering_PreservesIndentAndComments(t *testing.T) {
 	t.Parallel()
-	block := &Block{Name: "agents.claude", Lines: []string{"[agents.claude]", "  enabled = false # keep"}}
-	SetKeyValue(block, nil, "enabled", "true", "")
-	if got := block.Lines[1]; got != "  enabled = true # keep" {
-		t.Fatalf("SetKeyValue without template = %q, want existing indent and comment kept", got)
-	}
 	if got := BuildKeyLine(KeyLine{Indent: "  ", InlineComment: "# note"}, "model", `"x"`, true); got != `  # model = "x" # note` {
 		t.Fatalf("BuildKeyLine = %q", got)
 	}
@@ -735,7 +558,7 @@ func TestKeyLineRendering_PreservesIndentAndComments(t *testing.T) {
 	}
 }
 
-func TestRemoveKeyFromBlock_KeepsCommentsAndOtherKeys(t *testing.T) {
+func TestEditorRemoveTableKey(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name  string
@@ -762,6 +585,18 @@ func TestRemoveKeyFromBlock_KeepsCommentsAndOtherKeys(t *testing.T) {
 			want:  []string{"[[mcp.servers]]", `command = "keep"`},
 		},
 		{
+			name:  "inline table and quoted dotted keys",
+			key:   "headers",
+			lines: []string{"[[mcp.servers]]", "headers = {", `  "Authorization" = "old",`, "}", `"headers"."Content-Type" = "json"`, `# headers.Keep = "commented"`},
+			want:  []string{"[[mcp.servers]]", `# headers.Keep = "commented"`},
+		},
+		{
+			name:  "triple-quoted string inside an array",
+			key:   "args",
+			lines: []string{"[[mcp.servers]]", `args = [ """`, ` he said "hi]`, ` """,`, "]", "enabled = true"},
+			want:  []string{"[[mcp.servers]]", "enabled = true"},
+		},
+		{
 			name:  "escaped triple quote inside multiline string",
 			key:   "command",
 			lines: []string{"[[mcp.servers]]", `id = "test"`, `command = """`, `path with \""" embedded`, `still going`, `"""`, `enabled = true`},
@@ -769,11 +604,13 @@ func TestRemoveKeyFromBlock_KeepsCommentsAndOtherKeys(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		block := &Block{Name: "mcp.servers", Lines: tt.lines}
-		RemoveKeyFromBlock(block, tt.key)
-		if strings.Join(block.Lines, "\n") != strings.Join(tt.want, "\n") {
-			t.Fatalf("%s: lines = %#v, want %#v", tt.name, block.Lines, tt.want)
-		}
+		// The same key in the next table must survive.
+		next := []string{"[next]", tt.key + " = 1"}
+		editor := &Editor{Lines: slices.Concat(tt.lines, next)}
+		table := editor.Tables()[0]
+		editor.RemoveTableKey(&table, tt.key)
+		require.Equal(t, slices.Concat(tt.want, next), editor.Lines, tt.name)
+		require.Equal(t, tt.want, editor.TableLines(table), tt.name)
 	}
 }
 
@@ -814,24 +651,6 @@ func TestRenderHelpers_WhitespaceOnlyLines(t *testing.T) {
 	if got := TrimTrailingEmptyLines([]string{"a", "", "  "}); len(got) != 1 || got[0] != "a" {
 		t.Fatalf("TrimTrailingEmptyLines = %#v, want [a]", got)
 	}
-}
-
-func TestBlockEditing(t *testing.T) {
-	t.Parallel()
-	const server = "[[mcp.servers]]\nid = \"a\"\n[mcp.servers.env]\nK = \"1\""
-	doc := ParseDocument(server)
-	section := doc.EnsureSection(`agents . "claude"`)
-	require.Same(t, section, doc.EnsureSection("agents.claude"))
-	require.Equal(t, []string{"agents.claude"}, doc.Order)
-	require.Equal(t, `[agents . "claude"]`, section.Lines[0])
-
-	original := doc.Arrays["mcp.servers"][0]
-	clone := original.Clone()
-	clone.Lines[1] = `id = "b"`
-	clone.SubTables[0].Lines[1] = `K = "2"`
-	require.Equal(t, server, strings.Join(original.RenderedLines(), "\n"))
-	require.Nil(t, (*Block)(nil).Clone())
-	require.Nil(t, (*Block)(nil).RenderedLines())
 }
 
 func TestActiveKeys(t *testing.T) {
@@ -891,6 +710,7 @@ func TestEditorSetPathValue(t *testing.T) {
 	}{
 		{"root comment", `model = "old" # keep`, []string{"model"}, "gpt-5", "model = \"gpt-5\" # keep\n"},
 		{"table comment", "[tui]\nstatus_line = [\"old\"] # keep", []string{"tui", "status_line"}, []string{"new"}, "[tui]\nstatus_line = [\"new\"] # keep\n"},
+		{"multiline value comment", "[tui]\nstatus_line = [\n  \"old\", # gone\n] # keep", []string{"tui", "status_line"}, []string{"new"}, "[tui]\nstatus_line = [\"new\"] # keep\n"},
 		{"quoted equals", `"custom=key" = "old" # keep`, []string{"custom=key"}, "new", "\"custom=key\" = \"new\" # keep\n"},
 		{"duplicate", "model = \"a\"\nmodel = \"b\"\n" + hooks, []string{"model"}, "gpt-5", model + hooks},
 		{"attached comments", hooks, []string{"model"}, "gpt-5", model + hooks},
