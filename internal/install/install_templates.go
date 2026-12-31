@@ -342,9 +342,11 @@ func (inst *installer) listMemoryDiffs() ([]string, error) {
 	return inst.listTemplateDiffs(nil, d.activeMemoryTemplateDirs, d.memoryTemplatePathByRel)
 }
 
-// listTemplateDiffs returns the sorted relative paths under files and dirs that
-// differ from their templates, after validating each path's recorded evidence.
-func (inst *installer) listTemplateDiffs(files []templateFile, listDirs func() ([]templateDir, error), templatePaths func() (map[string]string, error)) ([]string, error) {
+func (inst *installer) listTemplateDiffs(
+	files []templateFile,
+	listDirs func() ([]templateDir, error),
+	templatePaths func() (map[string]string, error),
+) ([]string, error) {
 	diffs := make(map[string]struct{})
 	if err := inst.appendTemplateFileDiffs(diffs, files); err != nil {
 		return nil, err

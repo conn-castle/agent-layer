@@ -15,26 +15,34 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-// injectMCPCatalogIntoSeed appends the wizard MCP catalog blocks into a seeded
-// .agent-layer/config.toml. The slim install seed deliberately ships zero
-// [[mcp.servers]] blocks; readiness tests that need to mutate specific server
-// blocks (context7, playwright, etc.) call this helper after Run() to
-// recreate the legacy "all defaults present, disabled" shape they were written for.
-func injectMCPCatalogIntoSeed(t *testing.T, root string) {
+func seedReadinessRepo(t *testing.T) (root, cfg string) {
 	t.Helper()
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	existing, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read seeded config: %v", err)
-	}
+	root = t.TempDir()
+	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	data, err := os.ReadFile(filepath.Join(root, configRelPath)) // #nosec G304 -- seeded test repository.
+	require.NoError(t, err)
+	return root, string(data)
+}
+
+// The slim install seed ships no MCP servers. Add the wizard catalog and enable one.
+func enableCatalogServer(t *testing.T, cfg, id string) string {
+	t.Helper()
 	catalog, err := templates.Read("mcp-catalog.toml")
-	if err != nil {
-		t.Fatalf("read mcp-catalog.toml: %v", err)
-	}
-	combined := strings.TrimRight(string(existing), "\n") + "\n\n" + string(catalog)
-	if err := os.WriteFile(configPath, []byte(combined), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write seeded config with catalog: %v", err)
-	}
+	require.NoError(t, err)
+	cfg = strings.TrimRight(cfg, "\n") + "\n\n" + string(catalog)
+	prefix := fmt.Sprintf("id = %q\nenabled = ", id)
+	updated := strings.Replace(cfg, prefix+"false", prefix+"true", 1)
+	require.NotEqual(t, cfg, updated, "failed to enable %s in test config", id)
+	return updated
+}
+
+func requireReadinessDetails(t *testing.T, root string, sys readinessSystem, id string) string {
+	t.Helper()
+	checks, err := buildUpgradeReadinessChecks(readinessProject{root, sys})
+	require.NoError(t, err)
+	check := findReadinessCheckByID(checks, id)
+	require.NotNil(t, check, "expected %s check", id)
+	return strings.Join(check.Details, "\n")
 }
 
 // playwrightCatalogPackage extracts the pinned Playwright package token from
@@ -118,115 +126,8 @@ func TestBuildUpgradeReadinessChecks_MissingConfig(t *testing.T) {
 	}
 }
 
-// enableCatalogServer turns on one MCP server that the injected catalog ships disabled.
-func enableCatalogServer(t *testing.T, cfg, id string) string {
-	t.Helper()
-	updated := strings.Replace(cfg, fmt.Sprintf("id = %q\nenabled = false", id), fmt.Sprintf("id = %q\nenabled = true", id), 1)
-	require.NotEqual(t, cfg, updated, "failed to enable %s in test config", id)
-	return updated
-}
-
-// TestBuildUpgradeReadinessChecks_SeededRepo mutates a freshly seeded repository
-// and requires the matching readiness check to report the problem.
-func TestBuildUpgradeReadinessChecks_SeededRepo(t *testing.T) {
-	const contextKey = "AL_CONTEXT7_API_KEY"
-	enableContext7 := func(t *testing.T, cfg string) string { return enableCatalogServer(t, cfg, "context7") }
-	contextKeyFromProcess := func(dotenv string) func(*testing.T, string, *faultSystem) {
-		return func(t *testing.T, root string, sys *faultSystem) {
-			writeTransitionFile(t, root, ".agent-layer/.env", []byte(dotenv))
-			processValue := "from-process"
-			sys.lookupEnvs[contextKey] = &processValue
-		}
-	}
-	for _, tc := range []struct {
-		name       string
-		catalog    bool // inject the MCP catalog before editConfig
-		editConfig func(t *testing.T, cfg string) string
-		setup      func(t *testing.T, root string, sys *faultSystem)
-		checkID    string
-		want       string
-		notWant    string
-	}{
-		{
-			name:       "UnrecognizedConfigKeys",
-			editConfig: func(_ *testing.T, cfg string) string { return cfg + "\n[unknown_section]\nvalue = true\n" },
-			checkID:    readinessCheckUnrecognizedConfigKeys,
-		},
-		{
-			name: "VSCodeNoSyncStaleByMTime",
-			setup: func(t *testing.T, root string, _ *faultSystem) {
-				base := time.Now().Add(-2 * time.Hour)
-				for rel, content := range map[string]string{
-					".vscode/mcp.json":                "{}\n",
-					".vscode/settings.json":           "{\n  // >>> agent-layer\n  // managed\n  // <<< agent-layer\n}\n",
-					".vscode/prompts/alpha.prompt.md": "---\nname: alpha\n---\n<!--\n  GENERATED FILE\n-->\n",
-				} {
-					writeTransitionFile(t, root, rel, []byte(content))
-					require.NoError(t, os.Chtimes(filepath.Join(root, filepath.FromSlash(rel)), base, base))
-				}
-				configTime := base.Add(90 * time.Minute)
-				require.NoError(t, os.Chtimes(filepath.Join(root, ".agent-layer", "config.toml"), configTime, configTime))
-			},
-			checkID: readinessCheckVSCodeNoSyncStaleOutput,
-			want:    "config.toml is newer than generated VS Code outputs",
-		},
-		{
-			name:    "FloatingDependenciesEnabledOnly",
-			catalog: true,
-			editConfig: func(t *testing.T, cfg string) string {
-				pinned := playwrightCatalogPackage(t, cfg)
-				return strings.Replace(enableCatalogServer(t, cfg, "playwright"), pinned, floatingPackageToken(t, pinned), 1)
-			},
-			checkID: readinessCheckFloatingDependencies,
-			want:    "@playwright/mcp@latest",
-		},
-		{
-			name: "DisabledAgentArtifacts",
-			editConfig: func(t *testing.T, cfg string) string {
-				const disabled = "[agents.antigravity]\nenabled = false"
-				cfg = strings.Replace(cfg, "[agents.antigravity]\nenabled = true", disabled, 1)
-				require.Contains(t, cfg, disabled)
-				return cfg
-			},
-			setup: func(t *testing.T, root string, _ *faultSystem) {
-				writeTransitionFile(t, root, ".agy/antigravity-cli/settings.json", []byte("{\"permissions\":{\"allow\":[\"command(git)\"]}}\n"))
-				writeTransitionFile(t, root, ".agy/antigravity-cli/mcp_config.json", []byte("{\"mcpServers\":{}}\n"))
-			},
-			checkID: readinessCheckDisabledArtifacts,
-			want:    ".agy/antigravity-cli/mcp_config.json",
-			// Shared Antigravity settings must not be reported as disposable.
-			notWant: ".agy/antigravity-cli/settings.json",
-		},
-		{
-			name:       "UnresolvedConfigPlaceholders",
-			catalog:    true,
-			editConfig: enableContext7,
-			setup:      func(t *testing.T, _ string, _ *faultSystem) { t.Setenv(contextKey, "") },
-			checkID:    readinessCheckUnresolvedPlaceholders,
-			want:       contextKey,
-		},
-		{
-			name:       "ProcessEnvOverridesDotenv_UsesSystemLookupEnv",
-			catalog:    true,
-			editConfig: enableContext7,
-			setup:      contextKeyFromProcess(contextKey + "=from-file\n"),
-			checkID:    readinessCheckProcessEnvOverridesDotenv,
-			want:       contextKey,
-		},
-		{
-			name:       "IgnoredEmptyDotenvAssignments_UsesSystemLookupEnv",
-			catalog:    true,
-			editConfig: enableContext7,
-			setup:      contextKeyFromProcess(contextKey + "=\n"),
-			checkID:    readinessCheckIgnoredEmptyDotenvAssignments,
-			want:       contextKey,
-		},
-		{
-			// The slim seed ships no MCP servers, so append a hand-authored stdio
-			// server whose ${AL_REPO_ROOT}-relative path does not exist.
-			name: "PathExpansionAnomalies",
-			editConfig: func(_ *testing.T, cfg string) string {
-				return cfg + `
+func TestBuildUpgradeReadinessChecks_Config(t *testing.T) {
+	const missingPathServer = `
 [[mcp.servers]]
 id = "repo-fs"
 enabled = true
@@ -234,15 +135,8 @@ transport = "stdio"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem@2026.1.14", "${AL_REPO_ROOT}/missing-readiness-dir"]
 `
-			},
-			checkID: readinessCheckPathExpansionAnomalies,
-			want:    "missing path",
-		},
-		{
-			// Valid TOML that omits a required field (claude_vscode).
-			name: "MissingRequiredConfigFields",
-			editConfig: func(*testing.T, string) string {
-				return `
+	// Valid TOML with the required claude_vscode field omitted.
+	const partialConfig = `
 [approvals]
 mode = "all"
 
@@ -257,38 +151,53 @@ enabled = true
 [agents.copilot_cli]
 enabled = false
 `
-			},
-			checkID: readinessCheckMissingRequiredConfigFields,
-			want:    "claude_vscode",
-		},
+	for _, tc := range []struct {
+		name, checkID, want string
+		edit                func(string) string
+	}{
+		{"UnrecognizedConfigKeys", readinessCheckUnrecognizedConfigKeys, "", func(cfg string) string { return cfg + "\n[unknown_section]\nvalue = true\n" }},
+		{"PathExpansionAnomalies", readinessCheckPathExpansionAnomalies, "missing path", func(cfg string) string { return cfg + missingPathServer }},
+		{"MissingRequiredConfigFields", readinessCheckMissingRequiredConfigFields, "claude_vscode", func(string) string { return partialConfig }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			require.NoError(t, Run(root, Options{System: RealSystem{}}))
-			if tc.catalog {
-				injectMCPCatalogIntoSeed(t, root)
-			}
-			if tc.editConfig != nil {
-				cfg, err := os.ReadFile(filepath.Join(root, ".agent-layer", "config.toml")) // #nosec G304 -- path is constructed from test-controlled inputs.
-				require.NoError(t, err)
-				writeTransitionFile(t, root, ".agent-layer/config.toml", []byte(tc.editConfig(t, string(cfg))))
-			}
-			sys := newFaultSystem(RealSystem{})
-			if tc.setup != nil {
-				tc.setup(t, root, sys)
-			}
-
-			checks, err := buildUpgradeReadinessChecks(readinessProject{root, sys})
-			require.NoError(t, err)
-			check := findReadinessCheckByID(checks, tc.checkID)
-			require.NotNil(t, check, "expected %s check", tc.checkID)
-			details := strings.Join(check.Details, "\n")
-			require.Contains(t, details, tc.want)
-			if tc.notWant != "" {
-				require.NotContains(t, details, tc.notWant)
+			root, cfg := seedReadinessRepo(t)
+			writeTransitionFile(t, root, configRelPath, []byte(tc.edit(cfg)))
+			details := requireReadinessDetails(t, root, RealSystem{}, tc.checkID)
+			if tc.want != "" {
+				require.Contains(t, details, tc.want)
 			}
 		})
 	}
+}
+
+func TestBuildUpgradeReadinessChecks_VSCodeNoSyncStaleByMTime(t *testing.T) {
+	root, _ := seedReadinessRepo(t)
+	base := time.Now().Add(-2 * time.Hour)
+	for rel, content := range map[string]string{
+		".vscode/mcp.json":                "{}\n",
+		".vscode/settings.json":           "{\n  // >>> agent-layer\n  // managed\n  // <<< agent-layer\n}\n",
+		".vscode/prompts/alpha.prompt.md": "---\nname: alpha\n---\n<!--\n  GENERATED FILE\n-->\n",
+	} {
+		writeTransitionFile(t, root, rel, []byte(content))
+		require.NoError(t, os.Chtimes(filepath.Join(root, filepath.FromSlash(rel)), base, base))
+	}
+	configTime := base.Add(90 * time.Minute)
+	require.NoError(t, os.Chtimes(filepath.Join(root, configRelPath), configTime, configTime))
+	details := requireReadinessDetails(t, root, RealSystem{}, readinessCheckVSCodeNoSyncStaleOutput)
+	require.Contains(t, details, "config.toml is newer than generated VS Code outputs")
+}
+
+func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.T) {
+	root, cfg := seedReadinessRepo(t)
+	cfg = enableCatalogServer(t, cfg, "playwright")
+	pinned := playwrightCatalogPackage(t, cfg)
+	floating := floatingPackageToken(t, pinned)
+	cfg = strings.Replace(cfg, pinned, floating, 1)
+	require.Contains(t, cfg, floating)
+	writeTransitionFile(t, root, configRelPath, []byte(cfg))
+
+	details := requireReadinessDetails(t, root, RealSystem{}, readinessCheckFloatingDependencies)
+	require.Contains(t, details, floating)
 }
 
 func TestBuildUpgradePlan_Readiness(t *testing.T) {
@@ -322,6 +231,47 @@ mcp.servers = [{id = "sample", enabled = true, transport = "stdio", command = "$
 	_, err = BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
 	require.ErrorIs(t, err, os.ErrPermission)
 	require.EqualError(t, err, "readiness check failed to lstat "+artifact+": permission denied")
+}
+
+func TestBuildUpgradeReadinessChecks_DisabledAgentArtifacts(t *testing.T) {
+	root, cfg := seedReadinessRepo(t)
+	const disabled = "[agents.antigravity]\nenabled = false"
+	cfg = strings.Replace(cfg, "[agents.antigravity]\nenabled = true", disabled, 1)
+	require.Contains(t, cfg, disabled)
+	writeTransitionFile(t, root, configRelPath, []byte(cfg))
+	writeTransitionFile(t, root, ".agy/antigravity-cli/settings.json", []byte("{\"permissions\":{\"allow\":[\"command(git)\"]}}\n"))
+	writeTransitionFile(t, root, ".agy/antigravity-cli/mcp_config.json", []byte("{\"mcpServers\":{}}\n"))
+
+	details := requireReadinessDetails(t, root, RealSystem{}, readinessCheckDisabledArtifacts)
+	require.NotContains(t, details, ".agy/antigravity-cli/settings.json")
+	require.Contains(t, details, ".agy/antigravity-cli/mcp_config.json")
+}
+
+func TestBuildUpgradeReadinessChecks_Environment(t *testing.T) {
+	const key = "AL_CONTEXT7_API_KEY"
+	for _, tc := range []struct {
+		name, checkID, dotenv string
+	}{
+		{"UnresolvedConfigPlaceholders", readinessCheckUnresolvedPlaceholders, ""},
+		{"ProcessEnvOverridesDotenv_UsesSystemLookupEnv", readinessCheckProcessEnvOverridesDotenv, key + "=from-file\n"},
+		{"IgnoredEmptyDotenvAssignments_UsesSystemLookupEnv", readinessCheckIgnoredEmptyDotenvAssignments, key + "=\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, cfg := seedReadinessRepo(t)
+			cfg = enableCatalogServer(t, cfg, "context7")
+			writeTransitionFile(t, root, configRelPath, []byte(cfg))
+
+			sys := newFaultSystem(RealSystem{})
+			if tc.dotenv == "" {
+				t.Setenv(key, "")
+			} else {
+				writeTransitionFile(t, root, ".agent-layer/.env", []byte(tc.dotenv))
+				value := "from-process"
+				sys.lookupEnvs[key] = &value
+			}
+			require.Contains(t, requireReadinessDetails(t, root, sys, tc.checkID), key)
+		})
+	}
 }
 
 func findReadinessCheckByID(checks []UpgradeReadinessCheck, id string) *UpgradeReadinessCheck {

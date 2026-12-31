@@ -214,8 +214,9 @@ func validateUpgradeSnapshot(snapshot upgradeSnapshot) error {
 	default:
 		return fmt.Errorf("invalid status %q", snapshot.Status)
 	}
-	return validateUniqueEntries(snapshot.Entries, "snapshot entry path", validateUpgradeSnapshotEntry,
-		func(entry upgradeSnapshotEntry) string { return entry.Path })
+	return validateUniqueEntries(snapshot.Entries, "snapshot entry path", func(entry upgradeSnapshotEntry) (string, error) {
+		return entry.Path, validateUpgradeSnapshotEntry(entry)
+	})
 }
 
 func validateUpgradeSnapshotEntry(entry upgradeSnapshotEntry) error {

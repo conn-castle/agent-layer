@@ -1243,8 +1243,9 @@ func validateUpgradeMigrationManifest(manifest upgradeMigrationManifest) error {
 	if err := validateNormalizedVersionField("min_prior_version", manifest.MinPriorVersion); err != nil {
 		return err
 	}
-	return validateUniqueEntries(manifest.Operations, "migration id", validateUpgradeMigrationOperation,
-		func(op upgradeMigrationOperation) string { return op.ID })
+	return validateUniqueEntries(manifest.Operations, "migration id", func(op upgradeMigrationOperation) (string, error) {
+		return op.ID, validateUpgradeMigrationOperation(op)
+	})
 }
 
 func validateUpgradeMigrationOperation(op upgradeMigrationOperation) error {

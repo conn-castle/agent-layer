@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,11 +19,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
-// migrationManifestJSON renders a manifest around comma-separated operation objects.
-func migrationManifestJSON(target, minPrior, operations string) string {
-	return fmt.Sprintf(`{"schema_version":1,"target_version":%q,"min_prior_version":%q,"operations":[%s]}`, target, minPrior, operations)
-}
-
 // planMigrationsForTest pins root at source and plans its migrations to target.
 func planMigrationsForTest(t *testing.T, root, source, target string) migrationPlan {
 	t.Helper()
@@ -35,22 +29,15 @@ func planMigrationsForTest(t *testing.T, root, source, target string) migrationP
 }
 
 // runMigrationsForTest pins root at source, runs its migrations to target, and
-// returns the installer with its warning output.
-func runMigrationsForTest(t *testing.T, root, source, target string) (*installer, string) {
+// returns the reported entries and warnings.
+func runMigrationsForTest(t *testing.T, root, source, target string) ([]UpgradeMigrationEntry, string) {
 	t.Helper()
 	writePinForTest(t, root, source)
 	var warn bytes.Buffer
 	inst := &installer{root: root, pinVersion: target, sys: RealSystem{}, warnWriter: &warn}
 	require.NoError(t, inst.prepareUpgradeMigrations())
 	require.NoError(t, inst.runMigrations())
-	return inst, warn.String()
-}
-
-func requireMigrationStatus(t *testing.T, inst *installer, id string, want UpgradeMigrationStatus) {
-	t.Helper()
-	entry, ok := migrationReportEntryByID(inst.migrations.report.Entries, id)
-	require.True(t, ok, "missing migration report entry %s", id)
-	require.Equal(t, want, entry.Status, id)
+	return inst.migrations.report.Entries, warn.String()
 }
 
 func TestLoadUpgradeMigrationManifestByVersion(t *testing.T) {
@@ -80,8 +67,19 @@ func TestLoadUpgradeMigrationManifestByVersion_Missing(t *testing.T) {
 }
 
 func TestPlanUpgradeMigrations_SourceTooOldSkipsSourceDependent(t *testing.T) {
-	withMigrationManifestOverride(t, "0.7.0", migrationManifestJSON("0.7.0", "0.6.0",
-		`{"id":"dep_delete","kind":"delete_file","rationale":"Delete removed managed file","path":"docs/agent-layer/LEGACY.md"}`))
+	withMigrationManifestOverride(t, "0.7.0", `{
+  "schema_version": 1,
+  "target_version": "0.7.0",
+  "min_prior_version": "0.6.0",
+  "operations": [
+    {
+      "id": "dep_delete",
+      "kind": "delete_file",
+      "rationale": "Delete removed managed file",
+      "path": "docs/agent-layer/LEGACY.md"
+    }
+  ]
+}`)
 
 	plan := planMigrationsForTest(t, t.TempDir(), "0.5.0", "0.7.0")
 	require.Equal(t, "0.5.0", plan.report.SourceVersion)
@@ -141,8 +139,17 @@ func TestPlanUpgradeMigrationsRecoversSourceVersionWithoutPin(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			withMigrationManifestOverride(t, "0.7.0", migrationManifestJSON("0.7.0", "0.6.0",
-				`{"id":"source_dependent","kind":"delete_file","rationale":"exercise source-gated migration","path":"legacy.txt"}`))
+			withMigrationManifestOverride(t, "0.7.0", `{
+  "schema_version": 1,
+  "target_version": "0.7.0",
+  "min_prior_version": "0.6.0",
+  "operations": [{
+    "id": "source_dependent",
+    "kind": "delete_file",
+    "rationale": "exercise source-gated migration",
+    "path": "legacy.txt"
+  }]
+}`)
 			inst := &installer{root: root, pinVersion: "0.7.0", sys: RealSystem{}}
 			test.seed(t, root, inst)
 
@@ -160,10 +167,30 @@ func TestPlanUpgradeMigrationsRecoversSourceVersionWithoutPin(t *testing.T) {
 	}
 }
 
-func TestPlanUpgradeMigrations_RollbackTargetsIncludeRenameDestination(t *testing.T) {
+func seedRenameMigration(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
 	writeTransitionFile(t, root, ".agent-layer/legacy.md", []byte("legacy\n"))
-	withMigrationManifestOverride(t, "0.7.0", renameManagedManifest)
+	withMigrationManifestOverride(t, "0.7.0", `{
+  "schema_version": 1,
+  "target_version": "0.7.0",
+  "min_prior_version": "0.6.0",
+  "operations": [
+    {
+      "id": "rename_managed",
+      "kind": "rename_file",
+      "rationale": "Move managed file",
+      "source_agnostic": true,
+      "from": ".agent-layer/legacy.md",
+      "to": ".agent-layer/new.md"
+    }
+  ]
+}`)
+	return root
+}
+
+func TestPlanUpgradeMigrations_RollbackTargetsIncludeRenameDestination(t *testing.T) {
+	root := seedRenameMigration(t)
 
 	plan := planMigrationsForTest(t, root, "0.6.0", "0.7.0")
 	require.Contains(t, plan.rollbackTargets, filepath.Join(root, ".agent-layer", "legacy.md"))
@@ -171,17 +198,15 @@ func TestPlanUpgradeMigrations_RollbackTargetsIncludeRenameDestination(t *testin
 }
 
 func TestRunMigrations_AppliesAndReportsStatus(t *testing.T) {
-	root := t.TempDir()
-	writeTransitionFile(t, root, ".agent-layer/legacy.md", []byte("legacy\n"))
-	withMigrationManifestOverride(t, "0.7.0", renameManagedManifest)
+	root := seedRenameMigration(t)
 
-	inst, warnings := runMigrationsForTest(t, root, "0.6.0", "0.7.0")
+	entries, warnings := runMigrationsForTest(t, root, "0.6.0", "0.7.0")
 	_, err := os.Stat(filepath.Join(root, ".agent-layer", "new.md"))
 	require.NoError(t, err)
 	_, err = os.Stat(filepath.Join(root, ".agent-layer", "legacy.md"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	require.Len(t, inst.migrations.report.Entries, 1)
-	require.Equal(t, UpgradeMigrationStatusApplied, inst.migrations.report.Entries[0].Status)
+	require.Len(t, entries, 1)
+	require.Equal(t, UpgradeMigrationStatusApplied, entries[0].Status)
 	require.Contains(t, warnings, "Migration report:")
 	require.Contains(t, warnings, "rename_managed")
 }
@@ -341,9 +366,7 @@ func TestRun_UpgradeRoundTripWithMigrationManifest(t *testing.T) {
   ]
 }`)
 
-	if err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"}); err != nil {
-		t.Fatalf("upgrade run: %v", err)
-	}
+	require.NoError(t, upgradeForTest(root, RealSystem{}))
 	if _, err := os.Stat(filepath.Join(root, ".agent-layer", "skills", "dispatch-agent", "SKILL.md")); err != nil {
 		t.Fatalf("expected implement after migration+upgrade: %v", err)
 	}
@@ -674,15 +697,8 @@ func TestValidateUpgradeMigrationOperation_ConfigReplaceString(t *testing.T) {
 	}
 }
 
-// renameManagedManifest moves one managed file regardless of source version.
-var renameManagedManifest = migrationManifestJSON("0.7.0", "0.6.0",
-	`{"id":"rename_managed","kind":"rename_file","rationale":"Move managed file","source_agnostic":true,"from":".agent-layer/legacy.md","to":".agent-layer/new.md"}`)
-
-// TestLoadUpgradeMigrationManifest_ShippedContracts locks the semantic contract
-// of shipped manifests: the supported source floor and the exact operation set.
-// Every listed operation is source-agnostic so users without a resolvable
-// source version (no pin / baseline / snapshot / manifest match) still get the
-// full migration. Rationale and breaking-notice wording is not pinned.
+// Check the supported source floor and exact operations for each release.
+// Users without a known source version must still get every listed operation.
 func TestLoadUpgradeMigrationManifest_ShippedContracts(t *testing.T) {
 	disabled := json.RawMessage(`false`)
 	renameClaudeVSCode := upgradeMigrationOperation{ID: "a-rename-claude-vscode-enabled-key", Kind: upgradeMigrationKindConfigRenameKey, From: "agents.claude-vscode.enabled", To: "agents.claude_vscode.enabled"}
@@ -748,18 +764,25 @@ func TestLoadUpgradeMigrationManifest_ShippedContracts(t *testing.T) {
 			manifest, _, err := loadUpgradeMigrationManifestByVersion(tc.version)
 			require.NoError(t, err)
 			require.Equal(t, tc.minPrior, manifest.MinPriorVersion)
-			got := slices.Clone(manifest.Operations)
-			for i := range got {
-				require.True(t, got[i].SourceAgnostic, "op %s must be source_agnostic", got[i].ID)
-				if got[i].Breaking {
-					require.NotEmpty(t, got[i].BreakingNotice)
-					require.NotEmpty(t, got[i].BreakingDetails)
-				}
-				got[i].SourceAgnostic, got[i].Rationale, got[i].BreakingNotice, got[i].BreakingDetails = false, "", "", nil
-			}
-			require.ElementsMatch(t, tc.ops, got)
+			requireShippedOperations(t, tc.ops, manifest.Operations)
 		})
 	}
+}
+
+func requireShippedOperations(t *testing.T, want, got []upgradeMigrationOperation) {
+	t.Helper()
+	// Compare operations independently of their order and explanatory text.
+	got = slices.Clone(got)
+	for i := range got {
+		op := &got[i]
+		require.True(t, op.SourceAgnostic, "op %s must be source_agnostic", op.ID)
+		if op.Breaking {
+			require.NotEmpty(t, op.BreakingNotice)
+			require.NotEmpty(t, op.BreakingDetails)
+		}
+		op.SourceAgnostic, op.Rationale, op.BreakingNotice, op.BreakingDetails = false, "", "", nil
+	}
+	require.ElementsMatch(t, want, got)
 }
 
 func TestMigration_0_16_0_RenamesCatalogSkillDirectorySafely(t *testing.T) {
@@ -1119,10 +1142,10 @@ func TestMigration_0_17_1_DeletesGeneratedRootClaudeShim(t *testing.T) {
 	root := t.TempDir()
 	writeTransitionFile(t, root, "CLAUDE.md", []byte("<!--\n  GENERATED FILE\n-->\n"))
 
-	inst, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
+	entries, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
 	_, err := os.Stat(filepath.Join(root, "CLAUDE.md"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	requireMigrationStatus(t, inst, "l-delete-root-claude-md-shim", UpgradeMigrationStatusApplied)
+	requireMigrationStatus(t, entries, "l-delete-root-claude-md-shim", UpgradeMigrationStatusApplied)
 }
 
 func TestMigration_0_17_1_PreservesHandAuthoredRootClaude(t *testing.T) {
@@ -1130,32 +1153,40 @@ func TestMigration_0_17_1_PreservesHandAuthoredRootClaude(t *testing.T) {
 	const content = "# Personal Claude notes\n"
 	writeTransitionFile(t, root, "CLAUDE.md", []byte(content))
 
-	inst, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
+	entries, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
 	assertFileContent(t, filepath.Join(root, "CLAUDE.md"), content)
-	requireMigrationStatus(t, inst, "l-delete-root-claude-md-shim", UpgradeMigrationStatusNoop)
+	requireMigrationStatus(t, entries, "l-delete-root-claude-md-shim", UpgradeMigrationStatusNoop)
 }
 
 func TestMigration_0_17_0_AddsGrokEnabledDefault(t *testing.T) {
-	root := t.TempDir()
-	cfgPath := writeMigrationConfigForTest(t, root, `
-[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-`)
+	preGrokConfig := strings.Join([]string{
+		"[approvals]",
+		`mode = "all"`,
+		"",
+		"[agents.antigravity]",
+		"enabled = false",
+		"",
+		"[agents.claude]",
+		"enabled = false",
+		"",
+		"[agents.claude_vscode]",
+		"enabled = false",
+		"",
+		"[agents.codex]",
+		"enabled = false",
+		"",
+		"[agents.vscode]",
+		"enabled = false",
+		"",
+		"[agents.copilot_cli]",
+		"enabled = false",
+	}, "\n")
 
-	inst, _ := runMigrationsForTest(t, root, "0.16.3", "0.17.0")
-	requireMigrationStatus(t, inst, "add-grok-enabled", UpgradeMigrationStatusApplied)
+	root := t.TempDir()
+	cfgPath := writeMigrationConfigForTest(t, root, preGrokConfig)
+
+	entries, _ := runMigrationsForTest(t, root, "0.16.3", "0.17.0")
+	requireMigrationStatus(t, entries, "add-grok-enabled", UpgradeMigrationStatusApplied)
 
 	data, err := os.ReadFile(cfgPath) // #nosec G304 -- path is constructed from test-controlled inputs.
 	require.NoError(t, err)
@@ -1189,13 +1220,15 @@ func writePinForTest(t *testing.T, root string, version string) {
 	}
 }
 
-func migrationReportEntryByID(entries []UpgradeMigrationEntry, id string) (UpgradeMigrationEntry, bool) {
+func requireMigrationStatus(t *testing.T, entries []UpgradeMigrationEntry, id string, want UpgradeMigrationStatus) {
+	t.Helper()
 	for _, entry := range entries {
 		if entry.ID == id {
-			return entry, true
+			require.Equal(t, want, entry.Status, id)
+			return
 		}
 	}
-	return UpgradeMigrationEntry{}, false
+	t.Fatalf("missing migration report entry %s", id)
 }
 
 func TestListMigrationManifestVersions(t *testing.T) {
@@ -1308,7 +1341,7 @@ func TestMigration_0_13_0_PreservesCustomizedInstructionResources(t *testing.T) 
 		writeTransitionFile(t, root, resource.seedPath, []byte(resource.content))
 	}
 
-	inst, _ := runMigrationsForTest(t, root, "0.12.3", "0.13.0")
+	entries, _ := runMigrationsForTest(t, root, "0.12.3", "0.13.0")
 
 	for _, resource := range resources {
 		assertFileContent(t, filepath.Join(root, filepath.FromSlash(resource.finalPath)), resource.content)
@@ -1316,7 +1349,7 @@ func TestMigration_0_13_0_PreservesCustomizedInstructionResources(t *testing.T) 
 			_, err := os.Stat(filepath.Join(root, filepath.FromSlash(obsolete)))
 			require.ErrorIs(t, err, os.ErrNotExist, obsolete)
 		}
-		requireMigrationStatus(t, inst, resource.operationID, UpgradeMigrationStatusApplied)
+		requireMigrationStatus(t, entries, resource.operationID, UpgradeMigrationStatusApplied)
 	}
 }
 
@@ -1340,7 +1373,7 @@ enabled = true
 default_agent = "claude"
 `)
 
-	inst, _ := runMigrationsForTest(t, root, "0.13.0", "0.14.0")
+	entries, _ := runMigrationsForTest(t, root, "0.13.0", "0.14.0")
 	data, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
 	require.NoError(t, err)
 	_, err = config.DecodeConfig(data, true)
@@ -1350,7 +1383,7 @@ default_agent = "claude"
 		"b-delete-retired-claude-dispatch-default",
 		"c-delete-retired-codex-dispatch-default",
 	} {
-		requireMigrationStatus(t, inst, id, UpgradeMigrationStatusApplied)
+		requireMigrationStatus(t, entries, id, UpgradeMigrationStatusApplied)
 	}
 }
 
@@ -1418,11 +1451,13 @@ func TestCollectMigrationChain(t *testing.T) {
 
 func TestPlanUpgradeMigrations_ChainsIntermediateManifests(t *testing.T) {
 	withMigrationManifestChainOverride(t, map[string]string{
-		"0.6.0": migrationManifestJSON("0.6.0", "0.5.0", ""),
-		"0.6.1": migrationManifestJSON("0.6.1", "0.6.0",
-			`{"id":"intermediate-op","kind":"delete_file","rationale":"cleanup intermediate","path":"stale.txt","source_agnostic":true}`),
-		"0.7.0": migrationManifestJSON("0.7.0", "0.6.0",
-			`{"id":"target-op","kind":"delete_file","rationale":"cleanup target","path":"old.txt","source_agnostic":true}`),
+		"0.6.0": `{"schema_version":1,"target_version":"0.6.0","min_prior_version":"0.5.0","operations":[]}`,
+		"0.6.1": `{"schema_version":1,"target_version":"0.6.1","min_prior_version":"0.6.0","operations":[
+			{"id":"intermediate-op","kind":"delete_file","rationale":"cleanup intermediate","path":"stale.txt","source_agnostic":true}
+		]}`,
+		"0.7.0": `{"schema_version":1,"target_version":"0.7.0","min_prior_version":"0.6.0","operations":[
+			{"id":"target-op","kind":"delete_file","rationale":"cleanup target","path":"old.txt","source_agnostic":true}
+		]}`,
 	})
 
 	plan := planMigrationsForTest(t, t.TempDir(), "0.6.0", "0.7.0")
@@ -1439,11 +1474,13 @@ func TestPlanUpgradeMigrations_ChainsIntermediateManifests(t *testing.T) {
 
 func TestPlanUpgradeMigrations_ChainDeduplicatesOperationIDs(t *testing.T) {
 	withMigrationManifestChainOverride(t, map[string]string{
-		"0.6.0": migrationManifestJSON("0.6.0", "0.5.0", ""),
-		"0.6.1": migrationManifestJSON("0.6.1", "0.6.0",
-			`{"id":"shared-op","kind":"delete_file","rationale":"from 0.6.1","path":"stale.txt","source_agnostic":true}`),
-		"0.7.0": migrationManifestJSON("0.7.0", "0.6.0",
-			`{"id":"shared-op","kind":"delete_file","rationale":"from 0.7.0","path":"stale.txt","source_agnostic":true}`),
+		"0.6.0": `{"schema_version":1,"target_version":"0.6.0","min_prior_version":"0.5.0","operations":[]}`,
+		"0.6.1": `{"schema_version":1,"target_version":"0.6.1","min_prior_version":"0.6.0","operations":[
+			{"id":"shared-op","kind":"delete_file","rationale":"from 0.6.1","path":"stale.txt","source_agnostic":true}
+		]}`,
+		"0.7.0": `{"schema_version":1,"target_version":"0.7.0","min_prior_version":"0.6.0","operations":[
+			{"id":"shared-op","kind":"delete_file","rationale":"from 0.7.0","path":"stale.txt","source_agnostic":true}
+		]}`,
 	})
 
 	// Only the first manifest in the chain contributes the shared ID.
@@ -1455,12 +1492,14 @@ func TestPlanUpgradeMigrations_ChainDeduplicatesOperationIDs(t *testing.T) {
 
 func TestPlanUpgradeMigrations_ChainSourceTooOldPerManifest(t *testing.T) {
 	withMigrationManifestChainOverride(t, map[string]string{
-		"0.5.0": migrationManifestJSON("0.5.0", "0.4.0", ""),
-		"0.6.0": migrationManifestJSON("0.6.0", "0.5.0",
-			`{"id":"safe-op","kind":"delete_file","rationale":"agnostic cleanup","path":"safe.txt","source_agnostic":true}`),
-		"0.6.1": migrationManifestJSON("0.6.1", "0.6.0",
-			`{"id":"gated-op","kind":"delete_file","rationale":"needs 0.6.0+","path":"gated.txt"},
-			{"id":"agnostic-later","kind":"delete_file","rationale":"agnostic in later manifest","path":"agnostic.txt","source_agnostic":true}`),
+		"0.5.0": `{"schema_version":1,"target_version":"0.5.0","min_prior_version":"0.4.0","operations":[]}`,
+		"0.6.0": `{"schema_version":1,"target_version":"0.6.0","min_prior_version":"0.5.0","operations":[
+			{"id":"safe-op","kind":"delete_file","rationale":"agnostic cleanup","path":"safe.txt","source_agnostic":true}
+		]}`,
+		"0.6.1": `{"schema_version":1,"target_version":"0.6.1","min_prior_version":"0.6.0","operations":[
+			{"id":"gated-op","kind":"delete_file","rationale":"needs 0.6.0+","path":"gated.txt"},
+			{"id":"agnostic-later","kind":"delete_file","rationale":"agnostic in later manifest","path":"agnostic.txt","source_agnostic":true}
+		]}`,
 	})
 
 	// Source 0.5.0 predates 0.6.1's min_prior_version, so that manifest's gated
@@ -1488,8 +1527,8 @@ func TestPlanUpgradeMigrations_KnownSourceMissingTargetManifestFails(t *testing.
 	writePinForTest(t, root, "0.6.0")
 	// Only 0.6.0 and 0.6.1 exist — no 0.7.0 manifest.
 	withMigrationManifestChainOverride(t, map[string]string{
-		"0.6.0": migrationManifestJSON("0.6.0", "0.5.0", ""),
-		"0.6.1": migrationManifestJSON("0.6.1", "0.6.0", ""),
+		"0.6.0": `{"schema_version":1,"target_version":"0.6.0","min_prior_version":"0.5.0","operations":[]}`,
+		"0.6.1": `{"schema_version":1,"target_version":"0.6.1","min_prior_version":"0.6.0","operations":[]}`,
 	})
 
 	_, err := (&installer{root: root, pinVersion: "0.7.0", sys: RealSystem{}}).planUpgradeMigrations()

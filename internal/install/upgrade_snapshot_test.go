@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,68 +19,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
-
-// newSnapshotForTest builds a valid snapshot with a fixed creation time.
-func newSnapshotForTest(id string, status upgradeSnapshotStatus, entries ...upgradeSnapshotEntry) upgradeSnapshot {
-	return upgradeSnapshot{
-		SchemaVersion: upgradeSnapshotSchemaVersion,
-		SnapshotID:    id,
-		CreatedAtUTC:  "2026-01-02T03:04:05Z",
-		Status:        status,
-		Entries:       entries,
-	}
-}
-
-func fileEntryForTest(path, content string, perm uint32) upgradeSnapshotEntry {
-	return upgradeSnapshotEntry{
-		Path: path, Kind: upgradeSnapshotEntryKindFile, Perm: &perm,
-		ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
-	}
-}
-
-func dirEntryForTest(path string, perm uint32) upgradeSnapshotEntry {
-	return upgradeSnapshotEntry{Path: path, Kind: upgradeSnapshotEntryKindDir, Perm: &perm}
-}
-
-// writeSnapshotForTest persists snapshot under root and returns its path.
-func writeSnapshotForTest(t *testing.T, root string, snapshot upgradeSnapshot) string {
-	t.Helper()
-	inst := &installer{root: root, sys: RealSystem{}}
-	require.NoError(t, inst.writeUpgradeSnapshot(snapshot, false))
-	return filepath.Join(inst.upgradeSnapshotDirPath(), snapshot.SnapshotID+".json")
-}
-
-// writeSnapshotSeriesForTest persists count snapshots named prefix-N, one minute apart.
-func writeSnapshotSeriesForTest(t *testing.T, root, prefix string, count int) {
-	t.Helper()
-	for idx := range count {
-		snapshot := newSnapshotForTest(fmt.Sprintf("%s-%d", prefix, idx), upgradeSnapshotStatusApplied)
-		snapshot.CreatedAtUTC = time.Date(2026, time.January, 1, 0, idx, 0, 0, time.UTC).Format(time.RFC3339)
-		writeSnapshotForTest(t, root, snapshot)
-	}
-}
-
-// captureSnapshotForTest captures targets into an unpersisted applied snapshot.
-func captureSnapshotForTest(t *testing.T, root, id string, targets []string) upgradeSnapshot {
-	t.Helper()
-	inst := &installer{root: root, sys: RealSystem{}}
-	entries := make(map[string]upgradeSnapshotEntry)
-	for _, target := range targets {
-		require.NoError(t, inst.captureUpgradeSnapshotTarget(target, entries), target)
-	}
-	return newSnapshotForTest(id, upgradeSnapshotStatusApplied, slices.Collect(maps.Values(entries))...)
-}
-
-func readSnapshotForTest(t *testing.T, path string) upgradeSnapshot {
-	t.Helper()
-	snapshot, err := readUpgradeSnapshot(path, RealSystem{})
-	require.NoError(t, err)
-	return snapshot
-}
-
-func rollbackSnapshotForTest(root, id string, sys System) error {
-	return RollbackUpgradeSnapshot(root, id, RollbackUpgradeSnapshotOptions{System: sys})
-}
 
 // seedRepoForTest installs a 1.0.0 repository to upgrade from.
 func seedRepoForTest(t *testing.T) string {
@@ -111,23 +47,13 @@ func failUpgradeForTest(t *testing.T, root string, sys System, failPath, wantSte
 	return snapshot
 }
 
-func requireSnapshotFileIDs(t *testing.T, inst *installer, want ...string) {
-	t.Helper()
-	files, err := inst.listUpgradeSnapshotFiles()
-	require.NoError(t, err)
-	ids := make([]string, 0, len(files))
-	for _, file := range files {
-		ids = append(ids, file.metadata.ID)
-	}
-	require.Equal(t, want, ids)
-}
-
 func TestRunWithOverwrite_WritesAppliedUpgradeSnapshot(t *testing.T) {
 	root := seedRepoForTest(t)
 	require.NoError(t, upgradeForTest(root, RealSystem{}))
 
 	snapshot := latestSnapshot(t, root)
 	require.Equal(t, upgradeSnapshotStatusApplied, snapshot.Status)
+	require.NotEmpty(t, snapshot.Entries)
 	versionEntry, ok := findSnapshotEntry(snapshot, ".agent-layer/al.version")
 	require.True(t, ok, "snapshot missing .agent-layer/al.version entry")
 	require.Equal(t, upgradeSnapshotEntryKindFile, versionEntry.Kind)
@@ -245,8 +171,9 @@ func TestRunWithOverwrite_SnapshotMarksRollbackFailed(t *testing.T) {
 
 	const unrelatedContent = "post-failure user edit\n"
 	unrelatedPath := launchers.VSCodePaths(root).Command
-	writeTransitionFile(t, root, mustRel(t, root, unrelatedPath), []byte(unrelatedContent))
-	require.NoError(t, rollbackSnapshotForTest(root, snapshot.SnapshotID, RealSystem{}))
+	require.NoError(t, os.MkdirAll(filepath.Dir(unrelatedPath), 0o700))
+	require.NoError(t, os.WriteFile(unrelatedPath, []byte(unrelatedContent), 0o600))
+	require.NoError(t, RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}))
 	restored := latestSnapshot(t, root)
 	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, restored.Status)
 	require.Equal(t, snapshot.FailureStep, restored.FailureStep)
@@ -290,51 +217,160 @@ func TestRunWithOverwrite_RollbackRestoresPartiallyAppliedMigrations(t *testing.
 
 func TestRollbackUpgradeSnapshot_RestoresAppliedSnapshot(t *testing.T) {
 	root := t.TempDir()
-	notes := projectpaths.Working + "/notes.md"
-	legacyNotes := projectpaths.LegacyTmp + "/notes.md"
-	for rel, content := range map[string]string{
-		".agent-layer/al.version":     "1.1.0\n",
-		".agent-layer/extra.txt":      "remove me",
-		"docs/agent-layer/BACKLOG.md": "new backlog\n",
-		notes:                         "keep me",
-		legacyNotes:                   "keep legacy work",
-	} {
-		writeTransitionFile(t, root, rel, []byte(content))
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer", "tmp"), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer/tmp: %v", err)
 	}
-	path := writeSnapshotForTest(t, root, newSnapshotForTest("manual-restore-1", upgradeSnapshotStatusApplied,
-		fileEntryForTest(".agent-layer/al.version", "1.0.0\n", 0o644),
-		upgradeSnapshotEntry{Path: ".agent-layer/extra.txt", Kind: upgradeSnapshotEntryKindAbsent},
-		upgradeSnapshotEntry{Path: legacyNotes, Kind: upgradeSnapshotEntryKindAbsent},
-		upgradeSnapshotEntry{Path: projectpaths.Working, Kind: upgradeSnapshotEntryKindAbsent},
-		dirEntryForTest("docs/agent-layer", 0o755),
-		fileEntryForTest("docs/agent-layer/BACKLOG.md", "old backlog\n", 0o644),
-	))
+	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir docs/agent-layer: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.1.0\n"), 0o600); err != nil {
+		t.Fatalf("write current pin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "docs", "agent-layer", "BACKLOG.md"), []byte("new backlog\n"), 0o600); err != nil {
+		t.Fatalf("write current backlog: %v", err)
+	}
+	extraPath := filepath.Join(root, ".agent-layer", "extra.txt")
+	if err := os.WriteFile(extraPath, []byte("remove me"), 0o600); err != nil {
+		t.Fatalf("write extra file: %v", err)
+	}
+	working := filepath.Join(root, projectpaths.Working)
+	if err := os.Mkdir(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(working, "notes.md")
+	if err := os.WriteFile(notes, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyNotes := filepath.Join(root, projectpaths.LegacyTmp, "notes.md")
+	if err := os.WriteFile(legacyNotes, []byte("keep legacy work"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	permFile := uint32(0o644)
+	permDir := uint32(0o755)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "manual-restore-1",
+		CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          ".agent-layer/al.version",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &permFile,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("1.0.0\n")),
+			},
+			{
+				Path: ".agent-layer/extra.txt",
+				Kind: upgradeSnapshotEntryKindAbsent,
+			},
+			{
+				Path: projectpaths.LegacyTmp + "/notes.md",
+				Kind: upgradeSnapshotEntryKindAbsent,
+			},
+			{
+				Path: projectpaths.Working,
+				Kind: upgradeSnapshotEntryKindAbsent,
+			},
+			{
+				Path: "docs/agent-layer",
+				Kind: upgradeSnapshotEntryKindDir,
+				Perm: &permDir,
+			},
+			{
+				Path:          "docs/agent-layer/BACKLOG.md",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &permFile,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("old backlog\n")),
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
 
 	// Simulate storage created by an older release.
-	require.NoError(t, os.Chmod(filepath.Dir(path), 0o755)) // #nosec G302 -- legacy snapshot directory fixture.
-	require.NoError(t, os.Chmod(path, 0o644))               // #nosec G302 -- legacy snapshot fixture.
-	require.NoError(t, rollbackSnapshotForTest(root, "manual-restore-1", RealSystem{}))
+	dir := inst.upgradeSnapshotDirPath()
+	require.NoError(t, os.Chmod(dir, 0o755))                                             // #nosec G302 -- legacy snapshot directory fixture.
+	require.NoError(t, os.Chmod(filepath.Join(dir, snapshot.SnapshotID+".json"), 0o644)) // #nosec G302 -- legacy snapshot fixture.
+	if err := RollbackUpgradeSnapshot(root, "manual-restore-1", RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
+		t.Fatalf("manual rollback: %v", err)
+	}
 
-	assertFileContent(t, filepath.Join(root, ".agent-layer", "al.version"), "1.0.0\n")
-	assertFileContent(t, filepath.Join(root, "docs", "agent-layer", "BACKLOG.md"), "old backlog\n")
-	_, err := os.Stat(filepath.Join(root, ".agent-layer", "extra.txt"))
-	require.ErrorIs(t, err, os.ErrNotExist)
-	assertFileContent(t, filepath.Join(root, filepath.FromSlash(notes)), "keep me")
-	assertFileContent(t, filepath.Join(root, filepath.FromSlash(legacyNotes)), "keep legacy work")
-	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, latestSnapshot(t, root).Status)
+	versionBytes, err := os.ReadFile(filepath.Join(root, ".agent-layer", "al.version")) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored pin: %v", err)
+	}
+	if string(versionBytes) != "1.0.0\n" {
+		t.Fatalf("restored pin = %q, want %q", string(versionBytes), "1.0.0\n")
+	}
+	backlogBytes, err := os.ReadFile(filepath.Join(root, "docs", "agent-layer", "BACKLOG.md")) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored backlog: %v", err)
+	}
+	if string(backlogBytes) != "old backlog\n" {
+		t.Fatalf("restored backlog = %q, want %q", string(backlogBytes), "old backlog\n")
+	}
+	if _, err := os.Stat(extraPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected extra file removed, stat err = %v", err)
+	}
+	assertFileContent(t, notes, "keep me")
+	assertFileContent(t, legacyNotes, "keep legacy work")
+
+	restoredSnapshot := latestSnapshot(t, root)
+	if restoredSnapshot.Status != upgradeSnapshotStatusManuallyRolledBack {
+		t.Fatalf("snapshot status mutated to %q, want %q", restoredSnapshot.Status, upgradeSnapshotStatusManuallyRolledBack)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RestoresCreatedSnapshot(t *testing.T) {
 	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer: %v", err)
+	}
 	// Simulate a partially-applied upgrade (Ctrl-C after snapshot creation
 	// but before the transaction marked the snapshot as applied).
-	writePinForTest(t, root, "0.9.0")
-	writeSnapshotForTest(t, root, newSnapshotForTest("interrupted-upgrade-1", upgradeSnapshotStatusCreated,
-		fileEntryForTest(".agent-layer/al.version", "1.0.0\n", 0o644)))
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("0.9.0\n"), 0o600); err != nil {
+		t.Fatalf("write current pin: %v", err)
+	}
 
-	require.NoError(t, rollbackSnapshotForTest(root, "interrupted-upgrade-1", RealSystem{}))
-	assertFileContent(t, filepath.Join(root, ".agent-layer", "al.version"), "1.0.0\n")
-	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, latestSnapshot(t, root).Status)
+	permFile := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "interrupted-upgrade-1",
+		CreatedAtUTC:  time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusCreated,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          ".agent-layer/al.version",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &permFile,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("1.0.0\n")),
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+	if err := RollbackUpgradeSnapshot(root, "interrupted-upgrade-1", RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
+		t.Fatalf("rollback of created snapshot should succeed: %v", err)
+	}
+
+	versionBytes, err := os.ReadFile(filepath.Join(root, ".agent-layer", "al.version")) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored pin: %v", err)
+	}
+	if string(versionBytes) != "1.0.0\n" {
+		t.Fatalf("restored pin = %q, want %q", string(versionBytes), "1.0.0\n")
+	}
+
+	restoredSnapshot := latestSnapshot(t, root)
+	if restoredSnapshot.Status != upgradeSnapshotStatusManuallyRolledBack {
+		t.Fatalf("snapshot status = %q, want %q", restoredSnapshot.Status, upgradeSnapshotStatusManuallyRolledBack)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RestoresManagedBaseline(t *testing.T) {
@@ -359,7 +395,7 @@ func TestRollbackUpgradeSnapshot_RestoresManagedBaseline(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "1.1.0", upgraded.BaselineVersion)
 
-			require.NoError(t, rollbackSnapshotForTest(root, latestSnapshot(t, root).SnapshotID, RealSystem{}))
+			require.NoError(t, RollbackUpgradeSnapshot(root, latestSnapshot(t, root).SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}))
 			if tc.removeBaseline {
 				_, err := os.ReadFile(baselinePath) // #nosec G304 -- path is constructed from test-controlled inputs.
 				require.ErrorIs(t, err, os.ErrNotExist)
@@ -372,26 +408,64 @@ func TestRollbackUpgradeSnapshot_RestoresManagedBaseline(t *testing.T) {
 
 func TestRollbackUpgradeSnapshot_RejectsNonRollbackableStatuses(t *testing.T) {
 	root := t.TempDir()
-	for _, status := range []upgradeSnapshotStatus{upgradeSnapshotStatusAutoRolledBack, upgradeSnapshotStatusManuallyRolledBack} {
-		id := "non-rollbackable-" + string(status)
-		writeSnapshotForTest(t, root, newSnapshotForTest(id, status))
-		require.ErrorContains(t, rollbackSnapshotForTest(root, id, RealSystem{}), "not rollbackable", status)
+	inst := &installer{root: root, sys: RealSystem{}}
+	statuses := []upgradeSnapshotStatus{
+		upgradeSnapshotStatusAutoRolledBack,
+		upgradeSnapshotStatusManuallyRolledBack,
+	}
+	for idx, status := range statuses {
+		snapshot := upgradeSnapshot{
+			SchemaVersion: upgradeSnapshotSchemaVersion,
+			SnapshotID:    fmt.Sprintf("non-rollbackable-%d", idx),
+			CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, idx, 0, time.UTC).Format(time.RFC3339),
+			Status:        status,
+		}
+		if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+			t.Fatalf("write snapshot for status %q: %v", status, err)
+		}
+		err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}})
+		if err == nil {
+			t.Fatalf("expected rollback rejection for status %q", status)
+		}
+		if !strings.Contains(err.Error(), "not rollbackable") {
+			t.Fatalf("expected rollbackability error for status %q, got %v", status, err)
+		}
 	}
 }
 
 func TestRollbackUpgradeSnapshot_RequiresSnapshotID(t *testing.T) {
-	require.ErrorContains(t, rollbackSnapshotForTest(t.TempDir(), " ", RealSystem{}), messages.InstallUpgradeRollbackSnapshotIDRequired)
+	root := t.TempDir()
+	err := RollbackUpgradeSnapshot(root, " ", RollbackUpgradeSnapshotOptions{System: RealSystem{}})
+	if err == nil {
+		t.Fatal("expected missing snapshot id error")
+	}
+	if !strings.Contains(err.Error(), messages.InstallUpgradeRollbackSnapshotIDRequired) {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RejectsPathTraversal(t *testing.T) {
 	root := t.TempDir()
 	for _, id := range []string{"../evil", "../../etc/passwd", "sub/dir", "a/../b"} {
-		require.ErrorContains(t, rollbackSnapshotForTest(root, id, RealSystem{}), "must not contain path separators", id)
+		err := RollbackUpgradeSnapshot(root, id, RollbackUpgradeSnapshotOptions{System: RealSystem{}})
+		if err == nil {
+			t.Fatalf("expected path traversal error for %q", id)
+		}
+		if !strings.Contains(err.Error(), "must not contain path separators") {
+			t.Fatalf("expected path separator error for %q, got %v", id, err)
+		}
 	}
 }
 
 func TestRollbackUpgradeSnapshot_NotFound(t *testing.T) {
-	require.ErrorContains(t, rollbackSnapshotForTest(t.TempDir(), "missing-id", RealSystem{}), "not found")
+	root := t.TempDir()
+	err := RollbackUpgradeSnapshot(root, "missing-id", RollbackUpgradeSnapshotOptions{System: RealSystem{}})
+	if err == nil {
+		t.Fatal("expected not-found error")
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected not-found error, got %v", err)
+	}
 }
 
 func TestSnapshotEntryAbsPath_RejectsOutsideRoot(t *testing.T) {
@@ -432,100 +506,297 @@ func TestRollbackTargetsFromSnapshotEntries_DedupesPaths(t *testing.T) {
 
 func TestRollbackUpgradeSnapshot_RestoresNonCanonicalEntryPath(t *testing.T) {
 	root := t.TempDir()
-	writePinForTest(t, root, "new")
-	writeSnapshotForTest(t, root, newSnapshotForTest("non-canonical-entry", upgradeSnapshotStatusApplied,
-		fileEntryForTest(".agent-layer/./al.version", "old\n", 0o644)))
+	versionPath := filepath.Join(root, ".agent-layer", "al.version")
+	if err := os.MkdirAll(filepath.Dir(versionPath), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer: %v", err)
+	}
+	if err := os.WriteFile(versionPath, []byte("new\n"), 0o600); err != nil {
+		t.Fatalf("write current version: %v", err)
+	}
+	perm := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "non-canonical-entry",
+		CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{{
+			Path:          ".agent-layer/./al.version",
+			Kind:          upgradeSnapshotEntryKindFile,
+			Perm:          &perm,
+			ContentBase64: base64.StdEncoding.EncodeToString([]byte("old\n")),
+		}},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
 
-	require.NoError(t, rollbackSnapshotForTest(root, "non-canonical-entry", RealSystem{}))
-	assertFileContent(t, filepath.Join(root, ".agent-layer", "al.version"), "old\n")
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
+		t.Fatalf("rollback non-canonical entry: %v", err)
+	}
+	got, err := os.ReadFile(versionPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored version: %v", err)
+	}
+	if string(got) != "old\n" {
+		t.Fatalf("restored version = %q, want old snapshot content", got)
+	}
 }
 
 func TestRollbackUpgradeSnapshotState_AlwaysRestoresVersionEntry(t *testing.T) {
 	root := t.TempDir()
-	writePinForTest(t, root, "1.1.0")
-	writeTransitionFile(t, root, "docs/agent-layer/BACKLOG.md", []byte("new backlog\n"))
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir docs/agent-layer: %v", err)
+	}
+	versionPath := filepath.Join(root, ".agent-layer", "al.version")
 	backlogPath := filepath.Join(root, "docs", "agent-layer", "BACKLOG.md")
-	snapshot := newSnapshotForTest("always-restore-version", upgradeSnapshotStatusApplied,
-		fileEntryForTest(".agent-layer/al.version", "1.0.0\n", 0o644),
-		fileEntryForTest("docs/agent-layer/BACKLOG.md", "old backlog\n", 0o644))
+	if err := os.WriteFile(versionPath, []byte("1.1.0\n"), 0o600); err != nil {
+		t.Fatalf("write current version: %v", err)
+	}
+	if err := os.WriteFile(backlogPath, []byte("new backlog\n"), 0o600); err != nil {
+		t.Fatalf("write current backlog: %v", err)
+	}
+
+	filePerm := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "always-restore-version",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          ".agent-layer/al.version",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &filePerm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("1.0.0\n")),
+			},
+			{
+				Path:          "docs/agent-layer/BACKLOG.md",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &filePerm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("old backlog\n")),
+			},
+		},
+	}
 
 	// Simulate a target list that omits .agent-layer/al.version.
-	require.NoError(t, rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, []string{backlogPath}))
-	assertFileContent(t, filepath.Join(root, ".agent-layer", "al.version"), "1.0.0\n")
-	assertFileContent(t, backlogPath, "old backlog\n")
+	if err := rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, []string{backlogPath}); err != nil {
+		t.Fatalf("rollbackUpgradeSnapshotState: %v", err)
+	}
+
+	versionBytes, err := os.ReadFile(versionPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored version: %v", err)
+	}
+	if string(versionBytes) != "1.0.0\n" {
+		t.Fatalf("restored version = %q, want %q", string(versionBytes), "1.0.0\n")
+	}
+	backlogBytes, err := os.ReadFile(backlogPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored backlog: %v", err)
+	}
+	if string(backlogBytes) != "old backlog\n" {
+		t.Fatalf("restored backlog = %q, want %q", string(backlogBytes), "old backlog\n")
+	}
 }
 
 func TestRollbackUpgradeSnapshotState_RemoveErrorReportsRelativePath(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target.txt")
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "remove-error-fallback",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+	}
+
 	faults := newFaultSystem(RealSystem{})
 	faults.removeErrs[normalizePath(target)] = errors.New("remove boom")
 
-	err := rollbackUpgradeSnapshotState(root, faults, newSnapshotForTest("remove-error-fallback", upgradeSnapshotStatusApplied), []string{target})
-	require.ErrorContains(t, err, "reset path target.txt")
+	err := rollbackUpgradeSnapshotState(root, faults, snapshot, []string{target})
+	if err == nil {
+		t.Fatal("expected remove error")
+	}
+	if !strings.Contains(err.Error(), "reset path target.txt") {
+		t.Fatalf("expected relative target path in error, got %v", err)
+	}
 }
 
 func TestRollbackUpgradeSnapshotState_RejectsOutsideTargetBeforeMutation(t *testing.T) {
-	outside := t.TempDir()
-	writeTransitionFile(t, outside, "outside.txt", []byte("preserve\n"))
-	outsideTarget := filepath.Join(outside, "outside.txt")
+	root := t.TempDir()
+	outsideTarget := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outsideTarget, []byte("preserve\n"), 0o600); err != nil {
+		t.Fatalf("write outside target: %v", err)
+	}
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "outside-target",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+	}
 
-	err := rollbackUpgradeSnapshotState(t.TempDir(), RealSystem{}, newSnapshotForTest("outside-target", upgradeSnapshotStatusApplied), []string{outsideTarget})
-	require.ErrorContains(t, err, "outside repo root")
-	assertFileContent(t, outsideTarget, "preserve\n")
+	err := rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, []string{outsideTarget})
+	if err == nil || !strings.Contains(err.Error(), "outside repo root") {
+		t.Fatalf("outside target error = %v, want containment rejection", err)
+	}
+	content, readErr := os.ReadFile(outsideTarget) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if readErr != nil {
+		t.Fatalf("read preserved outside target: %v", readErr)
+	}
+	if string(content) != "preserve\n" {
+		t.Fatalf("outside target changed to %q", content)
+	}
 }
 
 func TestRollbackUpgradeSnapshotState_RejectsTargetThroughExternalSymlinkAncestor(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	writeTransitionFile(t, outside, "preserve.txt", []byte("preserve\n"))
-	require.NoError(t, os.Symlink(outside, filepath.Join(root, "link")))
-	snapshot := newSnapshotForTest("external-symlink-ancestor", upgradeSnapshotStatusApplied,
-		upgradeSnapshotEntry{Path: "link/preserve.txt", Kind: upgradeSnapshotEntryKindAbsent})
+	outsidePath := filepath.Join(outside, "preserve.txt")
+	if err := os.WriteFile(outsidePath, []byte("preserve\n"), 0o600); err != nil {
+		t.Fatalf("write outside target: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatalf("create external ancestor symlink: %v", err)
+	}
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "external-symlink-ancestor",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{{
+			Path: "link/preserve.txt",
+			Kind: upgradeSnapshotEntryKindAbsent,
+		}},
+	}
 
 	err := rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, []string{filepath.Join(root, "link", "preserve.txt")})
-	require.ErrorContains(t, err, "ancestor that resolves outside repo root")
-	assertFileContent(t, filepath.Join(outside, "preserve.txt"), "preserve\n")
+	if err == nil || !strings.Contains(err.Error(), "ancestor that resolves outside repo root") {
+		t.Fatalf("external symlink ancestor error = %v, want containment rejection", err)
+	}
+	content, readErr := os.ReadFile(outsidePath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if readErr != nil {
+		t.Fatalf("read preserved outside target: %v", readErr)
+	}
+	if string(content) != "preserve\n" {
+		t.Fatalf("outside target changed to %q", content)
+	}
 }
 
 func TestRollbackUpgradeSnapshotState_AllowsTargetThroughInternalSymlinkAncestor(t *testing.T) {
 	root := t.TempDir()
-	writeTransitionFile(t, root, "actual/state.txt", []byte("current\n"))
-	require.NoError(t, os.Symlink("actual", filepath.Join(root, "link")))
-	snapshot := newSnapshotForTest("internal-symlink-ancestor", upgradeSnapshotStatusApplied,
-		fileEntryForTest("link/state.txt", "captured\n", 0o600))
+	actualDir := filepath.Join(root, "actual")
+	if err := os.MkdirAll(actualDir, 0o700); err != nil {
+		t.Fatalf("mkdir internal target: %v", err)
+	}
+	if err := os.Symlink("actual", filepath.Join(root, "link")); err != nil {
+		t.Fatalf("create internal ancestor symlink: %v", err)
+	}
+	actualPath := filepath.Join(actualDir, "state.txt")
+	if err := os.WriteFile(actualPath, []byte("current\n"), 0o600); err != nil {
+		t.Fatalf("write current internal target: %v", err)
+	}
+	perm := uint32(0o600)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "internal-symlink-ancestor",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{{
+			Path:          "link/state.txt",
+			Kind:          upgradeSnapshotEntryKindFile,
+			Perm:          &perm,
+			ContentBase64: base64.StdEncoding.EncodeToString([]byte("captured\n")),
+		}},
+	}
 
-	require.NoError(t, rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, []string{filepath.Join(root, "link", "state.txt")}))
-	assertFileContent(t, filepath.Join(root, "actual", "state.txt"), "captured\n")
+	if err := rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, []string{filepath.Join(root, "link", "state.txt")}); err != nil {
+		t.Fatalf("rollback through internal symlink ancestor: %v", err)
+	}
+	content, err := os.ReadFile(actualPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored internal target: %v", err)
+	}
+	if string(content) != "captured\n" {
+		t.Fatalf("restored internal target = %q, want captured content", content)
+	}
 }
 
 func TestRollbackUpgradeSnapshotState_RestoresEntriesUnderSymlinkedDirectory(t *testing.T) {
 	root := t.TempDir()
-	writeTransitionFile(t, root, "shared-skills/debug-issue/SKILL.md", []byte("user skill\n"))
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
+	sharedDir := filepath.Join(root, "shared-skills")
+	originalSkill := filepath.Join(sharedDir, "debug-issue", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(originalSkill), 0o700); err != nil {
+		t.Fatalf("mkdir shared skill: %v", err)
+	}
+	if err := os.WriteFile(originalSkill, []byte("user skill\n"), 0o600); err != nil {
+		t.Fatalf("write shared skill: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer: %v", err)
+	}
 	skillsLink := filepath.Join(root, ".agent-layer", "skills")
-	require.NoError(t, os.Symlink("../shared-skills", skillsLink))
+	if err := os.Symlink("../shared-skills", skillsLink); err != nil {
+		t.Fatalf("create skills symlink: %v", err)
+	}
 	targets := []string{
 		skillsLink,
 		filepath.Join(skillsLink, "debug-issue"),
 		filepath.Join(skillsLink, "debug-and-fix-issue"),
 	}
-	snapshot := captureSnapshotForTest(t, root, "symlinked-skills-dir", targets)
+	inst := &installer{root: root, sys: RealSystem{}}
+	entries := make(map[string]upgradeSnapshotEntry)
+	for _, target := range targets {
+		if err := inst.captureUpgradeSnapshotTarget(target, entries); err != nil {
+			t.Fatalf("capture %s: %v", target, err)
+		}
+	}
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "symlinked-skills-dir",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+	}
+	for _, entry := range entries {
+		snapshot.Entries = append(snapshot.Entries, entry)
+	}
 
 	// Simulate a migration that renamed the skill through the symlink.
-	originalDir := filepath.Join(root, "shared-skills", "debug-issue")
-	renamedDir := filepath.Join(root, "shared-skills", "debug-and-fix-issue")
-	require.NoError(t, os.Rename(originalDir, renamedDir))
+	renamedSkill := filepath.Join(sharedDir, "debug-and-fix-issue", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(renamedSkill), 0o700); err != nil {
+		t.Fatalf("mkdir renamed skill: %v", err)
+	}
+	if err := os.Rename(originalSkill, renamedSkill); err != nil {
+		t.Fatalf("rename skill: %v", err)
+	}
+	if err := os.Remove(filepath.Dir(originalSkill)); err != nil {
+		t.Fatalf("remove original skill dir: %v", err)
+	}
 
 	// The second run proves a retry converges on the same captured state.
 	for attempt := 1; attempt <= 2; attempt++ {
-		require.NoError(t, rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, targets), "attempt %d", attempt)
+		if err := rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, targets); err != nil {
+			t.Fatalf("rollback attempt %d: %v", attempt, err)
+		}
 		linkTarget, err := os.Readlink(skillsLink)
-		require.NoError(t, err)
-		require.Equal(t, "../shared-skills", linkTarget)
-		assertFileContent(t, filepath.Join(originalDir, "SKILL.md"), "user skill\n")
-		_, err = os.Lstat(renamedDir)
-		require.ErrorIs(t, err, os.ErrNotExist)
+		if err != nil {
+			t.Fatalf("attempt %d: readlink restored skills: %v", attempt, err)
+		}
+		if linkTarget != "../shared-skills" {
+			t.Fatalf("attempt %d: skills link target = %q, want ../shared-skills", attempt, linkTarget)
+		}
+		content, err := os.ReadFile(originalSkill) // #nosec G304 -- path is constructed from test-controlled inputs.
+		if err != nil {
+			t.Fatalf("attempt %d: read restored skill: %v", attempt, err)
+		}
+		if string(content) != "user skill\n" {
+			t.Fatalf("attempt %d: restored skill = %q, want user skill", attempt, content)
+		}
+		if _, err := os.Lstat(filepath.Dir(renamedSkill)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("attempt %d: renamed skill dir still exists, lstat error = %v", attempt, err)
+		}
 	}
 }
 
@@ -534,10 +805,20 @@ func TestRollbackUpgradeSnapshotState_RestoresNestedSymlinkWithCapturedLinkTarge
 		t.Run(targetRel, func(t *testing.T) {
 			root := t.TempDir()
 			actualDir := filepath.Join(root, ".agent-layer", filepath.FromSlash(targetRel))
-			writeTransitionFile(t, actualDir, "debug-issue/SKILL.md", []byte("user skill\n"))
-			require.NoError(t, os.Symlink("SKILL.md", filepath.Join(actualDir, "debug-issue", "reference")))
+			originalSkill := filepath.Join(actualDir, "debug-issue", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(originalSkill), 0o700); err != nil {
+				t.Fatalf("mkdir actual skill: %v", err)
+			}
+			if err := os.WriteFile(originalSkill, []byte("user skill\n"), 0o600); err != nil {
+				t.Fatalf("write actual skill: %v", err)
+			}
+			if err := os.Symlink("SKILL.md", filepath.Join(filepath.Dir(originalSkill), "reference")); err != nil {
+				t.Fatalf("create nested symlink: %v", err)
+			}
 			skillsLink := filepath.Join(root, ".agent-layer", "skills")
-			require.NoError(t, os.Symlink(filepath.FromSlash(targetRel), skillsLink))
+			if err := os.Symlink(filepath.FromSlash(targetRel), skillsLink); err != nil {
+				t.Fatalf("create skills symlink: %v", err)
+			}
 			targets := []string{
 				skillsLink,
 				filepath.Join(skillsLink, "debug-issue"),
@@ -546,21 +827,48 @@ func TestRollbackUpgradeSnapshotState_RestoresNestedSymlinkWithCapturedLinkTarge
 				// the managed link, leaving that link temporarily dangling.
 				actualDir,
 			}
-			snapshot := captureSnapshotForTest(t, root, "captured-link-target-dir", targets)
-			require.NoError(t, os.Rename(filepath.Join(skillsLink, "debug-issue"), filepath.Join(skillsLink, "debug-and-fix-issue")))
-
-			reference := filepath.Join(skillsLink, "debug-issue", "reference")
-			for attempt := 1; attempt <= 2; attempt++ {
-				require.NoError(t, rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, targets), "attempt %d", attempt)
-				for path, want := range map[string]string{skillsLink: filepath.FromSlash(targetRel), reference: "SKILL.md"} {
-					got, err := os.Readlink(path)
-					require.NoError(t, err)
-					require.Equal(t, want, got)
+			inst := &installer{root: root, sys: RealSystem{}}
+			entries := make(map[string]upgradeSnapshotEntry)
+			for _, target := range targets {
+				if err := inst.captureUpgradeSnapshotTarget(target, entries); err != nil {
+					t.Fatalf("capture %s: %v", target, err)
 				}
-				assertFileContent(t, filepath.Join(actualDir, "debug-issue", "SKILL.md"), "user skill\n")
-				assertFileContent(t, reference, "user skill\n")
-				_, err := os.Lstat(filepath.Join(actualDir, "debug-and-fix-issue"))
-				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+			snapshot := upgradeSnapshot{
+				SchemaVersion: upgradeSnapshotSchemaVersion,
+				SnapshotID:    "captured-link-target-dir",
+				CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+				Status:        upgradeSnapshotStatusApplied,
+			}
+			for _, entry := range entries {
+				snapshot.Entries = append(snapshot.Entries, entry)
+			}
+			if err := os.Rename(filepath.Join(skillsLink, "debug-issue"), filepath.Join(skillsLink, "debug-and-fix-issue")); err != nil {
+				t.Fatalf("rename skill through link: %v", err)
+			}
+
+			for attempt := 1; attempt <= 2; attempt++ {
+				if err := rollbackUpgradeSnapshotState(root, RealSystem{}, snapshot, targets); err != nil {
+					t.Fatalf("rollback attempt %d: %v", attempt, err)
+				}
+				for path, want := range map[string]string{
+					skillsLink: filepath.FromSlash(targetRel),
+					filepath.Join(skillsLink, "debug-issue", "reference"): "SKILL.md",
+				} {
+					got, err := os.Readlink(path)
+					if err != nil || got != want {
+						t.Fatalf("attempt %d: readlink %s = %q, %v; want %q", attempt, path, got, err, want)
+					}
+				}
+				for _, path := range []string{originalSkill, filepath.Join(skillsLink, "debug-issue", "reference")} {
+					content, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
+					if err != nil || string(content) != "user skill\n" {
+						t.Fatalf("attempt %d: read %s = %q, %v; want captured content", attempt, path, content, err)
+					}
+				}
+				if _, err := os.Lstat(filepath.Join(actualDir, "debug-and-fix-issue")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("attempt %d: renamed skill still exists, lstat error = %v", attempt, err)
+				}
 			}
 		})
 	}
@@ -666,23 +974,45 @@ func TestRollbackUpgradeSnapshotState_PreparesUpgradeCreatedDirectoriesBeforeRes
 	root := t.TempDir()
 	target := filepath.Join(root, "captured")
 	createdDir := filepath.Join(target, "created", "nested")
-	require.NoError(t, os.MkdirAll(createdDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(createdDir, "extra.txt"), []byte("remove\n"), 0o400))
-	require.NoError(t, os.Chmod(filepath.Dir(createdDir), 0o500)) // #nosec G302 -- restrictive current mode exercises reset preparation.
-	require.NoError(t, os.Chmod(createdDir, 0o500))               // #nosec G302 -- restrictive current mode exercises reset preparation.
+	if err := os.MkdirAll(createdDir, 0o700); err != nil {
+		t.Fatalf("mkdir upgrade-created tree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(createdDir, "extra.txt"), []byte("remove\n"), 0o400); err != nil {
+		t.Fatalf("write upgrade-created file: %v", err)
+	}
+	if err := os.Chmod(filepath.Dir(createdDir), 0o500); err != nil { // #nosec G302 -- restrictive current mode exercises reset preparation.
+		t.Fatalf("restrict created parent: %v", err)
+	}
+	if err := os.Chmod(createdDir, 0o500); err != nil { // #nosec G302 -- restrictive current mode exercises reset preparation.
+		t.Fatalf("restrict created child: %v", err)
+	}
 	t.Cleanup(func() {
 		_ = os.Chmod(filepath.Dir(createdDir), 0o700) // #nosec G302 -- test restores owner access if rollback fails.
 		_ = os.Chmod(createdDir, 0o700)               // #nosec G302 -- test restores owner access if rollback fails.
 	})
-	snapshot := newSnapshotForTest("prepare-current-directories", upgradeSnapshotStatusApplied, dirEntryForTest("captured", 0o700))
+	perm := uint32(0o700)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "prepare-current-directories",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{{
+			Path: "captured",
+			Kind: upgradeSnapshotEntryKindDir,
+			Perm: &perm,
+		}},
+	}
 	sys := &requireWritableDirectoriesBeforeRemoveSystem{
 		System: RealSystem{},
 		dirs:   []string{filepath.Dir(createdDir), createdDir},
 	}
 
-	require.NoError(t, rollbackUpgradeSnapshotState(root, sys, snapshot, []string{target}))
-	_, err := os.Stat(filepath.Join(createdDir, "extra.txt"))
-	require.ErrorIs(t, err, os.ErrNotExist)
+	if err := rollbackUpgradeSnapshotState(root, sys, snapshot, []string{target}); err != nil {
+		t.Fatalf("rollback with upgrade-created restrictive directories: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(createdDir, "extra.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("upgrade-created file still exists after reset, stat error = %v", err)
+	}
 }
 
 func TestRestoreUpgradeSnapshotEntriesAtRoot_RestoresSymlinkEntries(t *testing.T) {
@@ -839,179 +1169,555 @@ func TestRestoreUpgradeSnapshotEntriesAtRoot_RevalidatesDirectoryBeforeFinalMode
 
 func TestRollbackUpgradeSnapshot_MalformedSnapshotFailsLoudly(t *testing.T) {
 	root := t.TempDir()
-	writeTransitionFile(t, root, upgradeSnapshotDirRelPath+"/bad.json", []byte("{"))
-	require.ErrorContains(t, rollbackSnapshotForTest(root, "bad", RealSystem{}), "decode upgrade snapshot")
+	snapshotDir := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath))
+	if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
+		t.Fatalf("mkdir snapshot dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshotDir, "bad.json"), []byte("{"), 0o600); err != nil {
+		t.Fatalf("write malformed snapshot: %v", err)
+	}
+
+	err := RollbackUpgradeSnapshot(root, "bad", RollbackUpgradeSnapshotOptions{System: RealSystem{}})
+	if err == nil {
+		t.Fatal("expected malformed snapshot error")
+	}
+	if !strings.Contains(err.Error(), "decode upgrade snapshot") {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_FailureMarksSnapshotRollbackFailed(t *testing.T) {
 	root := t.TempDir()
-	writePinForTest(t, root, "1.1.0")
-	path := writeSnapshotForTest(t, root, newSnapshotForTest("manual-rollback-fails", upgradeSnapshotStatusApplied,
-		fileEntryForTest(".agent-layer/al.version", "1.0.0\n", 0o644)))
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.1.0\n"), 0o600); err != nil {
+		t.Fatalf("write current pin: %v", err)
+	}
 
+	perm := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "manual-rollback-fails",
+		CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          ".agent-layer/al.version",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &perm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("1.0.0\n")),
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+	failPath := filepath.Join(root, ".agent-layer", "al.version")
 	faults := &writeFailOnceSystem{
 		System:   RealSystem{},
-		failPath: filepath.Join(root, ".agent-layer", "al.version"),
+		failPath: failPath,
 		err:      errors.New("restore write failed"),
 	}
-	require.ErrorContains(t, rollbackSnapshotForTest(root, "manual-rollback-fails", faults), "rollback snapshot manual-rollback-fails failed")
 
-	updated := readSnapshotForTest(t, path)
-	require.Equal(t, upgradeSnapshotStatusRollbackFailed, updated.Status)
-	require.Equal(t, manualRollbackFailureStep, updated.FailureStep)
-	require.Contains(t, updated.FailureError, "restore write failed")
+	err := RollbackUpgradeSnapshot(root, "manual-rollback-fails", RollbackUpgradeSnapshotOptions{System: faults})
+	if err == nil {
+		t.Fatal("expected rollback failure")
+	}
+	if !strings.Contains(err.Error(), "rollback snapshot manual-rollback-fails failed") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	snapshotPath := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath), "manual-rollback-fails.json")
+	updated, err := readUpgradeSnapshot(snapshotPath, RealSystem{})
+	if err != nil {
+		t.Fatalf("read updated snapshot: %v", err)
+	}
+	if updated.Status != upgradeSnapshotStatusRollbackFailed {
+		t.Fatalf("updated snapshot status = %q, want %q", updated.Status, upgradeSnapshotStatusRollbackFailed)
+	}
+	if updated.FailureStep != manualRollbackFailureStep {
+		t.Fatalf("updated failure_step = %q, want %q", updated.FailureStep, manualRollbackFailureStep)
+	}
+	if !strings.Contains(updated.FailureError, "restore write failed") {
+		t.Fatalf("updated failure_error = %q, want restore failure detail", updated.FailureError)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RetriesPartialRestoreFailure(t *testing.T) {
 	root := t.TempDir()
-	writeTransitionFile(t, root, "docs/agent-layer/A.md", []byte("new first\n"))
-	writeTransitionFile(t, root, "docs/agent-layer/B.md", []byte("new second\n"))
-	firstPath := filepath.Join(root, "docs", "agent-layer", "A.md")
-	secondPath := filepath.Join(root, "docs", "agent-layer", "B.md")
-	const id = "retry-partial-restore"
-	snapshotPath := writeSnapshotForTest(t, root, newSnapshotForTest(id, upgradeSnapshotStatusApplied,
-		fileEntryForTest("docs/agent-layer/A.md", "old first\n", 0o644),
-		fileEntryForTest("docs/agent-layer/B.md", "old second\n", 0o644)))
+	docsDir := filepath.Join(root, "docs", "agent-layer")
+	if err := os.MkdirAll(docsDir, 0o700); err != nil {
+		t.Fatalf("mkdir docs: %v", err)
+	}
+	firstPath := filepath.Join(docsDir, "A.md")
+	secondPath := filepath.Join(docsDir, "B.md")
+	for path, content := range map[string]string{
+		firstPath:  "new first\n",
+		secondPath: "new second\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write current file %s: %v", path, err)
+		}
+	}
 
-	faults := &writeFailOnceSystem{System: RealSystem{}, failPath: secondPath, err: errors.New("restore second file failed")}
-	require.Error(t, rollbackSnapshotForTest(root, id, faults))
-	assertFileContent(t, firstPath, "old first\n")
-	_, err := os.Stat(secondPath)
-	require.ErrorIs(t, err, os.ErrNotExist)
-	failed := readSnapshotForTest(t, snapshotPath)
-	require.Equal(t, upgradeSnapshotStatusRollbackFailed, failed.Status)
-	require.NoError(t, os.WriteFile(firstPath, []byte("corrupted after failure\n"), 0o600))
+	perm := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "retry-partial-restore",
+		CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          "docs/agent-layer/A.md",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &perm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("old first\n")),
+			},
+			{
+				Path:          "docs/agent-layer/B.md",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &perm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("old second\n")),
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+	faults := &writeFailOnceSystem{
+		System:   RealSystem{},
+		failPath: secondPath,
+		err:      errors.New("restore second file failed"),
+	}
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: faults}); err == nil {
+		t.Fatal("expected first rollback attempt to fail")
+	}
+	firstRestored, err := os.ReadFile(firstPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read file restored before failure: %v", err)
+	}
+	if string(firstRestored) != "old first\n" {
+		t.Fatalf("first file after partial restore = %q, want old snapshot content", firstRestored)
+	}
+	if _, err := os.Stat(secondPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second file should remain absent after restore failure, stat err = %v", err)
+	}
+
+	snapshotPath := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath), snapshot.SnapshotID+".json")
+	failedSnapshot, err := readUpgradeSnapshot(snapshotPath, RealSystem{})
+	if err != nil {
+		t.Fatalf("read failed snapshot: %v", err)
+	}
+	if failedSnapshot.Status != upgradeSnapshotStatusRollbackFailed {
+		t.Fatalf("failed snapshot status = %q, want %q", failedSnapshot.Status, upgradeSnapshotStatusRollbackFailed)
+	}
+	if err := os.WriteFile(firstPath, []byte("corrupted after failure\n"), 0o600); err != nil {
+		t.Fatalf("corrupt partially restored file: %v", err)
+	}
 
 	// A retry already has targets, but must still secure storage before resetting them.
 	denied := newFaultSystem(RealSystem{})
 	denied.privateErr = os.ErrPermission
 	before := testutil.SnapshotEvidence(t, root)
-	require.ErrorIs(t, rollbackSnapshotForTest(root, id, denied), os.ErrPermission)
+	err = RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: denied})
+	require.ErrorIs(t, err, os.ErrPermission)
 	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 
-	// A failed retry resets partially restored files and accumulates evidence.
-	retryFaults := &writeFailOnceSystem{System: RealSystem{}, failPath: secondPath, err: errors.New("retry restore failed")}
-	require.Error(t, rollbackSnapshotForTest(root, id, retryFaults))
-	retried := readSnapshotForTest(t, snapshotPath)
-	require.Equal(t, failed.FailureStep, retried.FailureStep)
-	require.Contains(t, retried.FailureError, failed.FailureError)
-	require.Contains(t, retried.FailureError, "retry restore failed")
-	assertFileContent(t, firstPath, "old first\n")
+	retryFaults := &writeFailOnceSystem{
+		System:   RealSystem{},
+		failPath: secondPath,
+		err:      errors.New("retry restore failed"),
+	}
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: retryFaults}); err == nil {
+		t.Fatal("expected second rollback attempt to fail")
+	}
+	retriedFailure, err := readUpgradeSnapshot(snapshotPath, RealSystem{})
+	if err != nil {
+		t.Fatalf("read snapshot after failed retry: %v", err)
+	}
+	if retriedFailure.FailureStep != failedSnapshot.FailureStep || !strings.Contains(retriedFailure.FailureError, failedSnapshot.FailureError) || !strings.Contains(retriedFailure.FailureError, "retry restore failed") {
+		t.Fatalf("failed retry discarded failure evidence: before=(%q, %q) after=(%q, %q)", failedSnapshot.FailureStep, failedSnapshot.FailureError, retriedFailure.FailureStep, retriedFailure.FailureError)
+	}
+	firstRestored, err = os.ReadFile(firstPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read first file after failed retry: %v", err)
+	}
+	if string(firstRestored) != "old first\n" {
+		t.Fatalf("failed retry did not reset partially restored file: got %q", firstRestored)
+	}
 
-	require.NoError(t, rollbackSnapshotForTest(root, id, RealSystem{}))
-	assertFileContent(t, firstPath, "old first\n")
-	assertFileContent(t, secondPath, "old second\n")
-	restored := readSnapshotForTest(t, snapshotPath)
-	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, restored.Status)
-	require.Equal(t, retried.FailureStep, restored.FailureStep)
-	require.Equal(t, retried.FailureError, restored.FailureError)
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
+		t.Fatalf("retry rollback_failed snapshot: %v", err)
+	}
+	for path, want := range map[string]string{
+		firstPath:  "old first\n",
+		secondPath: "old second\n",
+	} {
+		got, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
+		if err != nil {
+			t.Fatalf("read restored file %s: %v", path, err)
+		}
+		if string(got) != want {
+			t.Fatalf("restored file %s = %q, want %q", path, got, want)
+		}
+	}
+
+	restoredSnapshot, err := readUpgradeSnapshot(snapshotPath, RealSystem{})
+	if err != nil {
+		t.Fatalf("read retried snapshot: %v", err)
+	}
+	if restoredSnapshot.Status != upgradeSnapshotStatusManuallyRolledBack {
+		t.Fatalf("retried snapshot status = %q, want %q", restoredSnapshot.Status, upgradeSnapshotStatusManuallyRolledBack)
+	}
+	if restoredSnapshot.FailureStep != retriedFailure.FailureStep || restoredSnapshot.FailureError != retriedFailure.FailureError {
+		t.Fatalf("successful retry discarded failure evidence: before=(%q, %q) after=(%q, %q)", retriedFailure.FailureStep, retriedFailure.FailureError, restoredSnapshot.FailureStep, restoredSnapshot.FailureError)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RetriesDirectoryModeFailure(t *testing.T) {
 	root := t.TempDir()
 	dirPath := filepath.Join(root, "captured")
 	childPath := filepath.Join(dirPath, "nested")
-	writeTransitionFile(t, root, "captured/nested/original.txt", []byte("current\n"))
-	t.Cleanup(func() {
-		_ = os.Chmod(dirPath, 0o700)   // #nosec G302 -- test restores owner write access for TempDir cleanup.
-		_ = os.Chmod(childPath, 0o700) // #nosec G302 -- test restores owner write access for TempDir cleanup.
-	})
-	const id = "retry-directory-mode"
-	const dirPerm = 0o500
-	snapshotPath := writeSnapshotForTest(t, root, newSnapshotForTest(id, upgradeSnapshotStatusApplied,
-		dirEntryForTest("captured", dirPerm),
-		dirEntryForTest("captured/nested", dirPerm),
-		fileEntryForTest("captured/nested/original.txt", "original\n", 0o400)))
+	filePath := filepath.Join(childPath, "original.txt")
+	if err := os.MkdirAll(childPath, 0o700); err != nil {
+		t.Fatalf("mkdir current directory: %v", err)
+	}
+	if err := os.WriteFile(filePath, []byte("current\n"), 0o600); err != nil {
+		t.Fatalf("write current file: %v", err)
+	}
+
+	dirPerm := uint32(0o500)
+	childPerm := uint32(0o500)
+	filePerm := uint32(0o400)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "retry-directory-mode",
+		CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{Path: "captured", Kind: upgradeSnapshotEntryKindDir, Perm: &dirPerm},
+			{Path: "captured/nested", Kind: upgradeSnapshotEntryKindDir, Perm: &childPerm},
+			{
+				Path:          "captured/nested/original.txt",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &filePerm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("original\n")),
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
 
 	modeFailure := errors.New("apply captured directory mode failed")
-	faults := &chmodFailOnceSystem{System: RealSystem{}, failPath: dirPath, failMode: dirPerm, err: modeFailure}
-	require.ErrorContains(t, rollbackSnapshotForTest(root, id, faults), modeFailure.Error())
-	failed := readSnapshotForTest(t, snapshotPath)
-	require.Equal(t, upgradeSnapshotStatusRollbackFailed, failed.Status)
-	require.Equal(t, manualRollbackFailureStep, failed.FailureStep)
-	require.Contains(t, failed.FailureError, modeFailure.Error())
-
-	require.NoError(t, rollbackSnapshotForTest(root, id, RealSystem{}))
-	restored := readSnapshotForTest(t, snapshotPath)
-	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, restored.Status)
-	require.Equal(t, failed.FailureStep, restored.FailureStep)
-	require.Equal(t, failed.FailureError, restored.FailureError)
-	for _, path := range []string{dirPath, childPath} {
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		require.Equal(t, os.FileMode(dirPerm), info.Mode().Perm(), path)
+	faults := &chmodFailOnceSystem{
+		System:   RealSystem{},
+		failPath: dirPath,
+		failMode: os.FileMode(dirPerm),
+		err:      modeFailure,
 	}
-	assertFileContent(t, filepath.Join(childPath, "original.txt"), "original\n")
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: faults}); err == nil || !strings.Contains(err.Error(), modeFailure.Error()) {
+		t.Fatalf("first rollback error = %v, want directory mode failure", err)
+	}
+
+	snapshotPath := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath), snapshot.SnapshotID+".json")
+	failedSnapshot, err := readUpgradeSnapshot(snapshotPath, RealSystem{})
+	if err != nil {
+		t.Fatalf("read failed snapshot: %v", err)
+	}
+	if failedSnapshot.Status != upgradeSnapshotStatusRollbackFailed ||
+		failedSnapshot.FailureStep != manualRollbackFailureStep ||
+		!strings.Contains(failedSnapshot.FailureError, modeFailure.Error()) {
+		t.Fatalf("failed snapshot evidence = (%q, %q, %q)", failedSnapshot.Status, failedSnapshot.FailureStep, failedSnapshot.FailureError)
+	}
+
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
+		t.Fatalf("retry rollback_failed snapshot: %v", err)
+	}
+	restoredSnapshot, err := readUpgradeSnapshot(snapshotPath, RealSystem{})
+	if err != nil {
+		t.Fatalf("read restored snapshot: %v", err)
+	}
+	if restoredSnapshot.Status != upgradeSnapshotStatusManuallyRolledBack {
+		t.Fatalf("retry status = %q, want %q", restoredSnapshot.Status, upgradeSnapshotStatusManuallyRolledBack)
+	}
+	if restoredSnapshot.FailureStep != failedSnapshot.FailureStep || restoredSnapshot.FailureError != failedSnapshot.FailureError {
+		t.Fatalf("retry discarded original failure evidence: before=(%q, %q) after=(%q, %q)", failedSnapshot.FailureStep, failedSnapshot.FailureError, restoredSnapshot.FailureStep, restoredSnapshot.FailureError)
+	}
+	dirInfo, err := os.Stat(dirPath)
+	if err != nil {
+		t.Fatalf("stat restored directory: %v", err)
+	}
+	if got := dirInfo.Mode().Perm(); got != os.FileMode(dirPerm) {
+		t.Fatalf("restored directory mode = %o, want %o", got, dirPerm)
+	}
+	childInfo, err := os.Stat(childPath)
+	if err != nil {
+		t.Fatalf("stat restored child directory: %v", err)
+	}
+	if got := childInfo.Mode().Perm(); got != os.FileMode(childPerm) {
+		t.Fatalf("restored child directory mode = %o, want %o", got, childPerm)
+	}
+	content, err := os.ReadFile(filePath) // #nosec G304 -- path is test-controlled.
+	if err != nil {
+		t.Fatalf("read restored file: %v", err)
+	}
+	if string(content) != "original\n" {
+		t.Fatalf("restored file = %q, want original content", content)
+	}
+	if err := os.Chmod(dirPath, 0o700); err != nil { // #nosec G302 -- test restores owner write access for TempDir cleanup.
+		t.Fatalf("make restored directory writable for cleanup: %v", err)
+	}
+	if err := os.Chmod(childPath, 0o700); err != nil { // #nosec G302 -- test restores owner write access for TempDir cleanup.
+		t.Fatalf("make restored child directory writable for cleanup: %v", err)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_FailureAndStatusWriteFailure(t *testing.T) {
 	root := t.TempDir()
-	writePinForTest(t, root, "1.1.0")
-	const id = "manual-rollback-write-fail"
-	snapshotPath := writeSnapshotForTest(t, root, newSnapshotForTest(id, upgradeSnapshotStatusApplied,
-		fileEntryForTest(".agent-layer/al.version", "1.0.0\n", 0o644)))
+	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
+		t.Fatalf("mkdir .agent-layer: %v", err)
+	}
+	versionPath := filepath.Join(root, ".agent-layer", "al.version")
+	if err := os.WriteFile(versionPath, []byte("1.1.0\n"), 0o600); err != nil {
+		t.Fatalf("write current pin: %v", err)
+	}
+
+	perm := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "manual-rollback-write-fail",
+		CreatedAtUTC:  time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          ".agent-layer/al.version",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &perm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("1.0.0\n")),
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+	snapshotPath := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath), snapshot.SnapshotID+".json")
 	faults := newFaultSystem(RealSystem{})
 	faults.writeErrs[normalizePath(snapshotPath)] = errors.New("snapshot write failed")
 
-	require.ErrorContains(t, rollbackSnapshotForTest(root, id, faults), "persist rollback targets before rollback")
-	assertFileContent(t, filepath.Join(root, ".agent-layer", "al.version"), "1.1.0\n")
+	err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: faults})
+	if err == nil {
+		t.Fatal("expected rollback error")
+	}
+	if !strings.Contains(err.Error(), "persist rollback targets before rollback") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	content, readErr := os.ReadFile(versionPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if readErr != nil {
+		t.Fatalf("read version after scope write failure: %v", readErr)
+	}
+	if string(content) != "1.1.0\n" {
+		t.Fatalf("version changed before rollback scope persisted: %q", content)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RejectsRollbackFailedSnapshotWithoutPersistedTargets(t *testing.T) {
 	root := t.TempDir()
-	writeTransitionFile(t, root, "state.txt", []byte("current\n"))
-	snapshot := newSnapshotForTest("missing-retry-scope", upgradeSnapshotStatusRollbackFailed, fileEntryForTest("state.txt", "captured\n", 0o600))
-	snapshot.FailureStep, snapshot.FailureError = manualRollbackFailureStep, "prior rollback failed"
-	writeSnapshotForTest(t, root, snapshot)
+	targetPath := filepath.Join(root, "state.txt")
+	if err := os.WriteFile(targetPath, []byte("current\n"), 0o600); err != nil {
+		t.Fatalf("write current target: %v", err)
+	}
+	perm := uint32(0o600)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "missing-retry-scope",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusRollbackFailed,
+		FailureStep:   manualRollbackFailureStep,
+		FailureError:  "prior rollback failed",
+		Entries: []upgradeSnapshotEntry{{
+			Path:          "state.txt",
+			Kind:          upgradeSnapshotEntryKindFile,
+			Perm:          &perm,
+			ContentBase64: base64.StdEncoding.EncodeToString([]byte("captured\n")),
+		}},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write rollback_failed snapshot: %v", err)
+	}
 
-	require.ErrorContains(t, rollbackSnapshotForTest(root, snapshot.SnapshotID, RealSystem{}), "missing persisted rollback targets")
-	assertFileContent(t, filepath.Join(root, "state.txt"), "current\n")
+	err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}})
+	if err == nil || !strings.Contains(err.Error(), "missing persisted rollback targets") {
+		t.Fatalf("missing retry scope error = %v", err)
+	}
+	content, readErr := os.ReadFile(targetPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if readErr != nil {
+		t.Fatalf("read target after rejected retry: %v", readErr)
+	}
+	if string(content) != "current\n" {
+		t.Fatalf("target changed after rejected retry: %q", content)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_PersistsAutomaticTargetsBeforeMutation(t *testing.T) {
 	root := t.TempDir()
-	writeTransitionFile(t, root, "state.txt", []byte("current\n"))
 	targetPath := filepath.Join(root, "state.txt")
-	snapshot := newSnapshotForTest("automatic-scope-write-fails", upgradeSnapshotStatusRollbackFailed, fileEntryForTest("state.txt", "captured\n", 0o600))
-	snapshot.FailureStep, snapshot.FailureError = "write-state", "upgrade failed"
+	if err := os.WriteFile(targetPath, []byte("current\n"), 0o600); err != nil {
+		t.Fatalf("write current target: %v", err)
+	}
+	perm := uint32(0o600)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "automatic-scope-write-fails",
+		CreatedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusRollbackFailed,
+		FailureStep:   "write-state",
+		FailureError:  "upgrade failed",
+		Entries: []upgradeSnapshotEntry{{
+			Path:          "state.txt",
+			Kind:          upgradeSnapshotEntryKindFile,
+			Perm:          &perm,
+			ContentBase64: base64.StdEncoding.EncodeToString([]byte("captured\n")),
+		}},
+	}
+	snapshotPath := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath), snapshot.SnapshotID+".json")
 	faults := newFaultSystem(RealSystem{})
+	faults.writeErrs[normalizePath(snapshotPath)] = errors.New("persist scope failed")
 	inst := &installer{root: root, sys: faults}
-	faults.writeErrs[normalizePath(filepath.Join(inst.upgradeSnapshotDirPath(), snapshot.SnapshotID+".json"))] = errors.New("persist scope failed")
 
-	require.ErrorContains(t, inst.rollbackUpgradeSnapshot(&snapshot, []string{targetPath}), "persist rollback targets before rollback")
-	require.Equal(t, []string{"state.txt"}, snapshot.RollbackTargets)
-	assertFileContent(t, targetPath, "current\n")
+	err := inst.rollbackUpgradeSnapshot(&snapshot, []string{targetPath})
+	if err == nil || !strings.Contains(err.Error(), "persist rollback targets before rollback") {
+		t.Fatalf("automatic scope persistence error = %v", err)
+	}
+	if len(snapshot.RollbackTargets) != 1 || snapshot.RollbackTargets[0] != "state.txt" {
+		t.Fatalf("automatic rollback targets = %v, want [state.txt]", snapshot.RollbackTargets)
+	}
+	content, readErr := os.ReadFile(targetPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if readErr != nil {
+		t.Fatalf("read target after scope persistence failure: %v", readErr)
+	}
+	if string(content) != "current\n" {
+		t.Fatalf("target changed before automatic scope persisted: %q", content)
+	}
 }
 
 func TestRollbackUpgradeSnapshot_RestoresSpecialPathEntries(t *testing.T) {
 	root := t.TempDir()
-	const notes, extra = "docs/agent-layer/Deep Space/notes v1.md", "docs/agent-layer/Deep Space/extra.tmp"
-	writeTransitionFile(t, root, notes, []byte("new notes\n"))
-	writeTransitionFile(t, root, extra, []byte("remove"))
-	writeSnapshotForTest(t, root, newSnapshotForTest("manual-restore-special", upgradeSnapshotStatusApplied,
-		fileEntryForTest(notes, "old notes\n", 0o644),
-		upgradeSnapshotEntry{Path: extra, Kind: upgradeSnapshotEntryKindAbsent}))
+	deepDir := filepath.Join(root, "docs", "agent-layer", "Deep Space")
+	if err := os.MkdirAll(deepDir, 0o700); err != nil {
+		t.Fatalf("mkdir deep dir: %v", err)
+	}
 
-	require.NoError(t, rollbackSnapshotForTest(root, "manual-restore-special", RealSystem{}))
-	assertFileContent(t, filepath.Join(root, filepath.FromSlash(notes)), "old notes\n")
-	_, err := os.Stat(filepath.Join(root, filepath.FromSlash(extra)))
-	require.ErrorIs(t, err, os.ErrNotExist)
-	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, latestSnapshot(t, root).Status)
+	targetPath := filepath.Join(deepDir, "notes v1.md")
+	if err := os.WriteFile(targetPath, []byte("new notes\n"), 0o600); err != nil {
+		t.Fatalf("write current notes: %v", err)
+	}
+	extraPath := filepath.Join(deepDir, "extra.tmp")
+	if err := os.WriteFile(extraPath, []byte("remove"), 0o600); err != nil {
+		t.Fatalf("write extra path: %v", err)
+	}
+
+	perm := uint32(0o644)
+	snapshot := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "manual-restore-special",
+		CreatedAtUTC:  time.Date(2026, time.January, 3, 1, 2, 3, 0, time.UTC).Format(time.RFC3339),
+		Status:        upgradeSnapshotStatusApplied,
+		Entries: []upgradeSnapshotEntry{
+			{
+				Path:          "docs/agent-layer/Deep Space/notes v1.md",
+				Kind:          upgradeSnapshotEntryKindFile,
+				Perm:          &perm,
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("old notes\n")),
+			},
+			{
+				Path: "docs/agent-layer/Deep Space/extra.tmp",
+				Kind: upgradeSnapshotEntryKindAbsent,
+			},
+		},
+	}
+	inst := &installer{root: root, sys: RealSystem{}}
+	if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
+		t.Fatalf("rollback snapshot: %v", err)
+	}
+
+	restored, err := os.ReadFile(targetPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	if err != nil {
+		t.Fatalf("read restored notes: %v", err)
+	}
+	if string(restored) != "old notes\n" {
+		t.Fatalf("restored notes = %q, want %q", string(restored), "old notes\n")
+	}
+	if _, err := os.Stat(extraPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected extra path removed, stat err = %v", err)
+	}
+
+	restoredSnapshot := latestSnapshot(t, root)
+	if restoredSnapshot.Status != upgradeSnapshotStatusManuallyRolledBack {
+		t.Fatalf("snapshot status mutated to %q, want %q", restoredSnapshot.Status, upgradeSnapshotStatusManuallyRolledBack)
+	}
 }
 
 func TestPruneUpgradeSnapshots_KeepNewest(t *testing.T) {
 	root := t.TempDir()
 	inst := &installer{root: root, sys: RealSystem{}}
-	writeSnapshotSeriesForTest(t, root, "s", 5)
 
-	require.NoError(t, inst.pruneUpgradeSnapshots(2))
-	requireSnapshotFileIDs(t, inst, "s-3", "s-4")
+	for idx := 0; idx < 5; idx++ {
+		now := time.Date(2026, time.January, 1, 0, idx, 0, 0, time.UTC)
+		snapshot := upgradeSnapshot{
+			SchemaVersion: upgradeSnapshotSchemaVersion,
+			SnapshotID:    fmt.Sprintf("s-%d", idx),
+			CreatedAtUTC:  now.Format(time.RFC3339),
+			Status:        upgradeSnapshotStatusApplied,
+		}
+		if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+			t.Fatalf("write snapshot %d: %v", idx, err)
+		}
+	}
+	if err := inst.pruneUpgradeSnapshots(2); err != nil {
+		t.Fatalf("prune snapshots: %v", err)
+	}
+	files, err := inst.listUpgradeSnapshotFiles()
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("snapshot count = %d, want 2", len(files))
+	}
+	if files[0].metadata.ID != "s-3" || files[1].metadata.ID != "s-4" {
+		t.Fatalf("unexpected snapshots after prune: %+v", files)
+	}
 }
 
 func TestPruneUpgradeSnapshots_RetainZero(t *testing.T) {
 	root := t.TempDir()
 	inst := &installer{root: root, sys: RealSystem{}}
-	writeSnapshotSeriesForTest(t, root, "zero", 3)
+
+	for idx := 0; idx < 3; idx++ {
+		now := time.Date(2026, time.January, 1, 0, idx, 0, 0, time.UTC)
+		snapshot := upgradeSnapshot{
+			SchemaVersion: upgradeSnapshotSchemaVersion,
+			SnapshotID:    fmt.Sprintf("zero-%d", idx),
+			CreatedAtUTC:  now.Format(time.RFC3339),
+			Status:        upgradeSnapshotStatusApplied,
+		}
+		if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+			t.Fatalf("write snapshot %d: %v", idx, err)
+		}
+	}
 
 	var warnings bytes.Buffer
 	denied := newFaultSystem(RealSystem{})
@@ -1029,17 +1735,67 @@ func TestPruneUpgradeSnapshots_RetainZero(t *testing.T) {
 func TestPruneUpgradeSnapshots_RetainCountNoOp(t *testing.T) {
 	root := t.TempDir()
 	inst := &installer{root: root, sys: RealSystem{}}
-	writeSnapshotSeriesForTest(t, root, "retain", 3)
 
-	require.NoError(t, inst.pruneUpgradeSnapshots(3))
-	requireSnapshotFileIDs(t, inst, "retain-0", "retain-1", "retain-2")
+	for idx := 0; idx < 3; idx++ {
+		now := time.Date(2026, time.January, 1, 1, idx, 0, 0, time.UTC)
+		snapshot := upgradeSnapshot{
+			SchemaVersion: upgradeSnapshotSchemaVersion,
+			SnapshotID:    fmt.Sprintf("retain-%d", idx),
+			CreatedAtUTC:  now.Format(time.RFC3339),
+			Status:        upgradeSnapshotStatusApplied,
+		}
+		if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+			t.Fatalf("write snapshot %d: %v", idx, err)
+		}
+	}
+
+	if err := inst.pruneUpgradeSnapshots(3); err != nil {
+		t.Fatalf("prune snapshots: %v", err)
+	}
+	files, err := inst.listUpgradeSnapshotFiles()
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("snapshot count = %d, want 3", len(files))
+	}
+	if files[0].metadata.ID != "retain-0" || files[1].metadata.ID != "retain-1" || files[2].metadata.ID != "retain-2" {
+		t.Fatalf("unexpected snapshot order after no-op prune: %+v", files)
+	}
 }
 
 func TestListUpgradeSnapshotFiles_SortsByIDWhenCreatedAtEqual(t *testing.T) {
 	root := t.TempDir()
-	writeSnapshotForTest(t, root, newSnapshotForTest("zzz", upgradeSnapshotStatusApplied))
-	writeSnapshotForTest(t, root, newSnapshotForTest("aaa", upgradeSnapshotStatusApplied))
-	requireSnapshotFileIDs(t, &installer{root: root, sys: RealSystem{}}, "aaa", "zzz")
+	inst := &installer{root: root, sys: RealSystem{}}
+	ts := time.Date(2026, time.January, 1, 3, 4, 5, 0, time.UTC).Format(time.RFC3339)
+	first := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "zzz",
+		CreatedAtUTC:  ts,
+		Status:        upgradeSnapshotStatusApplied,
+	}
+	second := upgradeSnapshot{
+		SchemaVersion: upgradeSnapshotSchemaVersion,
+		SnapshotID:    "aaa",
+		CreatedAtUTC:  ts,
+		Status:        upgradeSnapshotStatusApplied,
+	}
+	if err := inst.writeUpgradeSnapshot(first, false); err != nil {
+		t.Fatalf("write first snapshot: %v", err)
+	}
+	if err := inst.writeUpgradeSnapshot(second, false); err != nil {
+		t.Fatalf("write second snapshot: %v", err)
+	}
+	files, err := inst.listUpgradeSnapshotFiles()
+	if err != nil {
+		t.Fatalf("list snapshots: %v", err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("snapshot count = %d, want 2", len(files))
+	}
+	if files[0].metadata.ID != "aaa" || files[1].metadata.ID != "zzz" {
+		t.Fatalf("unexpected ordering for equal timestamps: %+v", files)
+	}
 }
 
 func TestCreateUpgradeSnapshot_SuccessAndCaptureError(t *testing.T) {
@@ -1630,6 +2386,7 @@ func TestValidateUpgradeSnapshotEntry_Symlink(t *testing.T) {
 
 func TestListUpgradeSnapshots(t *testing.T) {
 	root := t.TempDir()
+	inst := &installer{root: root, sys: RealSystem{}}
 
 	// No snapshots yet.
 	snapshots, err := ListUpgradeSnapshots(root, RealSystem{})
@@ -1641,7 +2398,18 @@ func TestListUpgradeSnapshots(t *testing.T) {
 	}
 
 	// Create some snapshots.
-	writeSnapshotSeriesForTest(t, root, "snapshot", 3)
+	for idx := 0; idx < 3; idx++ {
+		now := time.Date(2026, time.January, 1, 0, idx, 0, 0, time.UTC)
+		snapshot := upgradeSnapshot{
+			SchemaVersion: upgradeSnapshotSchemaVersion,
+			SnapshotID:    fmt.Sprintf("snapshot-%d", idx),
+			CreatedAtUTC:  now.Format(time.RFC3339),
+			Status:        upgradeSnapshotStatusApplied,
+		}
+		if err := inst.writeUpgradeSnapshot(snapshot, false); err != nil {
+			t.Fatalf("write snapshot %d: %v", idx, err)
+		}
+	}
 
 	snapshots, err = ListUpgradeSnapshots(root, RealSystem{})
 	if err != nil {

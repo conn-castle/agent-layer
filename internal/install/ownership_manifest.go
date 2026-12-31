@@ -164,30 +164,38 @@ func unsupportedSchemaVersionError(got int) error {
 }
 
 // validateTimestampField requires a field to hold an RFC3339 timestamp.
-func validateTimestampField(field string, value string) error {
+func validateTimestampField(field, value string) error {
 	if _, err := time.Parse(time.RFC3339, value); err != nil {
 		return fmt.Errorf("invalid %s %q: %w", field, value, err)
 	}
 	return nil
 }
 
-// validateUniqueEntries validates each entry in order and rejects repeated keys.
-// keyLabel names the key in duplicate errors.
-func validateUniqueEntries[T any](entries []T, keyLabel string, validate func(T) error, key func(T) string) error {
+// Validate each entry before checking its key so an invalid duplicate
+// reports the entry error first.
+func validateUniqueEntries[T any](entries []T, label string, validate func(T) (string, error)) error {
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		if err := validate(entry); err != nil {
+		key, err := validate(entry)
+		if err != nil {
 			return err
 		}
-		if _, exists := seen[key(entry)]; exists {
-			return fmt.Errorf("duplicate %s %q", keyLabel, key(entry))
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("duplicate %s %q", label, key)
 		}
-		seen[key(entry)] = struct{}{}
+		seen[key] = struct{}{}
 	}
 	return nil
 }
 
-func manifestFileEntryPath(file manifestFileEntry) string { return file.Path }
+func validateManifestFiles(files []manifestFileEntry, label string) error {
+	if len(files) == 0 {
+		return fmt.Errorf("files is required")
+	}
+	return validateUniqueEntries(files, label, func(file manifestFileEntry) (string, error) {
+		return file.Path, validateManifestFileEntry(file)
+	})
+}
 
 func validateTemplateManifest(manifest templateManifest) error {
 	if manifest.SchemaVersion != templateManifestSchemaVersion {
@@ -202,10 +210,7 @@ func validateTemplateManifest(manifest templateManifest) error {
 	if err := validateTimestampField("generated_at_utc", manifest.GeneratedAt); err != nil {
 		return err
 	}
-	if len(manifest.Files) == 0 {
-		return fmt.Errorf("files is required")
-	}
-	return validateUniqueEntries(manifest.Files, "manifest path", validateManifestFileEntry, manifestFileEntryPath)
+	return validateManifestFiles(manifest.Files, "manifest path")
 }
 
 func validateManifestFileEntry(file manifestFileEntry) error {
@@ -268,10 +273,7 @@ func validateManagedBaselineState(state managedBaselineState) error {
 	if err := validateTimestampField("updated_at_utc", state.UpdatedAt); err != nil {
 		return err
 	}
-	if len(state.Files) == 0 {
-		return fmt.Errorf("files is required")
-	}
-	return validateUniqueEntries(state.Files, "baseline file path", validateManifestFileEntry, manifestFileEntryPath)
+	return validateManifestFiles(state.Files, "baseline file path")
 }
 
 func writeManagedBaselineState(root string, sys System, state managedBaselineState) error {
