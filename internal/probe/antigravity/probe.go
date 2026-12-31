@@ -31,20 +31,23 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 }
 
 func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, auth probe.Auth) (*Result, error) {
-	run, err := probe.NewContained(tmpRoot, "Antigravity", "agy", outputLimit, auth, clientantigravity.EnvAPIKey)
+	session, err := probe.NewContained(tmpRoot, "Antigravity", "agy", outputLimit)
 	if err != nil {
 		return nil, err
 	}
-	defer run.Close()
+	defer session.Close()
 
-	fixture, err := probeMCPFixtureCommand(run.StageDir)
+	fixture, err := probeMCPFixtureCommand(session.StageDir)
 	if err != nil {
 		return nil, err
 	}
-	stageWorkspaceDir, stageGeminiDir, stageLogDir, err := seedProbeWorkspace(run.StageDir, fixture, auth.APIKey != "")
+	stageWorkspaceDir, stageGeminiDir, stageLogDir, err := seedProbeWorkspace(session.StageDir, fixture, auth.APIKey != "")
 	if err != nil {
 		return nil, err
 	}
+
+	runCtx, cancel := session.Prepare(ctx, auth, clientantigravity.EnvAPIKey)
+	defer cancel()
 
 	// Probe-only: headless agy cannot prompt for the command permission the
 	// fixed prompt needs. Pair auto-approval with --sandbox so the bypass
@@ -66,43 +69,43 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 		if cleanupSettings != nil {
 			defer cleanupSettings()
 		}
-		run.Env = clients.SetEnv(run.Env, clientantigravity.EnvAPIKey, auth.APIKey)
+		session.Env = clients.SetEnv(session.Env, clientantigravity.EnvAPIKey, auth.APIKey)
 	}
 	args = append(args, "--print", probePrompt)
-	run.Env = append(run.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
-	outcome := run.Run(ctx, stageWorkspaceDir, fixture.MarkerPath, args...)
+	session.Env = append(session.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
+	session.Run(runCtx, stageWorkspaceDir, fixture.MarkerPath, args...)
 
 	stageLogPath, rawLogText, logErr := latestLogText(stageLogDir)
-	logText := config.RedactSecrets(rawLogText, run.Secrets...)
+	logText := config.RedactSecrets(rawLogText, session.Secrets...)
 
-	stdoutBytes, err := run.Publish()
+	stdoutBytes, err := session.Publish()
 	if err != nil {
 		return nil, err
 	}
 	redactedStdout := string(stdoutBytes)
 
-	geminiDir := filepath.Join(run.ProbeDir, "agycfg")
+	geminiDir := filepath.Join(session.ProbeDir, "agycfg")
 	logPath := ""
 	if stageLogPath != "" {
 		logPath = filepath.Join(geminiDir, "antigravity-cli", "log", filepath.Base(stageLogPath))
 	}
 	result := &Result{
-		AgyVersion:       outcome.Version,
-		ProbedAt:         run.ProbedAt,
-		ProbeDir:         run.ProbeDir,
-		WorkspaceDir:     filepath.Join(run.ProbeDir, "workspace"),
+		AgyVersion:       session.Version,
+		ProbedAt:         session.ProbedAt,
+		ProbeDir:         session.ProbeDir,
+		WorkspaceDir:     filepath.Join(session.ProbeDir, "workspace"),
 		AgyConfigDir:     geminiDir,
 		LogPath:          logPath,
-		ExitCode:         outcome.ExitCode,
-		WallClockSeconds: outcome.WallClockSeconds,
-		TimedOut:         outcome.TimedOut,
-		Error:            outcome.Error,
+		ExitCode:         session.ExitCode,
+		WallClockSeconds: session.WallClockSeconds,
+		TimedOut:         session.TimedOut,
+		Error:            session.Error,
 	}
 	if result.Error == "" && strings.Contains(redactedStdout, "⚠ agent executor error:") {
 		result.Error = strings.TrimSpace(redactedStdout)
 	}
 	if logErr != nil {
-		redactedLogErr := config.RedactSecrets(strings.ReplaceAll(logErr.Error(), stageLogDir, filepath.Join(geminiDir, "antigravity-cli", "log")), run.Secrets...)
+		redactedLogErr := config.RedactSecrets(strings.ReplaceAll(logErr.Error(), stageLogDir, filepath.Join(geminiDir, "antigravity-cli", "log")), session.Secrets...)
 		if result.Error == "" {
 			result.Error = redactedLogErr
 		} else {
@@ -111,7 +114,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	}
 
 	result.Capabilities, result.Evidence = ParseCapabilities(logText, redactedStdout)
-	if run.Output.Stdout.Truncated() && result.Capabilities.SharedSkillDedupObserved {
+	if session.Stdout.Truncated() && result.Capabilities.SharedSkillDedupObserved {
 		// Uniqueness cannot be proven when a second occurrence may lie past the stdout cutoff.
 		result.Capabilities.SharedSkillDedupObserved = false
 		result.Evidence = slices.DeleteFunc(result.Evidence, func(item string) bool {
@@ -119,10 +122,10 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 		})
 	}
 	for i := range result.Evidence {
-		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], run.Secrets...)
+		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], session.Secrets...)
 	}
-	run.Output.ReportOverflow(&result.Error, &result.Evidence)
-	if outcome.MCPInvoked {
+	session.ReportOverflow(&result.Error, &result.Evidence)
+	if session.MCPInvoked {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
 	}

@@ -42,7 +42,7 @@ func TestEffectiveMCPServersResolvesUserServers(t *testing.T) {
 	}
 	env := map[string]string{"TOKEN": "abc123"}
 
-	resolved, err := EffectiveMCPServersForRoots(userServerConfig(servers), env, "antigravity", env[config.BuiltinRepoRootEnvVar], nil, DispatchLauncherOptions{})
+	resolved, err := EffectiveMCPServersForRoots(userServerConfig(servers), env, "antigravity", "", nil, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatalf("resolve mcp servers: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestEffectiveMCPServersExpandsRepoRootArg(t *testing.T) {
 	}
 	env := map[string]string{config.BuiltinRepoRootEnvVar: repoRoot}
 
-	resolved, err := EffectiveMCPServersForRoots(userServerConfig(servers), env, "antigravity", env[config.BuiltinRepoRootEnvVar], nil, DispatchLauncherOptions{})
+	resolved, err := EffectiveMCPServersForRoots(userServerConfig(servers), env, "antigravity", repoRoot, nil, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatalf("resolve mcp servers: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestEffectiveMCPServersPathExpansionFailsWithoutRepoRoot(t *testing.T) {
 	// Empty env - no AL_REPO_ROOT
 	env := map[string]string{}
 
-	_, err := EffectiveMCPServersForRoots(userServerConfig(servers), env, "antigravity", env[config.BuiltinRepoRootEnvVar], nil, DispatchLauncherOptions{})
+	_, err := EffectiveMCPServersForRoots(userServerConfig(servers), env, "antigravity", "", nil, DispatchLauncherOptions{})
 	if err == nil {
 		t.Fatal("expected error when AL_REPO_ROOT is missing for path expansion")
 	}

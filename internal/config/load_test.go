@@ -522,7 +522,7 @@ enabled = true
 	}
 }
 
-func TestHasLegacyDispatch(t *testing.T) {
+func TestHasLegacyDispatchConfig(t *testing.T) {
 	data := []byte(`
 [agents.codex]
 enabled = true
@@ -537,7 +537,7 @@ default_agent = "claude"
 	}
 }
 
-func TestHasLegacyGemini_TabIndentedHeader(t *testing.T) {
+func TestHasLegacyGeminiConfig_TabIndentedHeader(t *testing.T) {
 	// Tab-indented TOML headers are valid; the previous space-strip helper
 	// missed them and skipped the legacy-Gemini diagnostic. The map-based
 	// helper relies on the TOML parser, which handles tabs natively.
@@ -547,7 +547,7 @@ func TestHasLegacyGemini_TabIndentedHeader(t *testing.T) {
 	}
 }
 
-func TestHasLegacyGemini_CommentLineDoesNotFalsePositive(t *testing.T) {
+func TestHasLegacyGeminiConfig_CommentLineDoesNotFalsePositive(t *testing.T) {
 	// A comment line mentioning [agents.gemini] is not a real table — the
 	// substring-based helper used to false-positive here.
 	data := []byte("# legacy: [agents.gemini] removed in 0.10.2\n[agents.antigravity]\nenabled = true\n")

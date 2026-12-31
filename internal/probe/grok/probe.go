@@ -26,23 +26,22 @@ const (
 	maxStreamingJSONLineSize = 16 * 1024 * 1024
 )
 
-// ProbeWithOptions runs a contained Grok capability probe under tmpRoot using
-// project authentication. When authHome contains Grok credentials, only
-// auth.json is copied into the disposable home for the duration of the provider
-// process. When auth.APIKey is non-empty, stored subscription credentials in
-// authHome are never read or copied.
+// ProbeWithOptions runs a contained Grok capability probe using project authentication. When
+// auth.APIKey is non-empty, stored subscription credentials in authHome are
+// never read or copied. Otherwise only auth.json is copied into the disposable
+// home for the duration of the provider process.
 func ProbeWithOptions(ctx context.Context, tmpRoot string, authHome string, auth probe.Auth) (*Result, error) {
 	return probeWithOutputLimit(ctx, tmpRoot, authHome, probe.MaxOutputBytes, auth)
 }
 
 func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, outputLimit int, auth probe.Auth) (*Result, error) {
-	run, err := probe.NewContained(tmpRoot, "Grok", "grok", outputLimit, auth, clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey)
+	session, err := probe.NewContained(tmpRoot, "Grok", "grok", outputLimit)
 	if err != nil {
 		return nil, err
 	}
-	defer run.Close()
+	defer session.Close()
 
-	stageWorkspaceDir, stageGrokHome, stagePromptPath, stageMarkerPath, err := seedGrokProbeWorkspace(run.StageDir)
+	stageWorkspaceDir, stageGrokHome, stagePromptPath, stageMarkerPath, err := seedGrokProbeWorkspace(session.StageDir)
 	if err != nil {
 		return nil, err
 	}
@@ -57,11 +56,14 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		defer func() { _ = os.Remove(authPath) }()
 	}
 
-	run.Env = clients.SetEnv(run.Env, clientgrok.EnvHome, stageGrokHome)
+	runCtx, cancel := session.Prepare(ctx, auth, clientgrok.EnvAPIKey, clientgrok.EnvCodeAPIKey)
+	defer cancel()
+
+	session.Env = clients.SetEnv(session.Env, clientgrok.EnvHome, stageGrokHome)
 	if auth.APIKey != "" {
-		run.Env = clientgrok.ApplyAPIKeyEnv(run.Env, stageGrokHome, auth.APIKey)
+		session.Env = clientgrok.ApplyAPIKeyEnv(session.Env, stageGrokHome, auth.APIKey)
 	}
-	outcome := run.Run(ctx, stageWorkspaceDir, stageMarkerPath,
+	session.Run(runCtx, stageWorkspaceDir, stageMarkerPath,
 		"--no-auto-update",
 		"--trust",
 		"--sandbox", "workspace",
@@ -78,35 +80,35 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 		authPath = ""
 	}
 
-	redactedStdout, err := run.Publish()
+	redactedStdout, err := session.Publish()
 	if err != nil {
 		return nil, err
 	}
 
 	result := &Result{
-		GrokVersion:      outcome.Version,
-		ProbedAt:         run.ProbedAt,
-		ProbeDir:         run.ProbeDir,
-		WorkspaceDir:     filepath.Join(run.ProbeDir, "workspace"),
-		GrokHomeDir:      filepath.Join(run.ProbeDir, "grok-home"),
-		ExitCode:         outcome.ExitCode,
-		WallClockSeconds: outcome.WallClockSeconds,
-		TimedOut:         outcome.TimedOut,
-		Error:            outcome.Error,
+		GrokVersion:      session.Version,
+		ProbedAt:         session.ProbedAt,
+		ProbeDir:         session.ProbeDir,
+		WorkspaceDir:     filepath.Join(session.ProbeDir, "workspace"),
+		GrokHomeDir:      filepath.Join(session.ProbeDir, "grok-home"),
+		ExitCode:         session.ExitCode,
+		WallClockSeconds: session.WallClockSeconds,
+		TimedOut:         session.TimedOut,
+		Error:            session.Error,
 	}
-	run.Output.ReportOverflow(&result.Error, &result.Evidence)
+	session.ReportOverflow(&result.Error, &result.Evidence)
 
 	if streamErr := validateStreamingJSON(bytes.NewReader(redactedStdout)); streamErr == nil {
 		result.Capabilities.StreamingJSONUsed = true
 		result.Evidence = append(result.Evidence, "grok stdout contained a valid streaming-json sequence ending with a completed turn")
 	} else {
-		redactedStreamErr := config.RedactSecrets(streamErr.Error(), run.Secrets...)
+		redactedStreamErr := config.RedactSecrets(streamErr.Error(), session.Secrets...)
 		result.Evidence = append(result.Evidence, "invalid grok streaming-json output: "+redactedStreamErr)
 		if result.Error == "" {
 			result.Error = redactedStreamErr
 		}
 	}
-	if outcome.MCPInvoked {
+	if session.MCPInvoked {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
 	}

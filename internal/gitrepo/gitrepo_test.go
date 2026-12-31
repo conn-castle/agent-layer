@@ -434,8 +434,9 @@ func TestFetchRejectsAnUnknownCommit(t *testing.T) {
 	repo.commit("only commit")
 
 	_, source := newTestSource(t, repo)
-	if err := source.Fetch(context.Background(), "0000000000000000000000000000000000000000"); err == nil {
-		t.Fatal("expected an unknown commit to fail")
+	err := source.Fetch(context.Background(), "0000000000000000000000000000000000000000")
+	if err == nil || !strings.Contains(err.Error(), "could not be fetched from "+repo.dir) {
+		t.Fatalf("expected a fetch failure identifying %q, got %v", repo.dir, err)
 	}
 }
 

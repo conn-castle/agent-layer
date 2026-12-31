@@ -39,49 +39,26 @@ func (a Auth) Environment(native ...string) (env, secrets []string) {
 	return config.WithoutAPIKeyEnvVars(caller, native...), config.CollectAPIKeySecrets(caller, a.ProjectEnv, extra...)
 }
 
-// runTimeout bounds one probe run. Exceeding it is recorded as an explicit
-// timeout result rather than being conflated with a failed run.
-const runTimeout = 45 * time.Second
-
-// Contained is one capability probe run. The provider executes in a private
-// staging directory outside the repository; only redacted artifacts are
-// published into ProbeDir.
+// Contained stages one provider run outside the workspace. Only redacted
+// artifacts are published into ProbeDir.
 type Contained struct {
-	Output *Output
-	// ProbeDir is the published artifact directory under the caller's tmpRoot.
-	ProbeDir string
-	// StageDir is the private execution directory removed by Close.
-	StageDir string
-	ProbedAt time.Time
-	// Env is the provider environment without API key variables.
-	Env []string
-	// Secrets lists the values to redact from everything the probe reports.
-	Secrets []string
+	*Output
+	StageDir, ProbeDir string
+	ProbedAt           time.Time
+	binaryPath         string
+	published          bool
 
-	provider, binaryPath string
-	published            bool
+	Env, Secrets               []string
+	Version                    string
+	ExitCode, WallClockSeconds int
+	TimedOut, MCPInvoked       bool
+	Error                      string
 }
 
-// RunResult reports how the provider process ended.
-type RunResult struct {
-	Version          string
-	ExitCode         int
-	WallClockSeconds int
-	// TimedOut keeps a run that outlived the probe's bound distinct from a
-	// generic failure, which would hide whether the client never answered or
-	// answered wrongly.
-	TimedOut   bool
-	MCPInvoked bool
-	// Error is the redacted run failure, or empty on success.
-	Error string
-}
-
-// NewContained validates the request, resolves binary on PATH, and creates the
-// probe and staging directories. Callers must defer Close.
-func NewContained(tmpRoot, label, binary string, outputLimit int, auth Auth, nativeKeys ...string) (*Contained, error) {
-	provider := strings.ToLower(label)
+// NewContained allocates the probe directories. Callers must defer Close.
+func NewContained(tmpRoot, label, binary string, outputLimit int) (*Contained, error) {
 	if tmpRoot == "" {
-		return nil, fmt.Errorf("%s probe requires a temporary root", provider)
+		return nil, fmt.Errorf("%s probe requires a temporary root", strings.ToLower(label))
 	}
 	output, err := NewOutput(label, outputLimit)
 	if err != nil {
@@ -89,17 +66,16 @@ func NewContained(tmpRoot, label, binary string, outputLimit int, auth Auth, nat
 	}
 	binaryPath, err := exec.LookPath(binary)
 	if err != nil {
-		return nil, fmt.Errorf("%s probe requires %s on PATH: %w", provider, binary, err)
+		return nil, fmt.Errorf("%s probe requires %s on PATH: %w", output.provider, binary, err)
 	}
-	c := &Contained{Output: output, ProbedAt: time.Now().UTC(), provider: provider, binaryPath: binaryPath}
-	if c.ProbeDir, err = CreateDir(tmpRoot, provider, c.ProbedAt); err != nil {
+	c := &Contained{Output: output, ProbedAt: time.Now().UTC(), binaryPath: binaryPath}
+	if c.ProbeDir, err = CreateDir(tmpRoot, c.provider, c.ProbedAt); err != nil {
 		return nil, err
 	}
-	if c.StageDir, err = CreateStagingDir(provider, tmpRoot); err != nil {
-		c.Close()
+	if c.StageDir, err = CreateStagingDir(c.provider, tmpRoot); err != nil {
+		_ = os.RemoveAll(c.ProbeDir)
 		return nil, err
 	}
-	c.Env, c.Secrets = auth.Environment(nativeKeys...)
 	return c, nil
 }
 
@@ -112,39 +88,39 @@ func (c *Contained) Close() {
 	}
 }
 
-// Run executes the provider in dir with c.Env and checks markerPath for the
-// fixture tool invocation.
-func (c *Contained) Run(ctx context.Context, dir, markerPath string, args ...string) RunResult {
-	version := DetectVersion(ctx, c.binaryPath, c.Secrets)
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
-	defer cancel()
+// Prepare builds the environment and detects the version after staging.
+// Only the probe itself counts against the 45-second timeout.
+func (c *Contained) Prepare(ctx context.Context, auth Auth, nativeKeys ...string) (context.Context, context.CancelFunc) {
+	c.Env, c.Secrets = auth.Environment(nativeKeys...)
+	c.Version = DetectVersion(ctx, c.binaryPath, c.Secrets)
+	return context.WithTimeout(ctx, 45*time.Second)
+}
+
+// Run records the process outcome and checks for the fixture invocation.
+func (c *Contained) Run(ctx context.Context, dir, markerPath string, args ...string) {
 	// #nosec G204 -- binaryPath is resolved via exec.LookPath for the explicit probe target.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(c.binaryPath, args...)
 	cmd.Dir = dir
 	cmd.Env = c.Env
-	cmd.Stdout = &c.Output.Stdout
-	cmd.Stderr = &c.Output.Stderr
+	cmd.Stdout = &c.Stdout
+	cmd.Stderr = &c.Stderr
 
 	start := time.Now()
-	err := ownedprocess.Run(runCtx, cmd)
-	result := RunResult{
-		Version:          version,
-		ExitCode:         ExitCode(err),
-		WallClockSeconds: int(time.Since(start).Round(time.Second).Seconds()),
-		TimedOut:         errors.Is(err, context.DeadlineExceeded),
-		MCPInvoked:       FixtureInvoked(markerPath),
-	}
+	err := ownedprocess.Run(ctx, cmd)
+	c.WallClockSeconds = int(time.Since(start).Round(time.Second).Seconds())
+	c.ExitCode = ExitCode(err)
+	c.MCPInvoked = FixtureInvoked(markerPath)
+	c.TimedOut = errors.Is(err, context.DeadlineExceeded)
 	if err != nil {
-		result.Error = config.RedactSecrets(err.Error(), c.Secrets...)
+		c.Error = config.RedactSecrets(err.Error(), c.Secrets...)
 	}
-	return result
 }
 
 // Publish copies the redacted staging artifacts and provider streams into
 // ProbeDir and returns the redacted stdout.
 func (c *Contained) Publish() ([]byte, error) {
-	stdout, stderr := c.Output.Redacted(c.Secrets)
+	stdout, stderr := c.Redacted(c.Secrets)
 	if err := PublishSanitizedDir(c.StageDir, c.ProbeDir, c.Secrets); err != nil {
 		return nil, fmt.Errorf("publish sanitized %s probe outputs: %w", c.provider, err)
 	}
