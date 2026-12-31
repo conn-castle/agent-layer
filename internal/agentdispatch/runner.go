@@ -428,12 +428,6 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	return nil
 }
 
-func (p *providerPipes) closeChildEnds() {
-	_ = p.childIn.Close()
-	_ = p.childOut.Close()
-	_ = p.stderrWrite.Close()
-}
-
 func (p *providerPipes) startMux(
 	ctx context.Context, command providerCommand, prompt []byte, requestStop func(), setFailure func(error),
 ) (*isolatedbridge.Host, error) {
@@ -487,52 +481,174 @@ func (event *providerEvent) sanitize(secrets []string) error {
 	return nil
 }
 
-type providerCaptures struct {
-	stdout  *captureWriter
-	stderr  *captureWriter
-	events  *captureWriter
-	lineage *captureWriter
-}
-
-func openProviderCaptures(run *dispatchRun, command providerCommand) (*providerCaptures, error) {
-	captures := &providerCaptures{}
-	var err error
-	if captures.stdout, err = newCaptureWriter(run.Record.StdoutPath, command.RedactSecrets); err != nil {
-		return nil, wrapExitError(ExitConfig, "create dispatch stdout capture", err)
+func executeProviderWithTermination(
+	command providerCommand,
+	prompt []byte,
+	run *dispatchRun,
+	root string,
+	newCommand CommandFactory,
+	persist func(string) error,
+	newTermination providerTerminationFactory,
+) (executionResult, error) {
+	if newCommand == nil {
+		newCommand = defaultProviderCommandFactory
 	}
-	if captures.stderr, err = newCaptureWriter(run.Record.StderrPath, command.RedactSecrets); err != nil {
-		captures.close()
-		return nil, wrapExitError(ExitConfig, "create dispatch stderr capture", err)
+	providerStdout, err := newCaptureWriter(run.Record.StdoutPath, command.RedactSecrets)
+	if err != nil {
+		return executionResult{}, wrapExitError(ExitConfig, "create dispatch stdout capture", err)
 	}
+	defer func() { _ = providerStdout.Close() }()
+	providerStderr, err := newCaptureWriter(run.Record.StderrPath, command.RedactSecrets)
+	if err != nil {
+		return executionResult{}, wrapExitError(ExitConfig, "create dispatch stderr capture", err)
+	}
+	defer func() { _ = providerStderr.Close() }()
 	if run.Record.EventsPath == "" {
 		run.Record.EventsPath = filepath.Join(run.Dir, "provider.events")
 	}
-	if captures.events, err = newCaptureWriter(run.Record.EventsPath, command.RedactSecrets); err != nil {
-		captures.close()
-		return nil, wrapExitError(ExitConfig, "create dispatch event capture", err)
+	events, err := newCaptureWriter(run.Record.EventsPath, command.RedactSecrets)
+	if err != nil {
+		return executionResult{}, wrapExitError(ExitConfig, "create dispatch event capture", err)
 	}
+	defer func() { _ = events.Close() }()
+	var lineage *captureWriter
 	if command.ClaudeLineage {
 		if run.Record.LineagePath == "" {
-			captures.close()
-			return nil, exitError(ExitConfig, "Claude lineage-capable command has no lineage artifact path")
+			return executionResult{}, exitError(ExitConfig, "Claude lineage-capable command has no lineage artifact path")
 		}
-		if captures.lineage, err = newCaptureWriter(run.Record.LineagePath, command.RedactSecrets); err != nil {
-			captures.close()
-			return nil, wrapExitError(ExitConfig, "create dispatch lineage capture", err)
+		lineage, err = newCaptureWriter(run.Record.LineagePath, command.RedactSecrets)
+		if err != nil {
+			return executionResult{}, wrapExitError(ExitConfig, "create dispatch lineage capture", err)
+		}
+		defer func() { _ = lineage.Close() }()
+	}
+
+	cmd := newCommand(command.Path, command.Args...)
+	cmd.Dir = command.WorkDir
+	if cmd.Dir == "" {
+		cmd.Dir = root
+	}
+	cmd.Env = command.Env
+	var pipes providerPipes
+	defer pipes.close()
+	if err := pipes.open(cmd, command, run.Dir, prompt); err != nil {
+		return executionResult{}, err
+	}
+	stdoutPipe, stderrPipe := pipes.stdout, pipes.stderr
+	prepareProviderProcessGroup(cmd)
+	buildIdentity := currentBuildIdentity()
+	run.Record.AgentLayerBuild = buildIdentity
+	if err := recordIsolatedHelperIntent(root, run, command); err != nil {
+		return executionResult{}, err
+	}
+	if err := prepareMuseRecoveryBaseline(&command, run, root); err != nil {
+		return executionResult{}, err
+	}
+
+	approvalObserver, observerErr := startMuseApprovalObserver(command, root)
+	if observerErr != nil {
+		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
+	}
+	if err := startFencedProvider(root, run, cmd, command, !command.usesRPC()); err != nil {
+		// A failed isolated launch has already removed the observer's helper
+		// container by run label, so the observer's own exit is not a finding.
+		_ = approvalObserver.stop()
+		return executionResult{}, err
+	}
+	_ = pipes.childIn.Close()
+	_ = pipes.childOut.Close()
+	_ = pipes.stderrWrite.Close()
+	leaderPID := run.Record.PID
+	leaderGroupID := run.Record.ProcessGroupID
+	leaderStart := run.Record.ProcessStartIdentity
+	termination, err := newTermination(cmd, run.Record, providerTerminationGrace)
+	if err != nil {
+		_ = approvalObserver.stop()
+		return executionResult{}, stopUnpublishedProvider(cmd, command.Env, run.Record,
+			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
+			"verify dispatch provider process-group ownership and prove group death")
+	}
+	// Install cancellation before starting the handshake.
+	muxCtx, cancelMux := context.WithCancel(context.Background())
+	defer cancelMux()
+	if command.Isolated != nil {
+		termination.onBeforeStop = cancelMux
+		termination.onStop = func() error {
+			return isolatedRunContainers(command.Env, run.Record).Remove()
 		}
 	}
-	return captures, nil
+	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
+	defer stopForwarder()
+
+	e := &providerExecution{
+		command: command, root: root, run: run, persist: persist, buildIdentity: buildIdentity,
+		termination: termination, pipes: &pipes, terminal: make(chan struct{}, 1),
+		stdout: providerStdout, stderr: providerStderr, events: events, lineage: lineage,
+		leader: RunRecord{PID: leaderPID, ProcessGroupID: leaderGroupID, ProcessStartIdentity: leaderStart},
+	}
+	if approvalObserver != nil {
+		go func() {
+			if err := approvalObserver.wait(); err != nil {
+				e.setFailure(err)
+			}
+		}()
+	}
+	streamErr, stderrErr := e.startReaders(prompt)
+	var host *isolatedbridge.Host
+	if command.Isolated != nil {
+		host, err = pipes.startMux(muxCtx, command, prompt, termination.request, e.setFailure)
+		if err != nil {
+			e.setFailure(err)
+		}
+	}
+
+	var (
+		sessionMCPOnce sync.Once
+		sessionMCPDone = make(chan struct{})
+		sessionMCPErr  error
+	)
+	stopSessionMCPAsync := func() {
+		sessionMCPOnce.Do(func() {
+			go func() {
+				defer close(sessionMCPDone)
+				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir, providerTerminationGrace)
+			}()
+		})
+	}
+	streamResult, stderrResult, waitErr, terminationErr := awaitProviderCompletion(
+		cmd, termination, leaderPID, leaderGroupID, leaderStart,
+		stdoutPipe, stderrPipe, &e.pipesForceClosed, streamErr, stderrErr, e.terminal, e.setFailure, e.semanticTerminal, e.reportLifecycle, stopSessionMCPAsync,
+	)
+	stopSessionMCPAsync()
+	bridgeDrained := command.Isolated == nil
+	var inputErr error
+	if host != nil {
+		_ = pipes.stdout.Close()
+		bridgeDrained, inputErr = host.Finish()
+		// Join any termination requested by the last input write.
+		if terminationErr == nil && termination.hasRequested() {
+			terminationErr = termination.providerStopped()
+		}
+	}
+	<-sessionMCPDone
+	// Stop the observer first: an isolated observer runs in a helper container
+	// that the run-wide removal below would otherwise kill underneath it.
+	if err := approvalObserver.stop(); err != nil {
+		e.setFailure(err)
+	}
+	if command.Isolated != nil {
+		if rmErr := isolatedRunContainers(command.Env, run.Record).Remove(); rmErr != nil {
+			terminationErr = errors.Join(terminationErr, rmErr)
+		}
+	}
+	if sessionMCPErr != nil {
+		terminationErr = errors.Join(terminationErr, sessionMCPErr)
+	}
+	return e.finalize(caughtSignal(), bridgeDrained, inputErr, streamResult, stderrResult, waitErr, terminationErr)
 }
 
-func (c *providerCaptures) close() {
-	if c == nil {
-		return
-	}
-	for _, writer := range []*captureWriter{c.lineage, c.events, c.stderr, c.stdout} {
-		_ = writer.Close()
-	}
-}
-
+// prepareMuseRecoveryBaseline establishes the recovery baseline a resumed Muse
+// session must own before its provider launches.
 func prepareMuseRecoveryBaseline(command *providerCommand, run *dispatchRun, root string) error {
 	if command.Provider != AgentMuse || command.RunMode != dispatchModeResume {
 		return nil
@@ -562,41 +678,16 @@ func prepareMuseRecoveryBaseline(command *providerCommand, run *dispatchRun, roo
 	if command.MuseBaseline.SessionID != command.SessionID {
 		return exitError(ExitTargetFailure, "Muse recovery baseline belongs to another session")
 	}
-	cmdCopy := *command
 	baseline := command.MuseBaseline
 	baseline.verifyRoot = func(id string) (*museRecoveryBaseline, error) {
-		return verifyMuseResumedRoot(cmdCopy, root, filepath.Join(run.Dir, museBaselineStderrFile), baseline, id)
+		return verifyMuseResumedRoot(*command, root, filepath.Join(run.Dir, museBaselineStderrFile), baseline, id)
 	}
 	run.Record.MuseRecovery = command.MuseBaseline
 	return nil
 }
 
-type asyncSessionMCPStopper struct {
-	runDir string
-	once   sync.Once
-	done   chan struct{}
-	err    error
-}
-
-func newAsyncSessionMCPStopper(runDir string) *asyncSessionMCPStopper {
-	return &asyncSessionMCPStopper{runDir: runDir, done: make(chan struct{})}
-}
-
-func (s *asyncSessionMCPStopper) start() {
-	s.once.Do(func() {
-		go func() {
-			defer close(s.done)
-			s.err = closeAndTerminateSessionMCPProcesses(s.runDir, providerTerminationGrace)
-		}()
-	})
-}
-
-func (s *asyncSessionMCPStopper) wait() error {
-	s.start()
-	<-s.done
-	return s.err
-}
-
+// providerExecution is the state a launched provider's readers, termination
+// monitor, and final result share.
 type providerExecution struct {
 	command       providerCommand
 	root          string
@@ -605,16 +696,12 @@ type providerExecution struct {
 	buildIdentity agentLayerBuildIdentity
 	leader        RunRecord
 	termination   *providerTermination
-	captures      *providerCaptures
-	stdoutPipe    *os.File
-	stderrPipe    *os.File
+	pipes         *providerPipes
 	terminal      chan struct{}
 
-	stdoutDrained    atomic.Bool
-	stderrDrained    atomic.Bool
-	stdoutReaderDone atomic.Bool
-	stderrReaderDone atomic.Bool
-	pipesForceClosed atomic.Bool
+	stdout, stderr, events, lineage *captureWriter
+
+	stdoutDrained, stderrDrained, stdoutReaderDone, stderrReaderDone, pipesForceClosed atomic.Bool
 
 	mu              sync.Mutex
 	result          executionResult
@@ -629,32 +716,6 @@ type providerExecution struct {
 	preExecutionRejection bool
 	lastPersisted         time.Time
 	lastEvent             providerEvent
-}
-
-func newProviderExecution(
-	command providerCommand,
-	root string,
-	run *dispatchRun,
-	persist func(string) error,
-	buildIdentity agentLayerBuildIdentity,
-	leader RunRecord,
-	termination *providerTermination,
-	captures *providerCaptures,
-	stdoutPipe, stderrPipe *os.File,
-) *providerExecution {
-	return &providerExecution{
-		command:       command,
-		root:          root,
-		run:           run,
-		persist:       persist,
-		buildIdentity: buildIdentity,
-		leader:        leader,
-		termination:   termination,
-		captures:      captures,
-		stdoutPipe:    stdoutPipe,
-		stderrPipe:    stderrPipe,
-		terminal:      make(chan struct{}, 1),
-	}
 }
 
 func (e *providerExecution) semanticTerminal() bool {
@@ -678,11 +739,11 @@ func (e *providerExecution) reportLifecycle(snapshot providerLifecycleSnapshot) 
 	snapshot.ObservedAt = time.Now().UTC()
 	snapshot.StdoutDrained, snapshot.StderrDrained = e.stdoutDrained.Load(), e.stderrDrained.Load()
 	snapshot.StdoutReaderDone, snapshot.StderrReaderDone = e.stdoutReaderDone.Load(), e.stderrReaderDone.Load()
-	snapshot.StdoutWritersClosed = snapshot.StdoutDrained || providerPipeWritersClosed(e.stdoutPipe)
-	snapshot.StderrWritersClosed = snapshot.StderrDrained || providerPipeWritersClosed(e.stderrPipe)
+	snapshot.StdoutWritersClosed = snapshot.StdoutDrained || providerPipeWritersClosed(e.pipes.stdout)
+	snapshot.StderrWritersClosed = snapshot.StderrDrained || providerPipeWritersClosed(e.pipes.stderr)
 	snapshot.Build = e.buildIdentity
 	snapshot.Recovery = e.command.MuseBaseline
-	return json.NewEncoder(e.captures.events).Encode(providerEvent{Kind: "lifecycle", ReceivedAt: snapshot.ObservedAt, Lifecycle: &snapshot})
+	return json.NewEncoder(e.events).Encode(providerEvent{Kind: "lifecycle", ReceivedAt: snapshot.ObservedAt, Lifecycle: &snapshot})
 }
 
 func (e *providerExecution) setFailure(err error) {
@@ -698,13 +759,15 @@ func (e *providerExecution) setFailure(err error) {
 	e.termination.request()
 }
 
-func (e *providerExecution) consumeEvent(event providerEvent) error {
-	current, loadErr := loadRunRecord(e.root, e.run.Record.ID)
+// consume applies one provider event to the run record and the pending result.
+func (e *providerExecution) consume(event providerEvent) error {
+	run := e.run
+	current, loadErr := loadRunRecord(e.root, run.Record.ID)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.usage = latestUsage(e.usage, e.command.RunMode, event)
 	if event.checkpoint != nil {
-		e.run.checkpoint = *event.checkpoint
+		run.checkpoint = *event.checkpoint
 	}
 	if loadErr == nil && current.State == dispatchStateCancelled {
 		e.preExecutionRejection = false
@@ -716,15 +779,15 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 		return e.semanticErr
 	}
 	now := time.Now().UTC()
-	e.run.Record.LastActivityAt = &now
-	delivery := e.run.Record.PromptDelivery
+	run.Record.LastActivityAt = &now
+	delivery := run.Record.PromptDelivery
 	if e.command.Provider == AgentMuse && event.Kind == eventSession && event.RootID != "" {
-		e.run.Record.PromptDelivery = promptDelivered
-		e.run.Record.MuseRootID = event.RootID
-		e.run.Record.MuseRootCursor = event.Cursor
-		e.run.Record.MuseRootSequence = event.Sequence
+		run.Record.PromptDelivery = promptDelivered
+		run.Record.MuseRootID = event.RootID
+		run.Record.MuseRootCursor = event.Cursor
+		run.Record.MuseRootSequence = event.Sequence
 		if event.Recovery != nil {
-			e.run.Record.MuseRecovery = event.Recovery
+			run.Record.MuseRecovery = event.Recovery
 		}
 	}
 	switch event.Kind {
@@ -734,10 +797,10 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 			return err
 		}
 		if e.command.Provider == AgentClaude {
-			e.run.Record.PromptDelivery = promptDelivered
+			run.Record.PromptDelivery = promptDelivered
 		}
 		e.result.SessionID = event.SessionID
-		e.run.Record.ProviderSessionID = event.SessionID
+		run.Record.ProviderSessionID = event.SessionID
 		// Only this reader updates run.Record. Local persistence must not
 		// hold the result lock needed by provider shutdown containment.
 		e.mu.Unlock()
@@ -753,11 +816,11 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 			// The synchronous session event is the last step before
 			// the prompt request. The revision-checked write below must
 			// revoke non-delivery before any prompt bytes can escape.
-			e.run.Record.PromptDelivery = statusUnknown
+			run.Record.PromptDelivery = statusUnknown
 		}
 	case eventProgress:
 		if e.command.progressProvesDelivery(event.Activity) {
-			e.run.Record.PromptDelivery = promptDelivered
+			run.Record.PromptDelivery = promptDelivered
 		}
 		if event.Activity == "muse_waiting_for_background_answer" || event.Activity == "claude_waiting_for_background_tasks" {
 			e.pendingWorkflow = true
@@ -766,10 +829,10 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 			e.lastDiagnostic = event.Reason
 		}
 	case eventAnswer:
-		e.run.Record.PromptDelivery = promptDelivered
+		run.Record.PromptDelivery = promptDelivered
 		e.pendingAnswer = event.Answer
 		e.result.AnswerSeen = true
-		e.run.Record.LastOutputAt = &now
+		run.Record.LastOutputAt = &now
 	case eventContinuation:
 		e.pendingWorkflow = true
 		e.result.Complete = false
@@ -777,12 +840,12 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 		e.pendingAnswer = ""
 		notifyTerminal(e.terminal)
 	case eventComplete:
-		e.run.Record.PromptDelivery = promptDelivered
+		run.Record.PromptDelivery = promptDelivered
 		e.pendingWorkflow = false
 		e.result.Complete = true
 		notifyTerminal(e.terminal)
 	case eventFailure:
-		if e.command.allowPreExecutionRejection(event, e.result, e.run.Record, e.semanticErr) {
+		if e.command.allowPreExecutionRejection(event, e.result, run.Record, e.semanticErr) {
 			e.semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
 			e.preExecutionRejection = true
 			notifyTerminal(e.terminal)
@@ -793,11 +856,11 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 		return e.semanticErr
 	}
 	// Never leave new delivery evidence only in memory.
-	if event.Kind == eventProgress && e.run.Record.PromptDelivery == delivery && now.Sub(e.lastPersisted) < progressActivityPersistInterval {
+	if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && now.Sub(e.lastPersisted) < progressActivityPersistInterval {
 		return nil
 	}
 	e.mu.Unlock()
-	writeErr := writeRunRecord(e.run.Dir, &e.run.Record)
+	writeErr := writeRunRecord(run.Dir, &run.Record)
 	e.mu.Lock()
 	if writeErr != nil {
 		if e.semanticErr == nil {
@@ -809,32 +872,29 @@ func (e *providerExecution) consumeEvent(event providerEvent) error {
 	return nil
 }
 
-func (e *providerExecution) recordAndConsumeEvent(event providerEvent) error {
+// consumeProviderEvent records a provider event before applying it.
+func (e *providerExecution) consumeProviderEvent(event providerEvent) error {
 	if err := event.sanitize(e.command.RedactSecrets); err != nil {
 		return err
 	}
 	e.mu.Lock()
 	e.lastEvent = event
 	e.mu.Unlock()
-	if err := json.NewEncoder(e.captures.events).Encode(event); err != nil {
+	if err := json.NewEncoder(e.events).Encode(event); err != nil {
 		return err
 	}
 	if event.Kind == eventFailure {
-		snapshot := providerLifecycleSnapshot{
-			Trigger:              "protocol_rejection",
-			LeaderObservation:    processStatus(e.leader.PID, e.leader.ProcessStartIdentity),
-			TerminationRequested: e.termination.hasRequested(),
-		}
+		snapshot := providerLifecycleSnapshot{Trigger: "protocol_rejection", LeaderObservation: processStatus(e.leader.PID, e.leader.ProcessStartIdentity), TerminationRequested: e.termination.hasRequested()}
 		_, snapshot.GroupObservation, snapshot.GroupProof = observeTermination(e.leader)
 		if err := e.reportLifecycle(snapshot); err != nil {
 			return err
 		}
 	}
-	return e.consumeEvent(event)
+	return e.consume(event)
 }
 
 func (e *providerExecution) consumeClaudeLineage(evidence claudeLineageEvidence) error {
-	if writeErr := json.NewEncoder(e.captures.lineage).Encode(evidence); writeErr != nil {
+	if writeErr := json.NewEncoder(e.lineage).Encode(evidence); writeErr != nil {
 		return writeErr
 	}
 	activity := "claude_lineage_invalid"
@@ -846,29 +906,29 @@ func (e *providerExecution) consumeClaudeLineage(evidence claudeLineageEvidence)
 	case lineageKindTaskTerminal:
 		activity = "claude_task_" + evidence.Status
 	}
-	return e.consumeEvent(providerEvent{Kind: eventProgress, Activity: activity})
+	return e.consume(providerEvent{Kind: eventProgress, Activity: activity})
 }
 
-func (e *providerExecution) runProviderStream(pipes *providerPipes, prompt []byte) error {
+// readProviderEvents runs the provider's event loop until its stdout ends.
+func (e *providerExecution) readProviderEvents(prompt []byte) error {
+	command, stdoutPipe := e.command, e.pipes.stdout
 	switch {
-	case e.command.UseACP:
-		return runACPDispatch(pipes.acpWrite, e.stdoutPipe, e.captures.stdout, e.command, prompt, e.root, e.run, e.recordAndConsumeEvent, &e.pipesForceClosed)
-	case e.command.usesRPC():
-		return runCodexIsolatedDispatch(pipes.acpWrite, e.stdoutPipe, e.captures.stdout, e.command, prompt, e.root, e.run, e.recordAndConsumeEvent, &e.pipesForceClosed)
+	case command.UseACP:
+		return runACPDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+	case command.usesRPC():
+		return runCodexIsolatedDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 	default:
-		return readStructuredEventsWithSessionMCP(
-			e.stdoutPipe, e.captures.stdout,
-			e.command.Provider, e.command.SessionID, e.command.ClaudeLineage, e.command.ClaudeYOLO, e.command.SessionMCPServers,
-			e.recordAndConsumeEvent, e.consumeClaudeLineage, e.command.MuseBaseline,
-		)
+		return readStructuredEventsWithSessionMCP(stdoutPipe, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)
 	}
 }
 
-func (e *providerExecution) startStreamReaders(pipes *providerPipes, prompt []byte) (chan error, chan error) {
-	streamErr := make(chan error, 1)
-	stderrErr := make(chan error, 1)
+// startReaders drains provider stdout and stderr, reporting each reader's
+// result on its returned channel.
+func (e *providerExecution) startReaders(prompt []byte) (streamErr, stderrErr chan error) {
+	streamErr = make(chan error, 1)
+	stderrErr = make(chan error, 1)
 	go func() {
-		err := e.runProviderStream(pipes, prompt)
+		err := e.readProviderEvents(prompt)
 		e.stdoutDrained.Store(err == nil)
 		e.stdoutReaderDone.Store(true)
 		err = filterForcedPipeClose(err, &e.pipesForceClosed)
@@ -878,7 +938,7 @@ func (e *providerExecution) startStreamReaders(pipes *providerPipes, prompt []by
 		streamErr <- err
 	}()
 	go func() {
-		_, err := io.Copy(e.captures.stderr, e.stderrPipe)
+		_, err := io.Copy(e.stderr, e.pipes.stderr)
 		e.stderrDrained.Store(err == nil)
 		e.stderrReaderDone.Store(true)
 		err = filterForcedPipeClose(err, &e.pipesForceClosed)
@@ -890,11 +950,10 @@ func (e *providerExecution) startStreamReaders(pipes *providerPipes, prompt []by
 	return streamErr, stderrErr
 }
 
-func (e *providerExecution) finalize(
-	signal os.Signal,
-	bridgeDrained bool,
-	inputErr, streamResult, stderrResult, waitErr, terminationErr error,
-) (executionResult, error) {
+// finalize resolves the execution result once the provider and its readers
+// have stopped.
+func (e *providerExecution) finalize(signal os.Signal, bridgeDrained bool, inputErr, streamResult, stderrResult, waitErr, terminationErr error) (executionResult, error) {
+	provider := e.command.Provider
 	e.mu.Lock()
 	currentSemanticErr := e.semanticErr
 	diagnostic := e.lastDiagnostic
@@ -903,15 +962,14 @@ func (e *providerExecution) finalize(
 		streamResult == nil && stderrResult == nil &&
 		!e.pipesForceClosed.Load() && !e.termination.hasRequested() &&
 		terminationErr == nil && providerExitedNormally(waitErr)
-	e.result.Usage = e.usage
 	result := e.result
-	terminalAnswer := e.pendingAnswer
+	result.Usage = e.usage
+	result.Answer = e.pendingAnswer
 	e.mu.Unlock()
-
-	primaryErr := resolveProviderPrimaryError(e.command.Provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
+	primaryErr := resolveProviderPrimaryError(provider, signal, currentSemanticErr, rejectedBeforeExecution, streamResult, stderrResult, waitErr, diagnostic)
 	if inputErr != nil && signal == nil && !rejectedBeforeExecution {
 		if primaryErr == nil {
-			primaryErr = withProviderDiagnostic(providerSemanticError(e.command.Provider, inputErr, false), diagnostic)
+			primaryErr = withProviderDiagnostic(providerSemanticError(provider, inputErr, false), diagnostic)
 		} else {
 			primaryErr = errors.Join(primaryErr, inputErr)
 		}
@@ -923,155 +981,9 @@ func (e *providerExecution) finalize(
 		return executionResult{Usage: result.Usage}, primaryErr
 	}
 	if !result.Complete || !result.AnswerSeen || result.SessionID == "" {
-		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", e.command.Provider)), diagnostic)
+		return executionResult{Usage: result.Usage}, withProviderDiagnostic(exitError(ExitTargetFailure, fmt.Sprintf("%s dispatch completed without required terminal result, session ID, and final answer", provider)), diagnostic)
 	}
-	result.Answer = terminalAnswer
 	return result, nil
-}
-
-func finishProviderExecution(
-	command providerCommand,
-	run *dispatchRun,
-	pipes *providerPipes,
-	host *isolatedbridge.Host,
-	termination *providerTermination,
-	sessionMCP *asyncSessionMCPStopper,
-	approvalObserver *museApprovalObserver,
-	setFailure func(error),
-	terminationErr error,
-) (bool, error, error) {
-	bridgeDrained := command.Isolated == nil
-	var inputErr error
-	if host != nil {
-		_ = pipes.stdout.Close()
-		bridgeDrained, inputErr = host.Finish()
-		// Join any termination requested by the last input write.
-		if terminationErr == nil && termination.hasRequested() {
-			terminationErr = termination.providerStopped()
-		}
-	}
-	sessionMCPErr := sessionMCP.wait()
-	// Stop the observer first: an isolated observer runs in a helper container
-	// that the run-wide removal below would otherwise kill underneath it.
-	if err := approvalObserver.stop(); err != nil {
-		setFailure(err)
-	}
-	if command.Isolated != nil {
-		if rmErr := isolatedRunContainers(command.Env, run.Record).Remove(); rmErr != nil {
-			terminationErr = errors.Join(terminationErr, rmErr)
-		}
-	}
-	if sessionMCPErr != nil {
-		terminationErr = errors.Join(terminationErr, sessionMCPErr)
-	}
-	return bridgeDrained, inputErr, terminationErr
-}
-
-func executeProviderWithTermination(
-	command providerCommand,
-	prompt []byte,
-	run *dispatchRun,
-	root string,
-	newCommand CommandFactory,
-	persist func(string) error,
-	newTermination providerTerminationFactory,
-) (executionResult, error) {
-	if newCommand == nil {
-		newCommand = defaultProviderCommandFactory
-	}
-	captures, err := openProviderCaptures(run, command)
-	if err != nil {
-		return executionResult{}, err
-	}
-	defer captures.close()
-
-	cmd := newCommand(command.Path, command.Args...)
-	cmd.Dir = command.WorkDir
-	if cmd.Dir == "" {
-		cmd.Dir = root
-	}
-	cmd.Env = command.Env
-	var pipes providerPipes
-	defer pipes.close()
-	if err := pipes.open(cmd, command, run.Dir, prompt); err != nil {
-		return executionResult{}, err
-	}
-	prepareProviderProcessGroup(cmd)
-	buildIdentity := currentBuildIdentity()
-	run.Record.AgentLayerBuild = buildIdentity
-	if err := recordIsolatedHelperIntent(root, run, command); err != nil {
-		return executionResult{}, err
-	}
-	if err := prepareMuseRecoveryBaseline(&command, run, root); err != nil {
-		return executionResult{}, err
-	}
-
-	approvalObserver, observerErr := startMuseApprovalObserver(command, root)
-	if observerErr != nil {
-		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
-	}
-	if err := startFencedProvider(root, run, cmd, command, !command.usesRPC()); err != nil {
-		// A failed isolated launch has already removed the observer's helper
-		// container by run label, so the observer's own exit is not a finding.
-		_ = approvalObserver.stop()
-		return executionResult{}, err
-	}
-	pipes.closeChildEnds()
-
-	leader := RunRecord{
-		PID:                  run.Record.PID,
-		ProcessGroupID:       run.Record.ProcessGroupID,
-		ProcessStartIdentity: run.Record.ProcessStartIdentity,
-	}
-	termination, err := newTermination(cmd, run.Record, providerTerminationGrace)
-	if err != nil {
-		_ = approvalObserver.stop()
-		return executionResult{}, stopUnpublishedProvider(cmd, command.Env, run.Record,
-			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
-			"verify dispatch provider process-group ownership and prove group death")
-	}
-	// Install cancellation before starting the handshake.
-	muxCtx, cancelMux := context.WithCancel(context.Background())
-	defer cancelMux()
-	if command.Isolated != nil {
-		termination.onBeforeStop = cancelMux
-		termination.onStop = func() error {
-			return isolatedRunContainers(command.Env, run.Record).Remove()
-		}
-	}
-	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
-	defer stopForwarder()
-
-	execState := newProviderExecution(command, root, run, persist, buildIdentity, leader, termination, captures, pipes.stdout, pipes.stderr)
-	if approvalObserver != nil {
-		go func() {
-			if err := approvalObserver.wait(); err != nil {
-				execState.setFailure(err)
-			}
-		}()
-	}
-	streamErr, stderrErr := execState.startStreamReaders(&pipes, prompt)
-
-	var host *isolatedbridge.Host
-	if command.Isolated != nil {
-		host, err = pipes.startMux(muxCtx, command, prompt, termination.request, execState.setFailure)
-		if err != nil {
-			execState.setFailure(err)
-		}
-	}
-
-	sessionMCP := newAsyncSessionMCPStopper(run.Dir)
-	streamResult, stderrResult, waitErr, terminationErr := awaitProviderCompletion(
-		cmd, termination, leader.PID, leader.ProcessGroupID, leader.ProcessStartIdentity,
-		pipes.stdout, pipes.stderr, &execState.pipesForceClosed, streamErr, stderrErr,
-		execState.terminal, execState.setFailure, execState.semanticTerminal, execState.reportLifecycle, sessionMCP.start,
-	)
-	sessionMCP.start()
-
-	bridgeDrained, inputErr, terminationErr := finishProviderExecution(
-		command, run, &pipes, host, termination, sessionMCP, approvalObserver, execState.setFailure, terminationErr,
-	)
-	return execState.finalize(caughtSignal(), bridgeDrained, inputErr, streamResult, stderrResult, waitErr, terminationErr)
 }
 
 func notifyTerminal(terminal chan<- struct{}) {
