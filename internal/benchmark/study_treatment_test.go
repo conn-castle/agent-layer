@@ -179,18 +179,12 @@ func TestStudyMCPContractRejectsLiteralCookieAndCredentialValues(t *testing.T) {
 func TestStudyMCPContractEncodesNoServersAsArray(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	data, err := os.ReadFile(configPath) // #nosec G304 -- configPath is a test-owned temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustReadFile(t, configPath)
 	contract, _, err := studyMCPContract(data, configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := json.Marshal(contract)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded := mustMarshalJSON(t, contract)
 	if string(encoded) != `{"servers":[]}` {
 		t.Fatalf("empty MCP preflight contract = %s, want servers array", encoded)
 	}
@@ -199,10 +193,7 @@ func TestStudyMCPContractEncodesNoServersAsArray(t *testing.T) {
 func TestStudyMCPContractRejectsLiteralProviderNativeCredentials(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	base, err := os.ReadFile(configPath) // #nosec G304 -- configPath is a test-owned temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := mustReadFile(t, configPath)
 	for _, candidate := range []struct {
 		name string
 		body string
@@ -223,10 +214,7 @@ func TestStudyMCPContractRejectsLiteralProviderNativeCredentials(t *testing.T) {
 func TestStudyMCPContractTracksNestedCredentialContextAndCredentialFlags(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	base, err := os.ReadFile(configPath) // #nosec G304 -- configPath is a test-owned temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := mustReadFile(t, configPath)
 	privateKeyPEM := "\n[agents.codex.agent_specific.provider]\nprivate-key = '''" +
 		"-----BEGIN " + "PRIVATE KEY-----\nmaterial\n-----END " + "PRIVATE KEY-----" + "'''\n"
 	for _, candidate := range []struct {
@@ -264,10 +252,7 @@ func TestStudyMCPContractTracksNestedCredentialContextAndCredentialFlags(t *test
 func TestStudyMCPContractAllowsAndCarriesProviderNativeCredentialReferences(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	base, err := os.ReadFile(configPath) // #nosec G304 -- configPath is a test-owned temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := mustReadFile(t, configPath)
 	data := append([]byte(nil), base...)
 	data = append(data, []byte(`
 [agents.codex.agent_specific.provider]
@@ -469,10 +454,7 @@ func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T
 	t.Parallel()
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)}, model: model, effort: effort,
 		inputs: studyExperimentInputs{Config: configPath},
@@ -518,8 +500,7 @@ func TestStudyTreatmentBundleConfigOnlyStagesRuntimeWithoutWorkflow(t *testing.T
 }
 
 func TestStudyCodexTreatmentBundlesSyncWithoutWarnings(t *testing.T) {
-	model, effort, err := ParseModelSelection("luna:low")
-	require.NoError(t, err)
+	model, effort := mustParseModel(t, "luna:low")
 	for _, tc := range []struct {
 		name, configFile, content, mode string
 	}{
@@ -721,19 +702,11 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	configData, err := os.ReadFile(configPath) // #nosec G304 -- configPath is created inside this test's private temporary directory.
-	if err != nil {
-		t.Fatal(err)
-	}
+	configData := mustReadFile(t, configPath)
 	configData = []byte(strings.ReplaceAll(string(configData), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true"))
 	configData = []byte(strings.Replace(string(configData), `mode = "all"`, `mode = "yolo"`, 1))
-	if err := os.WriteFile(configPath, configData, 0o600); err != nil { // #nosec G703 -- configPath is the test-owned fixture returned above.
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, configPath, configData, 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	experiment := preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
 		model:           model,
@@ -766,10 +739,7 @@ func TestStudyTreatmentBundleIdentityIsDeterministic(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, string(codex), `web_search = "disabled"`)
 	}
-	trust, err := os.ReadFile(filepath.Join(first.Root, ".grok-config", "trusted_folders.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	trust := mustReadFile(t, filepath.Join(first.Root, ".grok-config", "trusted_folders.toml"))
 	if !strings.Contains(string(trust), "[folders.\"/app\"]\ntrusted = true\ndecided_at = 0\n") {
 		t.Fatalf("benchmark Grok trust projection is not deterministic:\n%s", trust)
 	}
@@ -794,20 +764,12 @@ func TestStudyTreatmentBundleIdentityIgnoresHostInstalledAl(t *testing.T) {
 	}
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	configData, err := os.ReadFile(configPath) // #nosec G304 -- configPath is created inside this test's private temporary directory.
-	if err != nil {
-		t.Fatal(err)
-	}
+	configData := mustReadFile(t, configPath)
 	// Enable every client: JSON (Claude, VS Code, Copilot, Antigravity) and
 	// TOML (Codex, Grok) launcher encodings are both covered.
 	configData = []byte(strings.ReplaceAll(string(configData), "enabled = false", "enabled = true"))
-	if err := os.WriteFile(configPath, configData, 0o600); err != nil { // #nosec G703 -- configPath is the test-owned fixture returned above.
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, configPath, configData, 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	experiment := preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
 		model:           model,
@@ -819,12 +781,7 @@ func TestStudyTreatmentBundleIdentityIgnoresHostInstalledAl(t *testing.T) {
 	build := func(installDir string) *TreatmentBundle {
 		t.Helper()
 		entry := filepath.Join(installDir, "al")
-		if err := os.MkdirAll(installDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(entry, []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- test-owned executable fixture.
-			t.Fatal(err)
-		}
+		mustWriteFile(t, entry, []byte("#!/bin/sh\n"), 0o700)
 		t.Setenv("PATH", installDir+string(os.PathListSeparator)+hostPath)
 		bundle, err := buildStudyTreatmentBundle(root, experiment)
 		if err != nil {
@@ -887,8 +844,7 @@ command = "mcp-tool"
 env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- configPath is the test-owned fixture path.
-	model, effort, err := ParseModelSelection("luna:low")
-	require.NoError(t, err)
+	model, effort := mustParseModel(t, "luna:low")
 	t.Setenv("AL_STDIO_TOKEN", "host-value-al")
 	t.Setenv("CUSTOM_HOST_TOKEN", "host-value-custom")
 
@@ -940,7 +896,7 @@ func TestTreatmentStudyDryRunIdentityIsDeterministicAcrossInvocations(t *testing
 	if runtimePreflights != 2 {
 		t.Fatalf("second identical dry run should reuse the first run's preflight receipts: executed %d runtime preflights", runtimePreflights)
 	}
-	studies, err := os.ReadDir(filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "studies"))
+	studies, err := os.ReadDir(deepSWEStatePath(root, "studies"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1020,10 +976,7 @@ func TestStudyTreatmentBundleUsesCertifiedAMD64Target(t *testing.T) {
 	// is deliberately derived only from the certified task container contract.
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{studyExperiment: studyExperiment{Config: "config.toml"}, model: model, effort: effort, inputs: studyExperimentInputs{Config: configPath}})
 	if err != nil {
 		t.Fatal(err)
@@ -1038,17 +991,9 @@ func TestStudySkillsRequireTheDeclaredEntryPrompt(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
 	skills := filepath.Join(root, "skills")
-	if err := os.MkdirAll(skills, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skills, "SKILL.md"), []byte("---\nname: benchmark\n---\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = buildStudyTreatmentBundle(root, preparedStudyExperiment{
+	mustWriteFile(t, filepath.Join(skills, "SKILL.md"), []byte("---\nname: benchmark\n---\n"), 0o600)
+	model, effort := mustParseModel(t, "luna:low")
+	_, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath), Skills: "skills"}, model: model, effort: effort,
 		inputs: studyExperimentInputs{Config: configPath, Skills: skills},
 	})
@@ -1058,38 +1003,9 @@ func TestStudySkillsRequireTheDeclaredEntryPrompt(t *testing.T) {
 }
 
 func TestStudyTreatmentInstructionsRejectExcludedProjectDependencies(t *testing.T) {
-	root := t.TempDir()
-	instructions := filepath.Join(root, "instructions")
-	if err := os.MkdirAll(instructions, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(instructions, "prime.md"), []byte(
-		"Read `CONTEXT.md`, `guides/nick-persona.md`, and `MEMORY.md`.\n",
-	), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err := validateTreatmentInstructionDependencies(instructions)
-	if err == nil || !strings.Contains(err.Error(), "excluded project-local file") ||
-		!strings.Contains(err.Error(), "self-contained benchmark instructions") {
-		t.Fatalf("project-dependent treatment instructions = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(instructions, "prime.md"), []byte(
-		"Inspect the task repository and complete the requested change.\n",
-	), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateTreatmentInstructionDependencies(instructions); err != nil {
-		t.Fatalf("self-contained treatment instructions: %v", err)
-	}
-}
-
-func TestStudyTreatmentInstructionsRejectDefaultMemoryAndUnquotedPersonaDependencies(t *testing.T) {
-	root := t.TempDir()
-	instructions := filepath.Join(root, "instructions")
-	if err := os.MkdirAll(instructions, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	rules := filepath.Join(t.TempDir(), "instructions", "rules.md")
 	for name, body := range map[string]string{
+		"several files":     "Read `CONTEXT.md`, `guides/nick-persona.md`, and `MEMORY.md`.\n",
 		"default memory":    "Use `docs/agent-layer/CONTEXT.md` and docs/agent-layer/DECISIONS.md as needed.\n",
 		"persona guide":     "First read ./guides/team-persona.md.\n",
 		"markdown link":     "Read [project context](CONTEXT.md) before editing.\n",
@@ -1098,14 +1014,17 @@ func TestStudyTreatmentInstructionsRejectDefaultMemoryAndUnquotedPersonaDependen
 		"guide fragment":    "Read ./guides/team-persona.md#role first.\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(instructions, "rules.md"), []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := validateTreatmentInstructionDependencies(instructions); err == nil ||
-				!strings.Contains(err.Error(), "excluded project-local file") {
+			mustWriteFile(t, rules, []byte(body), 0o600)
+			if err := validateTreatmentInstructionDependencies(filepath.Dir(rules)); err == nil ||
+				!strings.Contains(err.Error(), "excluded project-local file") ||
+				!strings.Contains(err.Error(), "self-contained benchmark instructions") {
 				t.Fatalf("project-dependent treatment instructions = %v", err)
 			}
 		})
+	}
+	mustWriteFile(t, rules, []byte("Inspect the task repository and complete the requested change.\n"), 0o600)
+	if err := validateTreatmentInstructionDependencies(filepath.Dir(rules)); err != nil {
+		t.Fatalf("self-contained treatment instructions: %v", err)
 	}
 }
 
@@ -1114,20 +1033,10 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
 	skills := filepath.Join(root, "skills", "benchmark")
-	if err := os.MkdirAll(skills, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skills, "SKILL.md"), []byte("---\nname: benchmark\ndescription: Benchmark skill.\n---\n\nDo the task.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(skills, "SKILL.md"), []byte("---\nname: benchmark\ndescription: Benchmark skill.\n---\n\nDo the task.\n"), 0o600)
 	prompt := filepath.Join(root, "prompt.md")
-	if err := os.WriteFile(prompt, []byte("Use {{task}}."), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, prompt, []byte("Use {{task}}."), 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	experiment := preparedStudyExperiment{
 		studyExperiment: studyExperiment{
 			Config: filepath.Base(configPath), Skills: "skills", EntryPrompt: "prompt.md",
@@ -1144,10 +1053,7 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 	if got := bundle.Manifest.RequiredRoles; len(got) != 2 || got[0] != requiredRoleImplementer || got[1] != requiredRolePlanReviewer {
 		t.Fatalf("manifest required roles = %#v", got)
 	}
-	encoded, err := json.Marshal(bundle.Manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded := mustMarshalJSON(t, bundle.Manifest)
 	if !strings.Contains(string(encoded), `"required_dispatch_roles":["implementer","plan-reviewer"]`) {
 		t.Fatalf("constrained manifest encoding = %s", encoded)
 	}
@@ -1160,10 +1066,7 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 	if unconstrained.Manifest.RequiredRoles != nil {
 		t.Fatalf("unconstrained manifest roles = %#v", unconstrained.Manifest.RequiredRoles)
 	}
-	encoded, err = json.Marshal(unconstrained.Manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded = mustMarshalJSON(t, unconstrained.Manifest)
 	if !strings.Contains(string(encoded), `"required_dispatch_roles":null`) {
 		t.Fatalf("unconstrained manifest encoding = %s", encoded)
 	}
@@ -1183,13 +1086,8 @@ func TestStudyTreatmentBundlePropagatesRequiredDispatchRoles(t *testing.T) {
 
 func TestTreatmentManifestKeepsExplicitEmptyRolesByteCompatible(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("content\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(root, "file.txt"), []byte("content\n"), 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	dispatch := defaultTreatmentDispatchConfig(model, effort)
 	omitted, err := treatmentManifest(root, TreatmentInstructionsAndSkills, nil, dispatch)
 	if err != nil {
@@ -1210,10 +1108,7 @@ func TestTreatmentManifestKeepsExplicitEmptyRolesByteCompatible(t *testing.T) {
 	if left != right || omitted.RequiredRoles != nil || empty.RequiredRoles != nil {
 		t.Fatalf("explicit empty roles changed unconstrained manifest identity: omitted=%#v empty=%#v", omitted, empty)
 	}
-	encoded, err := json.Marshal(omitted)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded := mustMarshalJSON(t, omitted)
 	if !strings.Contains(string(encoded), `"required_dispatch_roles":null`) {
 		t.Fatalf("unconstrained manifest encoding = %s", encoded)
 	}
@@ -1237,22 +1132,13 @@ func TestStudyTreatmentPinRejectsMutatedPinMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinPath := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "study-pins", pinned.ManifestHash, "pin.json")
-	var pin studyTreatmentPin
-	if err := readStudyJSON(pinPath, &pin); err != nil {
-		t.Fatal(err)
-	}
+	pinPath := deepSWEStatePath(repoRoot, "study-pins", pinned.ManifestHash, "pin.json")
+	pin := mustReadStudyJSON[studyTreatmentPin](t, pinPath)
 	if pin.SchemaVersion != studyTreatmentPinSchema || pin.PinID != pinned.ManifestHash || pin.Architecture != benchmarkTaskContainerArchitecture {
 		t.Fatalf("study pin has unexpected schema/identity: %#v", pin)
 	}
 	pin.SchemaVersion = "deepswe-matrix-treatment-pin-v1"
-	data, err := json.Marshal(pin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pinPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, pinPath, pin)
 	candidate := copyStudyTreatmentBundle(t, pinned)
 	if _, err := pinStudyTreatmentBundle(repoRoot, BenchmarkSourceDeepSWE, candidate); err == nil || !strings.Contains(err.Error(), "conflicts with immutable content") {
 		t.Fatalf("mutated study pin was accepted: %v", err)
@@ -1268,17 +1154,12 @@ func TestStudyTreatmentPinRejectsConcurrentPublisherMetadataConflict(t *testing.
 		if err := copyRequiredTree(filepath.Join(stage, "bundle"), filepath.Join(destination, "bundle")); err != nil {
 			t.Fatal(err)
 		}
-		var winner studyTreatmentPin
-		if err := readStudyJSON(filepath.Join(stage, "pin.json"), &winner); err != nil {
-			t.Fatal(err)
-		}
+		winner := mustReadStudyJSON[studyTreatmentPin](t, filepath.Join(stage, "pin.json"))
 		// The competing bundle has identical bytes, so validating it with the
 		// caller's metadata would accept it. Its persisted architecture is not
 		// the certified task architecture and must be rejected from the pin.
 		winner.Architecture = "arm64"
-		if err := writeJSON(filepath.Join(destination, "pin.json"), winner); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteJSON(t, filepath.Join(destination, "pin.json"), winner)
 		return os.ErrExist
 	}
 	t.Cleanup(func() { renameStudyTreatmentPin = originalRename })
@@ -1291,12 +1172,7 @@ func TestStudyTreatmentPinRejectsConcurrentPublisherMetadataConflict(t *testing.
 func TestBenchmarkCredentialBoundaryLoadsOnlyDeclaredNames(t *testing.T) {
 	repoRoot := t.TempDir()
 	envPath := filepath.Join(repoRoot, ".agent-layer", ".env")
-	if err := os.MkdirAll(filepath.Dir(envPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(envPath, []byte("AL_USED=from-file\nAL_UNUSED=must-not-cross\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, envPath, []byte("AL_USED=from-file\nAL_UNUSED=must-not-cross\n"), 0o600)
 	t.Setenv("AL_FALLBACK", "from-process")
 	values, err := benchmarkCredentialValues(repoRoot, &TreatmentBundle{CredentialNames: []string{"AL_FALLBACK", "AL_USED"}})
 	if err != nil {
@@ -1318,16 +1194,8 @@ func TestBenchmarkCredentialBoundaryLoadsOnlyDeclaredNames(t *testing.T) {
 func TestStudyCredentialInjectionUsesEnvironmentAndNormalEnvFileBoundary(t *testing.T) {
 	repoRoot := t.TempDir()
 	authentication := filepath.Join(repoRoot, ".codex", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(authentication), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(authentication, []byte(`{"token":"provider-auth"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, authentication, []byte(`{"token":"provider-auth"}`), 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	const sentinel = "credential-value-must-not-reach-argv" // #nosec G101 -- deliberately non-secret test sentinel.
 	t.Setenv("AL_MCP_TOKEN", sentinel)
 	arguments, err := treatmentPierArguments(ExecutionRequest{
@@ -1410,9 +1278,7 @@ func TestScaffoldConfigBytes(t *testing.T) {
 func writeStudyTreatmentConfig(t *testing.T, root string) string {
 	t.Helper()
 	path := filepath.Join(root, "config.toml")
-	if err := os.WriteFile(path, []byte(studyTreatmentConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(studyTreatmentConfig), 0o600)
 	return path
 }
 
@@ -1420,12 +1286,7 @@ func minimalStudyTreatmentBundle(t *testing.T) *TreatmentBundle {
 	t.Helper()
 	root := t.TempDir()
 	adapter := filepath.Join(root, "adapter", "pier_agent_layer.py")
-	if err := os.MkdirAll(filepath.Dir(adapter), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(adapter, []byte("adapter\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, adapter, []byte("adapter\n"), 0o600)
 	manifest, err := treatmentManifest(root, TreatmentInstructionsOnly, nil, TreatmentDispatchConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -1475,12 +1336,8 @@ func setupHostUserConfig(t *testing.T) {
 	if err := config.InitUserConfig(userDir); err != nil {
 		t.Fatalf("InitUserConfig: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(userDir, "instructions", "personal.md"), []byte("HOST_PERSONAL_SECRET_RULE\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(userDir, "config.toml"), []byte("[[instructions.local]]\nselectors = [\"personal.md\"]\norder = 0\n"), 0o600)
+	mustWriteFile(t, filepath.Join(userDir, "instructions", "personal.md"), []byte("HOST_PERSONAL_SECRET_RULE\n"), 0o600)
 	t.Setenv(config.EnvXDGConfigHome, xdgRoot)
 	t.Setenv(config.EnvNoUserConfig, "")
 }

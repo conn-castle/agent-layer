@@ -3,7 +3,6 @@
 package benchmark
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +11,36 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 )
+
+// stagePierContractAssets writes the checked-in adapter, dispatch gate, and task
+// environment to a new directory for runPierContractPython.
+func stagePierContractAssets(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"pier_agent_layer.py", "al_dispatch_gate.py"} {
+		data, err := treatmentAssets.ReadFile("assets/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWriteFile(t, filepath.Join(dir, name), data, 0o600)
+	}
+	mustWriteFile(t, filepath.Join(dir, "pier_task_environment.py"), pierTaskEnvironment, 0o600)
+	return dir
+}
+
+// runPierContractPython runs script against the pinned Pier with dir as its
+// PYTHONPATH, as production does. Replacing the inherited value keeps a local
+// Pier checkout from shadowing the pinned package. The script receives dir as
+// sys.argv[1], followed by args.
+func runPierContractPython(t *testing.T, dir, script string, args ...string) {
+	t.Helper()
+	args = append([]string{"--from", "datacurve-pier==" + PierVersion, "python", "-c", script, dir}, args...)
+	command := exec.CommandContext(t.Context(), "uvx", args...) // #nosec G204 -- embedded tests load checked-in assets against their pinned runtime.
+	command.Env = replaceEnvValue(os.Environ(), "PYTHONPATH", dir)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("pinned Pier contract failed: %v\n%s", err, output)
+	}
+}
 
 func TestBareCustomProviderLoadsThroughPinnedPierFactory(t *testing.T) {
 	stage := t.TempDir()
@@ -37,33 +66,18 @@ agent = AgentFactory.create_agent_from_import_path(
 )
 assert agent.name() == "grok"
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script) // #nosec G204 -- pinned Pier constructs the embedded benchmark adapter.
-	command.Env = replaceEnvValue(os.Environ(), "PYTHONPATH", path)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("pinned Pier failed to construct staged bare adapter: %v\n%s", err, output)
-	}
+	runPierContractPython(t, path, script)
 }
 
 func TestGrokDryRunAndPaidExecutionUseDisposableContainerSandbox(t *testing.T) {
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "pier_agent_layer.py")
-	if err := os.WriteFile(path, adapter, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	script := `
 import asyncio
-import importlib.util
 import json
 import sys
 import tempfile
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("pier_agent_layer", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+import pier_agent_layer as module
 
 class Environment:
     async def upload_file(self, source, destination):
@@ -120,24 +134,12 @@ assert dry_checkpoint is None
 assert paid_checkpoint["schema"] == "agent-layer-provider-checkpoint-v1"
 assert paid_checkpoint["agent_result"] == {}
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, path) // #nosec G204 -- embedded test loads the checked-in adapter against its pinned runtime.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("render Grok sandbox commands: %v\n%s", err, output)
-	}
+	runPierContractPython(t, stagePierContractAssets(t), script)
 }
 
 func TestPinnedStreamAdaptersImplementPierInstallAndEgressContracts(t *testing.T) {
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "pier_agent_layer.py")
-	if err := os.WriteFile(path, adapter, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	script := `
 import asyncio
-import importlib.util
 import inspect
 import json
 import os
@@ -151,10 +153,7 @@ from pier.trial.trial import Trial
 retrying_verify = Trial._verify_with_retry
 single_verify = getattr(retrying_verify, "__wrapped__", None)
 assert single_verify is not None
-spec = importlib.util.spec_from_file_location("pier_agent_layer", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
+import pier_agent_layer as module
 assert Trial._verify_with_retry is single_verify
 with tempfile.TemporaryDirectory() as directory:
     bundle = Path(directory)
@@ -298,33 +297,19 @@ except OSError as error:
     assert str(error) == "simulated checkpoint failure"
 assert commands == ["collected"]
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, path, AntigravityClientVersion, GrokClientVersion) // #nosec G204 -- embedded test loads the checked-in adapter against its pinned runtime.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("pinned Pier adapter contract failed: %v\n%s", err, output)
-	}
+	runPierContractPython(t, stagePierContractAssets(t), script, AntigravityClientVersion, GrokClientVersion)
 }
 
 func TestGrokRetainedStreamValidatorIsDependencyCompleteAndExecutesOffline(t *testing.T) {
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "pier_agent_layer.py")
-	if err := os.WriteFile(path, adapter, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	script := `
 import asyncio
 import base64
-import importlib.util
 import shlex
 import subprocess
 import sys
 import tempfile
 
-spec = importlib.util.spec_from_file_location("pier_agent_layer", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+import pier_agent_layer as module
 
 commands = []
 class Harness:
@@ -350,10 +335,7 @@ with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as stream:
     completed = subprocess.run(["python3", "-c", validator], text=True, capture_output=True)
     assert completed.returncode == 0, completed.stderr
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, path) // #nosec G204 -- embedded test loads the checked-in adapter against its pinned runtime.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("offline Grok retained-stream validation failed: %v\n%s", err, output)
-	}
+	runPierContractPython(t, stagePierContractAssets(t), script)
 }
 
 // TestMCPPreflightAcceptsGeneratedLaunchers runs the adapter's Python 3 MCP
@@ -363,18 +345,10 @@ with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as stream:
 func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 	root := t.TempDir()
 	configPath := writeStudyTreatmentConfig(t, root)
-	configData, err := os.ReadFile(configPath) // #nosec G304 -- configPath is created inside this test's private temporary directory.
-	if err != nil {
-		t.Fatal(err)
-	}
+	configData := mustReadFile(t, configPath)
 	configData = []byte(strings.ReplaceAll(string(configData), "enabled = false", "enabled = true"))
-	if err := os.WriteFile(configPath, configData, 0o600); err != nil { // #nosec G703 -- configPath is the test-owned fixture returned above.
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, configPath, configData, 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	bundle, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 		studyExperiment: studyExperiment{Config: filepath.Base(configPath)},
 		model:           model,
@@ -393,16 +367,9 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 	}
 	readJSON := func(path string) server {
 		t.Helper()
-		var document struct {
+		document := mustReadStudyJSON[struct {
 			MCPServers map[string]server `json:"mcpServers"`
-		}
-		data, err := os.ReadFile(filepath.Join(bundle.Root, path)) // #nosec G304 -- path is a fixed launcher file inside the test-owned bundle.
-		if err == nil {
-			err = json.Unmarshal(data, &document)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		}](t, filepath.Join(bundle.Root, path))
 		return document.MCPServers["agent-layer"]
 	}
 	readTOML := func(path string) server {
@@ -410,11 +377,8 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 		var document struct {
 			MCPServers map[string]server `toml:"mcp_servers"`
 		}
-		data, err := os.ReadFile(filepath.Join(bundle.Root, path)) // #nosec G304 -- path is a fixed launcher file inside the test-owned bundle.
-		if err == nil {
-			err = toml.Unmarshal(data, &document)
-		}
-		if err != nil {
+		data := mustReadFile(t, filepath.Join(bundle.Root, path))
+		if err := toml.Unmarshal(data, &document); err != nil {
 			t.Fatal(err)
 		}
 		return document.MCPServers["agent-layer"]
@@ -462,32 +426,15 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 		{"name": "missing", "kind": "file", "want": false, "document": map[string]any{"mcpServers": map[string]any{}}},
 	}
 	casesPath := filepath.Join(t.TempDir(), "cases.json")
-	data, err := json.Marshal(cases)
-	if err == nil {
-		err = os.WriteFile(casesPath, data, 0o600)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "pier_agent_layer.py")
-	if err := os.WriteFile(path, adapter, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, casesPath, cases)
 	script := `
-import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
 
-spec = importlib.util.spec_from_file_location("pier_agent_layer", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+import pier_agent_layer as module
 for case in json.load(open(sys.argv[2])):
     got = module._validate_mcp_preflight_document(case["kind"], case["document"], module.REMOTE_WORKSPACE)
     assert got == case["want"], (case["name"], got, case["want"])
@@ -501,39 +448,16 @@ for case in json.load(open(sys.argv[2])):
     finally:
         os.unlink(doc_path)
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, path, casesPath) // #nosec G204 -- embedded test loads the checked-in adapter against its pinned runtime.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("MCP preflight rejected a generated launcher: %v\n%s", err, output)
-	}
+	runPierContractPython(t, stagePierContractAssets(t), script, casesPath)
 }
 
 func TestCustomRunnerAdapterAndSimplifiedDispatchGateContracts(t *testing.T) {
-	tmp := t.TempDir()
-	adapterData, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateData, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	adapterPath := filepath.Join(tmp, "pier_agent_layer.py")
-	gatePath := filepath.Join(tmp, "al_dispatch_gate.py")
-	if err := os.WriteFile(adapterPath, adapterData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(gatePath, gateData, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	script := `
-import asyncio, base64, gzip, importlib.util, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile, time
+import asyncio, base64, gzip, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 # 1. Simplified al_dispatch_gate exports policy, bypasses version dispatch, and preserves all args.
-adapter_path, gate_path = sys.argv[1], sys.argv[2]
-gate_spec = importlib.util.spec_from_file_location("al_dispatch_gate", gate_path)
-gate_mod = importlib.util.module_from_spec(gate_spec)
-gate_spec.loader.exec_module(gate_mod)
+import al_dispatch_gate as gate_mod
 with tempfile.TemporaryDirectory() as td:
     constraints = Path(td) / "constraints.json"
     constraints.write_text(json.dumps({"targets": [{"agent": "codex", "model": "gpt-5.6-luna", "reasoning_effort": "low"}]}))
@@ -555,9 +479,7 @@ with tempfile.TemporaryDirectory() as td:
     assert captured["bypass"] == "1" and captured["src_root"] is None
 
 # 2. pier_agent_layer custom-runner install_spec reads pre-packed runner.tar.gz directly (zero re-packing, no secrets).
-spec = importlib.util.spec_from_file_location("pier_agent_layer", adapter_path)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+import pier_agent_layer as mod
 with tempfile.TemporaryDirectory() as td:
     bundle = Path(td) / "bundle"
     bundle.mkdir(parents=True)
@@ -797,23 +719,15 @@ with tempfile.TemporaryDirectory() as td:
     assert ("run_runner", "grok", "grok-4.5", "low") in events and ("finish_run", True) in events, events
     assert events.index(("run_runner", "grok", "grok-4.5", "low")) < events.index(("kill_pgid", 1)) < events.index(("verify_dispatches",)) < events.index(("cleanup_cred",)) < events.index(("finish_run", True)), events
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, adapterPath, gatePath) // #nosec G204 -- pinned Pier tests checked-in adapter & gate.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("custom-runner adapter/gate contract failed: %v\n%s", err, output)
-	}
+	runPierContractPython(t, stagePierContractAssets(t), script)
 }
 
 func TestSWERebenchCleanStartingBaseline(t *testing.T) {
-	adapter, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
+	dir := stagePierContractAssets(t)
 	// Use test-owned storage for the adapter's container scratch files.
-	source := strings.ReplaceAll(string(adapter), "/tmp/agent-layer-", filepath.Join(dir, "agent-layer-"))
-	if err := os.WriteFile(filepath.Join(dir, "pier_agent_layer.py"), []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	adapterPath := filepath.Join(dir, "pier_agent_layer.py")
+	source := strings.ReplaceAll(string(mustReadFile(t, adapterPath)), "/tmp/agent-layer-", filepath.Join(dir, "agent-layer-"))
+	mustWriteFile(t, adapterPath, []byte(source), 0o600)
 	script := `
 import asyncio
 import json
@@ -823,7 +737,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, sys.argv[1])
 import pier_agent_layer as adapter
 
 root = Path(sys.argv[1])
@@ -950,31 +863,17 @@ async def exercise(mode):
 for mode in ("bare", "instructions-only", "instructions-and-skills", "custom-runner"):
     asyncio.run(exercise(mode))
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- tests the pinned adapter with a temporary Git workspace.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("SWE-rebench starting baseline contract failed: %v\n%s", err, output)
-	}
+	runPierContractPython(t, dir, script)
 }
 
 func TestSWERebenchDynamicWorkspaceEgressLockdownAndPatchExportContract(t *testing.T) {
-	dir := t.TempDir()
-	data, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "pier_agent_layer.py"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "pier_task_environment.py"), pierTaskEnvironment, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dir := stagePierContractAssets(t)
 	script := `
 import asyncio, hashlib, json, os, subprocess, sys, tempfile
 from pathlib import Path
 from pier.models.task.config import EnvironmentConfig, NetworkMode
 from pier.models.trial.paths import TrialPaths
 
-sys.path.insert(0, sys.argv[1])
 import pier_agent_layer as adapter
 import pier_task_environment as env_mod
 
@@ -1226,34 +1125,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "read-only fs" in str(exc), exc
     assert len(uploaded) == before_clear_fail, uploaded
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench adapter contracts.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("SWE-rebench Pier contract failed: %v\n%s", err, output)
-	}
+	runPierContractPython(t, dir, script)
 }
 
 func TestSWERebenchPrivateUVPythonAndGitignoredPreflightContract(t *testing.T) {
-	dir := t.TempDir()
-	adapterData, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateData, err := treatmentAssets.ReadFile("assets/al_dispatch_gate.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "pier_agent_layer.py"), adapterData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "al_dispatch_gate.py"), gateData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dir := stagePierContractAssets(t)
 	script := `
 import asyncio, base64, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from pier.models.trial.paths import EnvironmentPaths
 
-sys.path.insert(0, sys.argv[1])
 import pier_agent_layer as adapter
 
 real_python3 = shutil.which("python3")
@@ -1711,8 +1592,5 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (copied_dir / "disp-mid-fail.json").read_text(encoding="utf-8") == '{"id":"disp-mid-fail","state":"running"}\n'
     assert (copied_dir / "disp-mid-fail.stdout").read_text(encoding="utf-8") == "partial-output\n"
 `
-	command := exec.CommandContext(t.Context(), "uvx", "--from", "datacurve-pier=="+PierVersion, "python", "-c", script, dir) // #nosec G204 -- pinned Pier tests SWE-rebench private Python and preflight contracts.
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("SWE-rebench private UV Python & preflight contract failed: %v\n%s", err, output)
-	}
+	runPierContractPython(t, dir, script)
 }

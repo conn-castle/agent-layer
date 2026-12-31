@@ -3,7 +3,6 @@ package benchmark
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -181,14 +180,8 @@ func TestStudySelectionSchemaV3AcceptsPublishedGrokConfigurationMapping(t *testi
 
 func TestStudySelectionLoadsSchemaV3PublishedVariance(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
-	data, err := json.Marshal(selection)
-	if err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(t.TempDir(), "selection.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, path, selection)
 	loaded, identity, err := loadMatrixSelection(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -211,14 +204,9 @@ func TestStudySelectionNamesInvalidSelectorAndSupportedModels(t *testing.T) {
 }
 
 func TestStudySelectionBoundaryRejectsMalformedDocumentsAndTaskScopes(t *testing.T) {
-	selectionData, err := json.Marshal(matrixSelectionFixture())
-	if err != nil {
-		t.Fatal(err)
-	}
+	selectionData := mustMarshalJSON(t, matrixSelectionFixture())
 	path := filepath.Join(t.TempDir(), "selection.json")
-	if err := os.WriteFile(path, selectionData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, selectionData, 0o600)
 	selection, identity, err := loadMatrixSelection(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -262,10 +250,7 @@ func TestStudySchedulerScopesTasksAndStampsWorkerProvenance(t *testing.T) {
 	if len(calls) != 1 || calls[0].Task != "second-task" {
 		t.Fatalf("task filter scheduled %#v", calls)
 	}
-	var result AttemptResult
-	if err := readStudyJSON(armResultPath(arm.StateDir, "second-task", 1), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustReadStudyJSON[AttemptResult](t, armResultPath(arm.StateDir, "second-task", 1))
 	if result.InvocationWorkers != 2 {
 		t.Fatalf("worker provenance = %d, want 2", result.InvocationWorkers)
 	}
@@ -274,13 +259,10 @@ func TestStudySchedulerScopesTasksAndStampsWorkerProvenance(t *testing.T) {
 func TestStudySchedulerOrdersSerialJobsByTaskAcrossArmsAndRepetitions(t *testing.T) {
 	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 2}, {ID: "second-task", RepetitionsPerArm: 2}}
 	first, checksums, environments := schedulerArmFixture(t, tasks)
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	second := matrixArmFixture(filepath.Dir(first.StateDir), "second", ArmTreatment, model, effort, tasks)
 	var starts []string
-	err = executeMatrix(context.Background(), t.TempDir(), checksums, environments, []matrixArm{first, second}, nil, 1, &schedulerExecutor{}, func(job matrixJob) {
+	err := executeMatrix(context.Background(), t.TempDir(), checksums, environments, []matrixArm{first, second}, nil, 1, &schedulerExecutor{}, func(job matrixJob) {
 		starts = append(starts, fmt.Sprintf("%s:%s:%d", job.arm.Label, job.cell.task, job.cell.attempt))
 	})
 	if err != nil {
@@ -385,10 +367,7 @@ func TestStudyExecutionClaimsStudyBeforeSchedulingPaidWork(t *testing.T) {
 
 func schedulerArmFixture(t *testing.T, tasks []benchmarkPlanTask) (matrixArm, map[string]string, map[string]string) {
 	t.Helper()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	arm := matrixArmFixture(t.TempDir(), "scheduler", ArmBaseline, model, effort, tasks)
 	checksums, environments := make(map[string]string, len(tasks)), make(map[string]string, len(tasks))
 	for _, task := range tasks {

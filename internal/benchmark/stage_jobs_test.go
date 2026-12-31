@@ -24,9 +24,7 @@ func unreadableStageJobDir(t *testing.T, stage, name string) string {
 		t.Skip("root can read directories with mode 000")
 	}
 	dir := filepath.Join(stage, "jobs", name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, dir)
 	t.Cleanup(func() {
 		if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- restores the traversal bit on this test-owned directory so cleanup can remove it.
 			t.Errorf("restore test-owned directory permissions: %v", err)
@@ -44,12 +42,7 @@ func unreadableStageJobDir(t *testing.T, stage, name string) string {
 func writeStageJobFile(t *testing.T, stage string, parts ...string) string {
 	t.Helper()
 	path := filepath.Join(append([]string{stage, "jobs"}, parts...)...)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, nil, 0o600)
 	return path
 }
 
@@ -58,9 +51,7 @@ func TestStageJobFilesMatchesFilesInWalkOrder(t *testing.T) {
 	second := writeStageJobFile(t, stage, "trial-b", benchmarkArtifactsDir, benchmarkModelPatchFile)
 	first := writeStageJobFile(t, stage, "trial-a", benchmarkArtifactsDir, benchmarkModelPatchFile)
 	writeStageJobFile(t, stage, "trial-a", benchmarkAgentDir, benchmarkModelPatchFile)
-	if err := os.MkdirAll(filepath.Join(stage, "jobs", "trial-c", benchmarkArtifactsDir, benchmarkModelPatchFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Join(stage, "jobs", "trial-c", benchmarkArtifactsDir, benchmarkModelPatchFile))
 
 	got, err := stageJobFiles(stage, false, isSubmittedModelPatch)
 	if err != nil {
@@ -86,9 +77,7 @@ func TestStageJobFilesMissingJobsRoot(t *testing.T) {
 
 func TestRetainedProviderEvidenceRequiresOneModelPatch(t *testing.T) {
 	stage := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(stage, "jobs"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Join(stage, "jobs"))
 	if _, _, _, err := retainedProviderEvidence(stage, ExecutionRequest{}); err == nil ||
 		!strings.Contains(err.Error(), "has no submitted model.patch") {
 		t.Fatalf("no patch error = %v", err)
@@ -117,13 +106,9 @@ func TestLocateProviderCheckpointToleratesMissingJobsAndRejectsDuplicates(t *tes
 func TestPreserveReplayPatchIgnoresSymlinkedModelPatch(t *testing.T) {
 	stage := t.TempDir()
 	outside := filepath.Join(t.TempDir(), benchmarkModelPatchFile)
-	if err := os.WriteFile(outside, []byte("diff\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, outside, []byte("diff\n"), 0o600)
 	link := filepath.Join(stage, "jobs", "trial-a", benchmarkArtifactsDir, benchmarkModelPatchFile)
-	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Dir(link))
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
@@ -174,21 +159,15 @@ func TestDispatchProviderSessionsPreservesPartialMapAndFirstError(t *testing.T) 
 			stage := t.TempDir()
 			dir := unreadableStageJobDir(t, stage, "z")
 			valid := writeStageJobFile(t, stage, "a", dispatchEvidenceDir, "record.json")
-			if err := os.WriteFile(valid, []byte(`{"provider_session_id":"session-a","state":"completed","terminal_reason":"success"}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, valid, []byte(`{"provider_session_id":"session-a","state":"completed","terminal_reason":"success"}`), 0o600)
 			var failedRecord string
 			switch failure {
 			case "parse":
 				failedRecord = writeStageJobFile(t, stage, "b", dispatchEvidenceDir, "record.json")
-				if err := os.WriteFile(failedRecord, []byte(`{"provider_session_id":`), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				mustWriteFile(t, failedRecord, []byte(`{"provider_session_id":`), 0o600)
 			case "read":
 				failedRecord = filepath.Join(stage, "jobs", "b", dispatchEvidenceDir, "record.json")
-				if err := os.MkdirAll(filepath.Dir(failedRecord), 0o700); err != nil {
-					t.Fatal(err)
-				}
+				mustMkdirAll(t, filepath.Dir(failedRecord))
 				if err := os.Symlink(filepath.Join(stage, "nonexistent-target"), failedRecord); err != nil {
 					t.Fatal(err)
 				}
@@ -232,9 +211,7 @@ func TestWalkStageJobFilesVanishedEntry(t *testing.T) {
 			stage := t.TempDir()
 			first := writeStageJobFile(t, stage, "a", "file")
 			vanishing := filepath.Join(stage, "jobs", "b")
-			if err := os.Mkdir(vanishing, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			mustMkdirAll(t, vanishing)
 			visited := false
 			err := walkStageJobFiles(stage, ignoreMissing, func(path string, _ fs.DirEntry) error {
 				if path != first {

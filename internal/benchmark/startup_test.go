@@ -104,25 +104,16 @@ hidden-test-command
 			t.Fatalf("Pier startup arguments omitted %q: %#v", required, arguments)
 		}
 	}
-	script, err := os.ReadFile(filepath.Join(stage, "task-startup.sh")) // #nosec G304 -- test-owned temporary path.
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := mustReadFile(t, filepath.Join(stage, "task-startup.sh"))
 	if !strings.Contains(string(script), "custom-dependency --listen 127.0.0.1:4321 &") ||
 		strings.Contains(string(script), "hidden-test-command") {
 		t.Fatalf("derived startup program =\n%s", script)
 	}
-	adapter, err := os.ReadFile(filepath.Join(stage, "pier_task_environment.py")) // #nosec G304 -- test-owned temporary path.
-	if err != nil {
-		t.Fatal(err)
-	}
+	adapter := mustReadFile(t, filepath.Join(stage, "pier_task_environment.py"))
 	if string(adapter) != string(pierTaskEnvironment) {
 		t.Fatal("materialized Pier environment adapter differs from the embedded asset")
 	}
-	verifierDockerfile, err := os.ReadFile(filepath.Join(stage, "verifier-context", "Dockerfile")) // #nosec G304 -- test-owned temporary path.
-	if err != nil {
-		t.Fatal(err)
-	}
+	verifierDockerfile := mustReadFile(t, filepath.Join(stage, "verifier-context", "Dockerfile"))
 	if !strings.Contains(string(verifierDockerfile), "FROM public.ecr.aws/d3j8x8q7/swe-bench-202605:kh71gkadwafw4ry4r6g37era0182qpms-v1.1@sha256:8fc7209012a27d12aeaa96f4bd30579442c2817c64bca45bf10e634950892486") {
 		t.Fatalf("verifier Dockerfile did not pin the certified base image:\n%s", verifierDockerfile)
 	}
@@ -131,9 +122,7 @@ hidden-test-command
 func TestPrepareVerifierBuildContextPreservesGoBuildEventsBeforeReporterFilter(t *testing.T) {
 	source := t.TempDir()
 	image := "example/verifier:v1"
-	if err := os.WriteFile(filepath.Join(source, "Dockerfile"), []byte("FROM "+image+"\nCOPY test.sh /tests/test.sh\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(source, "Dockerfile"), []byte("FROM "+image+"\nCOPY test.sh /tests/test.sh\n"), 0o600)
 	verifier := `#!/bin/bash
 export RUN_LOG=/logs/verifier/run.log
 set +e
@@ -142,17 +131,12 @@ go test -json ./... 2>>"$RUN_LOG" \
   | tee -a "$RUN_LOG" | go-ctrf-json-reporter
 set -e
 `
-	if err := os.WriteFile(filepath.Join(source, "test.sh"), []byte(verifier), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(source, "test.sh"), []byte(verifier), 0o600)
 	target := t.TempDir()
 	if err := prepareVerifierBuildContext(source, target, image, image+"@sha256:"+strings.Repeat("a", 64)); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := os.ReadFile(filepath.Join(target, "test.sh")) // #nosec G304 -- target is the test-owned temporary verifier context.
-	if err != nil {
-		t.Fatal(err)
-	}
+	prepared := mustReadFile(t, filepath.Join(target, "test.sh"))
 	text := string(prepared)
 	buildTee := "tee -a /logs/verifier/build-events.jsonl"
 	if strings.Count(text, buildTee) != 1 || strings.Index(text, buildTee) > strings.Index(text, `grep -v '"Action":"build-'`) {
@@ -186,16 +170,11 @@ go test -json ./other/... | grep -v '"Action":"build-' | tee -a "$RUN_LOG"
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "test.sh")
 			original := "#!/bin/bash\nexport RUN_LOG=/logs/verifier/run.log\n" + pipeline
-			if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, path, []byte(original), 0o600)
 			if err := instrumentVerifierBuildEvidence(path); err != nil {
 				t.Fatal(err)
 			}
-			prepared, err := os.ReadFile(path) // #nosec G304 -- test-owned temporary path.
-			if err != nil {
-				t.Fatal(err)
-			}
+			prepared := mustReadFile(t, path)
 			text := string(prepared)
 			filters := strings.Count(original, `grep -v '"Action":"build-'`)
 			if got := strings.Count(text, "tee -a /logs/verifier/build-events.jsonl"); got != filters {
@@ -224,10 +203,7 @@ func TestPrepareTaskStartupAlwaysCertifiesTaskWithoutExposingVerifier(t *testing
 	if _, err := os.Stat(filepath.Join(stage, "task-startup.sh")); !os.IsNotExist(err) {
 		t.Fatalf("plain task materialized startup program: %v", err)
 	}
-	readiness, err := os.ReadFile(filepath.Join(stage, "task-readiness.sh")) // #nosec G304 -- test-owned temporary path.
-	if err != nil {
-		t.Fatal(err)
-	}
+	readiness := mustReadFile(t, filepath.Join(stage, "task-readiness.sh"))
 	if strings.Contains(string(readiness), "hidden-verifier-command") {
 		t.Fatal("task readiness program exposed verifier code")
 	}
@@ -267,9 +243,7 @@ func TestCertifiedDockerEnvironmentCachingAndStopContract(t *testing.T) {
 	}
 	stage := t.TempDir()
 	adapterPath := filepath.Join(stage, "pier_task_environment.py")
-	if err := os.WriteFile(adapterPath, pierTaskEnvironment, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, adapterPath, pierTaskEnvironment, 0o600)
 	task := "expr-try-catch-errors"
 	wantPrefix := cachedTaskImageTagPrefix(cachedMainImageRepository, task)
 	script := `

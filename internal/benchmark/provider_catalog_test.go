@@ -50,10 +50,7 @@ func TestProviderCatalogParsesProviderSpecificSelections(t *testing.T) {
 
 func TestExplicitModelSelectionDoesNotRequireCatalogUpdates(t *testing.T) {
 	for _, provider := range []string{providerClaude, adapterCodex, adapterGrok, adapterAntigravity} {
-		model, effort, err := ParseModelSelection(provider + "/future-model:future-effort")
-		if err != nil {
-			t.Fatal(err)
-		}
+		model, effort := mustParseModel(t, provider+"/future-model:future-effort")
 		if dispatchAgent(model) != provider || dispatchModel(model) != "future-model" || effort != "future-effort" {
 			t.Fatalf("incorrect explicit selection: %+v %q", model, effort)
 		}
@@ -215,9 +212,7 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 		if err != nil || !strings.Contains(string(credential), "unified-refresh") {
 			t.Fatalf("unified Antigravity OAuth profile = %q, %v", credential, err)
 		}
-		if err := os.Remove(remove); err != nil {
-			t.Fatal(err)
-		}
+		mustRemove(t, remove)
 	}
 	output = "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(`{"auth_method":"oauth","token":{"access_token":"keyring-access","refresh_token":"keyring-refresh"}}`))
 	credential, err = checks.antigravityOAuthCredential(t.Context(), repository)
@@ -228,9 +223,7 @@ func TestAntigravityOAuthCredentialUsesRepoFileThenSystemKeyring(t *testing.T) {
 	if _, err := checks.antigravityOAuthCredential(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "invalid") {
 		t.Fatalf("malformed Antigravity OAuth profile error = %v", err)
 	}
-	if err := os.Mkdir(credentialPath, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, credentialPath)
 	if _, err := checks.antigravityOAuthCredential(t.Context(), repository); err == nil || !strings.Contains(err.Error(), "read Antigravity OAuth profile") {
 		t.Fatalf("unreadable repo-local Antigravity OAuth profile error = %v", err)
 	}
@@ -296,10 +289,7 @@ func TestSystemAntigravityOAuthCredentialUsesNativeKeyringWithoutLeakingOutput(t
 
 func TestAntigravityPierArgumentsUseOAuthProfilePath(t *testing.T) {
 	repository := t.TempDir()
-	model, effort, err := ParseModelSelection("gemini-3.5-flash-low:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "gemini-3.5-flash-low:low")
 	request := ExecutionRequest{
 		RepoRoot: repository, Model: model, Effort: effort, Arm: ArmBaseline,
 	}
@@ -311,12 +301,7 @@ func TestAntigravityPierArgumentsUseOAuthProfilePath(t *testing.T) {
 		t.Fatalf("missing Antigravity OAuth argument error = %v", err)
 	}
 	credentialPath := filepath.Join(repository, antigravityOAuthRelativePath)
-	if err := os.MkdirAll(filepath.Dir(credentialPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(credentialPath, []byte(`{"auth_method":"oauth","token":{"access_token":"argument-access","refresh_token":"argument-refresh"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, credentialPath, []byte(`{"auth_method":"oauth","token":{"access_token":"argument-access","refresh_token":"argument-refresh"}}`), 0o600)
 	arguments, err := treatmentPierArguments(request)
 	if err != nil {
 		t.Fatal(err)
@@ -338,10 +323,7 @@ func TestBareCustomProviderStagesEmbeddedPierAdapter(t *testing.T) {
 		if path != stage {
 			t.Fatalf("bare %s adapter path = %q, want %q", adapter, path, stage)
 		}
-		actual, err := os.ReadFile(filepath.Join(path, "pier_agent_layer.py")) // #nosec G304 -- test-owned staging path.
-		if err != nil {
-			t.Fatal(err)
-		}
+		actual := mustReadFile(t, filepath.Join(path, "pier_agent_layer.py"))
 		expected, err := treatmentAssets.ReadFile("assets/pier_agent_layer.py")
 		if err != nil {
 			t.Fatal(err)
@@ -450,27 +432,18 @@ func TestStreamCostReconcilesOneCoordinatorAndEachCompletedChildExactlyOnce(t *t
 	coordinator := filepath.Join(stage, "jobs", "task", "agent", "grok.jsonl")
 	child := filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "child.stdout")
 	for path, session := range map[string]string{coordinator: "coordinator", child: "child"} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
 		data := "{\"type\":\"usage\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0,\"reasoning_tokens\":0}}\n" +
 			"{\"type\":\"end\",\"sessionId\":\"" + session + "\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.001}\n"
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, path, []byte(data), 0o600)
 	}
 	record := filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "child.json")
-	if err := os.WriteFile(record, []byte(`{"provider_session_id":"child","state":"completed"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, record, []byte(`{"provider_session_id":"child","state":"completed"}`), 0o600)
 	for name, data := range map[string]string{
 		antigravityMCPPreflightEvidence: `{"mcpServers":{"agent-layer":{}}}`,
 		grokMCPPreflightEvidence:        `[{"name":"agent-layer"}]`,
 		dispatchOptionsPreflightFile:    `{"agents":[]}`,
 	} {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(record), name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(filepath.Dir(record), name), []byte(data), 0o600)
 	}
 	cost, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false)
 	if err != nil {
@@ -479,9 +452,7 @@ func TestStreamCostReconcilesOneCoordinatorAndEachCompletedChildExactlyOnce(t *t
 	if cost.invocations != 2 || !cost.providerReported || cost.total.Minimum != 0.002 || cost.total.Minimum != cost.coordinator.Minimum+cost.child.Minimum || cost.child.Minimum == 0 || cost.coordinator.Minimum == 0 {
 		t.Fatalf("stream cost did not reconcile coordinator and child exactly once: %#v", cost)
 	}
-	if err := os.WriteFile(filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "duplicate.json"), []byte(`{"provider_session_id":"child","state":"completed"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "duplicate.json"), []byte(`{"provider_session_id":"child","state":"completed"}`), 0o600)
 	if _, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false); err == nil || !strings.Contains(err.Error(), "expected exactly one") {
 		t.Fatalf("duplicated child dispatch record was accepted: %v", err)
 	}
@@ -490,19 +461,12 @@ func TestStreamCostReconcilesOneCoordinatorAndEachCompletedChildExactlyOnce(t *t
 func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *testing.T) {
 	stage := t.TempDir()
 	path := filepath.Join(stage, "jobs", "task", "agent", "grok.jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	usage := `{"type":"usage","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0}}` + "\n"
-	if err := os.WriteFile(path, []byte(usage+`{"type":"end","sessionId":"coordinator","stopReason":"end_turn","total_cost_usd":-1}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(usage+`{"type":"end","sessionId":"coordinator","stopReason":"end_turn","total_cost_usd":-1}`+"\n"), 0o600)
 	if _, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false); err == nil || !strings.Contains(err.Error(), "invalid reported cost") {
 		t.Fatalf("invalid Grok reported total accepted: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(usage+`{"type":"end","sessionId":"coordinator","stopReason":"end_turn"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(usage+`{"type":"end","sessionId":"coordinator","stopReason":"end_turn"}`+"\n"), 0o600)
 	cost, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false)
 	if err != nil {
 		t.Fatal(err)
@@ -551,9 +515,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		{"unsupported provider", "unsupported", "{}\n", "unsupported stream cost provider"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := os.WriteFile(path, []byte(test.stream), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, path, []byte(test.stream), 0o600)
 			if _, _, _, _, err := parseStreamProviderUsageWithFallback(path, test.provider, ""); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("provider stream error = %v, want %q", err, test.want)
 			}
@@ -562,9 +524,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if _, _, _, _, err := parseStreamProviderUsageWithFallback(filepath.Join(t.TempDir(), "missing"), adapterGrok, ""); err == nil {
 		t.Fatal("missing provider stream was accepted")
 	}
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", 16*1024*1024+1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(strings.Repeat("x", 16*1024*1024+1)), 0o600)
 	if _, _, _, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, ""); err == nil {
 		t.Fatal("oversized provider stream line was accepted")
 	}
@@ -572,9 +532,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	// Verify ACP JSON-RPC provider.stdout usage extraction for Grok and Antigravity.
 	grokACP := `{"jsonrpc":"2.0","id":3,"result":{"sessionId":"11111111-1111-4111-8111-111111111111"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","_meta":{"sessionId":"11111111-1111-4111-8111-111111111111","usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10,"costUsdTicks":500000000}}}}` + "\n"
-	if err := os.WriteFile(path, []byte(grokACP), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(grokACP), 0o600)
 	gid, gUsage, gCost, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, "")
 	if err != nil || gid != "11111111-1111-4111-8111-111111111111" || len(gUsage) != 1 || *gUsage[0].InputTokens != 120 || *gUsage[0].OutputTokens != 30 || gCost == nil || *gCost != 0.05 {
 		t.Fatalf("grok ACP usage = id=%q usage=%#v cost=%v err=%v", gid, gUsage, gCost, err)
@@ -582,9 +540,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 
 	agyACP := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"22222222-2222-4222-8222-222222222222"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":30,"cachedReadTokens":800,"cachedWriteTokens":0,"thoughtTokens":10,"totalTokens":930}}}` + "\n"
-	if err := os.WriteFile(path, []byte(agyACP), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(agyACP), 0o600)
 	aid, aUsage, _, _, err := parseStreamProviderUsageWithFallback(path, adapterAntigravity, "")
 	if err != nil || aid != "22222222-2222-4222-8222-222222222222" || len(aUsage) != 1 || *aUsage[0].InputTokens != 100 || *aUsage[0].OutputTokens != 30 || *aUsage[0].CacheReadInputTokens != 800 || *aUsage[0].ReasoningTokens != 10 || aUsage[0].InputIncludesCacheRead {
 		t.Fatalf("antigravity ACP usage = id=%q usage=%#v err=%v", aid, aUsage, err)
@@ -597,9 +553,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	// must succeed when fallback session ID is provided from the dispatch record.
 	agyResumed := `{"jsonrpc":"2.0","id":2,"result":{}}` + "\n" +
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":200,"outputTokens":40,"cachedReadTokens":100,"cachedWriteTokens":0,"thoughtTokens":12}}}` + "\n"
-	if err := os.WriteFile(path, []byte(agyResumed), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(agyResumed), 0o600)
 	rid, rUsage, _, rIsACP, err := parseStreamProviderUsageWithFallback(path, adapterAntigravity, "33333333-3333-4333-8333-333333333333")
 	if err != nil || !rIsACP || rid != "33333333-3333-4333-8333-333333333333" || len(rUsage) != 1 {
 		t.Fatalf("resumed antigravity ACP fallback usage = id=%q isACP=%t usage=%#v err=%v", rid, rIsACP, rUsage, err)
@@ -608,9 +562,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	// Grok ACP with result.usage (camelCase) and Antigravity ACP with _meta.usage both work.
 	grokResultUsage := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"44444444-4444-4444-8444-444444444444"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":20,"cachedWriteTokens":0,"thoughtTokens":5}}}` + "\n"
-	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(grokResultUsage), 0o600)
 	if id, u, _, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, ""); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 {
 		t.Fatalf("grok ACP result.usage = id=%q usage=%#v err=%v", id, u, err)
 	}
@@ -622,11 +574,6 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	run2Out := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "run2.stdout")
 	run1Rec := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "run1.json")
 	run2Rec := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "run2.json")
-	for _, p := range []string{coordPath, run1Out} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	coordStream := `{"event":"result","result":{"status":"SUCCESS","conversation_id":"coord-1","response":"ok","usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":2}}}` + "\n"
 	childTurn1 := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"shared-acp-sess"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":30,"cachedReadTokens":800,"cachedWriteTokens":0,"thoughtTokens":10,"totalTokens":930}}}` + "\n"
@@ -639,9 +586,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 		run1Rec:   `{"id":"run1","provider_session_id":"shared-acp-sess","state":"completed"}`,
 		run2Rec:   `{"id":"run2","provider_session_id":"shared-acp-sess","state":"completed"}`,
 	} {
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, p, []byte(body), 0o600)
 	}
 	multiCost, err := streamProviderAttemptCostForMode(acpStage, adapterAntigravity, modelGeminiFlashLow, false)
 	if err != nil {
@@ -701,9 +646,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 
 	// Reject mismatched ACP run ID (untracked .stdout with same sessionId).
 	strayOut := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "stray.stdout")
-	if err := os.WriteFile(strayOut, []byte(childTurn1), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, strayOut, []byte(childTurn1), 0o600)
 	if _, err := streamProviderAttemptCostForMode(acpStage, adapterAntigravity, modelGeminiFlashLow, false); err == nil || !strings.Contains(err.Error(), "no matching dispatch run record") {
 		t.Fatalf("expected unmatched ACP dispatch stream error, got %v", err)
 	}
@@ -711,12 +654,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 
 	// Reject differing duplicate ACP streams for the same runID.
 	dupRun1 := filepath.Join(acpStage, "jobs", "task-dup", "agent-layer-dispatch", "run1.stdout")
-	if err := os.MkdirAll(filepath.Dir(dupRun1), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dupRun1, []byte(childTurn2), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, dupRun1, []byte(childTurn2), 0o600)
 	if _, err := streamProviderAttemptCostForMode(acpStage, adapterAntigravity, modelGeminiFlashLow, false); err == nil || !strings.Contains(err.Error(), "duplicated with different usage") {
 		t.Fatalf("expected differing duplicate ACP run error, got %v", err)
 	}
@@ -747,13 +685,8 @@ func TestAntigravityPricingRejectsCacheBeyondTotalInput(t *testing.T) {
 func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testing.T) {
 	stage := t.TempDir()
 	path := filepath.Join(stage, "jobs", "task", "agent", "antigravity.jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	stream := `{"event":"result","result":{"status":"SUCCESS","conversation_id":"coordinator","response":"answer","usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":2,"total_tokens":15}}}` + "\n"
-	if err := os.WriteFile(path, []byte(stream), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(stream), 0o600)
 	cost, err := streamProviderAttemptCostForMode(stage, adapterAntigravity, modelGeminiFlashLow, false)
 	if err != nil {
 		t.Fatal(err)
@@ -762,9 +695,7 @@ func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testin
 	if cost.invocations != 1 || cost.providerReported || cost.coordinator.Minimum != want || cost.child.Minimum != 0 || cost.total != cost.coordinator {
 		t.Fatalf("Antigravity coordinator cost = %#v", cost)
 	}
-	if err := os.WriteFile(path, []byte(stream+stream), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(stream+stream), 0o600)
 	if _, err := streamProviderAttemptCostForMode(stage, adapterAntigravity, modelGeminiFlashLow, false); err == nil || !strings.Contains(err.Error(), "no single successful terminal") {
 		t.Fatalf("duplicated Antigravity terminal accepted: %v", err)
 	}

@@ -149,12 +149,7 @@ func TestTaskTreeChecksumIdentifiesContentRatherThanLayoutAccidents(t *testing.T
 		root := t.TempDir()
 		for name, content := range files {
 			path := filepath.Join(root, name)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, path, []byte(content), 0o600)
 		}
 		return root
 	}
@@ -194,9 +189,7 @@ func TestTaskTreeChecksumIdentifiesContentRatherThanLayoutAccidents(t *testing.T
 	// An empty directory contributes nothing, so adding one must not invalidate
 	// an arm that is already paid for.
 	withEmptyDirectory := build(t, files)
-	if err := os.MkdirAll(filepath.Join(withEmptyDirectory, "empty", "deeper"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Join(withEmptyDirectory, "empty", "deeper"))
 	stable, err := TaskTreeChecksum(withEmptyDirectory)
 	if err != nil {
 		t.Fatal(err)
@@ -214,9 +207,7 @@ func TestTaskTreeChecksumRefusesRootsItCannotIdentify(t *testing.T) {
 	}
 
 	file := filepath.Join(root, "task.toml")
-	if err := os.WriteFile(file, []byte("task"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, file, []byte("task"), 0o600)
 	if _, err := TaskTreeChecksum(file); err == nil ||
 		!strings.Contains(err.Error(), "must be a directory") {
 		t.Fatalf("file root error = %v", err)
@@ -230,9 +221,7 @@ func TestTaskTreeChecksumRefusesRootsItCannotIdentify(t *testing.T) {
 	// A symlink can point outside the pinned checkout, so its target would not
 	// be part of the identity the checksum claims to cover.
 	linked := t.TempDir()
-	if err := os.WriteFile(filepath.Join(linked, "real.txt"), []byte("real"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(linked, "real.txt"), []byte("real"), 0o600)
 	if err := os.Symlink(file, filepath.Join(linked, "link.txt")); err != nil {
 		t.Fatal(err)
 	}

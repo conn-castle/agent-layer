@@ -3,7 +3,6 @@ package benchmark
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,16 +19,8 @@ import (
 
 func TestArtifactPromotionReplacesPriorPartialEventTree(t *testing.T) {
 	request := recoveryRequestFixture(t)
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(destination, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(destination, "stale-result.json"), []byte("stale"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
+	mustWriteFile(t, filepath.Join(destination, "stale-result.json"), []byte("stale"), 0o600)
 	checkpoint := pierExecutionCheckpoint{
 		SchemaVersion: pierExecutionCheckpointSchema, EventID: request.EventID, Attempt: request.Attempt,
 		Task: request.Task, TaskChecksum: request.TaskChecksum, EnvironmentIdentity: request.EnvironmentIdentity,
@@ -37,13 +28,9 @@ func TestArtifactPromotionReplacesPriorPartialEventTree(t *testing.T) {
 		StagePath: filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-one"),
 		StartedAt: time.Now().UTC(),
 	}
-	if err := writeJSON(filepath.Join(destination, "execution-checkpoint.json"), checkpoint); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, filepath.Join(destination, "execution-checkpoint.json"), checkpoint)
 	stage := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stage, "new-evidence.json"), []byte("new"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(stage, "new-evidence.json"), []byte("new"), 0o600)
 	if err := replacePierArtifactDestination(stage, destination); err != nil {
 		t.Fatal(err)
 	}
@@ -63,17 +50,13 @@ func TestInterruptedArtifactPromotionScratchSelfHeals(t *testing.T) {
 			request := recoveryRequestFixture(t)
 			request.EventID = "event"
 			stageRoot := filepath.Join(request.RepoRoot, ".agent-layer", "tmp")
-			if err := os.MkdirAll(stageRoot, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			mustMkdirAll(t, stageRoot)
 			stage, err := os.MkdirTemp(stageRoot, "benchmark-event-")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writePierExecutionCheckpoint(request, stage); err != nil {
-				t.Fatal(err)
-			}
-			destination, _ := artifactDestination(request)
+			require.NoError(t, writePierExecutionCheckpoint(request, stage))
+			destination := mustArtifactDestination(t, request)
 			scratch := filepath.Join(filepath.Dir(destination), scratchName)
 			if err := os.Rename(destination, scratch); err != nil {
 				t.Fatal(err)
@@ -95,25 +78,18 @@ func TestInterruptedArtifactPromotionScratchSelfHeals(t *testing.T) {
 func TestSanitizationMarkerIsScopedToRetainedOriginalStage(t *testing.T) {
 	request := recoveryRequestFixture(t)
 	stageRoot := filepath.Join(request.RepoRoot, ".agent-layer", "tmp")
-	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, stageRoot)
 	original, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writePierExecutionCheckpoint(request, original); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePierExecutionCheckpoint(request, original))
 	replay := t.TempDir()
 	if err := markPierArtifactsSanitized(request, replay, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	destination, _ := artifactDestination(request)
-	var checkpoint pierExecutionCheckpoint
-	if err := readStudyJSON(filepath.Join(destination, "execution-checkpoint.json"), &checkpoint); err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
+	checkpoint := mustReadStudyJSON[pierExecutionCheckpoint](t, filepath.Join(destination, "execution-checkpoint.json"))
 	if !checkpoint.ArtifactsSanitizedAt.IsZero() {
 		t.Fatal("sanitizing a replay copy marked the original stage sanitized")
 	}
@@ -140,10 +116,7 @@ func promotePierAttempt(t *testing.T, request ExecutionRequest, commandErr error
 
 func recoveryRequestFixture(t *testing.T) ExecutionRequest {
 	t.Helper()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	return ExecutionRequest{
 		RepoRoot: t.TempDir(), EvidenceDir: t.TempDir(), EventID: "recorded-event",
 		Attempt: 1, Task: "example-task", Model: model, Effort: effort,
@@ -189,23 +162,14 @@ func TestFailedPierExecutionResumesOnlyThroughANewStudyInvocation(t *testing.T) 
 	if err := writePierExecutionReceipt(resume, errors.New("second infrastructure failure"), nil); err != nil {
 		t.Fatal(err)
 	}
-	destination, err := artifactDestination(resume)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, resume)
+	receipt := mustReadStudyJSON[pierExecutionReceipt](t, filepath.Join(destination, "execution-receipt.json"))
 	if len(receipt.ResumedFailedEventIDs) != 1 || receipt.ResumedFailedEventIDs[0] != request.EventID {
 		t.Fatalf("resume transition = %#v", receipt)
 	}
 	// The predecessor receipt remains immutable and attributable; a resumption
 	// always receives a distinct event directory.
-	previous, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	previous := mustArtifactDestination(t, request)
 	if _, err := os.Stat(filepath.Join(previous, "execution-receipt.json")); err != nil {
 		t.Fatalf("original failed receipt was overwritten: %v", err)
 	}
@@ -222,10 +186,7 @@ func TestCompletedPierExecutionIsNotSharedAcrossArmsOrConfigurations(t *testing.
 		{"other arm", func(r *ExecutionRequest) { r.Arm = ArmTreatment }},
 		{"other reasoning effort", func(r *ExecutionRequest) { r.Effort = effortHigh }},
 		{"other model", func(r *ExecutionRequest) {
-			model, _, err := ParseModelSelection("sol:low")
-			if err != nil {
-				t.Fatal(err)
-			}
+			model, _ := mustParseModel(t, "sol:low")
 			r.Model = model
 		}},
 		{"other task tree", func(r *ExecutionRequest) { r.TaskChecksum = strings.Repeat("d", 64) }},
@@ -249,20 +210,12 @@ func TestCompletedPierExecutionIsNotSharedAcrossArmsOrConfigurations(t *testing.
 func TestPierExecutionReceiptMustDescribeTheCellItSitsIn(t *testing.T) {
 	request := recoveryRequestFixture(t)
 	promotePierAttempt(t, request, nil)
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
 	receiptPath := filepath.Join(destination, "execution-receipt.json")
 
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(receiptPath, &receipt); err != nil {
-		t.Fatal(err)
-	}
+	receipt := mustReadStudyJSON[pierExecutionReceipt](t, receiptPath)
 	receipt.EventID = "some-other-event"
-	if err := writeJSON(receiptPath, receipt); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, receiptPath, receipt)
 
 	// A receipt that does not describe its own directory means the evidence tree
 	// was edited or copied between campaigns. Skipping it would re-run a paid
@@ -292,12 +245,8 @@ func TestPierArtifactsWithoutAReceiptAreNotTreatedAsCompleted(t *testing.T) {
 func TestIncompletePierCheckpointBlocksAnotherPaidAttemptAndReportsStage(t *testing.T) {
 	request := recoveryRequestFixture(t)
 	stage := filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-retained")
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, stage)
+	require.NoError(t, writePierExecutionCheckpoint(request, stage))
 
 	retry := request
 	retry.EventID = "would-have-called-provider"
@@ -315,12 +264,8 @@ func TestIncompletePierCheckpointBlocksAnotherPaidAttemptAndReportsStage(t *test
 func TestPostProviderFailureRetainsCheckpointAndStageForVerifierReplay(t *testing.T) {
 	request := recoveryRequestFixture(t)
 	stage := filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-retained")
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, stage)
+	require.NoError(t, writePierExecutionCheckpoint(request, stage))
 	if err := markPierProviderCompleted(request, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -329,10 +274,7 @@ func TestPostProviderFailureRetainsCheckpointAndStageForVerifierReplay(t *testin
 	if !retained || err == nil || !strings.Contains(err.Error(), "is persisted and its verifier did not succeed") {
 		t.Fatalf("post-provider failure classification = retained=%t err=%v", retained, err)
 	}
-	destination, destinationErr := artifactDestination(request)
-	if destinationErr != nil {
-		t.Fatal(destinationErr)
-	}
+	destination := mustArtifactDestination(t, request)
 	for _, path := range []string{stage, filepath.Join(destination, "execution-checkpoint.json")} {
 		if _, statErr := os.Stat(path); statErr != nil {
 			t.Fatalf("replay boundary %s was not retained: %v", path, statErr)
@@ -343,67 +285,79 @@ func TestPostProviderFailureRetainsCheckpointAndStageForVerifierReplay(t *testin
 	}
 }
 
-// retainedVerifierFailureFixture stages one finished Grok Pier run whose
-// result carries the given Pier exception and writes its execution checkpoint,
-// mirroring the state Execute reaches after Pier exits.
 func retainedVerifierFailureFixture(t *testing.T, exceptionType string) (ExecutionRequest, string) {
 	t.Helper()
-	model, effort, err := ParseModelSelection(modelGrok45 + ":low")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := ExecutionRequest{
-		RepoRoot: t.TempDir(), EvidenceDir: t.TempDir(), EventID: "paid-event",
-		Attempt: 1, Task: "example-task", Model: model, Effort: effort, Arm: ArmBaseline,
-		TaskChecksum: strings.Repeat("c", 64), EnvironmentIdentity: strings.Repeat("e", 64),
-		executionCheckpointed: true,
-	}
-	stageRoot := filepath.Join(request.RepoRoot, ".agent-layer", "tmp")
-	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stage, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := copyRequiredTree(retainedGrokStageFixture(t, request), stage); err != nil {
-		t.Fatal(err)
-	}
-	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	var result map[string]any
-	if err := readStudyJSON(resultPath, &result); err != nil {
-		t.Fatal(err)
-	}
-	result["verifier_result"] = nil
-	result["exception_info"] = map[string]any{"exception_type": exceptionType}
-	if verifierFailureType(exceptionType) {
-		started := time.Now().UTC().Add(-time.Minute)
-		result["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
-	}
-	if err := writeJSON(resultPath, result); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	request := recoveryRequestFixture(t)
+	request.EventID, request.executionCheckpointed = "paid-event", true
+	request.Model, request.Effort = mustParseModel(t, modelGrok45+":low")
+	stage := stageRetainedGrokRun(t, request, filepath.Join(request.RepoRoot, ".agent-layer", "tmp"))
+	path := filepath.Join(stage, "jobs", "one", "result.json")
+	result, _ := failedPierResult(t, path, map[string]string{"exception_type": exceptionType})
+	mustWriteJSON(t, path, result)
 	return request, stage
 }
 
+func stageRetainedGrokRun(t *testing.T, request ExecutionRequest, stageRoot string) string {
+	t.Helper()
+	mustMkdirAll(t, stageRoot)
+	stage, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
+	require.NoError(t, err)
+	require.NoError(t, copyRequiredTree(retainedGrokStageFixture(t, request), stage))
+	require.NoError(t, writePierExecutionCheckpoint(request, stage))
+	return stage
+}
+
+func failedPierResult(t *testing.T, resultPath string, exception map[string]string) (map[string]any, time.Time) {
+	t.Helper()
+	result := mustReadStudyJSON[map[string]any](t, resultPath)
+	result["verifier_result"] = nil
+	result["exception_info"] = exception
+	var started time.Time
+	if verifierFailureType(exception["exception_type"]) {
+		started = time.Now().UTC().Add(-time.Minute)
+		result["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
+	}
+	return result, started
+}
+
+func requireNoStagedRun(t *testing.T, repoRoot, stage, prefix string) {
+	t.Helper()
+	for _, location := range []string{projectpaths.Working, ".agent-layer/tmp"} {
+		dir := filepath.Join(repoRoot, location)
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) && dir != filepath.Dir(stage) {
+			continue // Only the original stage's parent is guaranteed to exist.
+		}
+		require.NoError(t, err)
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), prefix) {
+				t.Fatalf("unexpected staged run: %s", filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+}
+
 func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProviderExpense(t *testing.T) {
+	// A cleanup failure must not turn a failed verifier into a succeeded
+	// receipt, which would discard the replay patch and block the cell.
+	for name, cleanupErr := range map[string]error{"clean": nil, "cleanup failure": errors.New("docker daemon unavailable")} {
+		t.Run(name, func(t *testing.T) { testVerifierFailureIsRetained(t, cleanupErr) })
+	}
+}
+
+func testVerifierFailureIsRetained(t *testing.T, cleanupErr error) {
 	request, stage := retainedVerifierFailureFixture(t, "VerifierTimeoutError")
-	exact, err := os.ReadFile(filepath.Join(stage, "jobs", "one", "artifacts", "model.patch")) // #nosec G304 -- test-owned stage.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := provePersistedProviderCompletion(stage, request, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
+	exact := mustReadFile(t, filepath.Join(stage, "jobs", "one", "artifacts", "model.patch"))
+	require.NoError(t, provePersistedProviderCompletion(stage, request, time.Now().UTC()))
 
 	// Pier exited cleanly but its verifier timed out. The paid event must stay
 	// replayable rather than becoming a failed receipt.
-	_, durable, err := finalizePierExecution(request, stage, nil, nil, nil)
+	_, durable, err := finalizePierExecution(request, stage, nil, cleanupErr, nil)
 	if durable || err == nil || !strings.Contains(err.Error(), "never makes another provider call") {
 		t.Fatalf("verifier failure finalization = durable=%t err=%v", durable, err)
+	}
+	if cleanupErr != nil && !strings.Contains(err.Error(), cleanupErr.Error()) {
+		t.Fatalf("finalization hid the cleanup failure: %v", err)
 	}
 	const stageSuffix = "; retained staging directory: "
 	if strings.Contains(err.Error(), stageSuffix) {
@@ -412,10 +366,7 @@ func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProvid
 	if err := retainedPierExecutionError(request, stage, err); strings.Count(err.Error(), stageSuffix+stage) != 1 {
 		t.Fatalf("verifier failure must name the retained stage once: %v", err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
 	if _, err := os.Stat(filepath.Join(destination, "execution-receipt.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("verifier failure was finalized as a receipt: %v", err)
 	}
@@ -439,15 +390,7 @@ func TestVerifierFailureAfterProviderCompletionIsRetainedAndNeverRetriedAtProvid
 	if err == nil || !strings.Contains(err.Error(), "retained verifier replay staging directory") {
 		t.Fatalf("subsequent invocation did not take the verifier-only replay path: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(request.RepoRoot, ".agent-layer", "tmp"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "benchmark-"+retry.EventID+"-") {
-			t.Fatalf("subsequent invocation staged a new paid Pier run: %s", entry.Name())
-		}
-	}
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-"+retry.EventID+"-")
 	if _, err := os.Stat(stage); err != nil {
 		t.Fatalf("retained provider stage was removed: %v", err)
 	}
@@ -466,13 +409,10 @@ func TestProviderCheckpointAloneRetainsAnEventInterruptedBeforePatchExport(t *te
 	request, stage := retainedVerifierFailureFixture(t, "CancelledError")
 	completedAt := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
 	agentDir := filepath.Join(stage, "jobs", "one", "agent")
-	provider, _ := json.Marshal(map[string]any{
+	mustWriteJSON(t, filepath.Join(agentDir, providerCheckpointFile), map[string]any{
 		"schema": providerCheckpointSchema, "completed_at": completedAt,
 		"agent_result": map[string]any{"cost_usd": nil},
 	})
-	if err := os.WriteFile(filepath.Join(agentDir, providerCheckpointFile), provider, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.RemoveAll(filepath.Join(stage, "jobs", "one", benchmarkArtifactsDir)); err != nil {
 		t.Fatal(err)
 	}
@@ -485,9 +425,7 @@ func TestProviderCheckpointAloneRetainsAnEventInterruptedBeforePatchExport(t *te
 		t.Fatalf("advisory watcher marked completion from incomplete evidence: %#v found=%t err=%v", checkpoint, found, err)
 	}
 	// The post-Wait proof honors the adapter checkpoint on its own.
-	if err := provePersistedProviderCompletion(stage, request, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, provePersistedProviderCompletion(stage, request, time.Now().UTC()))
 	if checkpoint, found, err := matchingPierExecutionCheckpoint(request); err != nil || !found || !checkpoint.ProviderCompletedAt.Equal(completedAt) {
 		t.Fatalf("authoritative proof ignored the provider checkpoint: %#v found=%t err=%v", checkpoint, found, err)
 	}
@@ -496,10 +434,7 @@ func TestProviderCheckpointAloneRetainsAnEventInterruptedBeforePatchExport(t *te
 	if durable || err == nil || !strings.Contains(err.Error(), "is persisted and its verifier did not succeed") {
 		t.Fatalf("interrupted post-provider event was not retained: durable=%t err=%v", durable, err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
 	if _, err := os.Stat(filepath.Join(destination, "execution-receipt.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("completed provider call was recorded as a resumable failed receipt: %v", err)
 	}
@@ -514,47 +449,41 @@ func TestProviderCheckpointAloneRetainsAnEventInterruptedBeforePatchExport(t *te
 		!strings.Contains(err.Error(), "validate retained provider evidence") || !strings.Contains(err.Error(), stage) {
 		t.Fatalf("subsequent invocation did not fail closed: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(request.RepoRoot, ".agent-layer", "tmp"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "benchmark-"+retry.EventID+"-") {
-			t.Fatalf("subsequent invocation staged a new paid Pier run: %s", entry.Name())
-		}
-	}
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-"+retry.EventID+"-")
 	if failed, err := failedPierExecutionIDs(retry); err != nil || len(failed) != 0 {
 		t.Fatalf("completed provider call became a resumable failed event: %#v, %v", failed, err)
 	}
 }
 
 func TestAgentPhaseFailureStillRecordsAResumableFailedReceipt(t *testing.T) {
-	request, stage := retainedVerifierFailureFixture(t, "AgentTimeoutError")
-	if err := provePersistedProviderCompletion(stage, request, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	_, durable, err := finalizePierExecution(request, stage, nil, nil, nil)
-	if !durable || err == nil || !strings.Contains(err.Error(), "pier verifier did not complete successfully") {
-		t.Fatalf("agent-phase failure finalization = durable=%t err=%v", durable, err)
-	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil || receipt.Succeeded {
-		t.Fatalf("agent-phase failure receipt = %#v, %v", receipt, err)
-	}
-	if _, found, err := matchingPierExecutionCheckpoint(request); err != nil || found {
-		t.Fatalf("agent-phase failure left a replay checkpoint: found=%t err=%v", found, err)
+	for name, cleanupErr := range map[string]error{"clean": nil, "cleanup failure": errors.New("docker daemon unavailable")} {
+		t.Run(name, func(t *testing.T) {
+			request, stage := retainedVerifierFailureFixture(t, "AgentTimeoutError")
+			require.NoError(t, provePersistedProviderCompletion(stage, request, time.Now().UTC()))
+			_, durable, err := finalizePierExecution(request, stage, nil, cleanupErr, nil)
+			if !durable || err == nil || !strings.Contains(err.Error(), "pier verifier did not complete successfully") {
+				t.Fatalf("agent-phase failure finalization = durable=%t err=%v", durable, err)
+			}
+			if cleanupErr != nil && !strings.Contains(err.Error(), cleanupErr.Error()) {
+				t.Fatalf("finalization hid the cleanup failure: %v", err)
+			}
+			receipt := mustReadStudyJSON[pierExecutionReceipt](t, filepath.Join(mustArtifactDestination(t, request), "execution-receipt.json"))
+			if receipt.Succeeded || receipt.CleanupSucceeded != (cleanupErr == nil) {
+				t.Fatalf("agent-phase failure receipt = %#v", receipt)
+			}
+			if _, found, err := matchingPierExecutionCheckpoint(request); err != nil || found {
+				t.Fatalf("agent-phase failure left a replay checkpoint: found=%t err=%v", found, err)
+			}
+			if failed, err := failedPierExecutionIDs(request); err != nil || len(failed) != 1 || failed[0] != request.EventID {
+				t.Fatalf("failed events = %#v, %v", failed, err)
+			}
+		})
 	}
 }
 
 func TestAgentSetupFailureWithoutSubmissionIsResumable(t *testing.T) {
 	request, stage := retainedVerifierFailureFixture(t, "AgentSetupTimeoutError")
-	if err := os.Remove(filepath.Join(stage, "jobs", "one", "artifacts", benchmarkModelPatchFile)); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(stage, "jobs", "one", "artifacts", benchmarkModelPatchFile))
 	submissionErr := validatePierSubmission(stage)
 	_, durable, err := finalizePierExecution(request, stage, nil, nil, submissionErr)
 	if !durable || !errors.Is(err, submissionErr) || !strings.Contains(err.Error(), "AgentSetupTimeoutError") {
@@ -565,73 +494,15 @@ func TestAgentSetupFailureWithoutSubmissionIsResumable(t *testing.T) {
 	}
 }
 
-func TestVerifierFailureWithCleanupFailureStaysReplayable(t *testing.T) {
-	request, stage := retainedVerifierFailureFixture(t, "VerifierTimeoutError")
-	exact, err := os.ReadFile(filepath.Join(stage, "jobs", "one", "artifacts", "model.patch")) // #nosec G304 -- test-owned stage.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := provePersistedProviderCompletion(stage, request, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-
-	// A cleanup failure must not turn a failed verifier into a succeeded
-	// receipt, which would discard the replay patch and block the cell.
-	_, durable, err := finalizePierExecution(request, stage, nil, errors.New("docker daemon unavailable"), nil)
-	if durable || err == nil || !strings.Contains(err.Error(), "never makes another provider call") || !strings.Contains(err.Error(), "docker daemon unavailable") {
-		t.Fatalf("verifier and cleanup failure finalization = durable=%t err=%v", durable, err)
-	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(destination, "execution-receipt.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("verifier failure was finalized as a receipt: %v", err)
-	}
-	if checkpoint, found, err := matchingPierExecutionCheckpoint(request); err != nil || !found || checkpoint.ProviderCompletedAt.IsZero() {
-		t.Fatalf("retained checkpoint = %#v found=%t err=%v", checkpoint, found, err)
-	}
-	if preserved, err := os.ReadFile(filepath.Join(stage, replayInputDir, benchmarkModelPatchFile)); err != nil || !bytes.Equal(preserved, exact) { // #nosec G304 -- test-owned stage.
-		t.Fatalf("exact replay patch was not preserved: %v", err)
-	}
-}
-
-func TestAgentPhaseFailureWithCleanupFailureRecordsAResumableFailedReceipt(t *testing.T) {
-	request, stage := retainedVerifierFailureFixture(t, "AgentTimeoutError")
-	if err := provePersistedProviderCompletion(stage, request, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	_, durable, err := finalizePierExecution(request, stage, nil, errors.New("docker daemon unavailable"), nil)
-	if !durable || err == nil || !strings.Contains(err.Error(), "pier verifier did not complete successfully") || !strings.Contains(err.Error(), "docker daemon unavailable") {
-		t.Fatalf("agent-phase and cleanup failure finalization = durable=%t err=%v", durable, err)
-	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil || receipt.Succeeded || receipt.CleanupSucceeded {
-		t.Fatalf("agent-phase and cleanup failure receipt = %#v, %v", receipt, err)
-	}
-	if failed, err := failedPierExecutionIDs(request); err != nil || len(failed) != 1 || failed[0] != request.EventID {
-		t.Fatalf("failed events = %#v, %v", failed, err)
-	}
-}
-
 func TestSuccessfulVerifierWithCleanupFailureRecordsASucceededReceipt(t *testing.T) {
-	model, effort, err := ParseModelSelection("fable:high")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "fable:high")
 	request := recoveryRequestFixture(t)
 	request.Model, request.Effort = model, effort
 	stage := filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-success")
 	if err := copyRequiredTree(writePierStage(t, request.TaskChecksum, .5, 1.25), stage); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePierExecutionCheckpoint(request, stage))
 
 	// The result is already paid and verified, so the receipt keeps it and a
 	// later invocation retries only the cleanup.
@@ -639,10 +510,7 @@ func TestSuccessfulVerifierWithCleanupFailureRecordsASucceededReceipt(t *testing
 	if !durable || err == nil || !strings.Contains(err.Error(), "clean Pier task environment") {
 		t.Fatalf("cleanup failure finalization = durable=%t err=%v", durable, err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
 	var receipt pierExecutionReceipt
 	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil || !receipt.Succeeded || receipt.CleanupSucceeded {
 		t.Fatalf("cleanup failure receipt = %#v, %v", receipt, err)
@@ -655,12 +523,8 @@ func TestSuccessfulVerifierWithCleanupFailureRecordsASucceededReceipt(t *testing
 func TestProviderPhaseFailureKeepsOrdinaryReceiptPath(t *testing.T) {
 	request := recoveryRequestFixture(t)
 	stage := filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-provider")
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, stage)
+	require.NoError(t, writePierExecutionCheckpoint(request, stage))
 
 	retained, err := retainPersistedProviderFailure(request, errors.New("provider failed"), nil, nil)
 	if retained || err != nil {
@@ -671,16 +535,12 @@ func TestProviderPhaseFailureKeepsOrdinaryReceiptPath(t *testing.T) {
 func TestCompletedPierReceiptTakesPrecedenceOverStaleCheckpoint(t *testing.T) {
 	request := recoveryRequestFixture(t)
 	stage := filepath.Join(request.RepoRoot, ".agent-layer", "tmp", "benchmark-"+request.EventID+"-stale")
-	if err := os.MkdirAll(filepath.Dir(stage), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Dir(stage))
 	fixture := writePierStage(t, request.TaskChecksum, .5, 1.25)
 	if err := copyRequiredTree(fixture, stage); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePierExecutionCheckpoint(request, stage))
 	if err := promoteSanitizedPierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
@@ -831,9 +691,7 @@ func TestOverlappingInvocationsCleanUpWithTheirOwnExecutor(t *testing.T) {
 func launchablePierRequest(t *testing.T, replay bool) ExecutionRequest {
 	t.Helper()
 	request := recoveryRequestFixture(t)
-	var err error
-	request.Model, request.Effort, err = ParseModelSelection("fable:high")
-	require.NoError(t, err)
+	request.Model, request.Effort = mustParseModel(t, "fable:high")
 	request.Task = testReadinessTask
 	request.datasets = &pinnedDatasets{preparedDeepSWE: request.RepoRoot}
 	writeReadinessTaskFixture(t, request.RepoRoot, request.Task, embeddedReadinessImage, "#!/bin/bash\ntrue\n")
@@ -862,9 +720,7 @@ func launchablePierRequest(t *testing.T, replay bool) ExecutionRequest {
 func TestPierCleanupCannotIdentifyAnAmbiguousTrial(t *testing.T) {
 	stage := t.TempDir()
 	for _, trial := range []string{"example-task__Abc1234", "example-task__Zyx9876"} {
-		if err := os.MkdirAll(filepath.Join(stage, "jobs", "event", trial), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mustMkdirAll(t, filepath.Join(stage, "jobs", "event", trial))
 	}
 	// Two candidate trials means cleanup cannot prove which Compose project it
 	// owns, and removing the wrong one would destroy a concurrent task's
@@ -878,10 +734,7 @@ func TestPierCleanupCannotIdentifyAnAmbiguousTrial(t *testing.T) {
 }
 
 func TestTreatmentPierArgumentsRequireAnImmutableBundleAndCredentials(t *testing.T) {
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	repository := t.TempDir()
 	request := ExecutionRequest{
 		RepoRoot: repository, Task: "example-task", Model: model,
@@ -908,12 +761,7 @@ func TestTreatmentPierArgumentsRequireAnImmutableBundleAndCredentials(t *testing
 	}
 
 	authentication := filepath.Join(repository, ".codex", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(authentication), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(authentication, []byte(`{"token":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, authentication, []byte(`{"token":"x"}`), 0o600)
 	arguments, err := treatmentPierArguments(request)
 	if err != nil {
 		t.Fatal(err)
@@ -957,12 +805,7 @@ func TestBenchmarkAuthenticationRejectsUnusableCredentials(t *testing.T) {
 		t.Fatalf("missing credential error = %v", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte("not json"), 0o600)
 	// A malformed credential file fails deep inside the container minutes later,
 	// after Docker work has already been spent.
 	if _, err := validateAuthentication(context.Background(), repository, codex); err == nil ||
@@ -970,9 +813,7 @@ func TestBenchmarkAuthenticationRejectsUnusableCredentials(t *testing.T) {
 		t.Fatalf("malformed credential error = %v", err)
 	}
 
-	if err := os.WriteFile(path, []byte(`{"token":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(`{"token":"x"}`), 0o600)
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 	if _, err := validateAuthentication(context.Background(), repository, codex); err != nil {
 		t.Fatalf("valid credential rejected: %v", err)
@@ -989,18 +830,10 @@ func noDockerResources(context.Context, ...string) ([]byte, error) { return nil,
 
 func TestBenchmarkDockerConfigWithholdsRegistryCredentials(t *testing.T) {
 	host := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(host, "cli-plugins"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(host, "config.json"),
+	mustWriteFile(t, filepath.Join(host, "config.json"),
 		[]byte(`{"auths":{"registry.example":{"auth":"c2VjcmV0"}}}`), 0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(host, "cli-plugins", dockerComposePlugin), []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- an executable stand-in for the host Compose plugin.
-		t.Fatal(err)
-	}
+	)
+	mustWriteFile(t, filepath.Join(host, "cli-plugins", dockerComposePlugin), []byte("#!/bin/sh\n"), 0o700)
 	t.Setenv("DOCKER_CONFIG", host)
 
 	stage := t.TempDir()
@@ -1008,10 +841,7 @@ func TestBenchmarkDockerConfigWithholdsRegistryCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(config, "config.json")) // #nosec G304 -- path is inside this test's staging directory.
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustReadFile(t, filepath.Join(config, "config.json"))
 	// Benchmark containers run untrusted task code. Inheriting the operator's
 	// registry credentials would expose them to every task image build.
 	if strings.Contains(string(data), "c2VjcmV0") || !strings.Contains(string(data), `"auths":{}`) {

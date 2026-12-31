@@ -15,19 +15,7 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
-
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
-
-func mustWriteFile(t *testing.T, path string, data []byte, mode os.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, mode); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func writeSWERebenchTaskFixture(t *testing.T, tasksDir, taskID, imageDigest string) {
 	t.Helper()
@@ -93,11 +81,7 @@ func makeSWERebenchSelection(model, reasoning, costSource, configID, pubModel, p
 
 func writeSWERebenchStudyFiles(t *testing.T, dir string, sel matrixSelection) string {
 	t.Helper()
-	raw, err := json.Marshal(sel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWriteFile(t, filepath.Join(dir, "selection.json"), raw, 0o600)
+	mustWriteJSON(t, filepath.Join(dir, "selection.json"), sel)
 	studyPath := filepath.Join(dir, "study.toml")
 	studyTOML := fmt.Sprintf("selection = \"selection.json\"\n[[experiments]]\nname = \"bare\"\nmodel = %q\nreasoning = %q\n", sel.Selector.Model, sel.Selector.Reasoning)
 	mustWriteFile(t, studyPath, []byte(studyTOML), 0o600)
@@ -122,18 +106,14 @@ func writeSWERebenchStudyAttempt(t *testing.T, arm matrixArm, task string, attem
 	t.Helper()
 	result := makeSWERebenchAttemptResult(strings.Repeat("e", 32), task, checksum, envID, attempt, arm.Loaded.Model, arm.Loaded.Effort, resolvedVal, cost)
 	path := armResultPath(arm.StateDir, task, attempt)
-	if err := writeJSON(path, result); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, path, result)
 	receipt := pierExecutionReceipt{
 		SchemaVersion: pierExecutionReceiptSchema, EventID: result.EventID, Attempt: attempt, Task: task,
 		TaskChecksum: checksum, EnvironmentIdentity: envID, Arm: arm.Mode,
 		RuntimeModel: arm.Loaded.Model.RuntimeIdentifier, ReasoningEffort: arm.Loaded.Effort,
 		CompletedAt: result.FinishedAt, Succeeded: true, CleanupSucceeded: true, TreatmentHash: bundleManifestHash(arm.Bundle),
 	}
-	if err := writeJSON(filepath.Join(filepath.Dir(path), "artifacts", result.EventID, "execution-receipt.json"), receipt); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, filepath.Join(filepath.Dir(path), "artifacts", result.EventID, "execution-receipt.json"), receipt)
 }
 
 func TestDeepSWEStudyCacheReuseAndManifestContract(t *testing.T) {
@@ -152,18 +132,13 @@ func TestDeepSWEStudyCacheReuseAndManifestContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed DeepSWE study: %v", err)
 	}
-	var manifest immutableStudyManifest
-	if err := readStudyJSON(filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "studies", seeded.StudyID, "study-manifest.json"), &manifest); err != nil {
-		t.Fatal(err)
-	}
+	manifest := mustReadStudyJSON[immutableStudyManifest](t, studyManifestPath(root, seeded.StudyID))
 	if len(manifest.Arms) != 1 || manifest.Arms[0].Adapter != wantAdapter || manifest.VerifierContract != "" {
 		t.Fatalf("manifest recorded adapter=%+v verifier=%q, want %s and empty verifier contract", manifest.Arms, manifest.VerifierContract, wantAdapter)
 	}
 
 	checks = blockStudyPreparation(t)
-	if err := os.Remove(filepath.Join(root, ".codex", "auth.json")); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(root, ".codex", "auth.json"))
 	reuseExec := &studyWorkflowExecutor{}
 	reused, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, reuseExec)
 	if err != nil || len(reuseExec.calls) != 0 || reused.StudyID != seeded.StudyID || reused.Completed != 2 || reused.Missing != 0 {
@@ -438,10 +413,7 @@ func TestSWERebenchTreatmentAndSeparateVerifierStaging(t *testing.T) {
 	if strings.Contains(strings.Join(envArgs1, " "), "verifier_context=") {
 		t.Fatalf("SWE-rebench prebuilt verifier must not pass verifier_context: %v", envArgs1)
 	}
-	rawTOML, err := os.ReadFile(filepath.Join(stagedTask, taskTOMLFile)) // #nosec G304 -- test reads staged task.toml.
-	if err != nil {
-		t.Fatal(err)
-	}
+	rawTOML := mustReadFile(t, filepath.Join(stagedTask, taskTOMLFile))
 	var parsed map[string]any
 	if err := toml.Unmarshal(rawTOML, &parsed); err != nil {
 		t.Fatal(err)
@@ -468,10 +440,7 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"verifier_result":{"rewards":{"reward":1}}}`), &raw); err != nil {
 		t.Fatal(err)
 	}
-	model, effort, err := ParseModelSelection("codex/gpt-5.6-sol:medium")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "codex/gpt-5.6-sol:medium")
 	res := makeSWERebenchAttemptResult(strings.Repeat("a", 32), "Org__Repo-10", strings.Repeat("4", 64), "", 1, model, effort, 0, 1.25)
 	res.Resolved, res.F2PPassed, res.F2PTotal, res.F2PScore, res.PartialScore = nil, 0, 0, 0, 0
 	if err := populateSWERebenchVerifierScores(stage, raw, &res); err != nil || res.Validate() != nil || res.PrimaryScore() != 1.0 || res.F2PPassed != 2 || res.F2PTotal != 2 || res.P2PPassed != 2 || res.P2PTotal != 3 {
@@ -529,9 +498,7 @@ func TestSWERebenchVerifierNormalizationAndBinaryStudyReport(t *testing.T) {
 	}
 
 	emptyStage := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(emptyStage, "jobs"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Join(emptyStage, "jobs"))
 	for _, missingJSON := range []string{`{"verifier_result":{"rewards":{}}}`, `{"verifier_result":{"rewards":{"reward":null}}}`} {
 		var missingRaw pierTaskResult
 		if err := json.Unmarshal([]byte(missingJSON), &missingRaw); err != nil {
@@ -615,10 +582,7 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	stagedChecksum, envHash := strings.Repeat("c", 64), strings.Repeat("e", 64)
-	model, effort, err := ParseModelSelection(modelGrok45 + ":none")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, modelGrok45+":none")
 	planTasks := []benchmarkPlanTask{{ID: "Org__Repo-10", RepetitionsPerArm: 1}}
 	arm := matrixArmFixture(filepath.Join(repoRoot, "arm"), "bare", ArmBaseline, model, effort, planTasks)
 	arm.BenchmarkSource, arm.Dataset = BenchmarkSourceSWERebenchV2, SWERebenchV2Dataset
@@ -626,41 +590,7 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 	request := studyCellRequest(repoRoot, &arm, "Org__Repo-10", 1, harborChecksum, envHash)
 	request.EventID, request.expectedPierTaskChecksum, request.executionCheckpointed = "swe-terminal-timeout-event", stagedChecksum, true
 
-	stageRoot := filepath.Join(repoRoot, projectpaths.Working)
-	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stage, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := copyRequiredTree(retainedGrokStageFixture(t, request), stage); err != nil {
-		t.Fatal(err)
-	}
-	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	var raw map[string]any
-	if err := readStudyJSON(resultPath, &raw); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now().UTC().Add(-time.Minute)
-	raw["task_name"], raw["trial_name"], raw["task_checksum"] = "Org__Repo-10", "Org__Repo-10__Abc1234", stagedChecksum
-	raw["agent_info"].(map[string]any)["version"] = model.ProviderClientVersion
-	raw["verifier_result"] = nil
-	raw["exception_info"] = map[string]any{"exception_type": "VerifierTimeoutError", "exception_message": "timed out", "exception_traceback": verifierExecTimeoutTraceback}
-	raw["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
-	if err := writeJSON(resultPath, raw); err != nil {
-		t.Fatal(err)
-	}
-	mustWriteFile(t, filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("running tests\n"), 0o600)
-	for _, err := range []error{
-		writePierExecutionCheckpoint(request, stage),
-		markPierProviderCompleted(request, started.Add(-time.Second)),
-		sanitizePierArtifacts(request, stage),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	stageTerminalVerifierTimeout(t, request)
 
 	checks := studyChecks{datasets: datasets, replayVerifier: PierExecutor{runDocker: noDockerResources}.replayVerifier}
 	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), repoRoot, matrixPreparation{
@@ -670,10 +600,7 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 	if err != nil || recovered != 1 {
 		t.Fatalf("SWE-rebench terminal timeout recovery = (%d, %v), want (1, nil)", recovered, err)
 	}
-	var saved AttemptResult
-	if err := readStudyJSON(armResultPath(arm.StateDir, "Org__Repo-10", 1), &saved); err != nil {
-		t.Fatal(err)
-	}
+	saved := mustReadStudyJSON[AttemptResult](t, armResultPath(arm.StateDir, "Org__Repo-10", 1))
 	if saved.TaskChecksum != harborChecksum || saved.VerifierOutcome != verifierOutcomeTestTimeout || saved.PrimaryScore() != 0 || saved.F2PTotal != 2 || saved.P2PTotal != 1 {
 		t.Fatalf("unexpected recovered SWE-rebench terminal timeout result: %+v", saved)
 	}
@@ -770,9 +697,7 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 	}
 	tmp := t.TempDir()
 	repo := filepath.Join(tmp, "repo")
-	if err := os.MkdirAll(repo, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, repo)
 	for _, args := range [][]string{
 		{"init", "-q", "-b", "main"},
 		{"config", "user.email", "test@example.invalid"},
@@ -801,9 +726,7 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 
 	t.Run("uv offline fallback passes without python3 on PATH", func(t *testing.T) {
 		binDir := filepath.Join(tmp, "bin-uv-only")
-		if err := os.MkdirAll(binDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mustMkdirAll(t, binDir)
 		if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
 			t.Fatal(err)
 		}
@@ -811,9 +734,6 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 		uvStub := fmt.Sprintf("#!%s\nprintf '%%s|%%s\\n' \"$PWD\" \"$*\" > %q\nif [ \"$PWD\" = \"/\" ] && [ \"$*\" = \"--no-cache python find --no-config --no-project --no-python-downloads 3\" ]; then\n  printf '%%s\\n' %q\n  exit 0\nfi\nexit 1\n", bashPath, uvLog, pythonPath)
 		mustWriteFile(t, filepath.Join(binDir, "uv"), []byte(uvStub), 0o700)
 		poisonDir := filepath.Join(tmp, "poison-py")
-		if err := os.MkdirAll(poisonDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		mustWriteFile(t, filepath.Join(poisonDir, "json.py"), []byte("raise RuntimeError('poisoned PYTHONPATH')\n"), 0o600)
 
 		cmd := exec.CommandContext(context.Background(), bashPath, readinessScript) // #nosec G204 -- executes embedded readiness script in test sandbox.
@@ -836,9 +756,7 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 
 	t.Run("missing both python3 and offline uv python fails loudly", func(t *testing.T) {
 		binDir := filepath.Join(tmp, "bin-no-python")
-		if err := os.MkdirAll(binDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mustMkdirAll(t, binDir)
 		if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
 			t.Fatal(err)
 		}
@@ -855,9 +773,7 @@ func TestSWERebenchReadinessCheckResolvesOfflineUVPythonWithoutPATHPython3(t *te
 
 	t.Run("system python3 on PATH passes without uv", func(t *testing.T) {
 		binDir := filepath.Join(tmp, "bin-sys-python")
-		if err := os.MkdirAll(binDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mustMkdirAll(t, binDir)
 		if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
 			t.Fatal(err)
 		}

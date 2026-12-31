@@ -3,7 +3,6 @@ package benchmark
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -23,10 +22,7 @@ import (
 )
 
 func TestNormalizePierPreservesOutcomeCostAndDiagnostics(t *testing.T) {
-	model, effort, err := ParseModelSelection("fable:high")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "fable:high")
 	stage := writePierStage(t, "task-checksum", .5, 3.5)
 	request := ExecutionRequest{
 		EventID: "event", Attempt: 1, Task: "example-task", Model: model,
@@ -51,10 +47,7 @@ func TestNormalizePierPreservesOutcomeCostAndDiagnostics(t *testing.T) {
 
 func completedPierFixture(t *testing.T, cleanupErr error) ExecutionRequest {
 	t.Helper()
-	model, effort, err := ParseModelSelection("fable:high")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "fable:high")
 	repository := t.TempDir()
 	evidence := t.TempDir()
 	stage := writePierStage(t, "task-checksum", .5, 3.5)
@@ -135,9 +128,7 @@ esac
 	// The study writes the recovered result as the cell's result; every later
 	// progress check and report must accept it rather than report corruption.
 	resultPath := armResultPath(request.EvidenceDir, "example-task", 1)
-	if err := writeJSON(resultPath, result); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, resultPath, result)
 	arm := matrixArm{Mode: ArmBaseline, Loaded: loadedBenchmarkPlan{Model: request.Model, Effort: request.Effort}}
 	if _, err := readStudyResult(resultPath, "example-task", 1, "task-checksum", "environment-one", arm); err != nil {
 		t.Fatalf("study rejected recovered result: %v", err)
@@ -244,9 +235,7 @@ func TestCleanupPierDockerResourcesRejectsUnrelatedProject(t *testing.T) {
 func TestPierCleanupIdentifiesTrialDirectoryAfterCancelledResult(t *testing.T) {
 	stage := t.TempDir()
 	trial := filepath.Join(stage, "jobs", "event", "example-task__Abc1234")
-	if err := os.MkdirAll(trial, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, trial)
 	project, err := identifyPierComposeProject(stage, ExecutionRequest{
 		Task: "example-task", TaskChecksum: "task-checksum",
 	})
@@ -259,15 +248,9 @@ func TestPierCleanupIdentifiesTrialDirectoryAfterCancelledResult(t *testing.T) {
 }
 
 func TestNormalizePierRejectsAmbiguousAndMalformedEvidence(t *testing.T) {
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	stage := t.TempDir()
 	jobs := filepath.Join(stage, "jobs", "job")
-	if err := os.MkdirAll(jobs, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	request := ExecutionRequest{
 		EventID: "event", Attempt: 1, Task: "example-task", Model: model,
 		Effort: effort, Arm: ArmBaseline, TaskChecksum: "task-checksum",
@@ -280,9 +263,7 @@ func TestNormalizePierRejectsAmbiguousAndMalformedEvidence(t *testing.T) {
 		{`not-json`, "decode Pier result identity"},
 		{`{"task_checksum":"task-checksum","started_at":"not-a-time"}`, "decode Pier task result"},
 	} {
-		if err := os.WriteFile(path, []byte(test.data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, path, []byte(test.data), 0o600)
 		if _, err := normalizePier(stage, request); err == nil ||
 			!strings.Contains(err.Error(), test.wanted) {
 			t.Fatalf("%q error = %v", test.wanted, err)
@@ -291,14 +272,8 @@ func TestNormalizePierRejectsAmbiguousAndMalformedEvidence(t *testing.T) {
 }
 
 func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
-	model, effort, err := ParseModelSelection("luna:high")
-	if err != nil {
-		t.Fatal(err)
-	}
-	opusModel, opusEffort, err := ParseModelSelection("opus:high")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:high")
+	opusModel, opusEffort := mustParseModel(t, "opus:high")
 	luna := TreatmentDispatchTarget{Agent: dispatchAgent(model), Model: dispatchModel(model), ReasoningEffort: effort}
 	opus := TreatmentDispatchTarget{Agent: dispatchAgent(opusModel), Model: dispatchModel(opusModel), ReasoningEffort: opusEffort}
 	skillsRequest := func(roles []string, config TreatmentDispatchConfig) ExecutionRequest {
@@ -366,9 +341,7 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 		t.Fatalf("required target multiset = %t, %v", conformant, err)
 	}
 	for _, name := range []string{codexMCPPreflightEvidence, dispatchOptionsPreflightFile} {
-		if err := os.WriteFile(filepath.Join(dispatchDir, name), []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(dispatchDir, name), []byte("{}\n"), 0o600)
 	}
 	if conformant, err := dispatchConformance(stage, request); err != nil || !conformant {
 		t.Fatalf("lifecycle with preflight evidence = %t, %v", conformant, err)
@@ -450,9 +423,7 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 	}
 
 	writeDispatchRecords(t, dispatchDir, protocol[0])
-	if err := os.WriteFile(filepath.Join(dispatchDir, "bad.json"), []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(dispatchDir, "bad.json"), []byte("not-json"), 0o600)
 	if _, err := dispatchConformance(stage, request); err == nil ||
 		!strings.Contains(err.Error(), "decode treatment dispatch evidence") {
 		t.Fatalf("malformed lifecycle error = %v", err)
@@ -466,10 +437,7 @@ func TestDispatchConformanceMatchesRequiredTargetMultiset(t *testing.T) {
 }
 
 func TestNormalizePierRetainsScoreWhenDispatchIsNonconformant(t *testing.T) {
-	model, effort, err := ParseModelSelection("fable:high")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "fable:high")
 	stage := writePierStage(t, "task-checksum", .5, 3.5)
 	request := ExecutionRequest{
 		EventID: "event", Attempt: 1, Task: "example-task", Model: model,
@@ -494,17 +462,10 @@ func writeDispatchRecords(t *testing.T, dir string, records ...dispatchcontract.
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, dir)
 	for index, record := range records {
-		data, err := json.Marshal(record)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", index)), append(data, '\n'), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		data := mustMarshalJSON(t, record)
+		mustWriteFile(t, filepath.Join(dir, fmt.Sprintf("%d.json", index)), append(data, '\n'), 0o600)
 	}
 }
 
@@ -534,18 +495,13 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		exactUsage.cost.Minimum != exactUsage.cost.Maximum {
 		t.Fatalf("exact usage = %#v", exactUsage)
 	}
-	exactFixture, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost-with-cache-writes.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	exactFixture := mustReadFile(t, filepath.Join("testdata", "codex-session-cost-with-cache-writes.jsonl"))
 	zeroFixture := bytes.ReplaceAll(exactFixture, []byte(`"cache_write_input_tokens":60`), []byte(`"cache_write_input_tokens":0`))
 	zeroFixture = bytes.ReplaceAll(zeroFixture, []byte(`"cache_write_input_tokens":100000`), []byte(`"cache_write_input_tokens":0`))
 	zeroFixture = bytes.ReplaceAll(zeroFixture, []byte(`"cache_write_input_tokens":100060`), []byte(`"cache_write_input_tokens":0`))
 	zeroPath := filepath.Join(t.TempDir(), "zero-cache-writes.jsonl")
 	// #nosec G703 -- zeroPath is beneath a test-owned temporary directory.
-	if err := os.WriteFile(zeroPath, zeroFixture, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, zeroPath, zeroFixture, 0o600)
 	zeroUsage, err := parseCodexSessionCost(zeroPath, table)
 	if err != nil {
 		t.Fatal(err)
@@ -557,16 +513,7 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 	stage := t.TempDir()
 	sessions := filepath.Join(stage, "jobs", "job", "agent", "sessions")
 	dispatch := filepath.Join(stage, "jobs", "job", "agent", "agent-layer-dispatch")
-	if err := os.MkdirAll(sessions, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dispatch, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fixture, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	for name, id := range map[string]string{
 		"coordinator.jsonl": "shared-cost-session",
 		"nested.jsonl":      "nested-session",
@@ -585,21 +532,14 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 				[]byte(`{"type":"session_meta","payload":{"id":"child-session","source":"exec"}}`+"\n")...,
 			)
 		}
-		if err := os.WriteFile(filepath.Join(sessions, name), data, 0o600); err != nil { // #nosec G703 -- name comes from the fixed test fixture map.
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(sessions, name), data, 0o600)
 	}
-	if err := os.WriteFile(
-		filepath.Join(dispatch, "child.json"),
+	mustWriteFile(t, filepath.Join(dispatch, "child.json"),
 		[]byte(`{"provider_session_id":"child-session","model":"gpt-5.6-luna"}`),
 		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
+	)
 	execOutput := `{"type":"turn.completed","usage":{"input_tokens":300000,"cached_input_tokens":200000,"cache_write_input_tokens":0,"output_tokens":10000}}` + "\n"
-	if err := os.WriteFile(filepath.Join(dispatch, "child.stdout"), []byte(execOutput), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(dispatch, "child.stdout"), []byte(execOutput), 0o600)
 	cost, err := codexAttemptCostForMode(stage, false)
 	if err != nil {
 		t.Fatal(err)
@@ -613,16 +553,8 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 
 	baselineStage := writePierStage(t, "task-checksum", .5, 99)
 	baselineSessions := filepath.Join(baselineStage, "jobs", "one", "agent", "sessions")
-	if err := os.MkdirAll(baselineSessions, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(baselineSessions, "coordinator.jsonl"), fixture, 0o600); err != nil { // #nosec G703 -- baselineSessions is beneath a test-owned temporary directory.
-		t.Fatal(err)
-	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(baselineSessions, "coordinator.jsonl"), fixture, 0o600)
+	model, effort := mustParseModel(t, "luna:low")
 	result, err := normalizePier(baselineStage, ExecutionRequest{
 		EventID: "event", Attempt: 1, Task: "example-task", Model: model,
 		Effort: effort, Arm: ArmBaseline, TaskChecksum: "task-checksum",
@@ -637,9 +569,7 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 		*result.ChildCostUSD != 0 {
 		t.Fatalf("Codex baseline did not use the same token-derived cost basis: %#v", result)
 	}
-	if err := os.WriteFile(filepath.Join(baselineSessions, "coordinator.jsonl"), exactFixture, 0o600); err != nil { // #nosec G703 -- baselineSessions is beneath a test-owned temporary directory.
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(baselineSessions, "coordinator.jsonl"), exactFixture, 0o600)
 	exactResult, err := normalizePier(baselineStage, ExecutionRequest{
 		EventID: "event", Attempt: 1, Task: "example-task", Model: model,
 		Effort: effort, Arm: ArmBaseline, TaskChecksum: "task-checksum",
@@ -686,10 +616,7 @@ func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	for _, tc := range []struct {
 		line      string
@@ -718,9 +645,7 @@ func TestCodexCostToleratesInterruptedNonBillingResponseItem(t *testing.T) {
 		{`{"payload":{"type":"response_item"}`, false},
 		{`{"type":"response_item","type":"event_msg","payload":{`, false},
 	} {
-		if err := os.WriteFile(path, append([]byte(tc.line+"\n"), fixture...), 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
-			t.Fatal(err)
-		}
+		mustWriteFile(t, path, append([]byte(tc.line+"\n"), fixture...), 0o600)
 		usage, err := parseCodexSessionCost(path, table)
 		if tc.tolerated {
 			if err != nil || usage.id != "shared-cost-session" || !usage.hasCompleteUsage {
@@ -736,26 +661,12 @@ func TestCodexCostRejectsDispatchWithoutRequestLevelSessionEvidence(t *testing.T
 	stage := t.TempDir()
 	sessions := filepath.Join(stage, "jobs", "job", "agent", "sessions")
 	dispatch := filepath.Join(stage, "jobs", "job", "agent", "agent-layer-dispatch")
-	if err := os.MkdirAll(sessions, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dispatch, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fixture, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sessions, "coordinator.jsonl"), fixture, 0o600); err != nil { // #nosec G703 -- sessions is beneath a test-owned temporary directory.
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(dispatch, "missing.json"),
+	fixture := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
+	mustWriteFile(t, filepath.Join(sessions, "coordinator.jsonl"), fixture, 0o600)
+	mustWriteFile(t, filepath.Join(dispatch, "missing.json"),
 		[]byte(`{"provider_session_id":"missing-session","model":"gpt-5.6-luna"}`),
 		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
+	)
 	if _, err := codexAttemptCostForMode(stage, false); err == nil ||
 		!strings.Contains(err.Error(), `dispatch session "missing-session" has no captured request-level session evidence`) {
 		t.Fatalf("codexAttemptCostForMode() error = %v", err)
@@ -767,10 +678,7 @@ func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	coordinator := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	noUsage := []byte(`{"type":"session_meta","payload":{"id":"cancelled-session","source":"exec"}}` + "\n" +
 		`{"type":"turn_context","payload":{"model":"gpt-5.6-luna"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":12.5}}}}` + "\n")
@@ -805,10 +713,7 @@ func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
 }
 
 func TestCodexCostBillsCallerCancelledSessionWithCompleteUsage(t *testing.T) {
-	coordinator, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	coordinator := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	child := bytes.Replace(coordinator, []byte("shared-cost-session"), []byte("cancelled-session"), 1)
 	stage := writeCodexCostStage(t, map[string][]byte{
 		"coordinator.jsonl": coordinator,
@@ -831,10 +736,7 @@ func TestCodexCostBillsCallerCancelledSessionWithCompleteUsage(t *testing.T) {
 }
 
 func TestCodexCostRejectsNoUsageWithoutProvenCallerCancellation(t *testing.T) {
-	coordinator, err := os.ReadFile(filepath.Join("testdata", "codex-session-cost.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	coordinator := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	noUsage := []byte(`{"type":"session_meta","payload":{"id":"cancelled-session","source":"exec"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"token_count","info":null}}` + "\n")
 	incomplete := []byte(`{"type":"session_meta","payload":{"id":"cancelled-session"}}` + "\n" +
@@ -930,9 +832,6 @@ func TestCodexCostRejectsNoUsageWithoutProvenCallerCancellation(t *testing.T) {
 func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T) {
 	stage := t.TempDir()
 	dispatch := filepath.Join(stage, "jobs", "job", "agent", "agent-layer-dispatch")
-	if err := os.MkdirAll(dispatch, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for index, item := range []struct {
 		session string
 		cost    float64
@@ -941,17 +840,13 @@ func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T
 		{session: "22222222-2222-4222-8222-222222222222", cost: .75},
 	} {
 		record := fmt.Sprintf(`{"provider_session_id":%q}`, item.session)
-		if err := os.WriteFile(filepath.Join(dispatch, fmt.Sprintf("%d.json", index)), []byte(record), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(dispatch, fmt.Sprintf("%d.json", index)), []byte(record), 0o600)
 		output := fmt.Sprintf(
 			"{\"type\":\"stream_event\"}\n{\"type\":\"result\",\"session_id\":%q,\"total_cost_usd\":%.2f}\n",
 			item.session,
 			item.cost,
 		)
-		if err := os.WriteFile(filepath.Join(dispatch, fmt.Sprintf("%d.stdout", index)), []byte(output), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(dispatch, fmt.Sprintf("%d.stdout", index)), []byte(output), 0o600)
 	}
 	coordinator := 3.0
 	cost, err := treatmentClaudeCostForMode(stage, &coordinator, false)
@@ -966,9 +861,7 @@ func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T
 		t.Fatalf("Claude treatment cost = %#v", cost)
 	}
 
-	if err := os.Remove(filepath.Join(dispatch, "1.stdout")); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(dispatch, "1.stdout"))
 	if _, err := treatmentClaudeCostForMode(stage, &coordinator, false); err == nil ||
 		!strings.Contains(err.Error(), "1 of 2 dispatch sessions") {
 		t.Fatalf("incomplete Claude billing error = %v", err)
@@ -977,27 +870,17 @@ func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T
 
 func TestAuthenticationPreflightAndDockerIsolationFailLoud(t *testing.T) {
 	repository := t.TempDir()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	selection := []parsedSelection{{model: model, effort: effort}}
 	if _, err := validateAuthentication(context.Background(), repository, selection); err == nil {
 		t.Fatal("missing credentials accepted")
 	}
 	auth := filepath.Join(repository, ".codex", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(auth, []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, auth, []byte("not-json"), 0o600)
 	if _, err := validateAuthentication(context.Background(), repository, selection); err == nil {
 		t.Fatal("malformed credentials accepted")
 	}
-	if err := os.WriteFile(auth, []byte(`{"token":"secret"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, auth, []byte(`{"token":"secret"}`), 0o600)
 	installAuthCommandStubs(t, successfulCodexStatusScript(), "")
 	if _, err := validateAuthentication(context.Background(), repository, selection); err != nil {
 		t.Fatal(err)
@@ -1013,9 +896,7 @@ func TestAuthenticationPreflightAndDockerIsolationFailLoud(t *testing.T) {
 			body = "#!/bin/sh\nprintf 'server\\n'\n"
 		}
 		path := filepath.Join(bin, name)
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, path, []byte(body), 0o600)
 		if err := os.Chmod(path, 0o700); err != nil { // #nosec G302 -- executable test stub.
 			t.Fatal(err)
 		}
@@ -1031,12 +912,7 @@ func TestAuthenticationPreflightAndDockerIsolationFailLoud(t *testing.T) {
 	dockerSource := t.TempDir()
 	for _, name := range []string{dockerBuildxPlugin, dockerComposePlugin} {
 		path := filepath.Join(dockerSource, "cli-plugins", name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, path, []byte(name), 0o600)
 		if err := os.Chmod(path, 0o700); err != nil { // #nosec G302 -- executable Docker plugin fixture.
 			t.Fatal(err)
 		}
@@ -1055,34 +931,19 @@ func TestAuthenticationPreflightAndDockerIsolationFailLoud(t *testing.T) {
 func TestArtifactSanitizationUsesVersionedEvidenceRoot(t *testing.T) {
 	repository := t.TempDir()
 	stage := filepath.Join(repository, ".agent-layer", "tmp", "stage")
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(repository, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, stage)
 	secret := "top-secret"
-	if err := os.WriteFile(filepath.Join(repository, ".codex", "auth.json"), []byte(`{"token":"`+secret+`"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(repository, ".codex", "auth.json"), []byte(`{"token":"`+secret+`"}`), 0o600)
 	claudeCredentials := filepath.Join(repository, ".claude-config", ".credentials.json")
-	if err := os.MkdirAll(filepath.Dir(claudeCredentials), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	claudeSecret := "claude-secret"
-	if err := os.WriteFile(claudeCredentials, []byte(
+	mustWriteFile(t, claudeCredentials, []byte(
 		`{"accessToken":"`+claudeSecret+`","subscriptionType":"max","scopes":["user:inference"]}`,
-	), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(stage, "output.log"),
+	), 0o600)
+	mustWriteFile(t, filepath.Join(stage, "output.log"),
 		[]byte(secret+" "+claudeSecret+" max user:inference "+repository),
 		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-	evidence := filepath.Join(repository, ".agent-layer", "state", "benchmarks", "deepswe", "campaigns", strings.Repeat("a", 64), "treatments", strings.Repeat("b", 64))
+	)
+	evidence := deepSWEStatePath(repository, "campaigns", strings.Repeat("a", 64), "treatments", strings.Repeat("b", 64))
 	request := ExecutionRequest{
 		RepoRoot: repository, EvidenceDir: evidence, EventID: "event",
 		Attempt: 2, Task: "example-task",
@@ -1090,10 +951,7 @@ func TestArtifactSanitizationUsesVersionedEvidenceRoot(t *testing.T) {
 	if err := promoteSanitizedPierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
-	output, err := os.ReadFile(filepath.Join(evidence, "attempts", "2", "tasks", "example-task", "artifacts", "event", "output.log")) // #nosec G304 -- evidence is test-owned.
-	if err != nil {
-		t.Fatal(err)
-	}
+	output := mustReadFile(t, filepath.Join(evidence, "attempts", "2", "tasks", "example-task", "artifacts", "event", "output.log"))
 	if strings.Contains(string(output), secret) ||
 		strings.Contains(string(output), claudeSecret) ||
 		strings.Contains(string(output), repository) {
@@ -1111,22 +969,14 @@ func TestArtifactSanitizationUsesVersionedEvidenceRoot(t *testing.T) {
 func TestProviderCapacityRequiresExactProviderTranscriptEvidence(t *testing.T) {
 	stage := t.TempDir()
 	transcript := filepath.Join(stage, "jobs", "one", "agent", "codex.txt")
-	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		transcript,
+	mustWriteFile(t, transcript,
 		[]byte(`{"type":"error","message":"`+providerCapacityMessage+`"}`+"\n"),
 		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
+	)
 	if capacity, err := hasProviderCapacityEvidence(stage); err != nil || !capacity {
 		t.Fatalf("capacity evidence = %t, %v", capacity, err)
 	}
-	if err := os.WriteFile(transcript, []byte("generic provider failure\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, transcript, []byte("generic provider failure\n"), 0o600)
 	if capacity, err := hasProviderCapacityEvidence(stage); err != nil || capacity {
 		t.Fatalf("generic failure classified as capacity = %t, %v", capacity, err)
 	}
@@ -1135,18 +985,10 @@ func TestProviderCapacityRequiresExactProviderTranscriptEvidence(t *testing.T) {
 func TestTreatmentRuntimePreflightRequiresEvidenceWithoutProviderSession(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 0)
 	evidence := filepath.Join(stage, "jobs", "one", "agent", dispatchEvidenceDir)
-	if err := os.MkdirAll(evidence, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for _, name := range []string{"codex-mcp-preflight.json", "dispatch-options-preflight.json"} {
-		if err := os.WriteFile(filepath.Join(evidence, name), []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(evidence, name), []byte("{}\n"), 0o600)
 	}
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	request := ExecutionRequest{
 		Task: "example-task", TaskChecksum: "task-checksum", Model: model, Effort: effort,
 		Bundle: &TreatmentBundle{Manifest: TreatmentManifest{Mode: TreatmentInstructionsAndSkills}},
@@ -1169,16 +1011,9 @@ func TestTreatmentRuntimePreflightRequiresEvidenceWithoutProviderSession(t *test
 		!strings.Contains(err.Error(), "unexpectedly invoked the provider") {
 		t.Fatalf("nested provider session accepted in runtime preflight: %v", err)
 	}
-	if err := os.Remove(nestedSession); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, nestedSession)
 	session := filepath.Join(stage, "jobs", "one", "agent", "sessions", "session.jsonl")
-	if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(session, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, session, []byte("{}\n"), 0o600)
 	if err := validatePierTreatmentPreflight(stage, request); err == nil ||
 		!strings.Contains(err.Error(), "unexpectedly invoked the provider") {
 		t.Fatalf("provider session accepted in runtime preflight: %v", err)
@@ -1187,10 +1022,7 @@ func TestTreatmentRuntimePreflightRequiresEvidenceWithoutProviderSession(t *test
 
 func TestInstructionsOnlyRuntimePreflightDoesNotRequireDispatchEvidence(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 0)
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	request := ExecutionRequest{
 		Task: "example-task", TaskChecksum: "task-checksum", Model: model, Effort: effort,
 		Bundle: &TreatmentBundle{Manifest: TreatmentManifest{Mode: TreatmentInstructionsOnly}},
@@ -1216,12 +1048,7 @@ func TestRuntimePreflightValidatesNativeModelEvidence(t *testing.T) {
 			stage := writePierStage(t, "task-checksum", .5, 0)
 			if tc.output != "" {
 				path := filepath.Join(stage, "jobs", "one", "agent", "model-discovery.txt")
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(tc.output), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				mustWriteFile(t, path, []byte(tc.output), 0o600)
 			}
 			request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum", Model: Model{Adapter: tc.provider, RuntimeIdentifier: "future-model"}}
 			err := validatePierTreatmentPreflight(stage, request)
@@ -1238,16 +1065,12 @@ func TestPinnedCheckoutValidationRejectsMissingAndWrongRepositoryState(t *testin
 	if valid, err := validateExistingPinnedCheckout(context.Background(), checkout); err != nil || valid {
 		t.Fatalf("missing checkout = %t, %v", valid, err)
 	}
-	if err := os.WriteFile(checkout, []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, checkout, []byte("not a directory"), 0o600)
 	if _, err := validateExistingPinnedCheckout(context.Background(), checkout); err == nil ||
 		!strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("file checkout error = %v", err)
 	}
-	if err := os.Remove(checkout); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, checkout)
 	run := func(arguments ...string) {
 		t.Helper()
 		command := exec.CommandContext(t.Context(), "git", append([]string{"-C", checkout}, arguments...)...) // #nosec G204 -- fixed git operations below a test-owned path.
@@ -1259,27 +1082,19 @@ func TestPinnedCheckoutValidationRejectsMissingAndWrongRepositoryState(t *testin
 			t.Fatalf("git %v: %v\n%s", arguments, err, output)
 		}
 	}
-	if err := os.MkdirAll(checkout, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, checkout)
 	run("init", "--quiet")
 	run("config", "user.email", "benchmark@local.invalid")
 	run("config", "user.name", "Benchmark")
-	if err := os.WriteFile(filepath.Join(checkout, "README.md"), []byte("fixture\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(checkout, "README.md"), []byte("fixture\n"), 0o600)
 	run("add", "README.md")
 	run("commit", "--quiet", "-m", "fixture")
-	if err := os.WriteFile(filepath.Join(checkout, "untracked.txt"), []byte("dirty\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(checkout, "untracked.txt"), []byte("dirty\n"), 0o600)
 	if err := validatePinnedCheckoutClean(context.Background(), checkout); err == nil ||
 		!strings.Contains(err.Error(), "must be clean") {
 		t.Fatalf("dirty checkout error = %v", err)
 	}
-	if err := os.Remove(filepath.Join(checkout, "untracked.txt")); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(checkout, "untracked.txt"))
 	if _, err := validateExistingPinnedCheckout(context.Background(), checkout); err == nil ||
 		!strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("wrong revision error = %v", err)
@@ -1293,9 +1108,7 @@ func TestPinnedCheckoutValidationRejectsMissingAndWrongRepositoryState(t *testin
 func writeTempSession(t *testing.T, data []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
-	if err := os.WriteFile(path, data, 0o600); err != nil { // #nosec G703 -- path is rooted in a test-owned temporary directory.
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, data, 0o600)
 	return path
 }
 
@@ -1304,21 +1117,13 @@ func writeCodexCostStage(t *testing.T, sessions, dispatches map[string][]byte) s
 	stage := t.TempDir()
 	sessionDir := filepath.Join(stage, "jobs", "job", "agent", "sessions")
 	dispatchDir := filepath.Join(stage, "jobs", "job", "agent", dispatchEvidenceDir)
-	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dispatchDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, sessionDir)
+	mustMkdirAll(t, dispatchDir)
 	for name, data := range sessions {
-		if err := os.WriteFile(filepath.Join(sessionDir, name), data, 0o600); err != nil { // #nosec G703 -- sessionDir is beneath a test-owned temporary directory.
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(sessionDir, name), data, 0o600)
 	}
 	for name, data := range dispatches {
-		if err := os.WriteFile(filepath.Join(dispatchDir, name), data, 0o600); err != nil { // #nosec G703 -- dispatchDir is beneath a test-owned temporary directory.
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(dispatchDir, name), data, 0o600)
 	}
 	return stage
 }
@@ -1327,9 +1132,6 @@ func writePierStage(t *testing.T, checksum string, score, cost float64) string {
 	t.Helper()
 	stage := t.TempDir()
 	jobs := filepath.Join(stage, "jobs", "one")
-	if err := os.MkdirAll(jobs, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	started := time.Now().UTC().Add(-time.Second)
 	raw := map[string]any{
 		"trial_name":    "example-task__Abc1234",
@@ -1342,26 +1144,10 @@ func writePierStage(t *testing.T, checksum string, score, cost float64) string {
 		}},
 		"exception_info": nil,
 	}
-	data, err := json.Marshal(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(jobs, "result.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, filepath.Join(jobs, "result.json"), raw)
 	patch := filepath.Join(jobs, "artifacts", "model.patch")
-	if err := os.MkdirAll(filepath.Dir(patch), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(patch, []byte("diff --git a/a b/a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, patch, []byte("diff --git a/a b/a\n"), 0o600)
 	verifier := filepath.Join(jobs, "verifier", "run.log")
-	if err := os.MkdirAll(filepath.Dir(verifier), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(verifier, []byte(`{"FailedBuild":"package"} [build failed]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, verifier, []byte(`{"FailedBuild":"package"} [build failed]`), 0o600)
 	return stage
 }

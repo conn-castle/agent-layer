@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,18 +19,9 @@ const (
 func writeReadinessTaskFixture(t *testing.T, checkout, task, image, verifier string) {
 	t.Helper()
 	root := filepath.Join(checkout, "tasks", task)
-	if err := os.MkdirAll(filepath.Join(root, "tests"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, taskTOMLFile), []byte("[environment]\ndocker_image = \""+image+"\"\nbuild_timeout_sec = 10\n[agent]\ntimeout_sec = 10\n[verifier]\ntimeout_sec = 10\n[verifier.environment]\nbuild_timeout_sec = 10\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "tests", "test.sh"), []byte(verifier), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "tests", "Dockerfile"), []byte("FROM "+image+"\nCOPY test.sh /tests/test.sh\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(root, taskTOMLFile), []byte("[environment]\ndocker_image = \""+image+"\"\nbuild_timeout_sec = 10\n[agent]\ntimeout_sec = 10\n[verifier]\ntimeout_sec = 10\n[verifier.environment]\nbuild_timeout_sec = 10\n"), 0o600)
+	mustWriteFile(t, filepath.Join(root, "tests", "test.sh"), []byte(verifier), 0o600)
+	mustWriteFile(t, filepath.Join(root, "tests", "Dockerfile"), []byte("FROM "+image+"\nCOPY test.sh /tests/test.sh\n"), 0o600)
 }
 
 func readinessTestFS(check string) fs.FS {
@@ -94,9 +84,7 @@ func TestTaskDockerImageDefinitionFailsExplicitly(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(root, test.name+".toml")
-			if err := os.WriteFile(path, []byte(test.contents), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, path, []byte(test.contents), 0o600)
 			if _, err := readTaskDockerImage(path); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("task image error=%v, want %q", err, test.want)
 			}
@@ -281,9 +269,7 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 			}
 			for index, argument := range arguments {
 				if argument == "--iidfile" && index+1 < len(arguments) {
-					if err := os.WriteFile(arguments[index+1], []byte(buildImageIDs[builds-1]+"\n"), 0o600); err != nil {
-						t.Fatal(err)
-					}
+					mustWriteFile(t, arguments[index+1], []byte(buildImageIDs[builds-1]+"\n"), 0o600)
 					return nil, nil
 				}
 			}
@@ -325,10 +311,7 @@ func TestTaskReadinessOverlayBuildsAndRunsIdenticallyThroughPier(t *testing.T) {
 	if builds != 3 || readinessRuns != 3 {
 		t.Fatalf("failed rebuilt overlay builds=%d readiness runs=%d, want 3 each", builds, readinessRuns)
 	}
-	var receipt taskReadinessCertification
-	if err := readStudyJSON(filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "environment-certifications", identity+".json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
+	receipt := mustReadStudyJSON[taskReadinessCertification](t, deepSWEStatePath(repoRoot, "environment-certifications", identity+".json"))
 	if !strings.HasPrefix(receipt.PinnedImage, "agent-layer-overlay-sha256:") ||
 		strings.Contains(receipt.PinnedImage, strings.TrimPrefix(buildImageIDs[0], "sha256:")) {
 		t.Fatalf("certified overlay identity follows Docker build metadata: %#v", receipt)
@@ -364,9 +347,7 @@ func TestTaskReadinessOverlayRequiresDockerBuildIdentity(t *testing.T) {
 				if test.imageID != "" {
 					for index, argument := range arguments {
 						if argument == "--iidfile" && index+1 < len(arguments) {
-							if err := os.WriteFile(arguments[index+1], []byte(test.imageID), 0o600); err != nil {
-								t.Fatal(err)
-							}
+							mustWriteFile(t, arguments[index+1], []byte(test.imageID), 0o600)
 						}
 					}
 				}

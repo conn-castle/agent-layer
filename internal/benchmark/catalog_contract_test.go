@@ -2,7 +2,6 @@ package benchmark
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,13 +16,7 @@ func writeCatalogManifest(t *testing.T, checkout string, count int, ids ...strin
 	for _, id := range ids {
 		records = append(records, map[string]string{"task_id": id})
 	}
-	data, err := json.Marshal(map[string]any{"task_count": count, "tasks": records})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(checkout, "tasks", taskCatalogManifestFile), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, filepath.Join(checkout, "tasks", taskCatalogManifestFile), map[string]any{"task_count": count, "tasks": records})
 }
 
 func TestPinnedTaskCatalogMustAgreeWithItsManifest(t *testing.T) {
@@ -60,18 +53,14 @@ func TestPinnedTaskCatalogMustAgreeWithItsManifest(t *testing.T) {
 			"catalog directory is not a task",
 			func(t *testing.T, checkout string) {
 				writeAuditCatalogFixture(t, checkout, "first-task")
-				if err := os.MkdirAll(filepath.Join(checkout, "tasks", "not a task"), 0o700); err != nil {
-					t.Fatal(err)
-				}
+				mustMkdirAll(t, filepath.Join(checkout, "tasks", "not a task"))
 			},
 			"invalid task name",
 		},
 		{
 			"catalog has no tasks",
 			func(t *testing.T, checkout string) {
-				if err := os.MkdirAll(filepath.Join(checkout, "tasks"), 0o700); err != nil {
-					t.Fatal(err)
-				}
+				mustMkdirAll(t, filepath.Join(checkout, "tasks"))
 			},
 			"task catalog is empty",
 		},
@@ -79,9 +68,7 @@ func TestPinnedTaskCatalogMustAgreeWithItsManifest(t *testing.T) {
 			"manifest is unreadable",
 			func(t *testing.T, checkout string) {
 				writeAuditCatalogFixture(t, checkout, "first-task")
-				if err := os.WriteFile(filepath.Join(checkout, "tasks", taskCatalogManifestFile), []byte("{"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				mustWriteFile(t, filepath.Join(checkout, "tasks", taskCatalogManifestFile), []byte("{"), 0o600)
 			},
 			"parse pinned DeepSWE task manifest",
 		},
@@ -136,10 +123,7 @@ func TestTaskReadinessContractMustPinTheTaskItCertifies(t *testing.T) {
 				contract[key] = value
 			}
 			test.mutate(contract)
-			data, err := json.Marshal(contract)
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := mustMarshalJSON(t, contract)
 			root := "readiness/" + DeepSWECommit + "/" + task + "/"
 			checkout := t.TempDir()
 			writeAuditCatalogFixture(t, checkout, task)
@@ -225,7 +209,7 @@ func TestUncertifiableTaskEnvironmentFailsBeforeProviderExecution(t *testing.T) 
 	}
 	// Nothing may be recorded, or the next run would treat the broken
 	// environment as certified.
-	receipts := filepath.Join(repository, ".agent-layer", "state", "benchmarks", "deepswe", "environment-certifications")
+	receipts := deepSWEStatePath(repository, "environment-certifications")
 	if entries, statErr := os.ReadDir(receipts); statErr == nil && len(entries) > 0 {
 		t.Fatalf("failed certification wrote %d receipts", len(entries))
 	}

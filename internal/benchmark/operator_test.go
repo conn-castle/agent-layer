@@ -2,7 +2,6 @@ package benchmark
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -259,9 +258,7 @@ func TestCompletedRuntimePreflightRejectsMismatchedReceipt(t *testing.T) {
 	if receipt.HostOS != runtime.GOOS || receipt.HostArchitecture != "amd64" {
 		t.Fatalf("host platform = %s/%s, want %s/amd64", receipt.HostOS, receipt.HostArchitecture, runtime.GOOS)
 	}
-	if err := writeJSON(path, receipt); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, path, receipt)
 	cached, _, _, err = completedRuntimePreflight(request, "amd64")
 	if err != nil || !cached {
 		t.Fatalf("matching receipt reuse = cached %t err %v", cached, err)
@@ -272,9 +269,7 @@ func TestCompletedRuntimePreflightRejectsMismatchedReceipt(t *testing.T) {
 	}
 	mismatch := receipt
 	mismatch.HostArchitecture = "other"
-	if err := writeJSON(path, mismatch); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, path, mismatch)
 	cached, _, _, err = completedRuntimePreflight(request, "amd64")
 	if cached || err == nil || !strings.Contains(err.Error(), "does not match its content-addressed identity") {
 		t.Fatalf("mismatched receipt = cached %t err %v", cached, err)
@@ -393,23 +388,11 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 
 func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) {
 	root := t.TempDir()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
-	selection, err := json.Marshal(matrixSelectionFixture())
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeStudyInputFixture(t, root, "selection.json", string(selection))
+	model, effort := mustParseModel(t, "luna:low")
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	writeStudyTreatmentConfig(t, root)
 	for directory, contents := range map[string]string{"control-instructions": "control instructions\n", "treatment-instructions": "treatment instructions\n"} {
-		if err := os.Mkdir(filepath.Join(root, directory), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, directory, "INSTRUCTIONS.md"), []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, filepath.Join(root, directory, "INSTRUCTIONS.md"), []byte(contents), 0o600)
 	}
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"control\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"control-instructions\"\n[[experiments]]\nname = \"treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\ninstructions = \"treatment-instructions\"\n")
 	checks, _ := stubStudyInfrastructure(t, root)
@@ -479,9 +462,7 @@ func TestAutomaticTaskConcurrencyIsAlwaysSafe(t *testing.T) {
 
 func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
 	root := t.TempDir()
-	data, err := json.Marshal(matrixSelectionFixture())
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "selection.json"), data, 0o600))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	studyPath := filepath.Join(root, "study.toml")
 	require.NoError(t, os.WriteFile(studyPath, []byte("selection = \"selection.json\"\n"), 0o600))
 
@@ -552,16 +533,8 @@ func TestPreflightDefersReclaimToPaidExecutionWithoutLeaking(t *testing.T) {
 func TestStudyTaskIDsReadsSelectionWithoutTreatmentSetup(t *testing.T) {
 	root := t.TempDir()
 	selection := matrixSelectionFixture()
-	data, err := json.Marshal(selection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "selection.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "study.toml"), []byte("selection = \"selection.json\"\n[[experiments]]\nname = \"intentionally incomplete\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), selection)
+	mustWriteFile(t, filepath.Join(root, "study.toml"), []byte("selection = \"selection.json\"\n[[experiments]]\nname = \"intentionally incomplete\"\n"), 0o600)
 	tasks, err := StudyTaskIDs(filepath.Join(root, "study.toml"))
 	if err != nil {
 		t.Fatal(err)
@@ -783,18 +756,8 @@ func TestStudyRuntimePreflightsParallelAndCancelsOnError(t *testing.T) {
 func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	testutil.CatalogGitFixture(t)
 	repo := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, ".agent-layer", "instructions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "implement"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "instructions", "style.md"), []byte("rules\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".agent-layer", "skills", "implement", "SKILL.md"), []byte("---\nname: implement\ndescription: Project implement skill.\n---\nskill\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(repo, ".agent-layer", "instructions", "style.md"), []byte("rules\n"), 0o600)
+	mustWriteFile(t, filepath.Join(repo, ".agent-layer", "skills", "implement", "SKILL.md"), []byte("---\nname: implement\ndescription: Project implement skill.\n---\nskill\n"), 0o600)
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "commands.allow"), []byte(""), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".agent-layer", "gitignore.block"), []byte("/.agents/\n/.claude/\n"), 0o600))
 	require.NoError(t, os.WriteFile(config.DefaultPaths(repo).ConfigPath, []byte(scaffoldConfig("codex", "gpt-5.6-luna", "")+"\n[[instructions.local]]\nselectors = [\"style.md\"]\norder = 40\n"), 0o600))
@@ -820,14 +783,8 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "empty-wip"), 0o700))
 	t.Setenv("GIT_CONFIG_COUNT", "0")
-	selectionData, err := json.Marshal(matrixSelectionFixture())
-	if err != nil {
-		t.Fatal(err)
-	}
 	selectionPath := filepath.Join(repo, "website-selection.json")
-	if err := os.WriteFile(selectionPath, selectionData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, selectionPath, matrixSelectionFixture())
 	destination := filepath.Join(repo, "benchmarks", "study-one")
 	require.NoError(t, os.MkdirAll(destination, 0o700))
 	studyPath, err := InitStudy(InitStudyOptions{RepoRoot: repo, SelectionPath: selectionPath, Directory: filepath.Join("benchmarks", "study-one")})
@@ -849,10 +806,7 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	// never leak into benchmark study snapshots.
 	require.NoFileExists(t, filepath.Join(destination, "treatment", "project-skills", "personal-skill", "SKILL.md"))
 	require.NoFileExists(t, filepath.Join(destination, "treatment", "project-instructions", "personal-rule.md"))
-	config, err := os.ReadFile(filepath.Join(destination, "treatment", "config.toml")) // #nosec G304 -- test-owned destination.
-	if err != nil {
-		t.Fatal(err)
-	}
+	config := mustReadFile(t, filepath.Join(destination, "treatment", "config.toml"))
 	if strings.Contains(string(config), "statusline") {
 		t.Fatalf("scaffold copied host-only statusline config: %s", config)
 	}
@@ -862,19 +816,13 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	if _, _, err := studyMCPContract(config, filepath.Join(destination, "treatment", "config.toml")); err != nil {
 		t.Fatalf("generated Agent Layer config is invalid: %v", err)
 	}
-	studyData, err := os.ReadFile(studyPath) // #nosec G304 -- test-owned scaffold path.
-	if err != nil {
-		t.Fatal(err)
-	}
+	studyData := mustReadFile(t, studyPath)
 	for _, required := range []string{`required_dispatch_roles = []`, `entry_prompt = "treatment/prompt.md"`, `skills = "treatment/project-skills"`, `instructions = "treatment/project-instructions"`} {
 		if !strings.Contains(string(studyData), required) {
 			t.Fatalf("generated study omitted %q:\n%s", required, studyData)
 		}
 	}
-	prompt, err := os.ReadFile(filepath.Join(destination, "treatment", "prompt.md")) // #nosec G304 -- test-owned scaffold path.
-	if err != nil {
-		t.Fatal(err)
-	}
+	prompt := mustReadFile(t, filepath.Join(destination, "treatment", "prompt.md"))
 	require.NotContains(t, string(prompt), "Agent Dispatch")
 	require.Equal(t, 1, strings.Count(string(prompt), "{{task}}"))
 	prepared, err := prepareStudy(StudyOptions{RepoRoot: repo, StudyPath: studyPath})

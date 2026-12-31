@@ -25,71 +25,41 @@ const verifierExecTimeoutTraceback = `Traceback:
 
 func terminalVerifierTimeoutFixture(t *testing.T) (ExecutionRequest, string) {
 	t.Helper()
-	repoRoot := t.TempDir()
-	taskRoot := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "checkouts", DeepSWECommit, "tasks", "example-task")
-	if err := os.MkdirAll(filepath.Join(taskRoot, "tests"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskRoot, "instruction.md"), []byte("Implement the task.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	request := recoveryRequestFixture(t)
+	taskRoot := deepSWEStatePath(request.RepoRoot, "checkouts", DeepSWECommit, "tasks", request.Task)
+	mustWriteFile(t, filepath.Join(taskRoot, "instruction.md"), []byte("Implement the task.\n"), 0o600)
 	config := `{"f2p_node_ids":["one","two"," ","two","three"],"p2p_node_ids":[]}`
-	if err := os.WriteFile(filepath.Join(taskRoot, "tests", "config.json"), []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(taskRoot, "tests", "config.json"), []byte(config), 0o600)
 	checksum, err := TaskTreeChecksum(taskRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, effort, err := ParseModelSelection(modelGrok45 + ":low")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := ExecutionRequest{
-		RepoRoot: repoRoot, EvidenceDir: filepath.Join(t.TempDir(), "arm"), EventID: "terminal-timeout-event",
-		Attempt: 1, Task: "example-task", Model: model, Effort: effort, Arm: ArmBaseline,
-		TaskChecksum: checksum, EnvironmentIdentity: strings.Repeat("e", 64), executionCheckpointed: true,
-	}
-	stageRoot := filepath.Join(repoRoot, projectpaths.Working)
-	if err := os.MkdirAll(stageRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stage, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := copyRequiredTree(retainedGrokStageFixture(t, request), stage); err != nil {
-		t.Fatal(err)
-	}
+	request.EvidenceDir = filepath.Join(request.EvidenceDir, "arm")
+	request.EventID, request.TaskChecksum, request.executionCheckpointed = "terminal-timeout-event", checksum, true
+	request.Model, request.Effort = mustParseModel(t, modelGrok45+":low")
+	return request, stageTerminalVerifierTimeout(t, request)
+}
+
+func stageTerminalVerifierTimeout(t *testing.T, request ExecutionRequest) string {
+	t.Helper()
+	stage := stageRetainedGrokRun(t, request, filepath.Join(request.RepoRoot, projectpaths.Working))
 	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	var result map[string]any
-	if err := readStudyJSON(resultPath, &result); err != nil {
-		t.Fatal(err)
-	}
-	result["agent_info"].(map[string]any)["version"] = model.ProviderClientVersion
-	started := time.Now().UTC().Add(-time.Minute)
-	result["verifier_result"] = nil
-	result["exception_info"] = map[string]any{
+	result, started := failedPierResult(t, resultPath, map[string]string{
 		"exception_type": "VerifierTimeoutError", "exception_message": "timed out", "exception_traceback": verifierExecTimeoutTraceback,
+	})
+	result["agent_info"].(map[string]any)["version"] = request.Model.ProviderClientVersion
+	if request.expectedPierTaskChecksum != "" {
+		result["task_name"], result["trial_name"], result["task_checksum"] = request.Task, request.Task+"__Abc1234", request.expectedPierTaskChecksum
 	}
-	result["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
-	if err := writeJSON(resultPath, result); err != nil {
-		t.Fatal(err)
-	}
-	stdout := filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt")
-	if err := os.WriteFile(stdout, []byte("running candidate tests\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePierExecutionCheckpoint(request, stage); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, resultPath, result)
+	mustWriteFile(t, filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("running candidate tests\n"), 0o600)
 	if err := markPierProviderCompleted(request, started.Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := sanitizePierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
-	return request, stage
+	return stage
 }
 
 func TestTerminalVerifierTestTimeoutRequiresExecutionBoundaryAndRedirectionFile(t *testing.T) {
@@ -102,21 +72,15 @@ func TestTerminalVerifierTestTimeoutRequiresExecutionBoundaryAndRedirectionFile(
 		t.Fatalf("terminal timeout = %t, %v", terminal, err)
 	}
 	stdout := filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt")
-	if err := os.WriteFile(stdout, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, stdout, nil, 0o600)
 	if terminal, err := terminalVerifierTestTimeout(stage, raw); err != nil || !terminal {
 		t.Fatalf("empty redirection file terminal timeout = %t, %v", terminal, err)
 	}
-	if err := os.Remove(stdout); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, stdout)
 	if terminal, err := terminalVerifierTestTimeout(stage, raw); err != nil || terminal {
 		t.Fatalf("missing redirection file terminal timeout = %t, %v", terminal, err)
 	}
-	if err := os.WriteFile(stdout, []byte("running\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, stdout, []byte("running\n"), 0o600)
 	raw.ExceptionInfo = []byte(`{"exception_type":"VerifierTimeoutError","exception_traceback":"await env.start(force_build=False)"}`)
 	if terminal, err := terminalVerifierTestTimeout(stage, raw); err != nil || terminal {
 		t.Fatalf("environment-start timeout = %t, %v", terminal, err)
@@ -155,17 +119,13 @@ func TestNormalizeTerminalVerifierTestTimeoutSurfacesCorruptEvidence(t *testing.
 	}
 
 	request, stage = terminalVerifierTimeoutFixture(t)
-	if err := os.Remove(filepath.Join(stage, "jobs", "one", "result.json")); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(stage, "jobs", "one", "result.json"))
 	if _, terminal, err := normalizeTerminalVerifierTestTimeout(stage, request); err != nil || terminal {
 		t.Fatalf("missing result evidence = terminal=%t err=%v", terminal, err)
 	}
 
 	request, stage = terminalVerifierTimeoutFixture(t)
-	if err := os.WriteFile(filepath.Join(stage, "jobs", "one", "result.json"), []byte("not-json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(stage, "jobs", "one", "result.json"), []byte("not-json"), 0o600)
 	if _, _, err := normalizeTerminalVerifierTestTimeout(stage, request); err == nil || !strings.Contains(err.Error(), "decode Pier result identity") {
 		t.Fatalf("decode error = %v", err)
 	}
@@ -194,22 +154,15 @@ func TestNormalizeTerminalVerifierTestTimeoutAsExplicitZeroScore(t *testing.T) {
 func TestNormalizeInternalGoTestTimeoutAsExplicitZeroScore(t *testing.T) {
 	request, stage := terminalVerifierTimeoutFixture(t)
 	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	var result map[string]any
-	if err := readStudyJSON(resultPath, &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustReadStudyJSON[map[string]any](t, resultPath)
 	result["exception_info"] = nil
 	result["verifier_result"] = map[string]any{"rewards": map[string]any{
 		"reward": 0, "f2p_total": 3, "f2p_passed": 1, "f2p": 1.0 / 3.0, "partial": 0.25,
 	}}
-	if err := writeJSON(resultPath, result); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, resultPath, result)
 	runLog := filepath.Join(stage, "jobs", "one", "verifier", "run.log")
 	line := `{"Time":"2026-08-30T04:10:40Z","Action":"output","Package":"example","Test":"TestHangs","Output":"panic: test timed out after 5m0s\n"}` + "\n"
-	if err := os.WriteFile(runLog, []byte(line), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, runLog, []byte(line), 0o600)
 
 	normalized, err := normalizePier(stage, request)
 	if err != nil {
@@ -225,9 +178,7 @@ func TestNormalizeInternalGoTestTimeoutAsExplicitZeroScore(t *testing.T) {
 func TestInternalVerifierTimeoutRejectsUnstructuredTimeoutText(t *testing.T) {
 	request, stage := terminalVerifierTimeoutFixture(t)
 	runLog := filepath.Join(stage, "jobs", "one", "verifier", "run.log")
-	if err := os.WriteFile(runLog, []byte("panic: test timed out after 5m0s\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, runLog, []byte("panic: test timed out after 5m0s\n"), 0o600)
 	if timedOut, err := internalVerifierTestTimeout(stage); err != nil || timedOut {
 		t.Fatalf("unstructured timeout = %t, %v", timedOut, err)
 	}
@@ -239,9 +190,7 @@ func TestInternalVerifierTimeoutAcceptsStructuredLineLargerThanScannerLimit(t *t
 	runLog := filepath.Join(stage, "jobs", "one", "verifier", "run.log")
 	line := `{"Action":"output","Output":"` + strings.Repeat("x", 70*1024) + `"}` + "\n" +
 		`{"Action":"output","Output":"panic: test timed out after 5m0s\n"}` + "\n"
-	if err := os.WriteFile(runLog, []byte(line), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, runLog, []byte(line), 0o600)
 	if timedOut, err := internalVerifierTestTimeout(stage); err != nil || !timedOut {
 		t.Fatalf("large structured timeout log = %t, %v", timedOut, err)
 	}
@@ -253,14 +202,8 @@ func TestFinalizeTerminalVerifierTestTimeoutIgnoresExpectedPierExitFailure(t *te
 	if err != nil || !durable || result.VerifierOutcome != verifierOutcomeTestTimeout {
 		t.Fatalf("finalize terminal timeout = %#v durable=%t err=%v", result, durable, err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
+	receipt := mustReadStudyJSON[pierExecutionReceipt](t, filepath.Join(destination, "execution-receipt.json"))
 	if !receipt.Succeeded || !receipt.CleanupSucceeded {
 		t.Fatalf("terminal timeout receipt = %#v", receipt)
 	}
@@ -296,15 +239,7 @@ func TestRetainedTerminalVerifierTestTimeoutCanonicalizesWithoutReplay(t *testin
 	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("retained diagnostic stage remained after terminal timeout finalization: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(request.RepoRoot, projectpaths.Working))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "benchmark-verifier-replay-") {
-			t.Fatalf("terminal timeout started verifier replay: %s", entry.Name())
-		}
-	}
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-verifier-replay-")
 }
 
 func TestVerifierReplayTerminalTestTimeoutFinalizesInsteadOfCheckpointingAgain(t *testing.T) {
@@ -318,35 +253,18 @@ func TestVerifierReplayTerminalTestTimeoutFinalizesInsteadOfCheckpointingAgain(t
 		t.Fatalf("checkpoint = %#v found=%t err=%v", checkpoint, found, err)
 	}
 	replayStage := writePierStage(t, request.TaskChecksum, .5, 0)
-	resultPath := filepath.Join(replayStage, "jobs", "one", "result.json")
-	var replay map[string]any
-	if err := readStudyJSON(resultPath, &replay); err != nil {
-		t.Fatal(err)
-	}
-	started := time.Now().UTC().Add(-time.Minute)
-	replay["verifier_result"] = nil
-	replay["exception_info"] = map[string]any{
+	path := filepath.Join(replayStage, "jobs", "one", "result.json")
+	replay, _ := failedPierResult(t, path, map[string]string{
 		"exception_type": "VerifierTimeoutError", "exception_traceback": verifierExecTimeoutTraceback,
-	}
-	replay["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
-	if err := writeJSON(resultPath, replay); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(replayStage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("candidate tests running\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	})
+	mustWriteJSON(t, path, replay)
+	mustWriteFile(t, filepath.Join(replayStage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("candidate tests running\n"), 0o600)
 	result, err := finalizeVerifierReplayEvidence(replayStage, providerStage, agentDir, patch, original, checkpoint, request)
 	if err != nil || result.VerifierOutcome != verifierOutcomeTestTimeout {
 		t.Fatalf("terminal replay result = %#v err=%v", result, err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
+	receipt := mustReadStudyJSON[pierExecutionReceipt](t, filepath.Join(destination, "execution-receipt.json"))
 	if !receipt.VerifierReplayed || !receipt.Succeeded {
 		t.Fatalf("terminal replay receipt = %#v", receipt)
 	}
@@ -363,9 +281,7 @@ func TestCanonicalizedTerminalTimeoutIsSkippedAndNextCellRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	result.InvocationWorkers = 1
-	if err := writeJSON(armResultPath(request.EvidenceDir, request.Task, request.Attempt), result); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, armResultPath(request.EvidenceDir, request.Task, request.Attempt), result)
 	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}}
 	arm := matrixArmFixture(filepath.Dir(request.EvidenceDir), "resume", request.Arm, request.Model, request.Effort, tasks)
 	arm.StateDir = request.EvidenceDir
@@ -405,25 +321,14 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 	if err != nil || recovered != 1 {
 		t.Fatalf("recovery-only result = %d, %v", recovered, err)
 	}
-	var result AttemptResult
-	if err := readStudyJSON(armResultPath(request.EvidenceDir, request.Task, 1), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustReadStudyJSON[AttemptResult](t, armResultPath(request.EvidenceDir, request.Task, 1))
 	if result.VerifierOutcome != verifierOutcomeTestTimeout || result.F2PTotal != 3 {
 		t.Fatalf("recovered result = %#v", result)
 	}
 	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovery-only left retained staging directory: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(request.RepoRoot, projectpaths.Working))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "benchmark-verifier-replay-") {
-			t.Fatalf("recovery-only started a verifier replay: %s", entry.Name())
-		}
-	}
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-verifier-replay-")
 }
 
 func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
@@ -435,25 +340,17 @@ func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
 	if _, err := os.Stat(stage); err != nil {
 		t.Fatalf("unclassified timeout stage was removed: %v", err)
 	}
-	if _, found, err := matchingPierExecutionCheckpoint(request); err != nil || !found {
+	checkpoint, found, err := matchingPierExecutionCheckpoint(request)
+	if err != nil || !found {
 		t.Fatalf("unclassified timeout checkpoint = found=%t err=%v", found, err)
 	}
-	checkpoint, _, _ := matchingPierExecutionCheckpoint(request)
 	recoveryRequest := request
 	recoveryRequest.EventID = checkpoint.EventID
 	recoveryRequest.recoveryOnly = true
 	if _, err := (PierExecutor{runDocker: noDockerResources}).replayVerifier(context.Background(), recoveryRequest, checkpoint); err == nil || !strings.Contains(err.Error(), "recovery-only mode refuses verifier replay") {
 		t.Fatalf("recovery-only replay guard = %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(request.RepoRoot, projectpaths.Working))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "benchmark-verifier-replay-") {
-			t.Fatalf("recovery-only guard staged verifier replay: %s", entry.Name())
-		}
-	}
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-verifier-replay-")
 }
 
 func TestRecoveryOnlyBindsRetainedStudyBeforeCurrentAdapterIdentity(t *testing.T) {
@@ -465,47 +362,65 @@ func TestRecoveryOnlyBindsRetainedStudyBeforeCurrentAdapterIdentity(t *testing.T
 	})
 }
 
-func testRecoveryOnlyBindsRetainedStudyAdapter(t *testing.T, oldAdapter string) {
+// historicalRecoveryFixture is a retained one-arm study recorded before the
+// current adapter, plus the prepared declaration that should recover it.
+type historicalRecoveryFixture struct {
+	prepared preparedStudy
+	manifest immutableStudyManifest
+	stateDir string
+	tasks    []benchmarkPlanTask
+}
+
+// newHistoricalRecoveryFixture files request's evidence under a study whose
+// only arm runs experiment with contract's adapter, bundle, and runtime.
+func newHistoricalRecoveryFixture(t *testing.T, request ExecutionRequest, experiment studyExperiment, contract studyArmContract) historicalRecoveryFixture {
 	t.Helper()
-	request, _ := terminalVerifierTimeoutFixture(t)
-	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}}
 	selection := matrixSelectionFixture()
 	selection.Tasks = []matrixSelectionTask{{ID: request.Task, Repetitions: 1, Weight: 1}}
-	selectionID := strings.Repeat("s", 64)
-	studyID := strings.Repeat("h", 64)
-	label := ArmBaseline
+	selectionID, studyID, experimentIdentity := strings.Repeat("s", 64), strings.Repeat("h", 64), strings.Repeat("i", 64)
 	checksums := map[string]string{request.Task: request.TaskChecksum}
 	environments := map[string]string{request.Task: request.EnvironmentIdentity}
-	experimentIdentity := strings.Repeat("i", 64)
-	armID, err := studyArmIdentity(selectionID, experimentIdentity, checksums, environments, nil, oldAdapter, "")
+	armID, err := studyArmIdentity(selectionID, experimentIdentity, checksums, environments, historicalTreatmentBundle(contract), contract.Adapter, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDir := filepath.Join(request.RepoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "studies", studyID)
-	armStateDir := filepath.Join(stateDir, "arms", armID)
-	if err := copyRequiredTree(request.EvidenceDir, armStateDir); err != nil {
+	contract.Name, contract.ID, contract.Target = experiment.Name, armID, request.Model.RuntimeIdentifier+":"+request.Effort
+	fixture := historicalRecoveryFixture{
+		prepared: preparedStudy{
+			selection: selection, selectionID: selectionID,
+			experiments: []preparedStudyExperiment{{
+				studyExperiment: experiment, model: request.Model, effort: request.Effort, identity: experimentIdentity,
+			}},
+		},
+		manifest: immutableStudyManifest{
+			SchemaVersion: immutableStudyManifestSchema, StudyID: studyID, SelectionID: selectionID,
+			Membership: []string{experiment.Name}, Checksums: checksums, Environments: environments, Resources: studyResourceContract(),
+			Arms: []studyArmContract{contract},
+		},
+		stateDir: deepSWEStatePath(request.RepoRoot, "studies", studyID),
+		tasks:    []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}},
+	}
+	if err := copyRequiredTree(request.EvidenceDir, filepath.Join(fixture.stateDir, "arms", armID)); err != nil {
 		t.Fatal(err)
 	}
-	manifest := immutableStudyManifest{
-		SchemaVersion: immutableStudyManifestSchema, StudyID: studyID, SelectionID: selectionID,
-		Membership: []string{label}, Checksums: checksums, Environments: environments, Resources: studyResourceContract(),
-		Arms: []studyArmContract{{Name: label, ID: armID, Target: request.Model.RuntimeIdentifier + ":" + request.Effort, Adapter: oldAdapter}},
-	}
-	if err := writeJSON(filepath.Join(stateDir, "study-manifest.json"), manifest); err != nil {
+	mustWriteJSON(t, filepath.Join(fixture.stateDir, "study-manifest.json"), fixture.manifest)
+	historical := recoveryPreparationFromManifest(&fixture.prepared, fixture.manifest, fixture.stateDir, fixture.tasks, 1)
+	if err := ensureStudyArmManifest(selectionID, fixture.tasks, checksums, &historical.arms[0]); err != nil {
 		t.Fatal(err)
 	}
-	prepared := preparedStudy{
-		selection: selection, selectionID: selectionID,
-		experiments: []preparedStudyExperiment{{
-			studyExperiment: studyExperiment{Name: label}, model: request.Model, effort: request.Effort, identity: experimentIdentity,
-		}},
-	}
-	if studyManifestBundleMatches(manifest, &prepared, []*TreatmentBundle{nil}) {
+	return fixture
+}
+
+func (fixture *historicalRecoveryFixture) load(request ExecutionRequest) (matrixPreparation, bool, error) {
+	return loadRecoverableCachedStudy(request.RepoRoot, &fixture.prepared, []cachedStudyCandidate{{stateDir: fixture.stateDir}}, fixture.tasks, 1)
+}
+
+func testRecoveryOnlyBindsRetainedStudyAdapter(t *testing.T, oldAdapter string) {
+	t.Helper()
+	request, _ := terminalVerifierTimeoutFixture(t)
+	fixture := newHistoricalRecoveryFixture(t, request, studyExperiment{Name: ArmBaseline}, studyArmContract{Adapter: oldAdapter})
+	if studyManifestBundleMatches(fixture.manifest, &fixture.prepared, []*TreatmentBundle{nil}) {
 		t.Fatal("paid run accepted a historical submission adapter")
-	}
-	historical := recoveryPreparationFromManifest(&prepared, manifest, stateDir, tasks, 1)
-	if err := ensureStudyArmManifest(selectionID, tasks, manifest.Checksums, &historical.arms[0]); err != nil {
-		t.Fatal(err)
 	}
 	currentAdapter, err := embeddedPierAdapterSHA256()
 	if err != nil {
@@ -514,16 +429,16 @@ func testRecoveryOnlyBindsRetainedStudyAdapter(t *testing.T, oldAdapter string) 
 	if currentAdapter == oldAdapter {
 		t.Fatal("test requires a historical adapter identity")
 	}
-	loaded, found, err := loadRecoverableCachedStudy(request.RepoRoot, &prepared, []cachedStudyCandidate{{stateDir: stateDir}}, tasks, 1)
+	loaded, found, err := fixture.load(request)
 	if err != nil || !found {
 		t.Fatalf("historical recovery binding = found=%t err=%v", found, err)
 	}
-	if prepared.studyID != studyID || loaded.stateDir != stateDir || loaded.arms[0].AdapterSHA256 != oldAdapter {
+	if fixture.prepared.studyID != fixture.manifest.StudyID || loaded.stateDir != fixture.stateDir || loaded.arms[0].AdapterSHA256 != oldAdapter {
 		t.Fatalf("historical recovery selected %#v", loaded)
 	}
 
-	prepared.experiments[0].identity = strings.Repeat("x", 64)
-	if _, found, err := loadRecoverableCachedStudy(request.RepoRoot, &prepared, []cachedStudyCandidate{{stateDir: stateDir}}, tasks, 1); err != nil || found {
+	fixture.prepared.experiments[0].identity = strings.Repeat("x", 64)
+	if _, found, err := fixture.load(request); err != nil || found {
 		t.Fatalf("mismatched experiment identity bound recovery: found=%t err=%v", found, err)
 	}
 }
@@ -563,59 +478,15 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 		t.Fatal(err)
 	}
 
-	tasks := []benchmarkPlanTask{{ID: request.Task, RepetitionsPerArm: 1}}
-	selection := matrixSelectionFixture()
-	selection.Tasks = []matrixSelectionTask{{ID: request.Task, Repetitions: 1, Weight: 1}}
-	selectionID := strings.Repeat("s", 64)
-	studyID := strings.Repeat("h", 64)
-	label := "Skills"
-	checksums := map[string]string{request.Task: request.TaskChecksum}
-	environments := map[string]string{request.Task: request.EnvironmentIdentity}
-	experimentIdentity := strings.Repeat("i", 64)
-	historicalBundle := historicalTreatmentBundle(studyArmContract{
-		Bundle: bundleHash, Adapter: oldAdapter, Runtime: runtimeHash,
-	})
-	armID, err := studyArmIdentity(selectionID, experimentIdentity, checksums, environments, historicalBundle, oldAdapter, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(request.RepoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "studies", studyID)
-	armStateDir := filepath.Join(stateDir, "arms", armID)
-	if err := copyRequiredTree(request.EvidenceDir, armStateDir); err != nil {
-		t.Fatal(err)
-	}
-	manifest := immutableStudyManifest{
-		SchemaVersion: immutableStudyManifestSchema, StudyID: studyID, SelectionID: selectionID,
-		Membership: []string{label}, Checksums: checksums, Environments: environments, Resources: studyResourceContract(),
-		Arms: []studyArmContract{{
-			Name: label, ID: armID, Target: request.Model.RuntimeIdentifier + ":" + request.Effort,
-			Bundle: bundleHash, Adapter: oldAdapter, Runtime: runtimeHash,
-		}},
-	}
-	if err := writeJSON(filepath.Join(stateDir, "study-manifest.json"), manifest); err != nil {
-		t.Fatal(err)
-	}
 	pin := studyTreatmentPin{
 		SchemaVersion: studyTreatmentPinSchema, PinID: bundleHash, Architecture: benchmarkTaskContainerArchitecture,
 		ManifestHash: bundleHash, Manifest: pinnedManifest, LinuxBinarySHA256: runtimeHash, AdapterSHA256: oldAdapter,
 	}
-	if err := writeJSON(filepath.Join(studyTreatmentPinRoot(request.RepoRoot, BenchmarkSourceDeepSWE, bundleHash), "pin.json"), pin); err != nil {
-		t.Fatal(err)
-	}
-	prepared := preparedStudy{
-		selection: selection, selectionID: selectionID,
-		experiments: []preparedStudyExperiment{{
-			studyExperiment: studyExperiment{
-				Name: label, Skills: "skills", RequiredDispatchRoles: roles,
-			},
-			model: request.Model, effort: request.Effort, identity: experimentIdentity,
-		}},
-	}
-	historical := recoveryPreparationFromManifest(&prepared, manifest, stateDir, tasks, 1)
-	if err := ensureStudyArmManifest(selectionID, tasks, manifest.Checksums, &historical.arms[0]); err != nil {
-		t.Fatal(err)
-	}
-	loaded, found, err := loadRecoverableCachedStudy(request.RepoRoot, &prepared, []cachedStudyCandidate{{stateDir: stateDir}}, tasks, 1)
+	mustWriteJSON(t, filepath.Join(studyTreatmentPinRoot(request.RepoRoot, BenchmarkSourceDeepSWE, bundleHash), "pin.json"), pin)
+	fixture := newHistoricalRecoveryFixture(t, request,
+		studyExperiment{Name: "Skills", Skills: "skills", RequiredDispatchRoles: roles},
+		studyArmContract{Bundle: bundleHash, Adapter: oldAdapter, Runtime: runtimeHash})
+	loaded, found, err := fixture.load(request)
 	if err != nil || !found {
 		t.Fatalf("load treatment recovery = found=%t err=%v", found, err)
 	}
@@ -628,10 +499,7 @@ func TestRecoveryOnlyReconstructsTreatmentWorkflowForDispatchConformance(t *test
 	if err != nil || recovered != 1 {
 		t.Fatalf("treatment recovery = %d, %v", recovered, err)
 	}
-	var result AttemptResult
-	if err := readStudyJSON(armResultPath(loaded.arms[0].StateDir, request.Task, 1), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustReadStudyJSON[AttemptResult](t, armResultPath(loaded.arms[0].StateDir, request.Task, 1))
 	if result.VerifierOutcome != verifierOutcomeTestTimeout || !result.DispatchConformant {
 		t.Fatalf("recovered treatment timeout = %#v", result)
 	}
