@@ -204,9 +204,6 @@ func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
 	run.Record.PromptDelivery = promptNotDelivered
 	child, err := reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
-	child.State = sessionStatePending
-	child.OriginWorkspaceRoot = root
-	mustNoErr(t, persistSession(root, child))
 	setDispatchFailure(&run.Record, errors.New("native fork failed"), recoveryAcceptanceUnknown, time.Now().UTC())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	_, err = persistConfirmedTermination(run.Dir, nil)

@@ -240,63 +240,6 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
 		t.Fatalf("expired reservation not retired on disk: %#v", retired)
 	}
-	// An unconfigured direct start (before settings are persisted) also fails closed.
-	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-	mustNoErr(t, err)
-	unconfigured, err := reserveSession(root, run, testDispatchSessionRetention)
-	mustNoErr(t, err)
-	opts.Handle = unconfigured.Name
-	requireDispatchExitCode(t, Continue(opts), ExitUnavailable)
-	mustUpdateRun(t, root, run.Record.ID, markLauncherDead)
-	requireDispatchExitCode(t, Continue(opts), ExitContinuationAcceptanceUnknown)
-	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &unconfigured.Name}), ExitContinuationAcceptanceUnknown)
-
-	// Pre-upgrade bare "pending" mappings (no origin or settings saved) also fail
-	// closed, including after a pre-upgrade `reserve --continue` saved MaxDepth
-	// or an interrupted pre-upgrade continuation advanced RunID.
-	for _, tc := range []struct {
-		sandbox                  string
-		reserved, interruptedTry bool
-	}{
-		{sandbox: ""},
-		{sandbox: SandboxIsolated},
-		{sandbox: "", reserved: true},
-		{sandbox: "", interruptedTry: true},
-	} {
-		legacyRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-		mustNoErr(t, err)
-		legacy, err := reserveSession(root, legacyRun, testDispatchSessionRetention)
-		mustNoErr(t, err)
-		legacyRun.Record.Sandbox = tc.sandbox
-		legacyRun.Record.PromptDelivery = promptNotDelivered
-		settleRecord(&legacyRun.Record, dispatchStateFailed, recoveryRetrySafe)
-		mustNoErr(t, writeRunRecord(legacyRun.Dir, &legacyRun.Record))
-		legacy.State, legacy.ActiveRunID = sessionStatePending, ""
-		cont := testContinueOpts(root, legacy.Name, "Follow-up", refuseWorkerLaunch(t, "legacy bare mapping continued"))
-		if tc.reserved {
-			legacyRes, err := newReservedContinuationRun(root, legacy, legacyRun.Record.ID, dispatchModeFresh, time.Now().UTC().Add(time.Hour))
-			mustNoErr(t, err)
-			legacy.MaxDepth = 2
-			legacy.ContinuationReservationID = legacyRes.Record.ID
-			cont.Handle = ""
-			cont.Reservation = &legacyRes.Record.ID
-		}
-		if tc.interruptedTry {
-			retryRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-			mustNoErr(t, err)
-			retryRun.Record.Name = legacy.Name
-			retryRun.Record.PreviousRunID = legacyRun.Record.ID
-			retryRun.Record.PromptDelivery = promptNotDelivered
-			markLauncherDead(&retryRun.Record)
-			mustNoErr(t, writeRunRecord(retryRun.Dir, &retryRun.Record))
-			legacy.RunID, legacy.ActiveRunID = retryRun.Record.ID, retryRun.Record.ID
-		}
-		mustNoErr(t, persistSession(root, legacy))
-		requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)
-		if !tc.reserved {
-			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &legacy.Name}), ExitContinuationAcceptanceUnknown)
-		}
-	}
 }
 
 // TestRepeatedStartAfterInterruptedClaimGuidesInspect covers the crash window

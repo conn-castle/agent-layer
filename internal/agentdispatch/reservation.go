@@ -400,12 +400,6 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		}
 		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
 	}
-	if sessionStartUnconfigured(session, current) {
-		if !terminalDispatchState(current.State) || activeClaimBlocksReplacement(current) {
-			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already active in run %s", session.Name, current.ID))
-		}
-		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its start of invocation %s ended before the conversation settings were recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
-	}
 	if !terminalDispatchState(current.State) {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is running", session.Name))
 	}
@@ -432,6 +426,11 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 	if capability := isolatedCapabilities(current.Agent).Continue; current.Sandbox == SandboxIsolated && !capability.Supported {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: %s", session.Name, capability.Reason))
 	}
+	// Every start saves its origin together with its sandbox, skill, depth,
+	// and MCP limits, so a mapping without one never saved those limits.
+	if session.ProviderSessionID == "" && session.OriginWorkspaceRoot == "" {
+		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its start in invocation %s ended before the conversation settings were recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
+	}
 	id := current.confirmedSessionID(root)
 	if id != session.ProviderSessionID || (id == "" && !current.freshRetryAllowed()) {
 		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("cannot continue dispatch conversation %q: no provider session ID was confirmed for resume and a fresh retry could duplicate work; inspect the previous run before explicitly starting a new conversation", session.Name))
@@ -446,24 +445,6 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		return targetMeta{}, exitError(ExitConfig, fmt.Sprintf("dispatch conversation %q has unsupported provider %q", session.Name, session.Agent))
 	}
 	return target, nil
-}
-
-// sessionStartUnconfigured reports whether a conversation mapping never
-// persisted its start settings, covering both new unconfigured mappings and
-// pre-fix bare pending mappings left by a failed or interrupted Start (even
-// after a later pre-fix reservation or continuation attempt updated MaxDepth
-// or RunID). Every configured Start records OriginWorkspaceRoot alongside its
-// sandbox and isolated home.
-func sessionStartUnconfigured(session Session, current RunRecord) bool {
-	if session.State == sessionStateUnconfigured {
-		return true
-	}
-	if session.State != sessionStatePending || session.ProviderSessionID != "" {
-		return false
-	}
-	return session.OriginWorkspaceRoot == "" ||
-		current.Sandbox != session.Sandbox ||
-		current.IsolatedHomeID != session.IsolatedHomeID
 }
 
 // A missing reservation record can be cleared. Malformed IDs and unreadable

@@ -48,7 +48,6 @@ const (
 	sessionStateDurable       = "durable"
 	sessionStatePending       = "pending"
 	sessionStateReserved      = "reserved"
-	sessionStateUnconfigured  = "unconfigured"
 )
 
 var (
@@ -374,7 +373,7 @@ func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth
 		return Session{}, false, err
 	}
 	now := time.Now().UTC()
-	state := sessionStateUnconfigured
+	state := sessionStatePending
 	if run.Record.State == dispatchStateReserved {
 		state = sessionStateReserved
 	}

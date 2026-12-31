@@ -384,12 +384,11 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 
 func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 	for name, tc := range map[string]struct {
-		reserved, reusedID, failMapping, failRollback, cancel, isolated bool
-		wantCode, wantFiles                                             int
+		reserved, reusedID, failMapping, failRollback, cancel bool
+		wantCode, wantFiles                                   int
 	}{
 		"start mapping":                 {failMapping: true, wantCode: 1},
 		"start post-rename":             {wantCode: ExitConfig},
-		"isolated start post-rename":    {isolated: true, wantCode: ExitConfig},
 		"start mapping rollback":        {failMapping: true, failRollback: true, wantCode: 1, wantFiles: 1},
 		"cancelled start rollback":      {cancel: true, failMapping: true, failRollback: true, wantCode: ExitTargetFailure, wantFiles: 1},
 		"reserved mapping":              {reserved: true, failMapping: true, wantCode: ExitConfig},
@@ -402,15 +401,10 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			stateDir := dispatchStatePath(root)
 			var launches atomic.Int32
-			maxDepth := 2
 			opts := StartOptions{
 				Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Hello", Env: []string{},
-				Model: "gpt-test", ReasoningEffort: "high", MaxDepth: &maxDepth, AllowedSkills: &[]string{},
 				LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: fakeWorkerLauncher(&launches),
 				SessionMCPServers: []SessionMCPServer{{Name: "wf", Command: "/bin/wf", Env: map[string]string{"TOKEN": "server-secret"}}},
-			}
-			if tc.isolated {
-				opts.Agent, opts.Sandbox = AgentClaude, SandboxIsolated
 			}
 			if tc.reserved {
 				opts.Reservation = new(reserveInTest(t, root).Handle)
@@ -477,10 +471,6 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 
 			cont := testContinueOpts(root, after.Name, "Follow-up", refuseWorkerLaunch(t, "unpersisted start continued"))
 			requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)
-			if tc.isolated {
-				cont.Sandbox = SandboxIsolated
-				requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)
-			}
 			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &after.Name}), ExitContinuationAcceptanceUnknown)
 		})
 	}

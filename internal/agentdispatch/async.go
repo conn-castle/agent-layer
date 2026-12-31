@@ -258,7 +258,7 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 			return err
 		}
 	}
-	session, err := opts.namePool.reserveSession(opts.Root, run, retention, explicitCap)
+	session, err := opts.namePool.reserveSession(opts.Root, run, retention, 0)
 	if err != nil {
 		return abandonUnpublishedDispatchRun(run.Dir, err)
 	}
@@ -272,7 +272,6 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	session.OriginWorkDir = workDir
 	session.Sandbox = sandbox
 	session.IsolatedHomeID = isolatedHomeID
-	session.State = sessionStatePending
 	if err := persistSessionWithWriter(opts.Root, session, opts.writeSpec); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
 	}
