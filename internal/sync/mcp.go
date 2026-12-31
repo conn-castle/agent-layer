@@ -63,15 +63,12 @@ func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectC
 	return writeGeneratedJSON(sys, path, data, mode)
 }
 
-// Copilot and VS Code both resolve environment placeholders at launch.
-func (p Policy) buildMCPServers(project *config.ProjectConfig, client string) (map[string]mcpServer, error) {
-	syntax := "${%s}"
-	if client == projection.ClientVSCode {
-		syntax = "${env:%s}"
-	}
+// buildMCPServers renders environment placeholders in the client's own syntax,
+// which the client resolves at launch.
+func (p Policy) buildMCPServers(project *config.ProjectConfig, client, placeholderSyntax string, tools []string) (map[string]mcpServer, error) {
 	resolved, err := projection.EffectiveMCPServersForRoots(
 		project.Config, project.PlaceholderEnv(), client, project.Root,
-		projection.ClientPlaceholderResolver(syntax), p.dispatchLauncherOptions(),
+		projection.ClientPlaceholderResolver(placeholderSyntax), p.dispatchLauncherOptions(),
 	)
 	if err != nil {
 		return nil, err
@@ -79,9 +76,7 @@ func (p Policy) buildMCPServers(project *config.ProjectConfig, client string) (m
 	servers := make(map[string]mcpServer, len(resolved))
 	for _, server := range resolved {
 		entry := newMCPServer(server)
-		if client == projection.ClientCopilot {
-			entry.Tools = []string{"*"}
-		}
+		entry.Tools = tools
 		servers[server.ID] = entry
 	}
 	return servers, nil

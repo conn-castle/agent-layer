@@ -11,7 +11,7 @@ import (
 
 // writeVSCodeMCPConfig generates .vscode/mcp.json.
 func (p Policy) writeVSCodeMCPConfig(sys system, root string, project *config.ProjectConfig) error {
-	servers, err := p.buildMCPServers(project, projection.ClientVSCode)
+	servers, err := p.buildMCPServers(project, projection.ClientVSCode, "${env:%s}", nil)
 	if err != nil {
 		return err
 	}

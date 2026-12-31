@@ -12,7 +12,7 @@ import (
 
 // writeCopilotMCPConfig generates .copilot/mcp-config.json for GitHub Copilot CLI.
 func (p Policy) writeCopilotMCPConfig(sys system, root string, project *config.ProjectConfig) error {
-	servers, err := p.buildMCPServers(project, projection.ClientCopilot)
+	servers, err := p.buildMCPServers(project, projection.ClientCopilot, "${%s}", []string{"*"})
 	if err != nil {
 		return err
 	}

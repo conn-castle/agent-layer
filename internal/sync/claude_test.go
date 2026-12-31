@@ -209,11 +209,14 @@ func TestBuildClaudeSettingsAgentSpecificMergeDoesNotMutateConfig(t *testing.T) 
 
 func TestInjectClaudeChimeHookDedupesManagedHandlers(t *testing.T) {
 	t.Parallel()
-	current := hookGroup(chimeHandler(agentLayerClaudeChimeCommand))
-	user := hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": 3})
+	// Injection edits groups in place, so inputs and expectations never share one.
+	current := func() map[string]any { return hookGroup(chimeHandler(agentLayerClaudeChimeCommand)) }
+	user := func() map[string]any {
+		return hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": 3})
+	}
 	for name, tc := range map[string]struct{ existing, want []any }{
-		"exact handler":      {[]any{current}, []any{current}},
-		"legacy and current": {[]any{current, hookGroup(chimeHandler(legacyAgentLayerClaudeChimeCommand)), user}, []any{user, current}},
+		"exact handler":      {[]any{current()}, []any{current()}},
+		"legacy and current": {[]any{current(), hookGroup(chimeHandler(legacyAgentLayerClaudeChimeCommand)), user()}, []any{user(), current()}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
