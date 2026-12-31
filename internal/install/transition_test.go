@@ -16,7 +16,9 @@ import (
 
 func writeTransitionFile(t *testing.T, root, rel string, raw []byte) {
 	t.Helper()
-	writeTestFile(t, filepath.Join(root, filepath.FromSlash(rel)), string(raw))
+	dest := filepath.Join(root, filepath.FromSlash(rel))
+	require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o750))
+	require.NoError(t, os.WriteFile(dest, raw, 0o600)) // #nosec G703 -- fixture paths are test-controlled and rooted in t.TempDir.
 }
 
 func TestTransitionRefusalsPreserveProject(t *testing.T) {

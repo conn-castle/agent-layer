@@ -27,32 +27,16 @@ func TestRenderGitignoreBlock_UsesSyncGuidance(t *testing.T) {
 func TestEnsureGitignoreCreatesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".gitignore")
 	require.NoError(t, EnsureGitignore(RealSystem{}, path, "al\n"))
-	got := readTestFile(t, path)
-	// Assert hand-written structural invariants of a freshly created file so a
-	// defect in the render/wrap helpers (dropped marker, missing header, absent
-	// hash, lost block body) actually fails the test — re-deriving `expected`
-	// from the same helpers would mutate both sides together and never fail.
-	for _, line := range []string{
-		"# >>> agent-layer",
+	// Check the complete block independently of the production render helpers.
+	lines := strings.Split(readTestFile(t, path), "\n")
+	require.Len(t, lines, 8)
+	require.Equal(t, "# >>> agent-layer", lines[0])
+	require.Regexp(t, "^# Template hash: [0-9a-f]+$", lines[1])
+	require.Equal(t, []string{
 		"# Managed by Agent Layer. To customize, edit .agent-layer/gitignore.block",
 		"# and re-run `al sync` to apply changes.",
-		"al",
-		"# <<< agent-layer",
-	} {
-		require.Contains(t, got, line+"\n", line)
-	}
-	require.Contains(t, got, "# Template hash: ")
-	// The managed block must start at the start marker and the body must follow
-	// the header (start marker before hash before header before the block body).
-	startIdx := strings.Index(got, "# >>> agent-layer")
-	hashIdx := strings.Index(got, "# Template hash: ")
-	bodyIdx := strings.Index(got, "\nal\n")
-	endIdx := strings.Index(got, "# <<< agent-layer")
-	if startIdx != 0 || startIdx >= hashIdx || hashIdx >= bodyIdx || bodyIdx >= endIdx {
-		t.Fatalf("unexpected ordering of marker/hash/header/body/end markers: %q", got)
-	}
-	require.True(t, strings.HasSuffix(got, "# <<< agent-layer\n"), "expected exactly one trailing newline after end marker, got %q", got)
-	require.False(t, strings.HasSuffix(got, "\n\n"), "expected exactly one trailing newline after end marker, got %q", got)
+		"", "al", "# <<< agent-layer", "",
+	}, lines[2:])
 }
 
 func TestEnsureGitignoreReplacesOrAppendsBlock(t *testing.T) {
@@ -99,17 +83,13 @@ func TestEnsureGitignoreSingleBlankLineAfterBlock(t *testing.T) {
 	writeTestFile(t, path, "keep\n# >>> agent-layer\nold\n# <<< agent-layer\n\n\nnext\n")
 	require.NoError(t, EnsureGitignore(RealSystem{}, path, "new\n"))
 	firstRun := readTestFile(t, path)
-	// The input had TWO blank lines between the old end marker and `next`; the
-	// merge must collapse them to exactly one. Assert that hand-written
-	// invariant directly instead of re-deriving the expected output from the
-	// same production function (which could never catch a collapse defect).
+	// The two blank lines before "next" must collapse to one.
 	require.Contains(t, firstRun, "# <<< agent-layer\n\nnext\n")
 	require.NotContains(t, firstRun, "# <<< agent-layer\n\n\n")
 	require.True(t, strings.HasPrefix(firstRun, "keep\n"), "expected pre-block content to be preserved, got %q", firstRun)
 	require.NotContains(t, firstRun, "old")
 
-	// Re-running must be idempotent: a second apply produces byte-identical
-	// content (no drift, no extra blank lines accumulating).
+	// Applying the same block again must leave the file byte-identical.
 	require.NoError(t, EnsureGitignore(RealSystem{}, path, "new\n"))
 	assertFileContent(t, path, firstRun)
 }
@@ -152,14 +132,12 @@ func TestWriteTemplateFile_GitignoreBlockWithoutOverwrite(t *testing.T) {
 			require.NoError(t, inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, nil))
 			assertFileContent(t, path, tc.content)
 
-			var recorded, want []string
+			require.NoError(t, inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, inst.recordDiff))
 			if tc.wantDiff {
-				want = []string{path}
+				require.Equal(t, []string{path}, inst.diffs)
+			} else {
+				require.Empty(t, inst.diffs)
 			}
-			require.NoError(t, inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, func(p string) {
-				recorded = append(recorded, p)
-			}))
-			require.Equal(t, want, recorded)
 			assertFileContent(t, path, tc.content)
 		})
 	}
@@ -394,8 +372,7 @@ func TestCheckRepoGitignore(t *testing.T) {
 }
 
 func TestRunUpgradeReplacesMarkedAgentLayerGitignore(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 	const legacy = "# Agent Layer repo-local ignores (non-user configuration).\n" +
 		".env\nstate/\n" +
 		"# BEGIN GENERATED PATHS\n/working\n/cache\n/worktrees/\n/state/runs/\n# END GENERATED PATHS\n" +

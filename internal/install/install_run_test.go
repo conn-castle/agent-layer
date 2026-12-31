@@ -15,8 +15,7 @@ import (
 )
 
 func TestRunCreatesStructure(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 
 	for _, path := range []string{
 		filepath.Join(root, ".agent-layer", "config.toml"),
@@ -45,8 +44,7 @@ func TestRunCreatesStructure(t *testing.T) {
 }
 
 func TestRunUpgradePreservesGitignoreTrackingSettings(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 
 	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	writeTestFile(t, blockPath, customizeGitignoreTracking(readTestFile(t, blockPath)))
@@ -71,7 +69,7 @@ func TestRunDoesNotInspectDisposableClientSkillRoots(t *testing.T) {
 	})
 
 	t.Run("upgrade supported source", func(t *testing.T) {
-		root := seedRepoForTest(t)
+		root := seedRepoForTest(t, "1.0.0")
 		writeTestFile(t, filepath.Join(root, ".agents", "skills", "manual", "SKILL.md"), "manual")
 
 		require.NoError(t, Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "0.16.1"}))
@@ -82,7 +80,7 @@ func TestRunDoesNotInspectDisposableClientSkillRoots(t *testing.T) {
 func TestRunUpgradeWritesVSCodeLaunchersOnlyWhenVSCodeEnabled(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		t.Run(fmt.Sprintf("enabled=%v", enabled), func(t *testing.T) {
-			root := seedRepoForTest(t)
+			root := seedRepoForTest(t, "1.0.0")
 			if !enabled {
 				configPath := filepath.Join(root, ".agent-layer", "config.toml")
 				data := readTestFile(t, configPath)
@@ -125,7 +123,7 @@ func TestWriteVSCodeLaunchers_ConfigBranches(t *testing.T) {
 }
 
 func TestRunWritesPinVersion(t *testing.T) {
-	root := seedRepoForTest(t)
+	root := seedRepoForTest(t, "1.0.0")
 	assertFileContent(t, filepath.Join(root, ".agent-layer", "al.version"), "1.0.0\n")
 }
 
@@ -144,60 +142,39 @@ func TestRunRejectsInvalidPinVersion(t *testing.T) {
 }
 
 func TestRunWithExistingDifferentFiles(t *testing.T) {
-	root := t.TempDir()
+	root := seedRepoForTest(t, "")
 
-	// First run to create structure.
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
-
-	// Modify a managed file to differ from template.
 	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
 	writeTestFile(t, allowPath, "# custom allow\n")
 
-	// Second run without overwrite - should complete but record diff.
 	require.NoError(t, Run(root, Options{Overwrite: false, System: RealSystem{}}))
 
-	// Verify file was not overwritten.
 	assertFileContent(t, allowPath, "# custom allow\n")
 }
 
 func TestRunWithOverwrite(t *testing.T) {
-	root := t.TempDir()
+	root := seedRepoForTest(t, "")
 
-	// First run to create structure.
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	dir := filepath.Join(root, ".agent-layer")
+	custom := map[string]string{
+		"config.toml":           "[notifications]\nchime = false\n\n[agents.antigravity]\nenabled = false\n\n[agents.claude]\nstatusline = false\n\n[agents.codex]\nstatusline = false\nlocal_config_dir = false\n\n[agents.grok]\nenabled = false\nlocal_config_dir = true\n\n[agents.muse]\nenabled = false\n",
+		".env":                  "AL_EXAMPLE=custom\n",
+		"claude-statusline.sh":  "# custom claude statusline\n",
+		"codex-statusline.toml": "# custom codex statusline\n",
+		"commands.allow":        "git status\n",
+	}
+	for name, content := range custom {
+		writeTestFile(t, filepath.Join(dir, name), content)
+	}
 
-	// Modify user-owned files to differ from templates.
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	customConfig := "[notifications]\nchime = false\n\n[agents.antigravity]\nenabled = false\n\n[agents.claude]\nstatusline = false\n\n[agents.codex]\nstatusline = false\nlocal_config_dir = false\n\n[agents.grok]\nenabled = false\nlocal_config_dir = true\n\n[agents.muse]\nenabled = false\n"
-	writeTestFile(t, configPath, customConfig)
-	envPath := filepath.Join(root, ".agent-layer", ".env")
-	writeTestFile(t, envPath, "AL_EXAMPLE=custom\n")
-	claudeStatuslinePath := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
-	writeTestFile(t, claudeStatuslinePath, "# custom claude statusline\n")
-	codexStatuslinePath := filepath.Join(root, ".agent-layer", "codex-statusline.toml")
-	writeTestFile(t, codexStatuslinePath, "# custom codex statusline\n")
-
-	// Narrow the repository-owned allowlist.
-	allowPath := filepath.Join(root, ".agent-layer", "commands.allow")
-	writeTestFile(t, allowPath, "git status\n")
-
-	// Run with overwrite - managed files should be replaced, user-owned files preserved.
 	require.NoError(t, Run(root, Options{Overwrite: true, Prompter: autoApprovePrompter(), System: RealSystem{}}))
-
-	// Verify user-owned files were not overwritten.
-	assertFileContent(t, configPath, customConfig)
-
-	assertFileContent(t, envPath, "AL_EXAMPLE=custom\n")
-	assertFileContent(t, claudeStatuslinePath, "# custom claude statusline\n")
-	assertFileContent(t, codexStatuslinePath, "# custom codex statusline\n")
-
-	assertFileContent(t, allowPath, "git status\n")
+	for name, content := range custom {
+		assertFileContent(t, filepath.Join(dir, name), content)
+	}
 }
 
 func TestRunWithOverwriteDeletesUnknownsWhenApproved(t *testing.T) {
-	root := t.TempDir()
-
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 
 	unknownPath := filepath.Join(root, ".agent-layer", "custom.txt")
 	writeTestFile(t, unknownPath, "custom")
@@ -208,9 +185,7 @@ func TestRunWithOverwriteDeletesUnknownsWhenApproved(t *testing.T) {
 }
 
 func TestRunWithOverwritePromptsUnknownDeletion(t *testing.T) {
-	root := t.TempDir()
-
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 
 	unknownPath := filepath.Join(root, ".agent-layer", "custom.txt")
 	writeTestFile(t, unknownPath, "custom")
@@ -239,12 +214,8 @@ func TestRunWithOverwriteMissingPrompt(t *testing.T) {
 }
 
 func TestRunWithOverwritePromptDecline(t *testing.T) {
-	root := t.TempDir()
+	root := seedRepoForTest(t, "")
 
-	// First run to create structure.
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
-
-	// Modify a file to differ from template.
 	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	writeTestFile(t, blockPath, "# custom block\n")
 
@@ -282,7 +253,7 @@ func TestShouldOverwrite_UsesMemoryPrompt(t *testing.T) {
 			ok, err := inst.shouldOverwrite(memoryPath)
 			require.NoError(t, err)
 			require.Equal(t, applyMemory, ok)
-			require.True(t, called, "memory decision = (%v, %v), callback called=%v, want %v", ok, err, called, applyMemory)
+			require.True(t, called, "expected memory prompt")
 		})
 	}
 }
@@ -303,7 +274,9 @@ func TestListManagedDiffs_GitignoreBlock(t *testing.T) {
 		require.Equal(t, []string{blockPath}, listDiffs(t, renderGitignoreBlock(normalizeGitignoreBlock(template))))
 	})
 	t.Run("tracking settings are not diffs", func(t *testing.T) {
-		require.NotContains(t, listDiffs(t, customizeGitignoreTracking(template)), blockPath)
+		for _, diff := range listDiffs(t, customizeGitignoreTracking(template)) {
+			require.NotEqual(t, ".agent-layer/gitignore.block", filepath.ToSlash(diff))
+		}
 	})
 }
 
@@ -316,8 +289,6 @@ func TestWriteVersionFile_ExistingPin(t *testing.T) {
 		{name: "corrupt is repaired", existing: "not-a-version\n", want: "1.0.0\n"},
 		{name: "commented matching pin is unchanged", existing: "# team pin\n\nv1.0.0\n", want: "# team pin\n\nv1.0.0\n", overwrite: true},
 		{name: "valid pin requires overwrite", existing: "0.9.0\n", want: "0.9.0\n"},
-		// Updating the pin is the point of running an upgrade, so it is written
-		// without prompting; the installer has no prompter here.
 		{name: "upgrade replaces the pin without prompting", existing: "0.9.0", want: "1.0.0\n", overwrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,24 +299,21 @@ func TestWriteVersionFile_ExistingPin(t *testing.T) {
 			var warnings bytes.Buffer
 			inst := &installer{root: root, pinVersion: "1.0.0", overwrite: tc.overwrite, sys: RealSystem{}}
 			if tc.existing == tc.want {
-				inst.warnWriter = &warnings // Repairs warn on the default writer.
+				inst.warnWriter = &warnings // Repairs exercise the default warning writer.
 			}
 			require.NoError(t, inst.writeVersionFile())
 
 			assertFileContent(t, path, tc.want)
 			if tc.existing == tc.want {
 				require.Empty(t, warnings.String())
-				// al.version changes are expected during upgrades and must not be
-				// surfaced as diffs.
-				require.Empty(t, inst.diffs)
 			}
+			require.Empty(t, inst.diffs, "pin changes should not be reported as template diffs")
 		})
 	}
 }
 
 func TestRun_SectionAwareOverwritePreservesUserEntries(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 	seedWorkflowBundleForTest(t, root)
 
 	issuesPath := filepath.Join(root, "docs", "agent-layer", "ISSUES.md")
@@ -361,8 +329,7 @@ func TestRun_SectionAwareOverwritePreservesUserEntries(t *testing.T) {
 }
 
 func TestRun_OverwriteAllDeclineFallsBackToPerFileDiffPreview(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 
 	managedPath := filepath.Join(root, ".agent-layer", "gitignore.block")
 	updated := readTestFile(t, managedPath) + "\n# local customization\n"
@@ -382,14 +349,14 @@ func TestRun_OverwriteAllDeclineFallsBackToPerFileDiffPreview(t *testing.T) {
 						continue
 					}
 					sawManagedInBatch = true
-					require.NotEqual(t, "", strings.TrimSpace(preview.UnifiedDiff), preview.Path)
+					require.NotEmpty(t, strings.TrimSpace(preview.UnifiedDiff), preview.Path)
 				}
 				return false, false, nil
 			},
 			OverwritePreviewFunc: func(preview DiffPreview) (bool, error) {
 				perFilePromptCalled = true
 				require.Equal(t, ".agent-layer/gitignore.block", preview.Path)
-				require.NotEqual(t, "", strings.TrimSpace(preview.UnifiedDiff))
+				require.NotEmpty(t, strings.TrimSpace(preview.UnifiedDiff))
 				return false, nil
 			},
 			DeleteUnknownAllFunc: func([]string) (bool, error) { return false, nil },

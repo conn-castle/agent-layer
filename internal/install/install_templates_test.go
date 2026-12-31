@@ -221,16 +221,15 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 	writeTestFile(t, path, "# custom header\n"+ownershipMarkerEntriesStart+"\n- custom entry\n")
 
 	for _, tc := range []struct {
-		name          string
-		noOverwrite   bool
-		approve       bool
-		promptErr     error
-		fault         func(*faultSystem)
-		wantErr       string
-		wantDiffCount int
+		name        string
+		noOverwrite bool
+		approve     bool
+		promptErr   error
+		fault       func(*faultSystem)
+		wantErr     string
 	}{
 		{name: "overwrite prompt error", promptErr: errors.New("prompt boom"), wantErr: "prompt boom"},
-		{name: "overwrite declined records diff", wantDiffCount: 1},
+		{name: "overwrite declined records diff"},
 		{
 			name: "overwrite accepted write error", approve: true, wantErr: "failed to write",
 			fault: func(sys *faultSystem) { sys.writeErrs[normalizePath(path)] = errors.New("write boom") },
@@ -255,7 +254,7 @@ func TestWriteSectionAwareTemplateFile_OverwriteBranches(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Len(t, inst.diffs, tc.wantDiffCount)
+			require.Equal(t, []string{path}, inst.diffs)
 		})
 	}
 }
@@ -293,10 +292,8 @@ func TestWriteTemplateFile_MissingWritesRawTemplate(t *testing.T) {
 			}
 			require.NoError(t, inst.writeTemplateFile(path, tc.template, tc.perm, unexpected, func(string) { t.Fatal("missing file should not record a diff") }))
 			assertFileContent(t, path, readTestTemplate(t, tc.template))
-			info, err := os.Stat(path)
-			require.NoError(t, err)
-			if os.PathSeparator != '\\' && info.Mode().Perm() != tc.perm {
-				t.Fatalf("permissions = %o, want %o", info.Mode().Perm(), tc.perm)
+			if os.PathSeparator != '\\' {
+				requirePerm(t, path, tc.perm)
 			}
 		})
 	}

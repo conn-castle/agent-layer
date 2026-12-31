@@ -39,7 +39,7 @@ func runMigrationsForTest(t *testing.T, root, source, target string) ([]UpgradeM
 	return inst.migrations.report.Entries, warn.String()
 }
 
-// overrideMigrationForTest ships a manifest holding only operation for target.
+// overrideMigrationForTest replaces the target manifest with one operation.
 func overrideMigrationForTest(t *testing.T, target, minPrior, operation string) {
 	t.Helper()
 	withMigrationManifestOverride(t, target, fmt.Sprintf(`{"schema_version":1,"target_version":%q,"min_prior_version":%q,"operations":[%s]}`, target, minPrior, operation))
@@ -87,7 +87,7 @@ func TestPlanUpgradeMigrationsRecoversSourceVersionWithoutPin(t *testing.T) {
 				state := managedBaselineState{
 					SchemaVersion: baselineStateSchemaVersion, BaselineVersion: "0.6.0",
 					Source: baselineStateSourceWrittenByUpgrade, CreatedAt: now, UpdatedAt: now,
-					Files: []manifestFileEntry{{Path: filepath.ToSlash(filepath.Join("docs", "agent-layer", "CONTEXT.md")), FullHashNormalized: "hash"}},
+					Files: []manifestFileEntry{{Path: "docs/agent-layer/CONTEXT.md", FullHashNormalized: "hash"}},
 				}
 				require.NoError(t, writeManagedBaselineState(root, RealSystem{}, state))
 			},
@@ -155,7 +155,7 @@ const (
 // with a 1.1.0 manifest that renames it from its legacy path.
 func seedSkillRenameMigration(t *testing.T) string {
 	t.Helper()
-	root := seedRepoForTest(t)
+	root := seedRepoForTest(t, "1.0.0")
 	seedWorkflowBundleForTest(t, root)
 	require.NoError(t, os.Remove(filepath.Join(root, renamedSkillPath)))
 	overrideMigrationForTest(t, "1.1.0", "1.0.0", fmt.Sprintf(`{"id":"rename_implement","kind":"rename_file","rationale":"Move legacy skill path","from":%q,"to":%q}`, legacySkillPath, renamedSkillPath))
@@ -181,7 +181,7 @@ func TestBuildUpgradePlan_ManifestCoverageSkipsHashRenameInference(t *testing.T)
 }
 
 func TestBuildUpgradePlan_ManifestCoverageFiltersTemplateUpdates(t *testing.T) {
-	root := seedRepoForTest(t)
+	root := seedRepoForTest(t, "1.0.0")
 	writeTestFile(t, filepath.Join(root, ".agent-layer", "gitignore.block"), "# custom block\n")
 	overrideMigrationForTest(t, "1.1.0", "1.0.0", `{"id":"cover_update_path","kind":"delete_generated_artifact","rationale":"Cover path to suppress template update diff","source_agnostic":true,"path":".agent-layer/gitignore.block"}`)
 
@@ -569,7 +569,7 @@ func TestDeleteGeneratedArtifact(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
-		file        string // Path of the written file, when content is set.
+		file        string
 		content     string
 		wantDeleted bool
 		wantWarning string
@@ -578,6 +578,7 @@ func TestDeleteGeneratedArtifact(t *testing.T) {
 		// Watermarked deletion never recursively removes a directory without
 		// explicit generated ownership proof.
 		{name: "directory is preserved", file: "GEMINI.md/notes.md", content: "user notes\n", wantWarning: "refuses to remove directories"},
+		{name: "watermark without source", file: "GEMINI.md", content: "<!--\n  GENERATED FILE\n-->\nbody\n", wantDeleted: true},
 		{name: "watermarked file is deleted", file: "GEMINI.md", content: "<!--\n  GENERATED FILE\n  Source: .agent-layer/instructions/*.md\n-->\n\nbody\n", wantDeleted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -590,7 +591,9 @@ func TestDeleteGeneratedArtifact(t *testing.T) {
 			changed, err := inst.executeDeleteMigration("GEMINI.md", true)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantDeleted, changed)
-			require.Contains(t, warn.String(), tc.wantWarning)
+			if tc.wantWarning != "" {
+				require.Contains(t, warn.String(), tc.wantWarning)
+			}
 			if !tc.wantDeleted {
 				assertFileContent(t, path, tc.content)
 				return
@@ -610,11 +613,10 @@ func TestDeleteGeneratedArtifact(t *testing.T) {
 // verified, while a plain delete_file removes the link entity itself.
 func TestDeleteMigration_DanglingSymlink(t *testing.T) {
 	t.Parallel()
-	for _, watermarked := range []bool{true, false} {
-		t.Run(fmt.Sprintf("watermarked=%v", watermarked), func(t *testing.T) {
+	for relPath, watermarked := range map[string]bool{"GEMINI.md": true, ".agent-layer/stale-link": false} {
+		t.Run(relPath, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			const relPath = ".agent-layer/stale-link"
 			link := filepath.Join(root, relPath)
 			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o750))
 			if err := os.Symlink(filepath.Join(root, "missing-target"), link); err != nil {
@@ -676,27 +678,24 @@ func TestConfigMigrationFromOperation_SurfacesAllConfigKinds(t *testing.T) {
 	}
 }
 
-func TestMigration_0_17_1_DeletesOnlyGeneratedRootClaudeShim(t *testing.T) {
-	for _, tc := range []struct {
-		name, content string
-		want          UpgradeMigrationStatus
-	}{
-		{name: "generated", content: "<!--\n  GENERATED FILE\n-->\n", want: UpgradeMigrationStatusApplied},
-		{name: "hand-authored", content: "# Personal Claude notes\n", want: UpgradeMigrationStatusNoop},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			path := filepath.Join(root, "CLAUDE.md")
-			writeTestFile(t, path, tc.content)
-			entries, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
-			requireMigrationStatus(t, entries, "l-delete-root-claude-md-shim", tc.want)
-			if tc.want == UpgradeMigrationStatusApplied {
-				requireAbsent(t, path)
-				return
-			}
-			assertFileContent(t, path, tc.content)
-		})
-	}
+func TestMigration_0_17_1_DeletesGeneratedRootClaudeShim(t *testing.T) {
+	root := t.TempDir()
+	writeTransitionFile(t, root, "CLAUDE.md", []byte("<!--\n  GENERATED FILE\n-->\n"))
+
+	entries, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
+	_, err := os.Stat(filepath.Join(root, "CLAUDE.md"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	requireMigrationStatus(t, entries, "l-delete-root-claude-md-shim", UpgradeMigrationStatusApplied)
+}
+
+func TestMigration_0_17_1_PreservesHandAuthoredRootClaude(t *testing.T) {
+	root := t.TempDir()
+	const content = "# Personal Claude notes\n"
+	writeTransitionFile(t, root, "CLAUDE.md", []byte(content))
+
+	entries, _ := runMigrationsForTest(t, root, "0.17.0", "0.17.1")
+	assertFileContent(t, filepath.Join(root, "CLAUDE.md"), content)
+	requireMigrationStatus(t, entries, "l-delete-root-claude-md-shim", UpgradeMigrationStatusNoop)
 }
 
 func TestMigration_0_17_0_AddsGrokEnabledDefault(t *testing.T) {
@@ -794,43 +793,54 @@ func TestV013SkillMigrationsRenameWholeDirectoriesWithoutUnsafeDeletion(t *testi
 
 func TestMigration_0_13_0_PreservesCustomizedInstructionResources(t *testing.T) {
 	root := t.TempDir()
-	resources := []struct{ seedPath, obsoletePath, finalPath, operationID string }{
+	resources := []struct {
+		seedPath     string
+		obsoletePath string
+		finalPath    string
+		operationID  string
+		content      string
+	}{
 		{
-			seedPath:     "audit-and-fix-uncommitted-changes/assets/prune-uncommitted-tests.md",
-			obsoletePath: "clean-and-fix-code/assets/prune-uncommitted-tests.md",
-			finalPath:    "clean-and-fix-code/references/prune-uncommitted-tests.md",
+			seedPath:     ".agent-layer/skills/audit-and-fix-uncommitted-changes/assets/prune-uncommitted-tests.md",
+			obsoletePath: ".agent-layer/skills/clean-and-fix-code/assets/prune-uncommitted-tests.md",
+			finalPath:    ".agent-layer/skills/clean-and-fix-code/references/prune-uncommitted-tests.md",
 			operationID:  "a1-move-prune-uncommitted-tests-to-references",
+			content:      "custom prune instructions\n",
 		},
 		{
-			seedPath:     "audit-and-fix-uncommitted-changes/assets/simplify-uncommitted-code.md",
-			obsoletePath: "clean-and-fix-code/assets/simplify-uncommitted-code.md",
-			finalPath:    "clean-and-fix-code/references/simplify-uncommitted-code.md",
+			seedPath:     ".agent-layer/skills/audit-and-fix-uncommitted-changes/assets/simplify-uncommitted-code.md",
+			obsoletePath: ".agent-layer/skills/clean-and-fix-code/assets/simplify-uncommitted-code.md",
+			finalPath:    ".agent-layer/skills/clean-and-fix-code/references/simplify-uncommitted-code.md",
 			operationID:  "a2-move-simplify-uncommitted-code-to-references",
+			content:      "custom simplify instructions\n",
 		},
 		{
-			seedPath:     "review-scope/assets/finding-verdict-classification.md",
-			obsoletePath: "review-uncommitted-code/assets/finding-verdict-classification.md",
-			finalPath:    "review-uncommitted-code/references/finding-verdict-classification.md",
+			seedPath:     ".agent-layer/skills/review-scope/assets/finding-verdict-classification.md",
+			obsoletePath: ".agent-layer/skills/review-uncommitted-code/assets/finding-verdict-classification.md",
+			finalPath:    ".agent-layer/skills/review-uncommitted-code/references/finding-verdict-classification.md",
 			operationID:  "c1-move-finding-verdict-classification-to-references",
+			content:      "custom finding verdict instructions\n",
 		},
 		{
-			seedPath:     "verify-against-plan/contract-verification-rubric.md",
-			obsoletePath: "verify-work/contract-verification-rubric.md",
-			finalPath:    "verify-work/references/contract-verification-rubric.md",
+			seedPath:     ".agent-layer/skills/verify-against-plan/contract-verification-rubric.md",
+			obsoletePath: ".agent-layer/skills/verify-work/contract-verification-rubric.md",
+			finalPath:    ".agent-layer/skills/verify-work/references/contract-verification-rubric.md",
 			operationID:  "e-move-verify-work-rubric-to-references",
+			content:      "custom verification rubric\n",
 		},
 	}
-	// Each resource's operation ID doubles as its distinct custom content.
-	skills := filepath.Join(root, ".agent-layer", "skills")
 	for _, resource := range resources {
-		writeTestFile(t, filepath.Join(skills, resource.seedPath), resource.operationID)
+		writeTransitionFile(t, root, resource.seedPath, []byte(resource.content))
 	}
 
 	entries, _ := runMigrationsForTest(t, root, "0.12.3", "0.13.0")
 
 	for _, resource := range resources {
-		assertFileContent(t, filepath.Join(skills, resource.finalPath), resource.operationID)
-		requireAbsent(t, filepath.Join(skills, resource.seedPath), filepath.Join(skills, resource.obsoletePath))
+		assertFileContent(t, filepath.Join(root, filepath.FromSlash(resource.finalPath)), resource.content)
+		for _, obsolete := range []string{resource.seedPath, resource.obsoletePath} {
+			_, err := os.Stat(filepath.Join(root, filepath.FromSlash(obsolete)))
+			require.ErrorIs(t, err, os.ErrNotExist, obsolete)
+		}
 		requireMigrationStatus(t, entries, resource.operationID, UpgradeMigrationStatusApplied)
 	}
 }

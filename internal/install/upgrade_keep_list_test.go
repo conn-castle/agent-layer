@@ -22,14 +22,14 @@ func TestUpgradePathIsKept_ExactAndSubtreeNotAncestors(t *testing.T) {
 func TestLoadUpgradeKeepList_RejectsInvalidPaths(t *testing.T) {
 	for _, content := range []string{"../outside\n", "README.md\n", ".agent-layer/tmp/run.log\n", ".agent-layer/upgrade-keep-list\n"} {
 		t.Run(strings.TrimSpace(content), func(t *testing.T) {
-			_, err := setupUnknowns(t, content).loadUpgradeKeepList()
+			_, err := setupUnknowns(t, t.TempDir(), content).loadUpgradeKeepList()
 			require.ErrorContains(t, err, "line 1")
 		})
 	}
 }
 
 func TestLoadUpgradeKeepList_AcceptsTmpDirectory(t *testing.T) {
-	kept, err := setupUnknowns(t, ".agent-layer/tmp/\n").loadUpgradeKeepList()
+	kept, err := setupUnknowns(t, t.TempDir(), ".agent-layer/tmp/\n").loadUpgradeKeepList()
 	require.NoError(t, err)
 	require.True(t, upgradePathIsKept(".agent-layer/tmp/run.log", kept), "kept .agent-layer/tmp should retain files under tmp")
 }
@@ -42,8 +42,7 @@ func TestFilterKeptUpgradeChanges_DoesNotDropSiblingsOfKeptFiles(t *testing.T) {
 }
 
 func TestBuildUpgradePlan_SuppressesKeptOrphans(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 	seedWorkflowBundleForTest(t, root)
 	writeTestFile(t, filepath.Join(root, ".agent-layer", "skills", "local-skill", "SKILL.md"), "local\n")
 	writeTestFile(t, filepath.Join(root, "docs", "agent-layer", "NOTES.md"), "local\n")

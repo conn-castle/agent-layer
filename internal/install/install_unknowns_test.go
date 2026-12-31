@@ -45,10 +45,7 @@ func TestScanUnknowns(t *testing.T) {
 		want            []string // in scan order
 	}{
 		{name: "legacy statusline source is known", files: []string{".agent-layer/statusline.sh"}},
-		// The per-project sync lock is a persistent file the sync package creates.
-		// If the installer treated it as unknown, `al upgrade` would offer to delete
-		// it; deleting it while a sync holds the lock lets a concurrent sync acquire
-		// a fresh flock and defeats serialization.
+		// Deleting a held sync lock lets a concurrent sync acquire a fresh flock.
 		{name: "sync lock is known", files: []string{".agent-layer/" + projectlock.FileName}},
 		{name: "wizard backups are preserved", files: []string{
 			".agent-layer/config.toml.bak", ".agent-layer/.env.bak",
@@ -90,13 +87,14 @@ func TestScanUnknowns(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inst := setupUnknowns(t, tc.keepList, tc.files...)
+			root := t.TempDir()
 			if tc.install {
-				require.NoError(t, Run(inst.root, Options{System: RealSystem{}}))
+				require.NoError(t, Run(root, Options{System: RealSystem{}}))
 			}
 			if tc.bundle {
-				seedWorkflowBundleForTest(t, inst.root)
+				seedWorkflowBundleForTest(t, root)
 			}
+			inst := setupUnknowns(t, root, tc.keepList, tc.files...)
 			require.NoError(t, inst.scanUnknowns())
 			var got []string
 			for _, path := range inst.unknowns {
@@ -107,12 +105,10 @@ func TestScanUnknowns(t *testing.T) {
 	}
 }
 
-// setupUnknowns creates files at root-relative paths, plus the keep list when it
-// is non-empty. The returned installer has root, overwrite, and sys set — caller
-// must set prompter.
-func setupUnknowns(t *testing.T, keepList string, files ...string) *installer {
+// setupUnknowns seeds the supplied paths and optional keep list.
+func setupUnknowns(t *testing.T, root, keepList string, files ...string) *installer {
 	t.Helper()
-	inst := &installer{root: t.TempDir(), overwrite: true, sys: RealSystem{}}
+	inst := &installer{root: root, overwrite: true, sys: RealSystem{}}
 	for _, rel := range files {
 		writeTestFile(t, filepath.Join(inst.root, filepath.FromSlash(rel)), "local\n")
 	}
@@ -122,20 +118,27 @@ func setupUnknowns(t *testing.T, keepList string, files ...string) *installer {
 	return inst
 }
 
-// unknownOffers records the paths each unknown-path prompt offered. A nil slice
-// means the prompt never fired.
-type unknownOffers struct {
-	keep, all, tmp, one []string
-}
-
 func TestHandleUnknowns_PromptDecisions(t *testing.T) {
 	const (
-		scratch  = ".agent-layer/tmp/scratch.log"
-		stray    = ".agent-layer/stray.txt"
 		tmpDir   = ".agent-layer/tmp"
+		scratch  = tmpDir + "/scratch.log"
+		stray    = ".agent-layer/stray.txt"
+		nested   = ".agent-layer/local/nested.txt"
+		kept     = ".agent-layer/local/keep.txt"
+		sibling  = ".agent-layer/local/delete.txt"
 		reviewMe = "docs/agent-layer/review-me.md"
+		edited   = ".agent-layer/edited.txt"
+		selected = ".agent-layer/selected.txt"
 	)
-	tmpSummary := filepath.FromSlash(".agent-layer/tmp/")
+	// A nil slice means the prompt never fired.
+	type offers struct{ keep, all, tmp, one []string }
+	tmpSummary := filepath.FromSlash(tmpDir + "/")
+	mixed := []string{scratch, stray}
+	mixedOffers := offers{
+		keep: []string{stray, tmpDir}, all: []string{stray, tmpSummary + " (1 file)"},
+		tmp: []string{scratch}, one: []string{stray},
+	}
+	logs := []string{tmpDir + "/a.log", tmpDir + "/b.log", tmpDir + "/c.log"}
 	for _, tc := range []struct {
 		name         string
 		files        []string
@@ -146,79 +149,70 @@ func TestHandleUnknowns_PromptDecisions(t *testing.T) {
 		tmp          bool
 		one          bool
 		noTmpPrompt  bool
-		want         unknownOffers
+		want         offers
 		wantDeleted  []string // every other file must survive
 		wantKeepList string   // empty means no keep list exists
 	}{
 		{
 			name: "individual delete", files: []string{stray}, one: true,
-			want:        unknownOffers{keep: []string{stray, tmpDir}, all: []string{stray}, one: []string{stray}},
+			want:        offers{keep: []string{stray, tmpDir}, all: []string{stray}, one: []string{stray}},
 			wantDeleted: []string{stray},
 		},
 		{
-			// "Delete all" must not delete tmp content. Tmp deletion is destructive
-			// and irreversible (snapshots do not capture tmp); routing tmp through
-			// the bulk path would let a single confirmation wipe in-progress agent
-			// work. The grouped tmp prompt must always fire so tmp deletion gets its
-			// own destructive confirmation regardless of what the user picked at the
-			// top level.
-			name: "delete all does not bypass tmp guard", files: []string{scratch, stray}, all: true,
-			want:        unknownOffers{keep: []string{stray, tmpDir}, all: []string{stray, tmpSummary + " (1 file)"}, tmp: []string{scratch}},
+			// Tmp content has no snapshot, so even bulk deletion needs separate consent.
+			name: "delete all does not bypass tmp guard", files: mixed, all: true,
+			want:        offers{keep: mixedOffers.keep, all: mixedOffers.all, tmp: mixedOffers.tmp},
 			wantDeleted: []string{stray},
 		},
 		{
-			name: "tmp grouped prompt deletes all tmp", files: []string{scratch, stray}, tmp: true,
-			want:        unknownOffers{keep: []string{stray, tmpDir}, all: []string{stray, tmpSummary + " (1 file)"}, tmp: []string{scratch}, one: []string{stray}},
-			wantDeleted: []string{scratch},
+			name: "tmp grouped prompt deletes all tmp", files: mixed, tmp: true,
+			want: mixedOffers, wantDeleted: []string{scratch},
 		},
 		{
-			name: "declined tmp grouped prompt keeps tmp", files: []string{scratch, stray},
-			want: unknownOffers{keep: []string{stray, tmpDir}, all: []string{stray, tmpSummary + " (1 file)"}, tmp: []string{scratch}, one: []string{stray}},
+			name: "declined tmp grouped prompt keeps tmp", files: mixed, want: mixedOffers,
 		},
 		{
-			name: "only tmp files skips other deletion prompts", files: []string{".agent-layer/tmp/a.log", ".agent-layer/tmp/b.log", ".agent-layer/tmp/c.log"}, tmp: true,
-			want:        unknownOffers{keep: []string{tmpDir}, tmp: []string{".agent-layer/tmp/a.log", ".agent-layer/tmp/b.log", ".agent-layer/tmp/c.log"}},
-			wantDeleted: []string{".agent-layer/tmp/a.log", ".agent-layer/tmp/b.log", ".agent-layer/tmp/c.log"},
+			name: "only tmp files skips other deletion prompts", files: logs, tmp: true,
+			want: offers{keep: []string{tmpDir}, tmp: logs}, wantDeleted: logs,
 		},
 		{
-			// A caller may construct PromptFuncs without wiring DeleteUnknownTmpAllFunc.
-			// In that case handleTmpUnknowns must preserve tmp content rather than
-			// surfacing the "prompt required" error or silently routing tmp through the
-			// per-file path: the destructive double-confirm exists only in the grouped
-			// path, and routing tmp elsewhere would bypass it. The summary still
-			// collapses tmp files into one entry.
-			name: "unwired tmp prompt preserves tmp", files: []string{scratch, ".agent-layer/tmp/two.log", stray}, one: true, noTmpPrompt: true,
-			want:        unknownOffers{keep: []string{stray, tmpDir}, all: []string{stray, tmpSummary + " (2 files)"}, one: []string{stray}},
+			name: "bulk summary collapses tmp", files: []string{tmpDir + "/one.log", tmpDir + "/two.log", stray},
+			all: true, noTmpPrompt: true, wantDeleted: []string{stray},
+			want: offers{keep: mixedOffers.keep, all: []string{stray, tmpSummary + " (2 files)"}},
+		},
+		{
+			name: "unwired tmp prompt preserves tmp", files: mixed, one: true, noTmpPrompt: true,
+			want:        offers{keep: mixedOffers.keep, all: mixedOffers.all, one: []string{stray}},
 			wantDeleted: []string{stray},
 		},
 		{
-			name: "nested kept file cannot be deleted with parent", files: []string{".agent-layer/local/nested.txt"}, all: true,
-			keepList: ".agent-layer/local/nested.txt\n", wantKeepList: ".agent-layer/local/nested.txt\n",
+			name: "nested kept file cannot be deleted with parent", files: []string{nested}, all: true,
+			keepList: nested + "\n", wantKeepList: nested + "\n",
 		},
 		{
-			name: "sibling of nested kept file is deleted", files: []string{".agent-layer/local/keep.txt", ".agent-layer/local/delete.txt"}, all: true,
-			keepList: ".agent-layer/local/keep.txt\n", wantKeepList: ".agent-layer/local/keep.txt\n",
-			want:        unknownOffers{keep: []string{".agent-layer/local/delete.txt", tmpDir}, all: []string{".agent-layer/local/delete.txt"}},
-			wantDeleted: []string{".agent-layer/local/delete.txt"},
+			name: "sibling of nested kept file is deleted", files: []string{kept, sibling}, all: true,
+			keepList: kept + "\n", wantKeepList: kept + "\n",
+			want:        offers{keep: []string{sibling, tmpDir}, all: []string{sibling}},
+			wantDeleted: []string{sibling},
 		},
 		{
 			name: "selected keep paths leave the deletion flow", files: []string{".agent-layer/keep-me.txt", reviewMe}, keep: []string{".agent-layer/keep-me.txt"},
 			keepList:     "# keep local upgrade intent\n.agent-layer/temporarily-missing\n",
-			want:         unknownOffers{keep: []string{".agent-layer/keep-me.txt", reviewMe, tmpDir}, all: []string{reviewMe}, one: []string{reviewMe}},
+			want:         offers{keep: []string{".agent-layer/keep-me.txt", reviewMe, tmpDir}, all: []string{reviewMe}, one: []string{reviewMe}},
 			wantKeepList: "# keep local upgrade intent\n.agent-layer/temporarily-missing\n.agent-layer/keep-me.txt\n",
 		},
 		{
 			// The hand edit includes the path the user then selects.
-			name: "keep list edited during prompt", files: []string{".agent-layer/edited.txt", ".agent-layer/selected.txt", reviewMe}, keep: []string{".agent-layer/selected.txt"},
+			name: "keep list edited during prompt", files: []string{edited, selected, reviewMe}, keep: []string{selected},
 			edit:         ".agent-layer/edited.txt\n.agent-layer/selected.txt\n",
-			want:         unknownOffers{keep: []string{".agent-layer/edited.txt", ".agent-layer/selected.txt", reviewMe, tmpDir}, all: []string{reviewMe}, one: []string{reviewMe}},
+			want:         offers{keep: []string{edited, selected, reviewMe, tmpDir}, all: []string{reviewMe}, one: []string{reviewMe}},
 			wantKeepList: ".agent-layer/edited.txt\n.agent-layer/selected.txt\n",
 		},
 		{
-			name: "keep list edited during prompt without selection", files: []string{".agent-layer/edited.txt", reviewMe},
-			edit:         ".agent-layer/edited.txt\n",
-			want:         unknownOffers{keep: []string{".agent-layer/edited.txt", reviewMe, tmpDir}, all: []string{reviewMe}, one: []string{reviewMe}},
-			wantKeepList: ".agent-layer/edited.txt\n",
+			name: "keep list edited during prompt without selection", files: []string{edited, reviewMe},
+			edit:         edited + "\n",
+			want:         offers{keep: []string{edited, reviewMe, tmpDir}, all: []string{reviewMe}, one: []string{reviewMe}},
+			wantKeepList: edited + "\n",
 		},
 		{
 			name: "all paths already kept does not prompt", files: []string{"docs/agent-layer/NOTES.md"},
@@ -226,32 +220,32 @@ func TestHandleUnknowns_PromptDecisions(t *testing.T) {
 		},
 		{
 			name: "kept tmp without other unknowns does not prompt", files: []string{scratch}, tmp: true,
-			keepList: ".agent-layer/tmp\n", wantKeepList: ".agent-layer/tmp\n",
+			keepList: tmpDir + "\n", wantKeepList: tmpDir + "\n",
 		},
 		{
-			name: "kept tmp skips tmp prompt", files: []string{scratch, stray}, tmp: true,
-			keepList: ".agent-layer/tmp\n", wantKeepList: ".agent-layer/tmp\n",
-			want: unknownOffers{keep: []string{stray}, all: []string{stray}, one: []string{stray}},
+			name: "kept tmp skips tmp prompt", files: mixed, tmp: true,
+			keepList: tmpDir + "\n", wantKeepList: tmpDir + "\n",
+			want: offers{keep: []string{stray}, all: []string{stray}, one: []string{stray}},
 		},
 		{
 			// tmp is offered last even though it sorts before zzz.txt. Declining
 			// everything must not create a keep list.
 			name: "keep prompt offers tmp last", files: []string{".agent-layer/zzz.txt"},
-			want: unknownOffers{keep: []string{".agent-layer/zzz.txt", tmpDir}, all: []string{".agent-layer/zzz.txt"}, one: []string{".agent-layer/zzz.txt"}},
+			want: offers{keep: []string{".agent-layer/zzz.txt", tmpDir}, all: []string{".agent-layer/zzz.txt"}, one: []string{".agent-layer/zzz.txt"}},
 		},
 		{
-			name: "selecting tmp skips tmp prompt", files: []string{scratch, stray}, keep: []string{tmpDir}, tmp: true,
-			want:         unknownOffers{keep: []string{stray, tmpDir}, all: []string{stray}, one: []string{stray}},
-			wantKeepList: ".agent-layer/tmp\n",
+			name: "selecting tmp skips tmp prompt", files: mixed, keep: []string{tmpDir}, tmp: true,
+			want:         offers{keep: []string{stray, tmpDir}, all: []string{stray}, one: []string{stray}},
+			wantKeepList: tmpDir + "\n",
 		},
 		{
 			name: "only tmp files offers and keeps tmp directory", files: []string{scratch}, keep: []string{tmpDir}, tmp: true,
-			want: unknownOffers{keep: []string{tmpDir}}, wantKeepList: ".agent-layer/tmp\n",
+			want: offers{keep: []string{tmpDir}}, wantKeepList: tmpDir + "\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inst := setupUnknowns(t, tc.keepList, tc.files...)
-			var got unknownOffers
+			inst := setupUnknowns(t, t.TempDir(), tc.keepList, tc.files...)
+			var got offers
 			prompter := &PromptFuncs{
 				SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
 					got.keep = append([]string{}, paths...)
@@ -281,6 +275,11 @@ func TestHandleUnknowns_PromptDecisions(t *testing.T) {
 
 			require.NoError(t, inst.handleUnknowns())
 			require.Equal(t, tc.want, got)
+			if tc.tmp && len(tc.want.tmp) > 0 {
+				entries, err := os.ReadDir(filepath.Join(inst.root, tmpDir))
+				require.NoError(t, err)
+				require.Empty(t, entries)
+			}
 			for _, rel := range tc.files {
 				if path := filepath.Join(inst.root, rel); slices.Contains(tc.wantDeleted, rel) {
 					requireAbsent(t, path)
@@ -309,7 +308,7 @@ func TestHandleUnknowns_PromptErrors(t *testing.T) {
 		{"missing individual prompt", &PromptFuncs{DeleteUnknownAllFunc: declineAll}, messages.InstallDeleteUnknownPromptRequired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inst := setupUnknowns(t, "", ".agent-layer/unknown.txt")
+			inst := setupUnknowns(t, t.TempDir(), "", ".agent-layer/unknown.txt")
 			inst.prompter = tc.prompter
 			require.ErrorContains(t, inst.handleUnknowns(), tc.want)
 		})
@@ -322,7 +321,7 @@ func TestHandleUnknowns_DeleteError(t *testing.T) {
 	}
 	for _, deleteAll := range []bool{true, false} {
 		t.Run(fmt.Sprintf("deleteAll=%v", deleteAll), func(t *testing.T) {
-			inst := setupUnknowns(t, "", ".agent-layer/protected/file")
+			inst := setupUnknowns(t, t.TempDir(), "", ".agent-layer/protected/file")
 			// Make dir read-only to prevent deletion.
 			protectedDir := filepath.Join(inst.root, ".agent-layer", "protected")
 			require.NoError(t, os.Chmod(protectedDir, 0o500))       // #nosec G302 -- test toggles dir/file mode bits to drive a production error path; the executable/traversal bit is intentional.
@@ -368,8 +367,7 @@ func TestRelativePathList_SortsPaths(t *testing.T) {
 }
 
 func TestUpgradeScansSkipPrivateSnapshots(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+	root := seedRepoForTest(t, "1.0.0")
 	snapshotDir := filepath.Join(root, filepath.FromSlash(upgradeSnapshotDirRelPath))
 	require.NoError(t, os.Mkdir(snapshotDir, 0))
 
@@ -382,9 +380,7 @@ func TestUpgradeScansSkipPrivateSnapshots(t *testing.T) {
 }
 
 func TestHandleUnknowns_DocsAgentLayerOrphan_DetectedAndDeleted(t *testing.T) {
-	root := t.TempDir()
-	// Seed the repo so all template files are present.
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 	seedWorkflowBundleForTest(t, root)
 	// Create an orphan file in docs/agent-layer/ that has no template.
 	orphanPath := filepath.Join(root, "docs", "agent-layer", "CUSTOM.md")
@@ -408,8 +404,7 @@ func TestHandleUnknowns_DocsAgentLayerOrphan_DetectedAndDeleted(t *testing.T) {
 }
 
 func TestBuildKnownPaths_IncludesDocsAgentLayerTemplateFiles(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 	seedWorkflowBundleForTest(t, root)
 	known, err := (&installer{root: root, sys: RealSystem{}}).buildKnownPaths()
 	require.NoError(t, err)
@@ -422,14 +417,11 @@ func TestBuildKnownPaths_IncludesDocsAgentLayerTemplateFiles(t *testing.T) {
 	require.True(t, hasTemplateFile, "expected at least one known path under docs/agent-layer/")
 }
 
-// setupTmpAndOtherUnknowns creates two unknown files: one inside
-// .agent-layer/tmp/ and one elsewhere under .agent-layer/. Returns the
-// installer (with root, overwrite, and sys set) along with the absolute paths
-// of each unknown.
 func setupTmpAndOtherUnknowns(t *testing.T) (inst *installer, tmpFile, otherFile string) {
 	t.Helper()
-	inst = setupUnknowns(t, "", ".agent-layer/tmp/scratch.log", ".agent-layer/stray.txt")
-	return inst, filepath.Join(inst.root, ".agent-layer", "tmp", "scratch.log"), filepath.Join(inst.root, ".agent-layer", "stray.txt")
+	const tmp, other = ".agent-layer/tmp/scratch.log", ".agent-layer/stray.txt"
+	inst = setupUnknowns(t, t.TempDir(), "", tmp, other)
+	return inst, filepath.Join(inst.root, tmp), filepath.Join(inst.root, other)
 }
 
 // TestBuildKnownPaths_PreservesImportedSkillState proves upgrade never
@@ -437,8 +429,7 @@ func setupTmpAndOtherUnknowns(t *testing.T) (inst *installer, tmpFile, otherFile
 // lockfile, the tier root, and every nested imported resource must be known,
 // including hidden files that arrive with an upstream skill.
 func TestBuildKnownPaths_PreservesImportedSkillState(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}}))
+	root := seedRepoForTest(t, "")
 	lockPath := filepath.Join(root, ".agent-layer", "skills.lock.json")
 	writeTestFile(t, lockPath, `{"version":1,"skills":[]}`)
 	nested := filepath.Join(root, ".agent-layer", "skills-imported", "alpha", "scripts")
