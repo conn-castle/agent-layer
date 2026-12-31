@@ -70,55 +70,10 @@ command -v gh >/dev/null 2>&1 || die "gh is required"
 command -v jq >/dev/null 2>&1 || die "jq is required"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# Inspect a completed ci.yml run's jobs and set run_full_code / run_doc_only.
-# Fails closed on any API or JSON error.
-inspect_ci_run_jobs() {
-  local run_id="$1" jobs_json parsed
-  run_full_code=false
-  run_doc_only=false
-  [[ -n "${run_id}" ]] || return 1
-  if ! jobs_json="$(gh api --paginate "repos/${repo}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)"; then
-    echo "WARN: failed to query jobs for ci.yml run ${run_id}; failing closed" >&2
-    return 1
-  fi
-  if ! parsed="$(
-    jq -rs '
-      if all(.[]; type == "object" and (.jobs | type == "array")) then
-        [.[].jobs[]] as $jobs
-        | def has_job_steps($name; $steps):
-            any($jobs[];
-              .name == $name
-              and .status == "completed"
-              and .conclusion == "success"
-              and ((.steps // []) as $s | all($steps[]; . as $req | any($s[]; .name == $req and .conclusion == "success")))
-            );
-          (
-            has_job_steps("verify (ubuntu-latest)"; ["CI checks", "Scan release binaries for known vulnerable symbols"])
-            and has_job_steps("verify (macos-latest)"; ["CI checks"])
-            and has_job_steps("Native Muse (ubuntu-latest)"; ["Test real Muse with local provider and MCP fixtures"])
-            and has_job_steps("Native Muse (macos-latest)"; ["Test real Muse with local provider and MCP fixtures"])
-            and has_job_steps("Benchmark companion contracts"; ["Test pinned Pier with controlled fixtures"])
-          ) as $full
-        | (
-            has_job_steps("verify (ubuntu-latest)"; ["Run doc-only verification checks"])
-            and has_job_steps("verify (macos-latest)"; [])
-            and has_job_steps("Native Muse (ubuntu-latest)"; [])
-            and has_job_steps("Native Muse (macos-latest)"; [])
-            and has_job_steps("Benchmark companion contracts"; [])
-          ) as $doc_only
-        | "\($full)|\($doc_only)"
-      else "error" end
-    ' <<<"${jobs_json}" 2>/dev/null
-  )"; then
-    return 1
-  fi
-  [[ "${parsed}" != "error" ]] || return 1
-  IFS='|' read -r run_full_code run_doc_only <<<"${parsed}"
-}
+source "${script_dir}/ci-run-lib.sh"
 
 run_has_full_code_checks() {
-  inspect_ci_run_jobs "$1" || return 1
+  inspect_ci_run_jobs "${repo}" "$1" || return 1
   [[ "${run_full_code}" == "true" ]]
 }
 
@@ -126,25 +81,9 @@ run_has_full_code_checks() {
 # main commit whose push CI executed all required full code checks, and that
 # every file changed since that verified baseline is strictly docs-only.
 verify_docs_only_push_baseline() {
-  local target_commit="$1" push_runs_json candidates base_run_id base_sha
-  if ! push_runs_json="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=30" 2>/dev/null)"; then
+  local target_commit="$1" candidates base_run_id base_sha
+  if ! candidates="$(main_push_ci_candidates "${repo}" "${target_commit}")"; then
     echo "WARN: failed to query main push CI history while verifying docs-only baseline; failing closed" >&2
-    return 1
-  fi
-  if ! candidates="$(
-    jq -r --arg target "${target_commit}" '
-      (.workflow_runs // [])
-      | map(select(
-          .event == "push"
-          and .head_branch == "main"
-          and .status == "completed"
-          and .conclusion == "success"
-          and .head_sha != $target
-        ))
-      | sort_by(.created_at) | reverse | .[:5]
-      | .[] | "\(.id)\t\(.head_sha)"
-    ' <<<"${push_runs_json}" 2>/dev/null
-  )"; then
     return 1
   fi
   while IFS=$'\t' read -r base_run_id base_sha; do
@@ -161,7 +100,7 @@ verify_docs_only_push_baseline() {
 
 push_run_certifies_release() {
   local run_id="$1"
-  inspect_ci_run_jobs "${run_id}" || return 1
+  inspect_ci_run_jobs "${repo}" "${run_id}" || return 1
   if [[ "${run_full_code}" == "true" ]]; then
     return 0
   fi
@@ -272,7 +211,7 @@ check_clean_merge_pr_ci() {
   [[ -n "${candidate_lines}" ]] || return 0
 
   local cand_num cand_sha cand_branch cand_created_at cand_merged_at
-  local pr_tree is_true_merge head_pulls_json head_pulls_ok events_json last_retarget_at runs_json run_match
+  local pr_tree is_true_merge head_pulls_json head_pulls_ok last_retarget_at runs_json run_match
   local r_state r_id r_url
   while IFS=$'\t' read -r cand_num cand_sha cand_branch cand_created_at cand_merged_at; do
     [[ -n "${cand_num}" && -n "${cand_sha}" && -n "${cand_branch}" && -n "${cand_created_at}" && -n "${cand_merged_at}" ]] || continue
@@ -323,26 +262,10 @@ check_clean_merge_pr_ci() {
 
     # Fail closed: check all pages of PR issue events for base_ref_changed so an
     # older run created before a PR was retargeted to main cannot certify main's tree.
-    if ! events_json="$(gh api --paginate "repos/${repo}/issues/${cand_num}/events?per_page=100")"; then
-      echo "WARN: failed to query issue events for PR #${cand_num}; rejecting PR candidate" >&2
+    if ! last_retarget_at="$(pr_last_retarget_at "${repo}" "${cand_num}")"; then
+      echo "WARN: failed to read issue events for PR #${cand_num}; rejecting PR candidate" >&2
       continue
     fi
-    if ! last_retarget_at="$(
-      jq -rs '
-        if all(.[]; type == "array") then
-          (add // []) as $all
-          | if any($all[]; .event == "base_ref_changed" and (.created_at | type != "string")) then
-              "INVALID"
-            else
-              [$all[] | select(.event == "base_ref_changed") | .created_at]
-              | if length > 0 then max else "" end
-            end
-        else "INVALID" end
-      ' <<<"${events_json}"
-    )"; then
-      continue
-    fi
-    [[ "${last_retarget_at}" != "INVALID" ]] || continue
 
     # Query pull_request ci.yml runs without server-side status filter (fail closed).
     if ! runs_json="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${cand_sha}&per_page=100")"; then

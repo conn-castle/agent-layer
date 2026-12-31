@@ -1,7 +1,6 @@
 # Don't commit secrets
 .env
 .env.*
-!.env.example
 
 # Temporary files
 tmp/

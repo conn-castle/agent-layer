@@ -891,6 +891,68 @@ EOF
   rm -rf "$fixture"
 }
 
+run_publish_website_update_tests() {
+  local fixture="$tmp_dir/publish-website" expected
+  local web="$fixture/agent-layer-web"
+  mkdir -p "$fixture/scripts" "$fixture/bin" "$fixture/website-update"
+  release_workflow_run_script "$1" "Stage website update for publication" >"$fixture/stage.sh"
+  release_workflow_run_script "$1" "Commit and push website update" >"$fixture/push.sh"
+  cp "$ROOT_DIR/scripts/publish-website-update.sh" "$fixture/scripts/"
+  printf 'import os, sys\nsys.exit("WEB_PUSH_TOKEN" in os.environ)\n' >"$fixture/scripts/check-website-assets.py"
+  printf '#!/bin/sh\n[ -z "${WEB_PUSH_TOKEN+set}" ] || exit 1\n' | tee "$fixture/bin/npm" >"$fixture/bin/go"
+  echo 'echo "$*" > agent-layer-web/published' >>"$fixture/bin/go"
+
+  # Move main past a no-changes build with an existing newer release.
+  git init -q --initial-branch=main "$web"
+  git -C "$web" config user.name "Test"
+  git -C "$web" config user.email "test@example.invalid"
+  echo '["1.2.4"]' >"$web/versions.json"
+  git -C "$web" add versions.json
+  git -C "$web" commit -qm base
+  git -C "$web" rev-parse HEAD >"$fixture/website-update/base_sha.txt"
+  touch "$fixture/website-update/no-changes"
+  git -C "$web" commit -qm moved --allow-empty
+  git clone -q --bare "$web" "$fixture/origin.git"
+  git -C "$web" remote add origin "$fixture/origin.git"
+  printf '#!/bin/sh\nexit 1\n' >"$web/.git/hooks/pre-commit"
+  printf '#!/bin/sh\ncat\n' >"$fixture/bin/base64" # macOS base64 lacks -w.
+  chmod +x "$fixture/bin/"* "$web/.git/hooks/pre-commit"
+
+  run_website_step() (
+    cd "$fixture" || exit 1
+    PATH="$fixture/bin:$PATH" RUNNER_TEMP="$fixture" WEB_PUSH_TOKEN=secret RELEASE_TAG=v1.2.3 bash "$1" >out 2>&1
+  )
+  for expected in ready no-changes; do
+    if run_website_step stage.sh && grep -Fxq "$expected" "$fixture/website-stage-state" &&
+       [[ -z "$(git -C "$web" status --porcelain)" ]]; then
+      pass "publish-website: staged $expected without exposing the push token or running hooks"
+    else
+      fail "publish-website: expected $expected with a clean checkout"
+      cat "$fixture/out"
+    fi
+  done
+
+  # Website build code can rewrite the helper before the push step uses it.
+  { echo '#!/usr/bin/env bash'
+    echo '[[ -z "${WEB_PUSH_TOKEN+set}${auth_b64+set}" ]] || touch "$RUNNER_TEMP/leaked"'
+    cat "$ROOT_DIR/scripts/publish-website-update.sh"; } >"$fixture/scripts/publish-website-update.sh"
+  if run_website_step push.sh && [[ ! -e "$fixture/leaked" ]] &&
+     git -C "$fixture/origin.git" cat-file -e main:published; then
+    pass "publish-website: push step regenerates and pushes without giving the helper push credentials"
+  else
+    fail "publish-website: push step must publish without giving the helper push credentials"
+    cat "$fixture/out"
+  fi
+
+  echo '["1.3.0", "1.2.4"]' >"$web/versions.json"
+  if ! run_website_step stage.sh && grep -Fq "['1.3.0']" "$fixture/out"; then
+    pass "publish-website: rejects only newer releases added since the base commit"
+  else
+    fail "publish-website: expected rejection of newly added 1.3.0"
+    cat "$fixture/out"
+  fi
+}
+
 run_release_workflow_security_tests() {
   section "Release Workflow Security Tests"
 
@@ -1084,4 +1146,5 @@ run_release_workflow_security_tests() {
   run_release_actor_guard_tests "$workflow"
   run_verify_release_ci_tests
   run_ci_changes_tests
+  run_publish_website_update_tests "$publish_job"
 }

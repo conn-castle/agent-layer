@@ -206,8 +206,6 @@ export E2E_LATEST_VERSION E2E_LATEST_BINARY
 # still resolve the persistent cache at its original location.
 export AL_E2E_BIN_CACHE="${AL_E2E_BIN_CACHE:-$HOME/.cache/al-e2e/bin}"
 
-E2E_ORIG_HOME="$HOME"
-export E2E_ORIG_HOME
 export HOME="$E2E_TMP_ROOT/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export XDG_DATA_HOME="$HOME/.local/share"

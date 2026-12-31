@@ -147,12 +147,6 @@ func manifestFiles(sources []templateSource) (map[string][]byte, error) {
 
 func templateDestPaths(templatePath string) []string {
 	switch {
-	case templatePath == "config.toml":
-		return []string{".agent-layer/config.toml"}
-	case templatePath == "env":
-		return []string{".agent-layer/.env"}
-	case templatePath == "agent-layer.gitignore":
-		return []string{".agent-layer/.gitignore"}
 	case templatePath == "gitignore.block":
 		return []string{".agent-layer/gitignore.block"}
 	case strings.HasPrefix(templatePath, "skills-catalog/"):

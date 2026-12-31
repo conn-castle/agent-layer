@@ -79,7 +79,7 @@ end
 	}
 }
 
-func TestRunFailsWhenChecksumIsMissing(t *testing.T) {
+func TestRunErrors(t *testing.T) {
 	dir := t.TempDir()
 	formulaPath := filepath.Join(dir, "agent-layer.rb")
 	checksumsPath := filepath.Join(dir, "checksums.txt")
@@ -93,11 +93,17 @@ func TestRunFailsWhenChecksumIsMissing(t *testing.T) {
 		t.Fatalf("write checksums: %v", err)
 	}
 
-	var stderr bytes.Buffer
-	if code := run([]string{"updateformula", formulaPath, "v1.2.3", checksumsPath}, &stderr); code != 1 {
-		t.Fatalf("expected exit code 1, got %d", code)
+	checkError := func(want string, args ...string) {
+		t.Helper()
+		var stderr bytes.Buffer
+		code := run(append([]string{"updateformula"}, args...), &stderr)
+		if code != 1 || !bytes.Contains(stderr.Bytes(), []byte(want)) {
+			t.Errorf("run %q: got exit %d, stderr %q, want exit 1 containing %q", args, code, stderr.String(), want)
+		}
 	}
-	if !bytes.Contains(stderr.Bytes(), []byte("checksum for al-linux-amd64 not found")) {
-		t.Fatalf("expected missing checksum error, got %s", stderr.String())
-	}
+	missing := filepath.Join(dir, "missing")
+	checkError("checksum for al-linux-amd64 not found", formulaPath, "v1.2.3", checksumsPath)
+	checkError(missing, missing, "v1.2.3", checksumsPath)
+	checkError(missing, formulaPath, "v1.2.3", missing)
+	checkError("Usage", formulaPath, "v1.2.3")
 }

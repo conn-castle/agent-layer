@@ -27,6 +27,8 @@
 #     PR diff against main is docs-only.
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/ci-run-lib.sh"
+
 event=""
 repo=""
 base_sha=""
@@ -158,41 +160,6 @@ ensure_full_commit() {
   git cat-file -e "${sha}^{commit}" 2>/dev/null
 }
 
-# Inspect a workflow run's jobs and set run_full_code / run_website_built.
-inspect_run_jobs() {
-  local run_id="$1" jobs_json parsed
-  run_full_code=false
-  run_website_built=false
-  jobs_json="$(gh api --paginate "repos/${repo}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)" || return 1
-  parsed="$(
-    jq -rs '
-      if all(.[]; type == "object" and (.jobs | type == "array")) then
-        [.[].jobs[]] as $jobs
-        | def has_job_steps($name; $steps):
-            any($jobs[];
-              .name == $name
-              and .status == "completed"
-              and .conclusion == "success"
-              and ((.steps // []) as $s | all($steps[]; . as $req | any($s[]; .name == $req and .conclusion == "success")))
-            );
-          (
-            has_job_steps("verify (ubuntu-latest)"; ["CI checks", "Scan release binaries for known vulnerable symbols"])
-            and has_job_steps("verify (macos-latest)"; ["CI checks"])
-            and has_job_steps("Native Muse (ubuntu-latest)"; ["Test real Muse with local provider and MCP fixtures"])
-            and has_job_steps("Native Muse (macos-latest)"; ["Test real Muse with local provider and MCP fixtures"])
-            and has_job_steps("Benchmark companion contracts"; ["Test pinned Pier with controlled fixtures"])
-          ) as $full
-        | has_job_steps("website-build"; ["Build published website"]) as $web
-        | "\($full)|\($web)"
-      else
-        "error"
-      end
-    ' <<<"$jobs_json" 2>/dev/null
-  )" || return 1
-  [[ "$parsed" != "error" ]] || return 1
-  IFS='|' read -r run_full_code run_website_built <<<"$parsed"
-}
-
 # Decides from the newest candidate run that passed full code CI: code checks
 # are skipped only when everything between that run's verified tested tree and
 # diff_target is docs-only. Never returns.
@@ -201,7 +168,7 @@ reuse_prior_full_run() {
   local kind="$1" candidates="$2" cand_id cand_sha delta_files website_out
   while IFS=$'\t' read -r cand_id cand_sha; do
     [[ -n "$cand_id" && -n "$cand_sha" ]] || continue
-    if ! inspect_run_jobs "$cand_id"; then
+    if ! inspect_ci_run_jobs "$repo" "$cand_id"; then
       emit_result "true" "$primary_website" "$primary_release_script" "prior ${kind} run ${cand_id} job lookup failed (fail closed)"
     fi
     [[ "$run_full_code" == "true" ]] || continue
@@ -281,25 +248,9 @@ if [[ "$event" == "pull_request" ]]; then
     emit_result "true" "$primary_website" "$primary_release_script" "unable to resolve PR head commit (fail closed)"
   fi
 
-  if ! events_json="$(gh api --paginate "repos/${repo}/issues/${pr_number}/events?per_page=100" 2>/dev/null)"; then
-    emit_result "true" "$primary_website" "$primary_release_script" "PR events lookup failed (fail closed)"
+  if ! last_retarget_at="$(pr_last_retarget_at "$repo" "$pr_number")"; then
+    emit_result "true" "$primary_website" "$primary_release_script" "PR retarget lookup failed (fail closed)"
   fi
-  if ! last_retarget_at="$(
-    jq -rs '
-      if all(.[]; type == "array") then
-        (add // []) as $all
-        | if any($all[]; .event == "base_ref_changed" and (.created_at | type != "string")) then
-            "INVALID"
-          else
-            [$all[] | select(.event == "base_ref_changed") | .created_at]
-            | if length > 0 then max else "" end
-          end
-      else "INVALID" end
-    ' <<<"$events_json" 2>/dev/null
-  )"; then
-    emit_result "true" "$primary_website" "$primary_release_script" "PR retarget check failed (fail closed)"
-  fi
-  [[ "$last_retarget_at" != "INVALID" ]] || emit_result "true" "$primary_website" "$primary_release_script" "PR retarget check invalid (fail closed)"
 
   if ! encoded_branch="$(jq -rn --arg b "$pr_head_ref" '$b | @uri' 2>/dev/null)"; then
     emit_result "true" "$primary_website" "$primary_release_script" "branch name encoding failed (fail closed)"
@@ -347,31 +298,8 @@ if [[ -z "$repo" ]]; then
   emit_result "true" "$primary_website" "$primary_release_script" "push history verification unavailable (fail closed)"
 fi
 
-if ! push_runs_json="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=30" 2>/dev/null)"; then
-  emit_result "true" "$primary_website" "$primary_release_script" "main push runs lookup failed (fail closed)"
-fi
-
-if ! parent_ok="$(
-  jq -r --arg base_sha "$base_sha" '
-    (.workflow_runs // [])
-    | any(.event == "push" and .head_branch == "main" and .head_sha == $base_sha and .status == "completed" and .conclusion == "success")
-  ' <<<"$push_runs_json" 2>/dev/null
-)"; then
-  emit_result "true" "$primary_website" "$primary_release_script" "main parent run parse failed (fail closed)"
-fi
-if [[ "$parent_ok" != "true" ]]; then
-  emit_result "true" "$primary_website" "$primary_release_script" "parent commit ${base_sha:0:12} has no passing push CI on main (fail closed)"
-fi
-
-if ! push_candidates="$(
-  jq -r --arg head_sha "$head_sha" '
-    (.workflow_runs // [])
-    | map(select(.event == "push" and .head_branch == "main" and .status == "completed" and .conclusion == "success" and .head_sha != $head_sha))
-    | sort_by(.created_at) | reverse | .[:5]
-    | .[] | "\(.id)\t\(.head_sha)"
-  ' <<<"$push_runs_json" 2>/dev/null
-)"; then
-  emit_result "true" "$primary_website" "$primary_release_script" "main push candidates parse failed (fail closed)"
+if ! push_candidates="$(main_push_ci_candidates "$repo" "$head_sha" "$base_sha")"; then
+  emit_result "true" "$primary_website" "$primary_release_script" "main push history verification failed (fail closed)"
 fi
 
 reuse_prior_full_run "main push" "$push_candidates"

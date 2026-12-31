@@ -382,6 +382,21 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                   content_type="text/event-stream")
 
 
+def wait_for_dispatch(al, invocation, work, env, case, name):
+    """Require a dispatch to complete; on any failure, cancel it and confirm it stopped."""
+    wait = [str(al), "dispatch", "wait", invocation, "--condition", "termination_confirmed"]
+    stopped = False
+    try:
+        result = json.loads(run(wait, work, env, case / f"{name}-wait", timeout=90))
+        stopped = result.get("termination_confirmed", False)
+        require(stopped and result.get("state") == "completed", f"Fixture {name} did not complete: {result}")
+    finally:
+        if not stopped:
+            run([str(al), "dispatch", "cancel", invocation], work, env, case / f"{name}-cancel")
+            proof = json.loads(run(wait, work, env, case / f"{name}-stopped", timeout=90))
+            require(proof.get("termination_confirmed"), f"Fixture {name} termination unconfirmed")
+
+
 def project_config(port, starts, mode="all"):
     lines = ['[[instructions.local]]', 'selectors = ["fixture.md"]', 'order = 0',
              '[approvals]', 'mode = "' + mode + '"']
@@ -598,41 +613,14 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
                                      "--model", "fixture-model", "--prompt", "Run the fixture"],
                                     work, env, case / "dispatch-start"))
         invocation = dispatched["invocation_id"]
-        stopped = False
-        try:
-            result = json.loads(run([str(al), "dispatch", "wait", invocation,
-                                     "--condition", "termination_confirmed"],
-                                    work, env, case / "dispatch-wait", timeout=90))
-            stopped = result.get("termination_confirmed", False)
-            require(stopped and result.get("state") == "completed", f"Native dispatch did not complete: {result}")
-        finally:
-            if not stopped:
-                run([str(al), "dispatch", "cancel", invocation], work, env, case / "dispatch-cancel")
-                proof = json.loads(run([str(al), "dispatch", "wait", invocation,
-                                        "--condition", "termination_confirmed"],
-                                       work, env, case / "dispatch-stopped", timeout=90))
-                require(proof.get("termination_confirmed"), "Native fixture dispatch termination unconfirmed")
+        wait_for_dispatch(al, invocation, work, env, case, "dispatch")
         # Native continuation must use the same caller-assigned session and
         # retain conversation context, not merely produce another terminal event.
         state["requested"].clear()
         continued = json.loads(run([str(al), "dispatch", "continue", dispatched["handle"],
                                     "--prompt", "Continue the fixture"], work, env, case / "continue"))
         continuation = continued["invocation_id"]
-        continuation_stopped = False
-        try:
-            resumed = json.loads(run([str(al), "dispatch", "wait", continuation,
-                                      "--condition", "termination_confirmed"], work, env,
-                                     case / "continue-wait", timeout=90))
-            continuation_stopped = resumed.get("termination_confirmed", False)
-            require(continuation_stopped and resumed.get("state") == "completed",
-                    f"Native continuation failed: {resumed}")
-        finally:
-            if not continuation_stopped:
-                run([str(al), "dispatch", "cancel", continuation], work, env, case / "continue-cancel")
-                proof = json.loads(run([str(al), "dispatch", "wait", continuation,
-                                        "--condition", "termination_confirmed"], work, env,
-                                       case / "continue-stopped", timeout=90))
-                require(proof.get("termination_confirmed"), "Continuation termination unconfirmed")
+        wait_for_dispatch(al, continuation, work, env, case, "continue")
         for run_id in (invocation, continuation):
             run_dir = work / RUNS / run_id
             require((run_dir / "result.md").is_file(), "Dispatch answer missing")
