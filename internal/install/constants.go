@@ -7,7 +7,6 @@ const (
 	configFileName           = "config.toml"
 	instructionsDirName      = "instructions"
 	agentLayerDirName        = ".agent-layer"
-	skillDirectoryName       = "skills"
 	skillManifestFileName    = "SKILL.md"
 	docsAgentLayerDir        = "docs/agent-layer"
 	issuesPath               = "docs/agent-layer/ISSUES.md"

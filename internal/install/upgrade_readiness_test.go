@@ -118,124 +118,176 @@ func TestBuildUpgradeReadinessChecks_MissingConfig(t *testing.T) {
 	}
 }
 
-func TestBuildUpgradeReadinessChecks_UnrecognizedConfigKeys(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	cfg = append(cfg, []byte("\n[unknown_section]\nvalue = true\n")...)
-	if err := os.WriteFile(configPath, cfg, 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckUnrecognizedConfigKeys)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckUnrecognizedConfigKeys)
-	}
+// enableCatalogServer turns on one MCP server that the injected catalog ships disabled.
+func enableCatalogServer(t *testing.T, cfg, id string) string {
+	t.Helper()
+	updated := strings.Replace(cfg, fmt.Sprintf("id = %q\nenabled = false", id), fmt.Sprintf("id = %q\nenabled = true", id), 1)
+	require.NotEqual(t, cfg, updated, "failed to enable %s in test config", id)
+	return updated
 }
 
-func TestBuildUpgradeReadinessChecks_VSCodeNoSyncStaleByMTime(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
+// TestBuildUpgradeReadinessChecks_SeededRepo mutates a freshly seeded repository
+// and requires the matching readiness check to report the problem.
+func TestBuildUpgradeReadinessChecks_SeededRepo(t *testing.T) {
+	const contextKey = "AL_CONTEXT7_API_KEY"
+	enableContext7 := func(t *testing.T, cfg string) string { return enableCatalogServer(t, cfg, "context7") }
+	contextKeyFromProcess := func(dotenv string) func(*testing.T, string, *faultSystem) {
+		return func(t *testing.T, root string, sys *faultSystem) {
+			writeTransitionFile(t, root, ".agent-layer/.env", []byte(dotenv))
+			processValue := "from-process"
+			sys.lookupEnvs[contextKey] = &processValue
+		}
 	}
+	for _, tc := range []struct {
+		name       string
+		catalog    bool // inject the MCP catalog before editConfig
+		editConfig func(t *testing.T, cfg string) string
+		setup      func(t *testing.T, root string, sys *faultSystem)
+		checkID    string
+		want       string
+		notWant    string
+	}{
+		{
+			name:       "UnrecognizedConfigKeys",
+			editConfig: func(_ *testing.T, cfg string) string { return cfg + "\n[unknown_section]\nvalue = true\n" },
+			checkID:    readinessCheckUnrecognizedConfigKeys,
+		},
+		{
+			name: "VSCodeNoSyncStaleByMTime",
+			setup: func(t *testing.T, root string, _ *faultSystem) {
+				base := time.Now().Add(-2 * time.Hour)
+				for rel, content := range map[string]string{
+					".vscode/mcp.json":                "{}\n",
+					".vscode/settings.json":           "{\n  // >>> agent-layer\n  // managed\n  // <<< agent-layer\n}\n",
+					".vscode/prompts/alpha.prompt.md": "---\nname: alpha\n---\n<!--\n  GENERATED FILE\n-->\n",
+				} {
+					writeTransitionFile(t, root, rel, []byte(content))
+					require.NoError(t, os.Chtimes(filepath.Join(root, filepath.FromSlash(rel)), base, base))
+				}
+				configTime := base.Add(90 * time.Minute)
+				require.NoError(t, os.Chtimes(filepath.Join(root, ".agent-layer", "config.toml"), configTime, configTime))
+			},
+			checkID: readinessCheckVSCodeNoSyncStaleOutput,
+			want:    "config.toml is newer than generated VS Code outputs",
+		},
+		{
+			name:    "FloatingDependenciesEnabledOnly",
+			catalog: true,
+			editConfig: func(t *testing.T, cfg string) string {
+				pinned := playwrightCatalogPackage(t, cfg)
+				return strings.Replace(enableCatalogServer(t, cfg, "playwright"), pinned, floatingPackageToken(t, pinned), 1)
+			},
+			checkID: readinessCheckFloatingDependencies,
+			want:    "@playwright/mcp@latest",
+		},
+		{
+			name: "DisabledAgentArtifacts",
+			editConfig: func(t *testing.T, cfg string) string {
+				const disabled = "[agents.antigravity]\nenabled = false"
+				cfg = strings.Replace(cfg, "[agents.antigravity]\nenabled = true", disabled, 1)
+				require.Contains(t, cfg, disabled)
+				return cfg
+			},
+			setup: func(t *testing.T, root string, _ *faultSystem) {
+				writeTransitionFile(t, root, ".agy/antigravity-cli/settings.json", []byte("{\"permissions\":{\"allow\":[\"command(git)\"]}}\n"))
+				writeTransitionFile(t, root, ".agy/antigravity-cli/mcp_config.json", []byte("{\"mcpServers\":{}}\n"))
+			},
+			checkID: readinessCheckDisabledArtifacts,
+			want:    ".agy/antigravity-cli/mcp_config.json",
+			// Shared Antigravity settings must not be reported as disposable.
+			notWant: ".agy/antigravity-cli/settings.json",
+		},
+		{
+			name:       "UnresolvedConfigPlaceholders",
+			catalog:    true,
+			editConfig: enableContext7,
+			setup:      func(t *testing.T, _ string, _ *faultSystem) { t.Setenv(contextKey, "") },
+			checkID:    readinessCheckUnresolvedPlaceholders,
+			want:       contextKey,
+		},
+		{
+			name:       "ProcessEnvOverridesDotenv_UsesSystemLookupEnv",
+			catalog:    true,
+			editConfig: enableContext7,
+			setup:      contextKeyFromProcess(contextKey + "=from-file\n"),
+			checkID:    readinessCheckProcessEnvOverridesDotenv,
+			want:       contextKey,
+		},
+		{
+			name:       "IgnoredEmptyDotenvAssignments_UsesSystemLookupEnv",
+			catalog:    true,
+			editConfig: enableContext7,
+			setup:      contextKeyFromProcess(contextKey + "=\n"),
+			checkID:    readinessCheckIgnoredEmptyDotenvAssignments,
+			want:       contextKey,
+		},
+		{
+			// The slim seed ships no MCP servers, so append a hand-authored stdio
+			// server whose ${AL_REPO_ROOT}-relative path does not exist.
+			name: "PathExpansionAnomalies",
+			editConfig: func(_ *testing.T, cfg string) string {
+				return cfg + `
+[[mcp.servers]]
+id = "repo-fs"
+enabled = true
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem@2026.1.14", "${AL_REPO_ROOT}/missing-readiness-dir"]
+`
+			},
+			checkID: readinessCheckPathExpansionAnomalies,
+			want:    "missing path",
+		},
+		{
+			// Valid TOML that omits a required field (claude_vscode).
+			name: "MissingRequiredConfigFields",
+			editConfig: func(*testing.T, string) string {
+				return `
+[approvals]
+mode = "all"
 
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := os.MkdirAll(filepath.Join(vscodeDir, "prompts"), 0o700); err != nil {
-		t.Fatalf("mkdir prompts: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(vscodeDir, "mcp.json"), []byte("{}\n"), 0o600); err != nil {
-		t.Fatalf("write mcp.json: %v", err)
-	}
-	settings := "{\n  // >>> agent-layer\n  // managed\n  // <<< agent-layer\n}\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(settings), 0o600); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-	prompt := "---\nname: alpha\n---\n<!--\n  GENERATED FILE\n-->\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "prompts", "alpha.prompt.md"), []byte(prompt), 0o600); err != nil {
-		t.Fatalf("write prompt: %v", err)
-	}
+[agents.antigravity]
+enabled = true
+[agents.claude]
+enabled = true
+[agents.codex]
+enabled = false
+[agents.vscode]
+enabled = true
+[agents.copilot_cli]
+enabled = false
+`
+			},
+			checkID: readinessCheckMissingRequiredConfigFields,
+			want:    "claude_vscode",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			require.NoError(t, Run(root, Options{System: RealSystem{}}))
+			if tc.catalog {
+				injectMCPCatalogIntoSeed(t, root)
+			}
+			if tc.editConfig != nil {
+				cfg, err := os.ReadFile(filepath.Join(root, ".agent-layer", "config.toml")) // #nosec G304 -- path is constructed from test-controlled inputs.
+				require.NoError(t, err)
+				writeTransitionFile(t, root, ".agent-layer/config.toml", []byte(tc.editConfig(t, string(cfg))))
+			}
+			sys := newFaultSystem(RealSystem{})
+			if tc.setup != nil {
+				tc.setup(t, root, sys)
+			}
 
-	base := time.Now().Add(-2 * time.Hour)
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	if err := os.Chtimes(filepath.Join(vscodeDir, "mcp.json"), base, base); err != nil {
-		t.Fatalf("chtime mcp: %v", err)
-	}
-	if err := os.Chtimes(filepath.Join(vscodeDir, "settings.json"), base, base); err != nil {
-		t.Fatalf("chtime settings: %v", err)
-	}
-	if err := os.Chtimes(filepath.Join(vscodeDir, "prompts", "alpha.prompt.md"), base, base); err != nil {
-		t.Fatalf("chtime prompt: %v", err)
-	}
-	configTime := base.Add(90 * time.Minute)
-	if err := os.Chtimes(configPath, configTime, configTime); err != nil {
-		t.Fatalf("chtime config: %v", err)
-	}
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckVSCodeNoSyncStaleOutput)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckVSCodeNoSyncStaleOutput)
-	}
-	joined := strings.Join(check.Details, "\n")
-	if !strings.Contains(joined, "config.toml is newer than generated VS Code outputs") {
-		t.Fatalf("expected config mtime detail, got %q", joined)
-	}
-}
-
-func TestBuildUpgradeReadinessChecks_FloatingDependenciesEnabledOnly(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	injectMCPCatalogIntoSeed(t, root)
-
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	updated := strings.Replace(string(cfg), "id = \"playwright\"\nenabled = false", "id = \"playwright\"\nenabled = true", 1)
-	if updated == string(cfg) {
-		t.Fatal("failed to enable playwright server in test config")
-	}
-	playwrightPackage := playwrightCatalogPackage(t, string(cfg))
-	floatingPlaywrightPackage := floatingPackageToken(t, playwrightPackage)
-	updated = strings.Replace(updated, playwrightPackage, floatingPlaywrightPackage, 1)
-	if !strings.Contains(updated, floatingPlaywrightPackage) {
-		t.Fatal("failed to set floating playwright dependency in test config")
-	}
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckFloatingDependencies)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckFloatingDependencies)
-	}
-	joined := strings.Join(check.Details, "\n")
-	if !strings.Contains(joined, floatingPlaywrightPackage) {
-		t.Fatalf("expected floating dependency detail, got %q", joined)
+			checks, err := buildUpgradeReadinessChecks(readinessProject{root, sys})
+			require.NoError(t, err)
+			check := findReadinessCheckByID(checks, tc.checkID)
+			require.NotNil(t, check, "expected %s check", tc.checkID)
+			details := strings.Join(check.Details, "\n")
+			require.Contains(t, details, tc.want)
+			if tc.notWant != "" {
+				require.NotContains(t, details, tc.notWant)
+			}
+		})
 	}
 }
 
@@ -270,258 +322,6 @@ mcp.servers = [{id = "sample", enabled = true, transport = "stdio", command = "$
 	_, err = BuildUpgradePlan(root, UpgradePlanOptions{System: sys})
 	require.ErrorIs(t, err, os.ErrPermission)
 	require.EqualError(t, err, "readiness check failed to lstat "+artifact+": permission denied")
-}
-
-func TestBuildUpgradeReadinessChecks_DisabledAgentArtifacts(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	updated := string(cfg)
-	if strings.Contains(updated, "[agents.antigravity]\nenabled = true") {
-		updated = strings.Replace(updated, "[agents.antigravity]\nenabled = true", "[agents.antigravity]\nenabled = false", 1)
-	} else if !strings.Contains(updated, "[agents.antigravity]\nenabled = false") {
-		t.Fatal("seeded config is missing agents.antigravity.enabled")
-	}
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-
-	settingsPath := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatalf("mkdir antigravity dir: %v", err)
-	}
-	if err := os.WriteFile(settingsPath, []byte("{\"permissions\":{\"allow\":[\"command(git)\"]}}\n"), 0o600); err != nil {
-		t.Fatalf("write antigravity settings: %v", err)
-	}
-
-	mcpPath := filepath.Join(root, ".agy", "antigravity-cli", "mcp_config.json")
-	if err := os.WriteFile(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600); err != nil {
-		t.Fatalf("write antigravity MCP config: %v", err)
-	}
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckDisabledArtifacts)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckDisabledArtifacts)
-	}
-	joined := strings.Join(check.Details, "\n")
-	if strings.Contains(joined, ".agy/antigravity-cli/settings.json") {
-		t.Fatalf("shared Antigravity settings must not be reported as disposable, got %q", joined)
-	}
-	if !strings.Contains(joined, ".agy/antigravity-cli/mcp_config.json") {
-		t.Fatalf("expected managed MCP artifact detail, got %q", joined)
-	}
-}
-
-func TestBuildUpgradeReadinessChecks_UnresolvedConfigPlaceholders(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	injectMCPCatalogIntoSeed(t, root)
-
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	updated := strings.Replace(string(cfg), "id = \"context7\"\nenabled = false", "id = \"context7\"\nenabled = true", 1)
-	if updated == string(cfg) {
-		t.Fatal("failed to enable context7 in test config")
-	}
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-
-	t.Setenv("AL_CONTEXT7_API_KEY", "")
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckUnresolvedPlaceholders)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckUnresolvedPlaceholders)
-	}
-	if !strings.Contains(strings.Join(check.Details, "\n"), "AL_CONTEXT7_API_KEY") {
-		t.Fatalf("expected unresolved placeholder detail, got %q", check.Details)
-	}
-}
-
-func TestBuildUpgradeReadinessChecks_ProcessEnvOverridesDotenv_UsesSystemLookupEnv(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	injectMCPCatalogIntoSeed(t, root)
-
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	updated := strings.Replace(string(cfg), "id = \"context7\"\nenabled = false", "id = \"context7\"\nenabled = true", 1)
-	if updated == string(cfg) {
-		t.Fatal("failed to enable context7 in test config")
-	}
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_CONTEXT7_API_KEY=from-file\n"), 0o600); err != nil {
-		t.Fatalf("write .env: %v", err)
-	}
-
-	sys := newFaultSystem(RealSystem{})
-	processValue := "from-process"
-	sys.lookupEnvs["AL_CONTEXT7_API_KEY"] = &processValue
-
-	inst := readinessProject{root, sys}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckProcessEnvOverridesDotenv)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckProcessEnvOverridesDotenv)
-	}
-	if !strings.Contains(strings.Join(check.Details, "\n"), "AL_CONTEXT7_API_KEY") {
-		t.Fatalf("expected process override detail, got %q", check.Details)
-	}
-}
-
-func TestBuildUpgradeReadinessChecks_IgnoredEmptyDotenvAssignments_UsesSystemLookupEnv(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	injectMCPCatalogIntoSeed(t, root)
-
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	updated := strings.Replace(string(cfg), "id = \"context7\"\nenabled = false", "id = \"context7\"\nenabled = true", 1)
-	if updated == string(cfg) {
-		t.Fatal("failed to enable context7 in test config")
-	}
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_CONTEXT7_API_KEY=\n"), 0o600); err != nil {
-		t.Fatalf("write .env: %v", err)
-	}
-
-	sys := newFaultSystem(RealSystem{})
-	processValue := "from-process"
-	sys.lookupEnvs["AL_CONTEXT7_API_KEY"] = &processValue
-
-	inst := readinessProject{root, sys}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckIgnoredEmptyDotenvAssignments)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckIgnoredEmptyDotenvAssignments)
-	}
-	if !strings.Contains(strings.Join(check.Details, "\n"), "AL_CONTEXT7_API_KEY") {
-		t.Fatalf("expected empty-assignment detail, got %q", check.Details)
-	}
-}
-
-func TestBuildUpgradeReadinessChecks_PathExpansionAnomalies(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-
-	// The slim seed ships no MCP servers, so append a hand-authored stdio server
-	// whose ${AL_REPO_ROOT}-relative path points at a directory that does not
-	// exist. This exercises the path-expansion anomaly check without depending on
-	// any catalog server (the filesystem server was removed from the catalog).
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	cfg, err := os.ReadFile(configPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	serverBlock := "\n[[mcp.servers]]\n" +
-		"id = \"repo-fs\"\n" +
-		"enabled = true\n" +
-		"transport = \"stdio\"\n" +
-		"command = \"npx\"\n" +
-		"args = [\"-y\", \"@modelcontextprotocol/server-filesystem@2026.1.14\", \"${AL_REPO_ROOT}/missing-readiness-dir\"]\n"
-	updated := strings.TrimRight(string(cfg), "\n") + "\n" + serverBlock
-	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil { // #nosec G703 -- configPath is rooted in the test's temporary repository.
-		t.Fatalf("write config: %v", err)
-	}
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckPathExpansionAnomalies)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckPathExpansionAnomalies)
-	}
-	if !strings.Contains(strings.Join(check.Details, "\n"), "missing path") {
-		t.Fatalf("expected path anomaly detail, got %q", check.Details)
-	}
-}
-
-func TestBuildUpgradeReadinessChecks_MissingRequiredConfigFields(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-
-	// Write a config that is valid TOML but missing required fields (e.g. claude_vscode).
-	configPath := filepath.Join(root, ".agent-layer", "config.toml")
-	partialConfig := `
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-[agents.claude]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
-`
-	if err := os.WriteFile(configPath, []byte(partialConfig), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
-	inst := readinessProject{root, RealSystem{}}
-	checks, err := buildUpgradeReadinessChecks(inst)
-	if err != nil {
-		t.Fatalf("buildUpgradeReadinessChecks: %v", err)
-	}
-	check := findReadinessCheckByID(checks, readinessCheckMissingRequiredConfigFields)
-	if check == nil {
-		t.Fatalf("expected %s check", readinessCheckMissingRequiredConfigFields)
-	}
-	joined := strings.Join(check.Details, "\n")
-	if !strings.Contains(joined, "claude_vscode") {
-		t.Fatalf("expected validation error about claude_vscode, got %q", joined)
-	}
 }
 
 func findReadinessCheckByID(checks []UpgradeReadinessCheck, id string) *UpgradeReadinessCheck {

@@ -1235,7 +1235,7 @@ func collectMigrationChain(sourceVersion string, targetVersion string) ([]chaine
 
 func validateUpgradeMigrationManifest(manifest upgradeMigrationManifest) error {
 	if manifest.SchemaVersion != upgradeMigrationManifestSchemaVersion {
-		return fmt.Errorf("unsupported schema_version %d", manifest.SchemaVersion)
+		return unsupportedSchemaVersionError(manifest.SchemaVersion)
 	}
 	if err := validateNormalizedVersionField("target_version", manifest.TargetVersion); err != nil {
 		return err
@@ -1243,18 +1243,8 @@ func validateUpgradeMigrationManifest(manifest upgradeMigrationManifest) error {
 	if err := validateNormalizedVersionField("min_prior_version", manifest.MinPriorVersion); err != nil {
 		return err
 	}
-
-	seenIDs := make(map[string]struct{}, len(manifest.Operations))
-	for _, op := range manifest.Operations {
-		if validateErr := validateUpgradeMigrationOperation(op); validateErr != nil {
-			return validateErr
-		}
-		if _, exists := seenIDs[op.ID]; exists {
-			return fmt.Errorf("duplicate migration id %q", op.ID)
-		}
-		seenIDs[op.ID] = struct{}{}
-	}
-	return nil
+	return validateUniqueEntries(manifest.Operations, "migration id", validateUpgradeMigrationOperation,
+		func(op upgradeMigrationOperation) string { return op.ID })
 }
 
 func validateUpgradeMigrationOperation(op upgradeMigrationOperation) error {
