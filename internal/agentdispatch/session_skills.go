@@ -170,7 +170,7 @@ func uniqueSkillRoots(workspaceRoot, workDir string) []string {
 			return
 		}
 		cleaned := filepath.Clean(p)
-		for _, c := range []string{cleaned, clients.ResolvePath(cleaned)} {
+		for _, c := range []string{cleaned, providerhome.ResolvePath(cleaned)} {
 			if c != "" && !slices.Contains(roots, c) {
 				roots = append(roots, c)
 			}
@@ -183,7 +183,7 @@ func uniqueSkillRoots(workspaceRoot, workDir string) []string {
 	}
 	for _, pair := range [][2]string{
 		{filepath.Clean(workDir), filepath.Clean(workspaceRoot)},
-		{clients.ResolvePath(workDir), clients.ResolvePath(workspaceRoot)},
+		{providerhome.ResolvePath(workDir), providerhome.ResolvePath(workspaceRoot)},
 	} {
 		cur, stop := filepath.Clean(pair[0]), filepath.Clean(pair[1])
 		rel, err := filepath.Rel(stop, cur)
@@ -202,20 +202,20 @@ func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope
 	allowedByReal := make(map[string]bool)
 	for _, root := range scope.roots {
 		for _, name := range scope.projected[skillDirAgents][root] {
-			key := clients.ResolvePath(filepath.Join(root, skillDirAgents, skillDirName, name, skillEntryFile))
+			key := providerhome.ResolvePath(filepath.Join(root, skillDirAgents, skillDirName, name, skillEntryFile))
 			allowedByReal[key] = allowedByReal[key] || scope.allowed[name]
 		}
 	}
 	seenReal := make(map[string]bool, len(allowedByReal))
 	cleanWD, resolvedWD := "", ""
 	if strings.TrimSpace(workDir) != "" {
-		cleanWD, resolvedWD = filepath.Clean(workDir), clients.ResolvePath(workDir)
+		cleanWD, resolvedWD = filepath.Clean(workDir), providerhome.ResolvePath(workDir)
 	}
 	var entries []string
 	for _, root := range scope.roots {
 		for _, name := range scope.projected[skillDirAgents][root] {
 			absPath := filepath.Join(root, skillDirAgents, skillDirName, name, skillEntryFile)
-			key := clients.ResolvePath(absPath)
+			key := providerhome.ResolvePath(absPath)
 			if seenReal[key] {
 				continue
 			}
@@ -275,7 +275,7 @@ func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.
 		if len(names) == 0 {
 			continue
 		}
-		if canon := clients.ResolvePath(dir); canon != "" {
+		if canon := providerhome.ResolvePath(dir); canon != "" {
 			if projects[canon] == nil {
 				projects[canon] = make(map[string]string, len(names))
 			}
@@ -285,7 +285,7 @@ func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.
 		}
 	}
 	if len(configuredSkills) > 0 && strings.TrimSpace(workspaceRoot) != "" {
-		if canon := clients.ResolvePath(workspaceRoot); canon != "" && projects[canon] == nil {
+		if canon := providerhome.ResolvePath(workspaceRoot); canon != "" && projects[canon] == nil {
 			states := make(map[string]string, len(configuredSkills))
 			for _, skill := range configuredSkills {
 				states[skillDirAgents+"/"+skillDirName+"/"+skill.Name+"/"+skillEntryFile] = skillToggleState(scope.allowed[skill.Name])
@@ -440,7 +440,7 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 	if err != nil {
 		return nil, err
 	}
-	managedHome := config.GrokLocalConfigDirEnabled(cfg) && clients.SamePath(canonicalHome, grok.HomeDir(configRoot))
+	managedHome := config.GrokLocalConfigDirEnabled(cfg) && providerhome.SamePath(canonicalHome, grok.HomeDir(configRoot))
 	if managedHome {
 		if err := grok.EnsureHome(configRoot); err != nil {
 			return nil, wrapExitError(ExitConfig, "prepare canonical Grok home", err)
@@ -510,10 +510,10 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 
 func resolveCanonicalGrokHome(env []string) (string, error) {
 	if current, ok := clients.GetEnv(env, grok.EnvHome); ok && strings.TrimSpace(current) != "" {
-		return clients.ResolveHome(current), nil
+		return providerhome.ResolveHome(current), nil
 	}
 	if homeDir, ok := clients.GetEnv(env, envHome); ok && strings.TrimSpace(homeDir) != "" {
-		return filepath.Join(clients.ResolveHome(homeDir), ".grok"), nil
+		return filepath.Join(providerhome.ResolveHome(homeDir), ".grok"), nil
 	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(homeDir) == "" {
@@ -564,7 +564,7 @@ func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string, managedHome b
 			}
 		}
 	}
-	resolvedHome := clients.ResolvePath(canonicalHome)
+	resolvedHome := providerhome.ResolvePath(canonicalHome)
 	appendProtected := func(p string) {
 		if p == "" || slices.Contains(lines, p) {
 			return
@@ -577,7 +577,7 @@ func writeGrokOverlayHooksPaths(canonicalHome, overlayHome string, managedHome b
 		lines = append(lines, p)
 	}
 	appendProtected(filepath.Join(resolvedHome, grokHooksDirName))
-	appendProtected(clients.ResolvePath(filepath.Join(canonicalHome, grokHooksDirName)))
+	appendProtected(providerhome.ResolvePath(filepath.Join(canonicalHome, grokHooksDirName)))
 	for _, name := range grokCanonicalProtectedFiles {
 		appendProtected(filepath.Join(resolvedHome, name))
 	}

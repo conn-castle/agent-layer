@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -14,11 +15,6 @@ import (
 )
 
 func TestLaunchVSCode(t *testing.T) {
-	origLookPath := lookPath
-	t.Cleanup(func() {
-		lookPath = origLookPath
-	})
-
 	root := t.TempDir()
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "code")
@@ -36,11 +32,6 @@ func TestLaunchVSCode(t *testing.T) {
 }
 
 func TestLaunchVSCodeError(t *testing.T) {
-	origLookPath := lookPath
-	t.Cleanup(func() {
-		lookPath = origLookPath
-	})
-
 	root := t.TempDir()
 	binDir := t.TempDir()
 	testutil.WriteStubWithExit(t, binDir, "code", 1)
@@ -58,18 +49,15 @@ func TestLaunchVSCodeError(t *testing.T) {
 }
 
 func TestLaunchVSCodePreflight_CodeMissing(t *testing.T) {
-	origLookPath := lookPath
-	t.Cleanup(func() {
-		lookPath = origLookPath
-	})
-
-	lookPath = func(file string) (string, error) {
-		return "", &os.PathError{Op: "exec", Path: file, Err: os.ErrNotExist}
+	deps := clients.HandoffDeps{
+		LookPath: func(file string) (string, error) {
+			return "", &os.PathError{Op: "exec", Path: file, Err: os.ErrNotExist}
+		},
 	}
 
 	root := t.TempDir()
 	cfg := &config.ProjectConfig{Root: root}
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil, deps)
 	if err == nil {
 		t.Fatal("expected code missing preflight error")
 	}
@@ -79,14 +67,11 @@ func TestLaunchVSCodePreflight_CodeMissing(t *testing.T) {
 }
 
 func TestLaunchVSCodePreflight_ManagedBlockConflict(t *testing.T) {
-	origLookPath := lookPath
-	t.Cleanup(func() {
-		lookPath = origLookPath
-	})
-
 	root := t.TempDir()
-	lookPath = func(file string) (string, error) {
-		return filepath.Join(root, "code"), nil
+	deps := clients.HandoffDeps{
+		LookPath: func(file string) (string, error) {
+			return filepath.Join(root, "code"), nil
+		},
 	}
 
 	settingsPath := filepath.Join(root, ".vscode", "settings.json")
@@ -99,7 +84,7 @@ func TestLaunchVSCodePreflight_ManagedBlockConflict(t *testing.T) {
 	}
 
 	cfg := &config.ProjectConfig{Root: root}
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil, deps)
 	if err == nil {
 		t.Fatal("expected managed-block conflict error")
 	}
@@ -135,7 +120,7 @@ func TestCheckManagedSettingsConflict_StartAfterEnd(t *testing.T) {
 	}
 
 	err := checkManagedSettingsConflict(root)
-	if err == nil || !strings.Contains(err.Error(), "start marker appears after end marker") {
+	if err == nil || !strings.Contains(err.Error(), "managed block end appears before start") {
 		t.Fatalf("expected marker order conflict, got %v", err)
 	}
 }
@@ -247,11 +232,6 @@ func TestHasPositionalArg(t *testing.T) {
 }
 
 func TestLaunchVSCode_SkipsDotWhenPositionalArgPresent(t *testing.T) {
-	origLookPath := lookPath
-	t.Cleanup(func() {
-		lookPath = origLookPath
-	})
-
 	root := t.TempDir()
 	binDir := t.TempDir()
 
@@ -287,11 +267,6 @@ func TestLaunchVSCode_SkipsDotWhenPositionalArgPresent(t *testing.T) {
 }
 
 func TestLaunchVSCode_AppendsDotWhenNoPositionalArg(t *testing.T) {
-	origLookPath := lookPath
-	t.Cleanup(func() {
-		lookPath = origLookPath
-	})
-
 	root := t.TempDir()
 	binDir := t.TempDir()
 

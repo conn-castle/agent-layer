@@ -2,6 +2,7 @@ package clients
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -9,7 +10,58 @@ import (
 	"syscall"
 
 	"golang.org/x/term"
+
+	"github.com/conn-castle/agent-layer/internal/messages"
 )
+
+// ExecFunc replaces the current process or executes a target binary.
+type ExecFunc func(path string, argv []string, env []string) error
+
+// HandoffDeps injects executable lookup and process handoff functions for
+// client launchers. Zero-value fields fall back to exec.LookPath, ExecHandoff,
+// and RunHandoff.
+type HandoffDeps struct {
+	LookPath func(file string) (string, error)
+	Exec     ExecFunc
+	Run      ExecFunc
+}
+
+// LookupExecutable resolves binary on PATH using deps.
+func (d HandoffDeps) LookupExecutable(binary string) (string, error) {
+	if d.LookPath != nil {
+		return d.LookPath(binary)
+	}
+	return exec.LookPath(binary)
+}
+
+// Handoff executes path with argv and env. When keepAliveForCleanup is true,
+// it runs path as a child process via RunHandoff so callers can clean up
+// private temporary files after exit; otherwise it replaces the current process
+// via ExecHandoff. label is included in wrapped handoff errors.
+func (d HandoffDeps) Handoff(label, path string, argv, env []string, keepAliveForCleanup bool) error {
+	if keepAliveForCleanup {
+		runFn := RunHandoff
+		if d.Run != nil {
+			runFn = d.Run
+		}
+		if err := runFn(path, argv, env); err != nil {
+			var exitCode *ExitCodeError
+			if errors.As(err, &exitCode) {
+				return err
+			}
+			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, label, err)
+		}
+		return nil
+	}
+	execFn := ExecHandoff
+	if d.Exec != nil {
+		execFn = d.Exec
+	}
+	if err := execFn(path, argv, env); err != nil {
+		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, label, err)
+	}
+	return nil
+}
 
 // ExecHandoff replaces the current al process with the target binary.
 // On success it never returns. argv[0] must be the program name.

@@ -29,8 +29,8 @@ directory names (including trailing newlines) when locating the project.
 1. User runs `al vscode` (or a repo-local launcher that calls `al vscode --no-sync`).
 2. `cmd/al/launch_cmd.go` parses `--no-sync` and pass-through args.
 3. Launch mode (dispatched in `cmd/al/launch_cmd.go`):
-   - default mode: `clients.RunWithStderr(...)` performs config load, sync, warnings, then launch
-   - no-sync mode: `clients.RunNoSyncWithStderr(...)` performs config load and launch only
+   - default mode: `runner.RunForWorkspaceWithStderr(...)` performs config load, sync, warnings, then launch
+   - no-sync mode: `runner.RunNoSyncForWorkspaceWithStderr(...)` performs config load and launch only
 4. `internal/clients/vscode/launch.go` runs preflight checks:
    - `code` command exists on `PATH`
    - `.vscode/settings.json` root-level managed marker line comments are not malformed/duplicated; sync and launch share lexical recognition that excludes values, block/header comments, and nested profiles

@@ -25,6 +25,18 @@ type ProjectRoots struct {
 	WorktreeRoot      string // Canonical linked worktree Git root (empty if standalone)
 }
 
+// FormatLinkedWorktreeNotice formats the short one-line linked-worktree notice
+// printed on al sync, al doctor, and agent launches (unless quiet).
+func FormatLinkedWorktreeNotice(roots ProjectRoots) string {
+	if !roots.LinkedWorktree {
+		return ""
+	}
+	if roots.HasWorktreeConfig {
+		return fmt.Sprintf(messages.LinkedWorktreeNoticeWithConfigFmt, roots.ConfigRoot)
+	}
+	return fmt.Sprintf(messages.LinkedWorktreeNoticeFmt, roots.ConfigRoot)
+}
+
 type worktreeBoundary struct {
 	linked, bare                bool
 	worktreeRoot, mainRoot, cur string

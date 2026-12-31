@@ -1,8 +1,9 @@
-package clients
+package runner
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,11 +11,29 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 )
+
+func TestEnsureEnabled(t *testing.T) {
+	name := "antigravity"
+	if err := ensureEnabled(name, nil); err == nil {
+		t.Fatalf("expected error for nil enabled")
+	}
+
+	disabled := false
+	if err := ensureEnabled(name, &disabled); err == nil {
+		t.Fatalf("expected error for disabled")
+	}
+
+	enabled := true
+	if err := ensureEnabled(name, &enabled); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
 
 func TestRunPipeline(t *testing.T) {
 	root := t.TempDir()
@@ -50,10 +69,10 @@ func TestRunPipeline(t *testing.T) {
 	if _, err := os.Stat(gotRun.Dir); err != nil {
 		t.Fatalf("expected run dir to exist: %v", err)
 	}
-	if value, ok := GetEnv(gotEnv, "AL_RUN_DIR"); !ok || value == "" {
+	if value, ok := clients.GetEnv(gotEnv, "AL_RUN_DIR"); !ok || value == "" {
 		t.Fatalf("expected AL_RUN_DIR to be set")
 	}
-	if value, ok := GetEnv(gotEnv, "AL_RUN_ID"); !ok || value == "" {
+	if value, ok := clients.GetEnv(gotEnv, "AL_RUN_ID"); !ok || value == "" {
 		t.Fatalf("expected AL_RUN_ID to be set")
 	}
 	if strings.Join(gotArgs, ",") != strings.Join(passArgs, ",") {
@@ -107,7 +126,7 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 	mutated := []byte("---\nname: alpha\ndescription: mutated\n---\nnew bytes")
 	var selectorCalls atomic.Int32
 	err = RunWithStderr(context.Background(), root, "antigravity", func(cfg *config.Config) *bool {
-		if selectorCalls.Add(1) == 2 {
+		if selectorCalls.Add(1) == 1 {
 			if writeErr := os.WriteFile(source, mutated, 0o600); writeErr != nil {
 				t.Fatalf("mutate source: %v", writeErr)
 			}
@@ -117,6 +136,9 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+	if got := selectorCalls.Load(); got != 1 {
+		t.Fatalf("expected enabled selector to run once, got %d", got)
+	}
 	projected, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md")) // #nosec G304 -- test-controlled path.
 	if err != nil || string(projected) != string(original) {
 		t.Fatalf("projection did not use the locked snapshot: %q, %v", projected, err)
@@ -124,6 +146,27 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 	current, err := os.ReadFile(source) // #nosec G304 -- test-controlled path.
 	if err != nil || string(current) != string(mutated) {
 		t.Fatalf("test mutation did not occur: %q, %v", current, err)
+	}
+}
+
+func TestRunRespectsCanceledContext(t *testing.T) {
+	root := t.TempDir()
+	minimalRepo().write(t, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	launched := false
+	err := RunWithStderr(ctx, root, "antigravity", func(cfg *config.Config) *bool {
+		return cfg.Agents.Antigravity.Enabled
+	}, func(*config.ProjectConfig, *run.Info, []string, []string) error {
+		launched = true
+		return nil
+	}, false, nil, "v1.0.0", os.Stderr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if launched {
+		t.Fatal("launch should not run when context is canceled")
 	}
 }
 

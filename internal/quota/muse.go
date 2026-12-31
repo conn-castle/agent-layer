@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -111,7 +111,7 @@ func parseMuseUsage(h *httpReader, raw []byte, exitedNonZero bool, r *Result) fa
 		}
 	}
 	r.Subscription.Tier = a.Tier
-	r.ObservedAt = clients.UnixMillis(a.Observed)
+	r.ObservedAt = jsontime.UnixMillis(a.Observed)
 	if r.ObservedAt == nil {
 		r.ObservedAt = ptr(h.now())
 	}
@@ -133,14 +133,14 @@ func (raw *museCLIWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), clients.UnixMillis(raw.Reset), windowFixed)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), jsontime.UnixMillis(raw.Reset), windowFixed)
 }
 
 func (raw *museWindow) window(id string, length time.Duration) Window {
 	if raw == nil {
 		return newWindow(id, nil, length, nil, windowUnknown)
 	}
-	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), clients.OptionalTime(raw.Reset), raw.State)
+	return makeMuseWindow(id, length, raw.Used, optionalInt64(raw.Minutes), jsontime.OptionalTime(raw.Reset), raw.State)
 }
 
 func makeMuseWindow(id string, length time.Duration, used *float64, minutes int64, reset *time.Time, state string) Window {

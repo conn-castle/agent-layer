@@ -13,6 +13,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 const claudeSecureStorageEnv = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
@@ -122,7 +124,7 @@ func claudeSecureStorageDir(s credentialSource, path string) string {
 		return filepath.Clean(path)
 	}
 	// Claude cleans the selector lexically before the filesystem follows symlinks.
-	return filepath.Join(clients.ResolvePath(s.nativeWorkDir()), path)
+	return filepath.Join(providerhome.ResolvePath(s.nativeWorkDir()), path)
 }
 
 func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, env []string, settings map[string]any) (string, Failure) {
@@ -147,7 +149,7 @@ func claudeValidateSettings(s credentialSource, home, nativeConfigDir string, en
 	}
 	// Claude discovers its configuration home before loading its settings.
 	// A settings-level home override makes a file-backed login ambiguous.
-	if nativeConfigDir != s.value(claudeConfigEnv) || !clients.SamePath(home, s.home(claudeConfigEnv, ".claude")) {
+	if nativeConfigDir != s.value(claudeConfigEnv) || !providerhome.SamePath(home, s.home(claudeConfigEnv, ".claude")) {
 		return "", unsupportedAuth(reasonCustomAuth)
 	}
 	return "", Failure{}
@@ -254,15 +256,15 @@ func parseClaudeCredential(raw []byte) (Credential, Failure) {
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := Credential{refreshable: true, refreshExpires: clients.UnixMillis(oauth.RefreshExpires)}
+		ended := Credential{refreshable: true, refreshExpires: jsontime.UnixMillis(oauth.RefreshExpires)}
 		return ended, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
 	if oauth.Access == "" {
 		return Credential{}, missingCredentials()
 	}
 	return Credential{
-		token: oauth.Access, Account: oauth.Account, expires: clients.OptionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
-		refreshExpires: clients.UnixMillis(oauth.RefreshExpires),
+		token: oauth.Access, Account: oauth.Account, expires: jsontime.OptionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
+		refreshExpires: jsontime.UnixMillis(oauth.RefreshExpires),
 		Identity:       localIdentity(agentClaude, ClaudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
 		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
 	}, Failure{}

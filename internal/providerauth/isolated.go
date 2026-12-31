@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 )
 
 // IsolatedCredentialRequest identifies the native subscription client login to
@@ -177,7 +177,7 @@ type isolatedFreshness struct{ now, deadline time.Time }
 func (c isolatedFreshness) expiry(stored json.RawMessage, token string) (time.Time, Failure) {
 	exp := jwtExpiry(token)
 	if !rawJSONAbsent(stored) {
-		at := clients.OptionalTime(stored)
+		at := jsontime.OptionalTime(stored)
 		if at == nil {
 			return time.Time{}, invalidCredentials()
 		}

@@ -241,22 +241,9 @@ func indexToLineCol(content string, idx int) (int, int) {
 // Args: lines are normalized content lines, startLine/endLine bound the scan range.
 // Returns: block start/end line indices, indent, found flag, or error if malformed.
 func findVSCodeManagedBlock(lines []string, startLine, endLine int) (int, int, string, bool, error) {
-	starts, ends := ManagedMarkerLines(lines)
-	if len(starts) > 1 {
-		return -1, -1, "", false, fmt.Errorf("duplicate managed block start")
-	}
-	if len(ends) > 1 {
-		return -1, -1, "", false, fmt.Errorf("duplicate managed block end")
-	}
-	if len(starts) == 0 && len(ends) == 0 {
-		return -1, -1, "", false, nil
-	}
-	if len(starts) == 0 || len(ends) == 0 {
-		return -1, -1, "", false, fmt.Errorf("managed block markers are incomplete")
-	}
-	start, end := starts[0], ends[0]
-	if end < start {
-		return -1, -1, "", false, fmt.Errorf("managed block end appears before start")
+	start, end, err := validateManagedMarkerLines(lines)
+	if err != nil || start < 0 {
+		return -1, -1, "", false, err
 	}
 	if start < startLine || end > endLine {
 		return -1, -1, "", false, fmt.Errorf("managed block is outside scan range")

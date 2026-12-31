@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -160,7 +160,7 @@ func TestQuotaProviderFixtures(t *testing.T) {
 	assert.Equal(t, weeklyID, grok.Pools[0].Windows[0].ID)
 	assert.Equal(t, ptr(float64(79)), grok.Pools[0].Windows[0].UsedPercent)
 	assert.Equal(t, ptr(int64(604800)), grok.Pools[0].Windows[0].DurationSeconds)
-	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), grok.Pools[0].Windows[0].ResetsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-12-03T12:00:00Z"), grok.Pools[0].Windows[0].ResetsAt)
 	require.Len(t, agy.Pools, 3)
 	assert.Equal(t, []string{"Claude and GPT models"}, findModel(t, agy, "claude-opus-5-5-high").Pools)
 	assert.Equal(t, ptr(false), findModel(t, agy, "claude-opus-5-5-high").Blocked)
@@ -170,8 +170,8 @@ func TestQuotaProviderFixtures(t *testing.T) {
 	assert.Nil(t, findModel(t, agy, "gemini-flash").Blocked)
 	assert.Equal(t, scopeUnknown, findModel(t, agy, "unlisted-model").Coverage)
 	assert.Equal(t, ptr(true), muse.Blocked)
-	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), muse.ClearsAt)
-	assert.Equal(t, clients.ParseTime("2026-11-26T12:00:00Z"), muse.Pools[0].Windows[0].StartsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-12-03T12:00:00Z"), muse.ClearsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-11-26T12:00:00Z"), muse.Pools[0].Windows[0].StartsAt)
 	raw, err := json.Marshal(out)
 	require.NoError(t, err)
 	for _, hidden := range []string{fakeToken, "fixture-api-key-to-discard", "workspace-fixture", "claude@example.test"} {
@@ -217,7 +217,7 @@ func TestQuotaLockoutsAndWindowStates(t *testing.T) {
 		Primary:   &codexWindow{Used: ptr(float64(100)), Reset: json.RawMessage("1795701600")},
 		Secondary: &codexWindow{Started: &started},
 	})
-	assert.Equal(t, clients.UnixSeconds(1795701600), pool.ClearsAt)
+	assert.Equal(t, jsontime.UnixSeconds(1795701600), pool.ClearsAt)
 	assert.Equal(t, windowPending, pool.Windows[1].State)
 	assert.Nil(t, pool.Windows[1].UsedPercent)
 

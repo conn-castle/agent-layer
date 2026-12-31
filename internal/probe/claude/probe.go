@@ -1,3 +1,5 @@
+// Package claude provides non-interactive Claude Code CLI initialization probes
+// used for model catalog discovery and credential renewal.
 package claude
 
 import (

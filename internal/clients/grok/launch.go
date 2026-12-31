@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -59,9 +58,6 @@ func IsSuccessfulStopReason(reason string) bool {
 	return reason == SuccessfulStopReason
 }
 
-// execFunc is overridable for tests; on success it never returns.
-var execFunc = clients.ExecHandoff
-
 // HomeDir is the repo-local GROK_HOME Agent Layer uses when local_config_dir is enabled.
 func HomeDir(root string) string {
 	return filepath.Join(root, HomeDirName)
@@ -82,7 +78,7 @@ func EnsureHome(root string) error {
 // shared user homes are never created or modified.
 func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error {
 	current, ok := clients.GetEnv(env, EnvHome)
-	if !config.GrokLocalConfigDirEnabled(cfg) || !ok || !clients.SamePath(current, HomeDir(root)) {
+	if !config.GrokLocalConfigDirEnabled(cfg) || !ok || !providerhome.SamePath(current, HomeDir(root)) {
 		return nil
 	}
 	return EnsureHome(root)
@@ -92,10 +88,10 @@ func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error 
 // GROK_HOME when set, otherwise $HOME/.grok (or os.UserHomeDir()/.grok).
 func EffectiveHomeDir(env []string) string {
 	if home, ok := clients.GetEnv(env, EnvHome); ok && strings.TrimSpace(home) != "" {
-		return clients.ResolveHome(home)
+		return providerhome.ResolveHome(home)
 	}
 	if homeDir, ok := clients.GetEnv(env, "HOME"); ok && strings.TrimSpace(homeDir) != "" {
-		return filepath.Join(clients.ResolveHome(homeDir), ".grok")
+		return filepath.Join(providerhome.ResolveHome(homeDir), ".grok")
 	}
 	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
 		return filepath.Join(homeDir, ".grok")
@@ -119,6 +115,10 @@ func ApplyAPIKeyEnv(env []string, home string, key string) []string {
 
 // Launch starts the Grok Build CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	return launchWithDeps(cfg, runInfo, env, passArgs, clients.HandoffDeps{})
+}
+
+func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	apiKey, err := cfg.APIKey("grok", env)
 	if err != nil {
 		return err
@@ -147,7 +147,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		"-c": "", "-h": "", "-v": "",
 	}, []string{flagModel, flagReasoningEffort, flagPermissionMode})
 
-	path, err := exec.LookPath(executableName)
+	path, err := deps.LookupExecutable(executableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
 	}
@@ -164,10 +164,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		}
 	}
 	argv := append([]string{executableName}, args...)
-	if err := execFunc(path, argv, env); err != nil {
-		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
-	}
-	return nil
+	return deps.Handoff(executableName, path, argv, env, false)
 }
 
 // ConfigureEnvironment applies the Grok environment rules shared by
@@ -183,25 +180,15 @@ func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warn
 // local_config_dir is true, while redirecting worktree overrides and clearing
 // stale repo-local homes when local_config_dir is false.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
-	current, ok := clients.GetEnv(env, EnvHome)
-	localConfigDir := config.GrokLocalConfigDirEnabled(cfg)
-	if ok || localConfigDir {
-		selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, ok, localConfigDir)
-		if !selection.Export {
-			env = clients.UnsetEnv(env, EnvHome)
-		} else {
-			if warning != nil {
-				expected := HomeDir(configRoot)
-				switch {
-				case selection.WorktreeRedirect:
-					_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvHome, current, expected)
-				case selection.Foreign:
-					_, _ = fmt.Fprintf(warning, messages.ClientsGrokHomeWarningFmt, current, expected)
-				}
-			}
-			env = clients.SetUniqueEnv(env, EnvHome, selection.Home)
-		}
-	}
+	env, _ = clients.ConfigureHomeForWorkspace(env, clients.ConfigureHomeOptions{
+		ConfigRoot:     configRoot,
+		WorkspaceRoot:  workspaceRoot,
+		EnvKey:         EnvHome,
+		DirName:        HomeDirName,
+		LocalConfigDir: config.GrokLocalConfigDirEnabled(cfg),
+		ForeignWarnFmt: messages.ClientsGrokHomeWarningFmt,
+		Warning:        warning,
+	})
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
 	if config.GrokDisableMemory(cfg) {
 		env = clients.SetEnv(env, EnvMemory, "0")

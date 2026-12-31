@@ -1,9 +1,7 @@
 package antigravity
 
 import (
-	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
@@ -27,15 +25,12 @@ func APIKeySettingsOverride() map[string]any {
 	return map[string]any{"modelProvider": "gemini"}
 }
 
-// lookPathFunc is overridable for tests that need to simulate `agy` missing
-// from PATH without manipulating the test process's actual PATH.
-var lookPathFunc = exec.LookPath
-
-// execFunc is overridable for tests; on success it never returns.
-var execFunc = clients.ExecHandoff
-
 // Launch starts Antigravity through agy with a repo-local --gemini_dir.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	return launchWithDeps(cfg, runInfo, env, passArgs, clients.HandoffDeps{})
+}
+
+func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	if !filepath.IsAbs(cfg.Root) {
 		return fmt.Errorf(messages.ClientsAntigravityRelativeRootFmt, cfg.Root)
 	}
@@ -46,7 +41,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	// Preflight `agy` discovery BEFORE creating `.agy/` so a missing-binary
 	// failure does not pollute the user's repo with a stray directory
 	// (Round 2 F-B2-5).
-	agyPath, err := lookPathFunc(executableName)
+	agyPath, err := deps.LookupExecutable(executableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsAntigravityBinaryNotFoundFmt, err)
 	}
@@ -76,20 +71,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 
 	argv := append([]string{executableName}, args...)
-	if cleanupSettings != nil {
-		if err := clients.RunHandoff(agyPath, argv, env); err != nil {
-			var exitCode *clients.ExitCodeError
-			if errors.As(err, &exitCode) {
-				return err
-			}
-			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, "antigravity", err)
-		}
-		return nil
-	}
-	if err := execFunc(agyPath, argv, env); err != nil {
-		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, "antigravity", err)
-	}
-	return nil
+	return deps.Handoff("antigravity", agyPath, argv, env, cleanupSettings != nil)
 }
 
 // BaseArgs prepares the documented Antigravity configuration arguments shared

@@ -2,7 +2,6 @@ package copilotcli
 
 import (
 	"fmt"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
@@ -20,11 +19,12 @@ const (
 	flagDisableMCPServer    = "--disable-mcp-server"
 )
 
-// execFunc is overridable for tests; on success it never returns.
-var execFunc = clients.ExecHandoff
-
 // Launch starts the GitHub Copilot CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	return launchWithDeps(cfg, runInfo, env, passArgs, clients.HandoffDeps{})
+}
+
+func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	args := []string{}
 	model := cfg.Config.Agents.CopilotCLI.Model
 	if model != "" {
@@ -38,7 +38,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 	// Native Copilot does not discover the generated project config, so load it
 	// explicitly for this session.
-	args = append(args, flagAdditionalMCPConfig, "@"+filepath.Join(cfg.EffectiveWorkspaceRoot(), ".copilot", "mcp-config.json"))
+	args = append(args, flagAdditionalMCPConfig, "@"+filepath.Join(cfg.EffectiveWorkspaceRoot(), projection.CopilotMCPConfigPath))
 	// Native Copilot discovers the shared root file independently of its own
 	// projection. Exclude only generated IDs not selected for this client.
 	for _, id := range projection.RootMCPExclusions(cfg.Config, projection.ClientCopilot) {
@@ -50,14 +50,11 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 		[]string{flagModel, flagAdditionalMCPConfig, flagDisableMCPServer},
 		flagAdditionalMCPConfig, flagDisableMCPServer)
 
-	path, err := exec.LookPath(executableName)
+	path, err := deps.LookupExecutable(executableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
 	}
 
 	argv := append([]string{executableName}, args...)
-	if err := execFunc(path, argv, env); err != nil {
-		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
-	}
-	return nil
+	return deps.Handoff(executableName, path, argv, env, false)
 }

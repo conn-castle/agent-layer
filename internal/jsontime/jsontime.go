@@ -1,4 +1,6 @@
-package clients
+// Package jsontime parses RFC 3339 timestamps and Unix epoch values from JSON
+// payloads returned by provider quota and authentication APIs.
+package jsontime
 
 import (
 	"encoding/json"

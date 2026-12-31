@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -146,7 +146,7 @@ func readCodex(ctx context.Context, h *httpReader, auth providerauth.Credential,
 			case state.CreditsWouldEnable && credits == nil:
 				bypassesIncluded = true
 			default:
-				gate = knownBlocked(clients.OptionalTime(state.AvailableAt))
+				gate = knownBlocked(jsontime.OptionalTime(state.AvailableAt))
 			}
 		}
 		r.Models = append(r.Models, Model{
@@ -189,7 +189,7 @@ func applyCodexAdmission(data codexUsageResponse, kind string, r *Result) {
 		return
 	case "workspace_member_usage_limit_reached":
 		if data.SpendControl.Reached && data.SpendControl.Individual != nil {
-			clear = clients.OptionalTime(data.SpendControl.Individual.Reset)
+			clear = jsontime.OptionalTime(data.SpendControl.Individual.Reset)
 		}
 	case "workspace_owner_credits_depleted", "workspace_member_credits_depleted", "workspace_owner_usage_limit_reached":
 	default:
@@ -243,7 +243,7 @@ func makeCodexPool(id, scope string, models []string, limit *codexLimit) Pool {
 			state = windowPending
 		}
 		id := []string{"primary", "secondary"}[i]
-		p.Windows = append(p.Windows, newWindow(id, raw.Used, durationSeconds(optionalInt64(raw.Duration)), clients.OptionalTime(raw.Reset), state))
+		p.Windows = append(p.Windows, newWindow(id, raw.Used, durationSeconds(optionalInt64(raw.Duration)), jsontime.OptionalTime(raw.Reset), state))
 	}
 	switch {
 	case limit.Allowed != nil && *limit.Allowed:

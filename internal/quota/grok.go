@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -158,7 +158,7 @@ func grokIncludedWindow(cfg *grokBilling) Window {
 	var start, end *time.Time
 	used := cfg.Percent
 	if cfg.Period != nil {
-		start, end = clients.OptionalTime(cfg.Period.Start), clients.OptionalTime(cfg.Period.End)
+		start, end = jsontime.OptionalTime(cfg.Period.Start), jsontime.OptionalTime(cfg.Period.End)
 		switch cfg.Period.Type {
 		case "USAGE_PERIOD_TYPE_WEEKLY", weeklyID:
 			id, state, length = weeklyID, windowFixed, week
@@ -169,7 +169,7 @@ func grokIncludedWindow(cfg *grokBilling) Window {
 		}
 	} else if (cfg.Unified == nil || !*cfg.Unified) && (strings.EqualFold(cfg.BillingCycle, monthlyID) || cfg.MonthlyLimit != nil) {
 		id, state = monthlyID, windowFixed
-		start, end = clients.OptionalTime(cfg.BillingStart), clients.OptionalTime(cfg.BillingEnd)
+		start, end = jsontime.OptionalTime(cfg.BillingStart), jsontime.OptionalTime(cfg.BillingEnd)
 		if used == nil && cfg.MonthlyLimit != nil && cfg.MonthlyLimit.Amount != nil && *cfg.MonthlyLimit.Amount > 0 &&
 			cfg.IncludedUsed != nil && cfg.IncludedUsed.Amount != nil {
 			used = ptr(*cfg.IncludedUsed.Amount / *cfg.MonthlyLimit.Amount * 100)

@@ -28,6 +28,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/root"
 )
 
@@ -380,9 +382,9 @@ func (s credentialSource) home(override, defaultDirectory string) string {
 
 func (s credentialSource) absolute(path string) string {
 	if filepath.IsAbs(path) || s.workDir == "" {
-		return clients.ResolveHome(path)
+		return providerhome.ResolveHome(path)
 	}
-	return clients.ResolvePath(s.workDir + string(os.PathSeparator) + path)
+	return providerhome.ResolvePath(s.workDir + string(os.PathSeparator) + path)
 }
 
 func readBoundedFile(path string) ([]byte, error) {
@@ -473,7 +475,7 @@ func jwtExpiry(token string) *time.Time {
 		return nil
 	}
 	// Unverified claims check local eligibility. The provider verifies identity.
-	return clients.UnixSeconds(data.Exp)
+	return jsontime.UnixSeconds(data.Exp)
 }
 
 func macOSKeyring() keyringReader {
@@ -727,7 +729,7 @@ func codexLaunchSettings(s credentialSource) (codexSettings, Failure) {
 	}
 	// The managed project file serves as user config only when it is also
 	// CODEX_HOME. Otherwise Codex loads it as a project layer if trusted.
-	if clients.SamePath(home, filepath.Join(s.root, codex.HomeDirName)) {
+	if providerhome.SamePath(home, filepath.Join(s.root, codex.HomeDirName)) {
 		native = mergeSettings(native, s.config)
 	}
 	native = mergeSettings(system, native)
@@ -832,13 +834,13 @@ func codexWorkspaceIDs(raw any) ([]string, bool) {
 
 func codexProjectSettings(s credentialSource, home string, native map[string]any) (map[string]any, Failure) {
 	workspaceRoot := textFrom(s.workspaceRoot, s.root)
-	cwd := clients.ResolvePath(textFrom(s.workDir, workspaceRoot))
+	cwd := providerhome.ResolvePath(textFrom(s.workDir, workspaceRoot))
 	projectRoot, found, err := root.FindGitRoot(cwd)
 	if err != nil {
 		return nil, unsupportedAuth("provider_settings_unreadable")
 	}
 	if !found {
-		projectRoot = clients.ResolvePath(workspaceRoot)
+		projectRoot = providerhome.ResolvePath(workspaceRoot)
 	}
 	dirs := []string{}
 	for dir := cwd; ; dir = filepath.Dir(dir) {
@@ -861,14 +863,14 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 			trust = explicit
 		}
 		folder := filepath.Join(dir, codex.HomeDirName)
-		if trust != "trusted" || clients.SamePath(home, folder) {
+		if trust != "trusted" || providerhome.SamePath(home, folder) {
 			continue
 		}
 		var layer map[string]any
 		if fail := settingsFile(filepath.Join(folder, nativeConfig), &layer); fail.Status != "" {
 			return nil, fail
 		}
-		if clients.SamePath(dir, workspaceRoot) {
+		if providerhome.SamePath(dir, workspaceRoot) {
 			layer = mergeSettings(layer, s.config)
 		}
 		// These auth-routing fields are user/system-only in the native loader.
@@ -885,18 +887,18 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 // worktree's own Git root (not an independent nested Git repository), and ""
 // otherwise.
 func codexMainCheckoutTrust(s credentialSource, projectRoot string, projects map[string]any) string {
-	if s.root == "" || s.workspaceRoot == "" || clients.SamePath(s.root, s.workspaceRoot) {
+	if s.root == "" || s.workspaceRoot == "" || providerhome.SamePath(s.root, s.workspaceRoot) {
 		return ""
 	}
-	wtGitRoot, found, err := root.FindGitRoot(clients.ResolvePath(s.workspaceRoot))
-	if err != nil || !found || !clients.SamePath(projectRoot, wtGitRoot) {
+	wtGitRoot, found, err := root.FindGitRoot(providerhome.ResolvePath(s.workspaceRoot))
+	if err != nil || !found || !providerhome.SamePath(projectRoot, wtGitRoot) {
 		return ""
 	}
 	gitInfo, err := os.Stat(filepath.Join(projectRoot, ".git"))
 	if err != nil || !gitInfo.Mode().IsRegular() {
 		return ""
 	}
-	mainRoot := clients.ResolvePath(s.root)
+	mainRoot := providerhome.ResolvePath(s.root)
 	if gitRoot, found, err := root.FindGitRoot(mainRoot); err == nil && found {
 		mainRoot = gitRoot
 	}
@@ -909,7 +911,7 @@ func codexTrustLevel(projects map[string]any, dir string) string {
 	}
 	var matched string
 	for _, key := range slices.Sorted(maps.Keys(projects)) {
-		if !clients.SamePath(key, dir) {
+		if !providerhome.SamePath(key, dir) {
 			continue
 		}
 		level := setting(table(projects, key), "trust_level")
@@ -955,7 +957,7 @@ func codexStoredCredential(ctx context.Context, settings codexSettings, read key
 }
 
 func codexKeyringAccount(home, prefix string) string {
-	home = clients.ResolvePath(home)
+	home = providerhome.ResolvePath(home)
 	sum := sha256.Sum256([]byte(strings.ToValidUTF8(home, "\uFFFD")))
 	return fmt.Sprintf("%s|%x", prefix, sum[:8])
 }

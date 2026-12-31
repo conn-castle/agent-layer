@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -128,7 +128,7 @@ func normalizeClaude(data claudeUsageResponse, r *Result) {
 			}
 			continue
 		}
-		window := makeClaudeWindow(item.id, item.window.Utilization, item.duration, clients.OptionalTime(item.window.Reset), item.window.State,
+		window := makeClaudeWindow(item.id, item.window.Utilization, item.duration, jsontime.OptionalTime(item.window.Reset), item.window.State,
 			item.window.LockedReason, "", data.Extra, item.scope != scopeAll)
 		if item.scope == scopeAll {
 			r.Pools[0].Windows = append(r.Pools[0].Windows, window)
@@ -147,7 +147,7 @@ func normalizeClaude(data claudeUsageResponse, r *Result) {
 	slices.Sort(keys)
 	for _, id := range keys {
 		raw := data.LegacyCounters[id]
-		window := makeClaudeWindow(id, raw.Utilization, week, clients.OptionalTime(raw.Reset), raw.State, raw.LockedReason, "", data.Extra, true)
+		window := makeClaudeWindow(id, raw.Utilization, week, jsontime.OptionalTime(raw.Reset), raw.State, raw.LockedReason, "", data.Extra, true)
 		r.Pools = append(r.Pools, Pool{ID: id, Scope: scopeUnknown, Windows: []Window{window}})
 	}
 	for _, limit := range data.Limits {
@@ -173,7 +173,7 @@ func addClaudeLimit(r *Result, limit claudeLimit, extra *claudeExtra) {
 		if limit.Kind == "weekly_all" {
 			windowID = "seven_day"
 		}
-		window := makeClaudeWindow(windowID, limit.Percent, duration, clients.OptionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, false)
+		window := makeClaudeWindow(windowID, limit.Percent, duration, jsontime.OptionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, false)
 		rejected := claudeWindowRejected(limit.LockedReason, limit.Severity)
 		for i := range r.Pools[0].Windows {
 			if r.Pools[0].Windows[i].ID == windowID {
@@ -194,7 +194,7 @@ func addClaudeLimit(r *Result, limit claudeLimit, extra *claudeExtra) {
 		// A named surface may not cover ordinary dispatch turns.
 		scope = scopeUnknown
 	}
-	window := makeClaudeWindow(limit.Kind, limit.Percent, duration, clients.OptionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, true)
+	window := makeClaudeWindow(limit.Kind, limit.Percent, duration, jsontime.OptionalTime(limit.Reset), limit.State, limit.LockedReason, limit.Severity, extra, true)
 	rejected := claudeWindowRejected(limit.LockedReason, limit.Severity)
 	for i := 1; i < len(r.Pools); i++ {
 		pool := &r.Pools[i]

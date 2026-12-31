@@ -13,19 +13,20 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
-)
-
-var (
-	lookPath = exec.LookPath
 )
 
 // Launch starts VS Code, optionally setting CODEX_HOME, GROK_HOME, and/or
 // CLAUDE_CONFIG_DIR based on the enabled agent extensions.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	return launchWithDeps(cfg, runInfo, env, passArgs, clients.HandoffDeps{})
+}
+
+func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	workspaceRoot := cfg.EffectiveWorkspaceRoot()
-	if err := runPreflight(workspaceRoot); err != nil {
+	if err := runPreflight(workspaceRoot, deps); err != nil {
 		return err
 	}
 
@@ -106,8 +107,8 @@ func hasPositionalArg(args []string) bool {
 	return false
 }
 
-func runPreflight(root string) error {
-	if _, err := lookPath("code"); err != nil {
+func runPreflight(root string, deps clients.HandoffDeps) error {
+	if _, err := deps.LookupExecutable("code"); err != nil {
 		return fmt.Errorf(messages.ClientsVSCodeCodeNotFoundFmt, err)
 	}
 	if err := checkManagedSettingsConflict(root); err != nil {
@@ -117,7 +118,7 @@ func runPreflight(root string) error {
 }
 
 func checkManagedSettingsConflict(root string) error {
-	settingsPath := filepath.Join(root, ".vscode", "settings.json")
+	settingsPath := filepath.Join(root, projection.VSCodeSettingsPath)
 	content, err := os.ReadFile(settingsPath) // #nosec G304 -- settingsPath is workspaceRoot/.vscode/settings.json.
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -125,23 +126,8 @@ func checkManagedSettingsConflict(root string) error {
 		}
 		return err
 	}
-
-	// Recognize boundaries the same way sync does: complete root-level lines.
-	text := strings.ReplaceAll(strings.ReplaceAll(string(content), "\r\n", "\n"), "\r", "\n")
-	starts, ends := vscodesettings.ManagedMarkerLines(strings.Split(text, "\n"))
-	startCount, endCount := len(starts), len(ends)
-	if startCount == 0 && endCount == 0 {
-		return nil
+	if err := vscodesettings.ValidateManagedMarkers(string(content)); err != nil {
+		return fmt.Errorf(messages.ClientsVSCodeManagedBlockConflictFmt, settingsPath, err.Error())
 	}
-
-	if startCount != 1 || endCount != 1 {
-		reason := fmt.Sprintf("start markers=%d, end markers=%d", startCount, endCount)
-		return fmt.Errorf(messages.ClientsVSCodeManagedBlockConflictFmt, settingsPath, reason)
-	}
-
-	if starts[0] > ends[0] {
-		return fmt.Errorf(messages.ClientsVSCodeManagedBlockConflictFmt, settingsPath, "start marker appears after end marker")
-	}
-
 	return nil
 }

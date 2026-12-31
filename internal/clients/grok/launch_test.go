@@ -29,7 +29,7 @@ func writeResolvableGrok(t *testing.T) string {
 func TestLaunchGrokExecHandoff(t *testing.T) {
 	root := t.TempDir()
 	grokPath := writeResolvableGrok(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath), "CUSTOM=1"}
 
 	local := true
@@ -42,7 +42,7 @@ func TestLaunchGrokExecHandoff(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"-p", "hello"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"-p", "hello"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -67,7 +67,7 @@ func TestLaunchGrokExecHandoff(t *testing.T) {
 func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 	root := t.TempDir()
 	grokPath := writeResolvableGrok(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{
 		Config: config.Config{Agents: config.AgentsConfig{
 			Grok: config.GrokConfig{Model: "-custom", ReasoningEffort: "-deep"},
@@ -75,7 +75,7 @@ func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, nil, []string{"--model", "chosen"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, nil, []string{"--model", "chosen"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -85,7 +85,7 @@ func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 func TestLaunchGrokYOLO(t *testing.T) {
 	root := t.TempDir()
 	grokPath := writeResolvableGrok(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath)}
 
 	cfg := &config.ProjectConfig{
@@ -98,7 +98,7 @@ func TestLaunchGrokYOLO(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -108,7 +108,7 @@ func TestLaunchGrokYOLO(t *testing.T) {
 func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 	root := t.TempDir()
 	grokPath := writeResolvableGrok(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	disable := true
 
 	cfg := &config.ProjectConfig{
@@ -121,7 +121,7 @@ func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(grokPath)}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(grokPath)}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -135,7 +135,7 @@ func TestLaunchGrokExecError(t *testing.T) {
 	root := t.TempDir()
 	writeResolvableGrok(t)
 	wantErr := errors.New("exec failed")
-	testutil.CaptureExec(t, &execFunc, wantErr)
+	_, execFn := testutil.ExecRecorder(t, wantErr)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -146,7 +146,7 @@ func TestLaunchGrokExecError(t *testing.T) {
 		Root: root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, nil, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, nil, nil, clients.HandoffDeps{Exec: execFn})
 	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
 		t.Fatalf("expected error containing %v, got %v", wantErr, err)
 	}
@@ -305,8 +305,8 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 		{"-cmchosen", "--effort", "low"},
 	} {
 		passed = append(passed, "--permission-mode", "plan", "--always-approve")
-		call := testutil.CaptureExec(t, &execFunc, nil)
-		if err := Launch(cfg, nil, nil, passed); err != nil {
+		call, execFn := testutil.ExecRecorder(t, nil)
+		if err := launchWithDeps(cfg, nil, nil, passed, clients.HandoffDeps{Exec: execFn}); err != nil {
 			t.Fatal(err)
 		}
 		call.AssertCalled(t, filepath.Join(binDir, "grok"), append([]string{"grok", "--no-auto-update"}, passed...))
@@ -318,14 +318,14 @@ func TestLaunchCapturesSelectedHomeInsteadOfInheritedRelativeHome(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(root)
 	writeResolvableGrok(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	runDir := filepath.Join(root, ".agent-layer", "tmp", "runs", "capture")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	env := []string{EnvHome + "=relative-home", EnvHome + "=" + filepath.Join(t.TempDir(), "second-home"), herdr.EnvEnabled + "=1", herdr.EnvSocketPath + "=/fixture/socket", herdr.EnvPaneID + "=w1:p1"}
 	on := true
-	if err := Launch(&config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: &on}}}}, &run.Info{Dir: runDir}, env, nil); err != nil {
+	if err := launchWithDeps(&config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: &on}}}}, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := filepath.Glob(filepath.Join(runDir, "herdr-launch-*.json"))
@@ -402,11 +402,10 @@ func TestLaunchGrokAPIKeyAuth(t *testing.T) {
 	writeResolvableGrok(t)
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Grok.AuthMethod = new("api_key")
-	testutil.ForbidExec(t, &execFunc)
-	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_GROK_API_KEY")
+	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_GROK_API_KEY")
 	require.NoDirExists(t, HomeDir(cfg.Root))
-	call := testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, []string{"AL_GROK_API_KEY=key-xai", EnvAuth + "=sub", EnvCodeAPIKey + "=other"}, nil))
+	call, execFn := testutil.ExecRecorder(t, nil)
+	require.NoError(t, launchWithDeps(cfg, nil, []string{"AL_GROK_API_KEY=key-xai", EnvAuth + "=sub", EnvCodeAPIKey + "=other"}, nil, clients.HandoffDeps{Exec: execFn}))
 	require.NotContains(t, strings.Join(call.Argv, " "), "key-xai")
 	require.Contains(t, call.Env, "XAI_API_KEY=key-xai")
 	path, ok := clients.GetEnv(call.Env, EnvAuthPath)

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 )
 
 // GrokBase is the official Grok subscription endpoint.
@@ -170,7 +170,7 @@ func parseGrokSession(data grokSession) (Credential, Failure) {
 		return Credential{}, invalidCredentials()
 	}
 	return Credential{
-		token: data.Key, expires: clients.OptionalTime(data.Expires), refreshable: data.Refresh != "",
+		token: data.Key, expires: jsontime.OptionalTime(data.Expires), refreshable: data.Refresh != "",
 		Identity: localIdentity(agentGrok, GrokPrincipal(data.User, data.Principal, data.Team), ""),
 	}, Failure{}
 }

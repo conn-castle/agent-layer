@@ -29,7 +29,7 @@ func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "codex")
 	t.Setenv("PATH", binDir)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	runDir := filepath.Join(root, ".agent-layer", "tmp", "runs", "fixture")
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root}
 	cfg.Config.Agents.Codex = config.CodexConfig{LocalConfigDir: &enabled}
-	if err := Launch(cfg, &run.Info{Dir: runDir}, env, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	count := 0
@@ -141,11 +141,11 @@ func TestLaunchCreatesPrivateSelectedProjectHome(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	writeResolvableCodex(t)
-	testutil.CaptureExec(t, &execFunc, nil)
+	_, execFn := testutil.ExecRecorder(t, nil)
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root}
 	cfg.Config.Agents.Codex.LocalConfigDir = &enabled
-	if err := Launch(cfg, nil, []string{}, nil); err != nil {
+	if err := launchWithDeps(cfg, nil, []string{}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(root, ".codex"))

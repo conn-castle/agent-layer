@@ -8,6 +8,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/sync"
@@ -21,7 +22,7 @@ func effectiveWorkspaceRoot(configRoot, workspaceRoot string) string {
 }
 
 func isLinkedWorkspace(configRoot, workspaceRoot string) bool {
-	return configRoot != "" && workspaceRoot != "" && !clients.SamePath(configRoot, workspaceRoot)
+	return configRoot != "" && workspaceRoot != "" && !providerhome.SamePath(configRoot, workspaceRoot)
 }
 
 func validateWorkspaceWorkDir(workspaceRoot, workDir string) (string, error) {
@@ -79,7 +80,7 @@ func validateStartWorkspace(configRoot, workspaceRoot, workDir string) (string, 
 }
 
 func validateContinuationOrigin(configRoot string, opts ContinueOptions, session Session) (string, string, error) {
-	if session.OriginWorkspaceRoot == "" || clients.SamePath(session.OriginWorkspaceRoot, configRoot) {
+	if session.OriginWorkspaceRoot == "" || providerhome.SamePath(session.OriginWorkspaceRoot, configRoot) {
 		callerInMain := !isLinkedWorkspace(configRoot, effectiveWorkspaceRoot(configRoot, opts.WorkspaceRoot))
 		if callerInMain && opts.WorkDir != "" {
 			return configRoot, opts.WorkDir, nil
@@ -97,7 +98,7 @@ func validateContinuationOrigin(configRoot string, opts ContinueOptions, session
 		return "", "", exitError(ExitUnavailable, fmt.Sprintf("cannot continue dispatch conversation %q: original linked worktree %s is no longer available (%v)", session.Name, session.OriginWorkspaceRoot, err))
 	}
 	candidateWorkDir := session.OriginWorkDir
-	if opts.WorkspaceRoot != "" && clients.SamePath(opts.WorkspaceRoot, session.OriginWorkspaceRoot) && opts.WorkDir != "" {
+	if opts.WorkspaceRoot != "" && providerhome.SamePath(opts.WorkspaceRoot, session.OriginWorkspaceRoot) && opts.WorkDir != "" {
 		candidateWorkDir = opts.WorkDir
 	}
 	canonicalWorkDir, err := validateWorkspaceWorkDir(roots.WorkspaceRoot, candidateWorkDir)
@@ -110,10 +111,10 @@ func validateContinuationOrigin(configRoot string, opts ContinueOptions, session
 func validateWorkerWorktreeOrigin(configRoot, workspaceRoot, workDir string, session Session) (string, string, error) {
 	targetWorkspace := effectiveWorkspaceRoot(configRoot, workspaceRoot)
 	if session.OriginWorkspaceRoot != "" {
-		if !clients.SamePath(targetWorkspace, session.OriginWorkspaceRoot) {
+		if !providerhome.SamePath(targetWorkspace, session.OriginWorkspaceRoot) {
 			return "", "", exitError(ExitUnavailable, fmt.Sprintf("dispatch worker workspace %s does not match conversation origin %s", targetWorkspace, session.OriginWorkspaceRoot))
 		}
-		if clients.SamePath(session.OriginWorkspaceRoot, configRoot) {
+		if providerhome.SamePath(session.OriginWorkspaceRoot, configRoot) {
 			return configRoot, workDir, nil
 		}
 		targetWorkspace = session.OriginWorkspaceRoot
@@ -139,7 +140,7 @@ func verifyLiveLinkedWorktree(configRoot, workspaceRoot string) (projectroot.Pro
 	if !found || !roots.LinkedWorktree {
 		return projectroot.ProjectRoots{}, exitError(ExitUnavailable, fmt.Sprintf("%s is not a live linked Git worktree for %s", workspaceRoot, configRoot))
 	}
-	if !clients.SamePath(roots.ConfigRoot, configRoot) || !clients.SamePath(roots.WorkspaceRoot, workspaceRoot) {
+	if !providerhome.SamePath(roots.ConfigRoot, configRoot) || !providerhome.SamePath(roots.WorkspaceRoot, workspaceRoot) {
 		return projectroot.ProjectRoots{}, exitError(ExitUnavailable, fmt.Sprintf("linked worktree %s does not belong to main checkout %s", workspaceRoot, configRoot))
 	}
 	return roots, nil

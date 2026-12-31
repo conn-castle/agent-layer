@@ -29,7 +29,7 @@ func writeResolvableAgy(t *testing.T) string {
 func TestLaunchAntigravity(t *testing.T) {
 	root := t.TempDir()
 	agyPath := writeResolvableAgy(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{},
@@ -37,7 +37,7 @@ func TestLaunchAntigravity(t *testing.T) {
 	}
 
 	env := []string{"PATH=" + filepath.Dir(agyPath), disableAutoUpdateEnv + "=0"}
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--debug"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--debug"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -58,7 +58,7 @@ func TestLaunchAntigravity(t *testing.T) {
 func TestLaunchAntigravityYOLO(t *testing.T) {
 	root := t.TempDir()
 	agyPath := writeResolvableAgy(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -67,7 +67,7 @@ func TestLaunchAntigravityYOLO(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(agyPath)}, []string{"--debug"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(agyPath)}, []string{"--debug"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -79,14 +79,14 @@ func TestLaunchAntigravityExecError(t *testing.T) {
 	root := t.TempDir()
 	writeResolvableAgy(t)
 	wantErr := errors.New("exec failed")
-	testutil.CaptureExec(t, &execFunc, wantErr)
+	_, execFn := testutil.ExecRecorder(t, wantErr)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{},
 		Root:   root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
 	}
@@ -117,17 +117,17 @@ func TestLaunchAntigravityRelativeRootFails(t *testing.T) {
 // is not discoverable, the user must receive a targeted install hint instead of
 // an exec handoff failure that wrongly implies the binary ran.
 func TestLaunchAntigravityMissingBinary(t *testing.T) {
-	originalLookPath := lookPathFunc
-	lookPathFunc = func(string) (string, error) { return "", fmt.Errorf("not found") }
-	t.Cleanup(func() { lookPathFunc = originalLookPath })
-	testutil.ForbidExec(t, &execFunc)
+	deps := clients.HandoffDeps{
+		LookPath: func(string) (string, error) { return "", fmt.Errorf("not found") },
+		Exec:     testutil.ForbiddenExec(t),
+	}
 
 	root := t.TempDir()
 	cfg := &config.ProjectConfig{
 		Config: config.Config{},
 		Root:   root,
 	}
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil, deps)
 	if err == nil {
 		t.Fatal("expected error when agy is missing from PATH")
 	}
@@ -149,12 +149,12 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "agy")
 	t.Setenv("PATH", binDir)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{},
 	}}
-	if err := Launch(cfg, nil, nil, []string{"--gemini_dir=custom", "--dangerously-skip-permissions"}); err != nil {
+	if err := launchWithDeps(cfg, nil, nil, []string{"--gemini_dir=custom", "--dangerously-skip-permissions"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	call.AssertCalled(t, filepath.Join(binDir, "agy"), []string{"agy", "--gemini_dir=custom", "--dangerously-skip-permissions"})
@@ -209,11 +209,10 @@ func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
 	writeResolvableAgy(t)
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Antigravity.AuthMethod = new("api_key")
-	testutil.ForbidExec(t, &execFunc)
-	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_ANTIGRAVITY_API_KEY")
+	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_ANTIGRAVITY_API_KEY")
 	require.NoDirExists(t, filepath.Join(cfg.Root, ".agy"))
-	call := testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, []string{"AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", `{"modelProvider":"antigravity","theme":"dark"}`}))
+	call, execFn := testutil.ExecRecorder(t, nil)
+	require.NoError(t, launchWithDeps(cfg, nil, []string{"AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", `{"modelProvider":"antigravity","theme":"dark"}`}, clients.HandoffDeps{Exec: execFn}))
 	require.NotContains(t, strings.Join(call.Argv, " "), "key-gemini")
 	require.Contains(t, call.Argv, `{"modelProvider":"gemini","theme":"dark"}`)
 	require.Contains(t, call.Env, "GEMINI_API_KEY=key-gemini")
@@ -229,8 +228,7 @@ func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
 	stub := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nIFS= read -r body < \"$2\"\nprintf '%%s' \"$body\" > %q\n", filepath.Join(outDir, "argv.txt"), filepath.Join(outDir, "merged.json"))
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "agy"), []byte(stub), 0o700)) // #nosec G306 -- executable test fixture.
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	testutil.ForbidExec(t, &execFunc)
-	require.NoError(t, Launch(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), "AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", settingsFile}))
+	require.NoError(t, launchWithDeps(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), "AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", settingsFile}, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}))
 	argvRaw, err := os.ReadFile(filepath.Join(outDir, "argv.txt")) // #nosec G304 -- test-owned fixture output.
 	require.NoError(t, err)
 	argvLines := strings.Split(strings.TrimSpace(string(argvRaw)), "\n")
