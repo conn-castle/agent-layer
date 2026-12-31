@@ -247,6 +247,32 @@ func mustLoadRun(t *testing.T, root, runID string) RunRecord {
 	return record
 }
 
+// mustUpdateRun applies one evidence change to a run, bypassing its lifecycle.
+func mustUpdateRun(t *testing.T, root, runID string, change func(*RunRecord)) {
+	t.Helper()
+	_, err := updateRunEvidence(filepathForRun(root, runID), func(r *RunRecord) error { change(r); return nil })
+	mustNoErr(t, err)
+}
+
+// settleRecord ends an invocation with confirmed termination before launch.
+func settleRecord(r *RunRecord, state, recovery string) {
+	now := time.Now().UTC()
+	r.State, r.RecoveryState, r.CompletedAt = state, recovery, &now
+	r.LaunchFenced, r.TerminationConfirmed, r.TerminationConfirmedAt = true, true, &now
+	r.TerminationProof = terminationProofPrelaunchNoIntent
+}
+
+// markLauncherDead records a launcher process that no longer exists.
+func markLauncherDead(r *RunRecord) {
+	r.LauncherPID, r.LauncherStartIdentity = 99999999, "gone"
+}
+
+// markReservationExpired backdates a reservation's expiry.
+func markReservationExpired(r *RunRecord) {
+	past := time.Now().UTC().Add(-time.Hour)
+	r.ReservationExpiresAt = &past
+}
+
 func mustLoadSession(t *testing.T, root, name string) Session {
 	t.Helper()
 	session, err := loadSession(root, name)

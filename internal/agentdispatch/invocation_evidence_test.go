@@ -456,20 +456,15 @@ func TestCompletedEmptyAnswerPathIsRetrievalFailure(t *testing.T) {
 	}
 }
 
-func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
-	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	run, _ := newWaitTestRun(t, root)
-	run.Record.State = dispatchStateRunning
-	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
-	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+// holdLockInBackground returns once lock is held and releases it at cleanup.
+func holdLockInBackground(t *testing.T, lock func(hold func() error) error) {
+	t.Helper()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = withRunLock(run.Dir, func() error {
+		_ = lock(func() error {
 			close(started)
 			<-release
 			return nil
@@ -480,6 +475,17 @@ func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
 		<-done
 	})
 	<-started
+}
+
+func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
+	t.Parallel()
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	run, _ := newWaitTestRun(t, root)
+	run.Record.State = dispatchStateRunning
+	run.Record.SupervisorPID = os.Getpid()
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	holdLockInBackground(t, func(hold func() error) error { return withRunLock(run.Dir, hold) })
 	began := time.Now()
 	result := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
@@ -504,22 +510,7 @@ func TestWaitRespectsTimeoutAndConfirmsWithoutSessionLock(t *testing.T) {
 	run.Record.TerminalReason = terminalReasonCancelledByCaller
 	run.Record.TerminalExitCode = ExitTargetFailure
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = withSessionLock(root, session.Name, func() error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	t.Cleanup(func() {
-		close(release)
-		<-done
-	})
-	<-started
+	holdLockInBackground(t, func(hold func() error) error { return withSessionLock(root, session.Name, hold) })
 	began := time.Now()
 	result := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
@@ -551,22 +542,7 @@ func TestInspectReturnsPromptlyWhenRunLockHeld(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, _ := newWaitTestRun(t, root)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = withRunLock(run.Dir, func() error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	t.Cleanup(func() {
-		close(release)
-		<-done
-	})
-	<-started
+	holdLockInBackground(t, func(hold func() error) error { return withRunLock(run.Dir, hold) })
 	var stdout bytes.Buffer
 	began := time.Now()
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
@@ -585,22 +561,7 @@ func TestWaitRespectsCancellationWhileRunLockHeld(t *testing.T) {
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = withRunLock(run.Dir, func() error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	t.Cleanup(func() {
-		close(release)
-		<-done
-	})
-	<-started
+	holdLockInBackground(t, func(hold func() error) error { return withRunLock(run.Dir, hold) })
 	ctx, cancel := context.WithCancel(context.Background())
 	waitDone := make(chan error, 1)
 	go func() {

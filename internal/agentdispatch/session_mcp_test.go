@@ -101,17 +101,39 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				{ID: "proj-mcp", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/proj"},
 			}
 
+			build := func(agent string, env []string) (*dispatchRun, providerCommand) {
+				t.Helper()
+				target, _ := lookupTarget(agent)
+				run := newSkillTestRun(t, root, agent, dispatchMode)
+				cmd, err := buildProviderCommandForSession(target, project, root, env, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, run, io.Discard)
+				if err != nil {
+					t.Fatalf("%s %s/%s: %v", agent, mode, dispatchMode, err)
+				}
+				return run, cmd
+			}
+			// Session servers must be sorted -c overrides whose value contains every want.
+			checkOverrides := func(agent, prefix string, args []string, wants ...string) {
+				t.Helper()
+				find := func(server string) int {
+					return slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, prefix+server+"=") })
+				}
+				alpha, beta := find("alpha-srv"), find("beta-srv")
+				if alpha < 1 || beta < 1 || args[alpha-1] != "-c" || args[beta-1] != "-c" {
+					t.Errorf("%s %s/%s missing session MCP -c flags in %v", agent, mode, dispatchMode, args)
+					return
+				}
+				if alpha > beta {
+					t.Errorf("%s %s/%s session MCP args not sorted deterministically: %v", agent, mode, dispatchMode, args)
+				}
+				for _, want := range wants {
+					if !strings.Contains(args[alpha], want) {
+						t.Errorf("%s %s/%s missing %s in %s", agent, mode, dispatchMode, want, args[alpha])
+					}
+				}
+			}
+
 			// Claude: --mcp-config without --strict-mcp-config; session --allowedTools in all non-YOLO modes without adding project MCP in none/commands.
-			claudeTarget, _ := lookupTarget(AgentClaude)
-			claudeRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchMode)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(claudeRun.Dir) })
-			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, []string{"DISPATCH_CLAUDE_FIXTURE=caller"}, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, claudeRun, io.Discard)
-			if err != nil {
-				t.Fatalf("claude %s/%s: %v", mode, dispatchMode, err)
-			}
+			claudeRun, claudeCmd := build(AgentClaude, []string{"DISPATCH_CLAUDE_FIXTURE=caller"})
 			claudeRTDir, err := sessionRuntime.Dir(claudeRun.Dir)
 			if err != nil {
 				t.Fatal(err)
@@ -156,37 +178,12 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			}
 
 			// Codex: sorted -c mcp_servers.<name>=... with required=true and default_tools_approval_mode="approve".
-			codexTarget, _ := lookupTarget(AgentCodex)
-			codexRun, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchMode)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(codexRun.Dir) })
-			codexCmd, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, codexRun, io.Discard)
-			if err != nil {
-				t.Fatalf("codex %s/%s: %v", mode, dispatchMode, err)
-			}
+			codexRun, codexCmd := build(AgentCodex, nil)
 			// Staged spec must live outside the workspace checkout.
 			if _, statErr := os.Stat(filepath.Join(codexRun.Dir, "session-mcp-spec.json")); !errors.Is(statErr, os.ErrNotExist) {
 				t.Fatalf("codex %s/%s wrote session-mcp-spec.json inside workspace run dir", mode, dispatchMode)
 			}
-			alphaIdx, betaIdx := -1, -1
-			for i := 0; i+1 < len(codexCmd.Args); i++ {
-				if codexCmd.Args[i] == "-c" && strings.HasPrefix(codexCmd.Args[i+1], "mcp_servers.alpha-srv=") {
-					alphaIdx = i
-					if !strings.Contains(codexCmd.Args[i+1], `required=true`) || !strings.Contains(codexCmd.Args[i+1], `default_tools_approval_mode="approve"`) || !strings.Contains(codexCmd.Args[i+1], `"--digest"`) {
-						t.Errorf("codex %s/%s malformed alpha-srv arg: %s", mode, dispatchMode, codexCmd.Args[i+1])
-					}
-				}
-				if codexCmd.Args[i] == "-c" && strings.HasPrefix(codexCmd.Args[i+1], "mcp_servers.beta-srv=") {
-					betaIdx = i
-				}
-			}
-			if alphaIdx < 0 || betaIdx < 0 {
-				t.Errorf("codex %s/%s missing session MCP -c flags in %v", mode, dispatchMode, codexCmd.Args)
-			} else if alphaIdx > betaIdx {
-				t.Errorf("codex %s/%s session MCP args not sorted deterministically: %v", mode, dispatchMode, codexCmd.Args)
-			}
+			checkOverrides(AgentCodex, "mcp_servers.", codexCmd.Args, `required=true`, `default_tools_approval_mode="approve"`, `"--digest"`)
 			if codexCmd.Args[len(codexCmd.Args)-1] != "-" {
 				t.Errorf("codex %s/%s trailing arg = %q, want '-'", mode, dispatchMode, codexCmd.Args[len(codexCmd.Args)-1])
 			}
@@ -195,46 +192,12 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			}
 
 			// Muse: sorted -c mcpServers.<name>=... with mode="required" and without changing approval flags.
-			museTarget, _ := lookupTarget(AgentMuse)
-			museRun, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchMode)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(museRun.Dir) })
-			museCmd, err := buildProviderCommandForSession(museTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, museRun, io.Discard)
-			if err != nil {
-				t.Fatalf("muse %s/%s: %v", mode, dispatchMode, err)
-			}
-			museAlphaIdx, museBetaIdx := -1, -1
-			for i := 0; i+1 < len(museCmd.Args); i++ {
-				if museCmd.Args[i] == "-c" && strings.HasPrefix(museCmd.Args[i+1], "mcpServers.alpha-srv=") {
-					museAlphaIdx = i
-					if !strings.Contains(museCmd.Args[i+1], `"mode":"required"`) || !strings.Contains(museCmd.Args[i+1], `"--digest"`) {
-						t.Errorf("muse %s/%s missing mode=required or --digest in %s", mode, dispatchMode, museCmd.Args[i+1])
-					}
-				}
-				if museCmd.Args[i] == "-c" && strings.HasPrefix(museCmd.Args[i+1], "mcpServers.beta-srv=") {
-					museBetaIdx = i
-				}
-			}
-			if museAlphaIdx < 0 || museBetaIdx < 0 {
-				t.Errorf("muse %s/%s missing session MCP -c flags in %v", mode, dispatchMode, museCmd.Args)
-			} else if museAlphaIdx > museBetaIdx {
-				t.Errorf("muse %s/%s session MCP args not sorted deterministically: %v", mode, dispatchMode, museCmd.Args)
-			}
+			_, museCmd := build(AgentMuse, nil)
+			checkOverrides(AgentMuse, "mcpServers.", museCmd.Args, `"mode":"required"`, `"--digest"`)
 
 			// Grok & Antigravity: ACP transport with sorted --verify-handshake wrapper specs and zero secrets on wire.
 			for _, acpAgent := range []string{AgentGrok, AgentAntigravity} {
-				acpTarget, _ := lookupTarget(acpAgent)
-				acpRun, err := newDispatchRun(root, acpAgent, supportedProviderVersions[acpAgent], dispatchMode)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(acpRun.Dir) })
-				acpCmd, err := buildProviderCommandForSession(acpTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, acpRun, io.Discard)
-				if err != nil {
-					t.Fatalf("%s %s/%s: %v", acpAgent, mode, dispatchMode, err)
-				}
+				_, acpCmd := build(acpAgent, nil)
 				if !acpCmd.UseACP || acpCmd.ACP == nil {
 					t.Fatalf("%s %s/%s did not configure ACP launch", acpAgent, mode, dispatchMode)
 				}
@@ -261,97 +224,47 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 }
 
 func TestClaudeSessionMCPNoSilentDegradation(t *testing.T) {
-	okInit := `{"type":"system","subtype":"init","session_id":"` + runtimeSessionID + `","mcp_servers":[{"name":"agent-layer","status":"connected"},{"name":"wf-a","status":"connected"},{"name":"wf-b","status":"connected"}]}`
-	okResult := `{"type":"result","session_id":"` + runtimeSessionID + `","is_error":false,"result":"done","permission_denials":[]}`
-
-	runStream := func(stream string, expected []string) []providerEvent {
-		var events []providerEvent
-		err := readStructuredEventsWithSessionMCP(strings.NewReader(stream), io.Discard, AgentClaude, runtimeSessionID, false, false, expected, func(event providerEvent) error {
-			events = append(events, event)
-			return nil
-		}, nil)
-		if err != nil {
-			t.Fatalf("readStructuredEventsWithSessionMCP: %v", err)
-		}
-		return events
+	const okResult = `{"type":"result","session_id":"` + runtimeSessionID + `","is_error":false,"result":"done","permission_denials":[]}` + "\n"
+	initEvent := func(servers string) string {
+		return `{"type":"system","subtype":"init","session_id":"` + runtimeSessionID + `","mcp_servers":[` + servers + `]}` + "\n"
 	}
-
-	// All connected -> completes cleanly.
-	events := runStream(okInit+"\n"+okResult+"\n", []string{"wf-a", "wf-b"})
-	if slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventFailure }) {
-		t.Fatalf("connected servers failed unexpectedly: %#v", events)
-	}
-	if !slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventComplete }) {
-		t.Fatalf("connected servers did not complete: %#v", events)
-	}
-
-	// Failed status -> fails immediately with actionable error naming server and status.
-	failedInit := `{"type":"system","subtype":"init","session_id":"` + runtimeSessionID + `","mcp_servers":[{"name":"wf-a","status":"connected"},{"name":"wf-b","status":"failed"}]}`
-	events = runStream(failedInit+"\n"+okResult+"\n", []string{"wf-a", "wf-b"})
-	var failReason string
-	for _, e := range events {
-		if e.Kind == eventFailure {
-			failReason = e.Reason
-			break
-		}
-	}
-	if slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventComplete }) {
-		t.Fatalf("failed server unexpectedly completed: %#v", events)
-	}
-	if !strings.Contains(failReason, "wf-b") || !strings.Contains(failReason, "failed") {
-		t.Fatalf("failed server reason = %q, want mention of wf-b and failed", failReason)
-	}
-
-	// Missing server in init -> fails immediately.
-	missingInit := `{"type":"system","subtype":"init","session_id":"` + runtimeSessionID + `","mcp_servers":[{"name":"wf-a","status":"connected"}]}`
-	events = runStream(missingInit+"\n"+okResult+"\n", []string{"wf-a", "wf-b"})
-	failReason = ""
-	for _, e := range events {
-		if e.Kind == eventFailure {
-			failReason = e.Reason
-			break
-		}
-	}
-	if slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventComplete }) {
-		t.Fatalf("missing server unexpectedly completed: %#v", events)
-	}
-	if !strings.Contains(failReason, "wf-b") || !strings.Contains(failReason, "not initialized") {
-		t.Fatalf("missing server reason = %q, want mention of wf-b and not initialized", failReason)
-	}
-
-	// Nested array under status must not spoof a scalar connected status.
-	nestedStatusInit := `{"type":"system","subtype":"init","session_id":"` + runtimeSessionID + `","mcp_servers":[{"name":"wf-a","status":["connected"]}]}`
-	events = runStream(nestedStatusInit+"\n"+okResult+"\n", []string{"wf-a"})
-	if slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventComplete }) {
-		t.Fatalf("nested array status unexpectedly completed: %#v", events)
-	}
-	if !slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventFailure && strings.Contains(e.Reason, "wf-a") }) {
-		t.Fatalf("nested array status did not fail wf-a: %#v", events)
-	}
-
-	// Required session MCP server appearing after >256 project servers in Claude init must still be retained.
 	var manyServers strings.Builder
-	manyServers.WriteString(`{"type":"system","subtype":"init","session_id":"` + runtimeSessionID + `","mcp_servers":[`)
 	for i := range claudeMCPServersLimit + 5 {
-		if i > 0 {
-			manyServers.WriteByte(',')
-		}
-		_, _ = fmt.Fprintf(&manyServers, `{"name":"proj-%d","status":"connected"}`, i)
+		_, _ = fmt.Fprintf(&manyServers, `{"name":"proj-%d","status":"connected"},`, i)
 	}
-	manyServers.WriteString(`,{"name":"wf-late","status":"connected"}]}`)
-	events = runStream(manyServers.String()+"\n"+okResult+"\n", []string{"wf-late"})
-	if slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventFailure }) ||
-		!slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventComplete }) {
-		t.Fatalf("required session MCP server after index %d was dropped: %#v", claudeMCPServersLimit, events)
-	}
-
-	// Result without any init event -> fails instead of silently succeeding.
-	events = runStream(okResult+"\n", []string{"wf-a"})
-	if slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventComplete }) {
-		t.Fatalf("missing init event still completed: %#v", events)
-	}
-	if !slices.ContainsFunc(events, func(e providerEvent) bool { return e.Kind == eventFailure && strings.Contains(e.Reason, "wf-a") }) {
-		t.Fatalf("missing init event did not report wf-a failure: %#v", events)
+	for _, tc := range []struct {
+		name, init  string
+		expected    []string
+		wantFailure []string // parts of the failure reason; empty when the run completes
+	}{
+		{"all connected", initEvent(`{"name":"agent-layer","status":"connected"},{"name":"wf-a","status":"connected"},{"name":"wf-b","status":"connected"}`), []string{"wf-a", "wf-b"}, nil},
+		{"failed status", initEvent(`{"name":"wf-a","status":"connected"},{"name":"wf-b","status":"failed"}`), []string{"wf-a", "wf-b"}, []string{"wf-b", "failed"}},
+		{"missing server", initEvent(`{"name":"wf-a","status":"connected"}`), []string{"wf-a", "wf-b"}, []string{"wf-b", "not initialized"}},
+		// A nested array must not spoof a scalar connected status.
+		{"nested array status", initEvent(`{"name":"wf-a","status":["connected"]}`), []string{"wf-a"}, []string{"wf-a"}},
+		{"required server after the project server limit", initEvent(manyServers.String() + `{"name":"wf-late","status":"connected"}`), []string{"wf-late"}, nil},
+		{"no init event", "", []string{"wf-a"}, []string{"wf-a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var completed bool
+			var failures []string
+			mustNoErr(t, readStructuredEventsWithSessionMCP(strings.NewReader(tc.init+okResult), io.Discard, AgentClaude, runtimeSessionID, false, false, tc.expected, func(event providerEvent) error {
+				completed = completed || event.Kind == eventComplete
+				if event.Kind == eventFailure {
+					failures = append(failures, event.Reason)
+				}
+				return nil
+			}, nil))
+			wantComplete := len(tc.wantFailure) == 0
+			if completed != wantComplete || (len(failures) == 0) != wantComplete {
+				t.Fatalf("completed = %t with failures %q, want completed = %t", completed, failures, wantComplete)
+			}
+			for _, want := range tc.wantFailure {
+				if !strings.Contains(failures[0], want) {
+					t.Fatalf("failure reason %q does not mention %q", failures[0], want)
+				}
+			}
+		})
 	}
 }
 
@@ -407,7 +320,20 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 
 	// 4. Mark invocation failed (with provider session ID + confirmed termination) and Continue:
 	// session servers must remain attached and be re-validated on Continue.
-	now := time.Now().UTC()
+	failRun := func(runID string) {
+		t.Helper()
+		mustUpdateRun(t, root, runID, func(r *RunRecord) {
+			now := time.Now().UTC()
+			r.State = dispatchStateFailed
+			r.CompletedAt = &now
+			r.TerminalReason = "simulated failure"
+			r.TerminalExitCode = ExitTargetFailure
+			r.ProviderSessionID = runtimeSessionID
+			r.LaunchFenced = true
+			r.TerminationConfirmed = true
+			r.TerminationConfirmedAt = &now
+		})
+	}
 	session.ProviderSessionID = runtimeSessionID
 	session.State = sessionStateDurable
 	session.ActiveRunID = ""
@@ -415,19 +341,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	sessionMCPID := session.SessionMCPID
 	session.SessionMCPID = "" // Saving the mapping again must reuse its published ID.
 	mustNoErr(t, persistSession(root, session))
-	if _, err := updateRunEvidence(filepathForRun(root, reservation.InvocationID), func(r *RunRecord) error {
-		r.State = dispatchStateFailed
-		r.CompletedAt = &now
-		r.TerminalReason = "simulated failure"
-		r.TerminalExitCode = ExitTargetFailure
-		r.ProviderSessionID = runtimeSessionID
-		r.LaunchFenced = true
-		r.TerminationConfirmed = true
-		r.TerminationConfirmedAt = &now
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	failRun(reservation.InvocationID)
 
 	contRes := mustContinue(t, ContinueOptions{
 		Root: root, WorkDir: root, Handle: reservation.Handle, Prompt: "Retry turn",
@@ -456,19 +370,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 		t.Fatalf("pruneDispatchEvidence failed after missing private spec: %v", err)
 	}
 	// Mark the continued run terminal so Continue reaches hydrateSessionMCPServers and fails closed.
-	if _, err := updateRunEvidence(filepathForRun(root, contRes.InvocationID), func(r *RunRecord) error {
-		r.State = dispatchStateFailed
-		r.CompletedAt = &now
-		r.TerminalReason = "simulated failure 2"
-		r.TerminalExitCode = ExitTargetFailure
-		r.ProviderSessionID = runtimeSessionID
-		r.LaunchFenced = true
-		r.TerminationConfirmed = true
-		r.TerminationConfirmedAt = &now
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	failRun(contRes.InvocationID)
 	if err := releaseConversation(root, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: contRes.InvocationID}, Name: reservation.Handle}); err != nil {
 		t.Fatal(err)
 	}

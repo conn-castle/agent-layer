@@ -27,43 +27,22 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 	writeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n'`)
 	reservation := mustReserve(t, ReserveOptions{Root: root})
 	start := func(stdout *bytes.Buffer, launcher workerLauncher) error {
-		return Start(StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Reserved work", Reservation: &reservation.Handle,
-			Stdout: stdout, Env: []string{}, LookPath: mockLookPath(binDir),
-			VersionLookup: supportedVersionsLookup,
-			launchWorker:  launcher,
-		})
+		opts := testStartOpts(root, reservation.Handle, "Reserved work", launcher)
+		opts.Stdout, opts.LookPath = stdout, mockLookPath(binDir)
+		return Start(opts)
 	}
 
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("interrupted start did not reach its worker launch")
-			}
-		}()
-		_ = start(&bytes.Buffer{}, func(_ string, runID string, _ string) (launchedWorker, error) {
-			record := mustLoadRun(t, root, runID)
-			record.LauncherPID = 99999999
-			record.LauncherStartIdentity = "gone"
-			mustNoErr(t, writeRunRecord(filepathForRun(root, runID), &record))
-			panic("start process died before launching its worker")
-		})
-	}()
+	crashDuringWorkerLaunch(t, root, func(launch workerLauncher) error { return start(&bytes.Buffer{}, launch) })
 
 	var repeated bytes.Buffer
 	err := start(&repeated, refuseWorkerLaunch(t, "repeated start launched a second worker"))
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-		t.Fatalf("repeated start error = %v, want exit %d", err, ExitReservationAlreadyStarted)
-	}
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
 	if repeated.Len() != 0 {
 		t.Fatalf("repeated start returned success output: %s", repeated.String())
 	}
 	var waited bytes.Buffer
 	err = Wait(WaitRequest{Root: root, InvocationID: reservation.InvocationID, Stdout: &waited, Timeout: 2 * time.Second})
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitTargetFailure {
-		t.Fatalf("wait after interrupted launch = %v, want exit %d", err, ExitTargetFailure)
-	}
+	requireDispatchExitCode(t, err, ExitTargetFailure)
 	var result Result
 	if err := json.Unmarshal(waited.Bytes(), &result); err != nil || result.State != dispatchStateFailed {
 		t.Fatalf("wait after interrupted launch = %q, %v", waited.String(), err)
@@ -171,12 +150,9 @@ func TestReservedStartLaunchesOnce(t *testing.T) {
 	launcher := fakeWorkerLauncher(&launches)
 	start := func(agent string, prompt string) (Result, error) {
 		var stdout bytes.Buffer
-		err := Start(StartOptions{
-			Root: root, WorkDir: root, Agent: agent, Prompt: prompt, Reservation: &reservation.Handle,
-			Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			launchWorker:  launcher,
-		})
+		opts := testStartOpts(root, reservation.Handle, prompt, launcher)
+		opts.Agent, opts.Stdout = agent, &stdout
+		err := Start(opts)
 		var result Result
 		if err == nil {
 			if decodeErr := json.Unmarshal(stdout.Bytes(), &result); decodeErr != nil {
@@ -208,10 +184,7 @@ func TestReservedStartLaunchesOnce(t *testing.T) {
 			}
 			continue
 		}
-		var exitErr *ExitError
-		if !errors.As(errs[index], &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-			t.Fatalf("concurrent start %d: %v, want exit %d", index, errs[index], ExitReservationAlreadyStarted)
-		}
+		requireDispatchExitCode(t, errs[index], ExitReservationAlreadyStarted)
 		already++
 	}
 	if got := launches.Load(); got != 1 || started != 1 || already != concurrent-1 {
@@ -221,16 +194,13 @@ func TestReservedStartLaunchesOnce(t *testing.T) {
 	// A second start is rejected regardless of whether its arguments match.
 	for _, repeat := range []struct{ agent, prompt string }{{"Codex", "Reserved work"}, {AgentCodex, "Reserved work\n"}} {
 		result, err := start(repeat.agent, repeat.prompt)
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted || result.InvocationID != "" {
+		requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
+		if result.InvocationID != "" {
 			t.Fatalf("repeated start %#v = %#v, %v", repeat, result, err)
 		}
 	}
 	_, err := start(AgentCodex, "Different work")
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-		t.Fatalf("start with different arguments error = %v, want exit %d", err, ExitReservationAlreadyStarted)
-	}
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
 	if got := launches.Load(); got != 1 {
 		t.Fatalf("repeated starts launched %d workers, want 1", got)
 	}
@@ -250,34 +220,20 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)
 	}
 	err := Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), "already active") {
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	if !strings.Contains(err.Error(), "already active") {
 		t.Fatalf("continue during live reserved start claim = %v, want ExitUnavailable", err)
 	}
-	if _, err := updateRunEvidence(filepathForRun(root, reservation.InvocationID), func(current *RunRecord) error {
-		current.LauncherPID = 99999999
-		current.LauncherStartIdentity = "dead-launcher"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustUpdateRun(t, root, reservation.InvocationID, markLauncherDead)
 	err = Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown || strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
+	requireDispatchExitCode(t, err, ExitContinuationAcceptanceUnknown)
+	if strings.Contains(err.Error(), "never started") || !strings.Contains(err.Error(), reservation.InvocationID) {
 		t.Fatalf("continue after an interrupted reserved start = %v", err)
 	}
 	// An expired unstarted reservation is retired on disk and reports exit 81.
 	expiredRes := reserveInTest(t, root)
-	if _, err := updateRunEvidence(filepathForRun(root, expiredRes.InvocationID), func(current *RunRecord) error {
-		past := time.Now().UTC().Add(-time.Minute)
-		current.ReservationExpiresAt = &past
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	err = Continue(ContinueOptions{Root: root, Handle: expiredRes.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationExpired {
-		t.Fatalf("continue expired unretired reservation = %v, want exit %d", err, ExitReservationExpired)
-	}
+	mustUpdateRun(t, root, expiredRes.InvocationID, markReservationExpired)
+	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: expiredRes.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound}), ExitReservationExpired)
 	retired := mustLoadRun(t, root, expiredRes.InvocationID)
 	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
 		t.Fatalf("expired reservation not retired on disk: %#v", retired)
@@ -297,16 +253,10 @@ func TestRepeatedStartAfterInterruptedClaimGuidesInspect(t *testing.T) {
 		t.Fatalf("claim reservation = %t, %v", claimed, err)
 	}
 	var stdout bytes.Buffer
-	err := Start(StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Reserved work", Reservation: &reservation.Handle,
-		Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  refuseWorkerLaunch(t, "repeated start launched a worker"),
-	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-		t.Fatalf("repeated start after interrupted claim = %v, want exit %d", err, ExitReservationAlreadyStarted)
-	}
+	opts := testStartOpts(root, reservation.Handle, "Reserved work", refuseWorkerLaunch(t, "repeated start launched a worker"))
+	opts.Stdout = &stdout
+	err := Start(opts)
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
 	if stdout.Len() != 0 {
 		t.Fatalf("repeated start returned success output: %s", stdout.String())
 	}

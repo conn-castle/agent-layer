@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -286,79 +285,47 @@ func TestStartBlocksNestedDispatchAtDepthOne(t *testing.T) {
 		Root: root, Agent: AgentCodex, Prompt: "Review",
 		Env: []string{clients.EnvDispatchActive + "=3"},
 	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitNested {
-		t.Fatalf("expected nested exit, got %T: %v", err, err)
-	}
+	exitErr := requireDispatchExitError(t, err, ExitNested)
 	if !strings.Contains(exitErr.Error(), "built-in subagent tool") {
 		t.Fatalf("expected nested-dispatch error to mention the built-in subagent tool, got %q", exitErr.Error())
 	}
 }
 
-func TestDispatchAllowsNestedDispatchWithinDefaultDepth(t *testing.T) {
+func TestDispatchAllowsNestedDispatchWithinDepth(t *testing.T) {
 	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	binDir := t.TempDir()
-	logPath := filepath.Join(t.TempDir(), "codex.log")
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"codex ok"}\n'`)
-	var stdout bytes.Buffer
-	err := executeFreshDispatch(dispatchExecRequest{
-		Root:   root,
-		Agent:  AgentCodex,
-		Prompt: "Review",
-		Env: []string{
-			"PATH=" + testPath(binDir),
-			clients.EnvDispatchActive + "=2",
-			"AL_TEST_LOG=" + logPath,
-		},
-		Stdout:   &stdout,
-		Stderr:   &bytes.Buffer{},
-		LookPath: mockLookPath(binDir),
-	})
-	if err != nil {
-		t.Fatalf("dispatch error: %v", err)
+	for _, tc := range []struct {
+		name             string
+		maxDepth         int
+		active, wantNext string
+	}{
+		{"default", 0, "2", "3"},
+		{"configured", 2, "1", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: tc.maxDepth})
+			binDir := t.TempDir()
+			logPath := filepath.Join(t.TempDir(), "codex.log")
+			writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"codex ok"}\n'`)
+			var stdout bytes.Buffer
+			mustNoErr(t, executeFreshDispatch(dispatchExecRequest{
+				Root: root, Agent: AgentCodex, Prompt: "Review", Stdout: &stdout, LookPath: mockLookPath(binDir),
+				Env: []string{"PATH=" + testPath(binDir), clients.EnvDispatchActive + "=" + tc.active, "AL_TEST_LOG=" + logPath},
+			}))
+			if stdout.String() != "codex ok" {
+				t.Fatalf("stdout = %q", stdout.String())
+			}
+			assertFileContains(t, logPath, clients.EnvDispatchActive+"="+tc.wantNext)
+			// Positive env-passthrough contract: dispatch creates a per-run directory
+			// via run.Create and exports AL_RUN_DIR / AL_RUN_ID via BuildEnv.
+			assertFileContains(t, logPath, "AL_RUN_DIR=")
+			assertFileContains(t, logPath, "AL_RUN_ID=")
+			assertFileContains(t, logPath, updatewarn.EnvSuppress+"=1")
+			// Negative env-passthrough contract: BuildEnv strips AL_SHIM_ACTIVE so the
+			// shim marker does not leak into the dispatched child env.
+			assertFileDoesNotContain(t, logPath, "AL_SHIM_ACTIVE=")
+		})
 	}
-	if stdout.String() != "codex ok" {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	assertFileContains(t, logPath, clients.EnvDispatchActive+"=3")
-	// Positive env-passthrough contract: dispatch creates a per-run directory
-	// via run.Create and exports AL_RUN_DIR / AL_RUN_ID via BuildEnv.
-	assertFileContains(t, logPath, "AL_RUN_DIR=")
-	assertFileContains(t, logPath, "AL_RUN_ID=")
-	assertFileContains(t, logPath, updatewarn.EnvSuppress+"=1")
-	// Negative env-passthrough contract: BuildEnv strips AL_SHIM_ACTIVE so the
-	// shim marker does not leak into the dispatched child env.
-	assertFileDoesNotContain(t, logPath, "AL_SHIM_ACTIVE=")
-}
-
-func TestDispatchAllowsNestedDispatchWithinConfiguredDepth(t *testing.T) {
-	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 2})
-	binDir := t.TempDir()
-	logPath := filepath.Join(t.TempDir(), "codex.log")
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"codex ok"}\n'`)
-	var stdout bytes.Buffer
-	err := executeFreshDispatch(dispatchExecRequest{
-		Root:   root,
-		Agent:  AgentCodex,
-		Prompt: "Review",
-		Env: []string{
-			"PATH=" + testPath(binDir),
-			clients.EnvDispatchActive + "=1",
-			"AL_TEST_LOG=" + logPath,
-		},
-		Stdout:   &stdout,
-		Stderr:   &bytes.Buffer{},
-		LookPath: mockLookPath(binDir),
-	})
-	if err != nil {
-		t.Fatalf("dispatch error: %v", err)
-	}
-	if stdout.String() != "codex ok" {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	assertFileContains(t, logPath, clients.EnvDispatchActive+"=2")
 }
 
 func TestStartBlocksNestedDispatchAtConfiguredDepth(t *testing.T) {
@@ -368,10 +335,7 @@ func TestStartBlocksNestedDispatchAtConfiguredDepth(t *testing.T) {
 		Root: root, Agent: AgentCodex, Prompt: "Review",
 		Env: []string{clients.EnvDispatchActive + "=2"},
 	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitNested {
-		t.Fatalf("expected nested exit, got %T: %v", err, err)
-	}
+	requireDispatchExitCode(t, err, ExitNested)
 }
 
 func TestStartRejectsInvalidDispatchDepthEnv(t *testing.T) {
@@ -386,10 +350,7 @@ func TestStartRejectsInvalidDispatchDepthEnv(t *testing.T) {
 				Root: root, Agent: AgentCodex, Prompt: "Review",
 				Env: []string{clients.EnvDispatchActive + "=" + value},
 			})
-			var exitErr *ExitError
-			if !errors.As(err, &exitErr) || exitErr.Code != ExitNested {
-				t.Fatalf("expected nested exit, got %T: %v", err, err)
-			}
+			exitErr := requireDispatchExitError(t, err, ExitNested)
 			if !strings.Contains(exitErr.Error(), clients.EnvDispatchActive) {
 				t.Fatalf("expected %s in error, got %q", clients.EnvDispatchActive, exitErr.Error())
 			}
@@ -397,98 +358,38 @@ func TestStartRejectsInvalidDispatchDepthEnv(t *testing.T) {
 	}
 }
 
-func TestRunAntigravityUsesConfiguredModel(t *testing.T) {
+func TestRunAntigravitySelectsModel(t *testing.T) {
 	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{AntigravityModel: "Gemini 3.1 Pro (High)"})
-	binDir := t.TempDir()
-	logPath := filepath.Join(t.TempDir(), "agy.log")
-	writeDispatchStub(t, binDir, "agy", antigravityStructuredOK)
-	env := []string{
-		"PATH=" + testPath(binDir),
-		"AL_TEST_LOG=" + logPath,
+	const configured = "Gemini 3.1 Pro (High)"
+	for _, tc := range []struct{ name, configured, model, effort, answer, wantModel string }{
+		{"configured model", configured, "", "", "agy ok", configured},
+		{"model override", configured, "Gemini 3.5 Flash (High)", "", "agy ok", "Gemini 3.5 Flash (High)"},
+		{"exact slug with effort", "", "gemini-helium-xhigh", "xhigh", "agy structured ok", "gemini-helium-xhigh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeDispatchRepo(t, dispatchRepoConfig{AntigravityModel: tc.configured})
+			binDir := t.TempDir()
+			logPath := filepath.Join(t.TempDir(), "agy.log")
+			writeDispatchStub(t, binDir, "agy", antigravityStructuredOK)
+			var stdout bytes.Buffer
+			mustNoErr(t, executeFreshDispatch(dispatchExecRequest{
+				Root: root, Agent: AgentAntigravity, Model: tc.model, ReasoningEffort: tc.effort, Prompt: "Review",
+				Env:    []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath, "AL_TEST_AGY_ANSWER=" + tc.answer},
+				Stdout: &stdout, LookPath: mockLookPath(binDir),
+			}))
+			if stdout.String() != tc.answer {
+				t.Fatalf("stdout = %q", stdout.String())
+			}
+			assertFileContains(t, logPath, "ARG_0=acp")
+			assertFileContains(t, logPath, "ARG_1=--stdio")
+			assertFileContains(t, logPath, `"method":"session/set_model"`)
+			assertFileContains(t, logPath, `"modelId":"`+tc.wantModel+`"`)
+			if tc.wantModel != configured {
+				assertFileDoesNotContain(t, logPath, configured)
+			}
+		})
 	}
-	var stdout bytes.Buffer
-	err := executeFreshDispatch(dispatchExecRequest{
-		Root:     root,
-		Agent:    AgentAntigravity,
-		Prompt:   "Review",
-		Env:      env,
-		Stdout:   &stdout,
-		Stderr:   &bytes.Buffer{},
-		LookPath: mockLookPath(binDir),
-	})
-	if err != nil {
-		t.Fatalf("dispatch error: %v", err)
-	}
-	if stdout.String() != "agy ok" {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	assertFileContains(t, logPath, "ARG_0=acp")
-	assertFileContains(t, logPath, "ARG_1=--stdio")
-	assertFileContains(t, logPath, `"method":"session/set_model"`)
-	assertFileContains(t, logPath, `"modelId":"Gemini 3.1 Pro (High)"`)
-}
-
-func TestRunAntigravityUsesModelOverride(t *testing.T) {
-	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{AntigravityModel: "Gemini 3.1 Pro (High)"})
-	binDir := t.TempDir()
-	logPath := filepath.Join(t.TempDir(), "agy.log")
-	writeDispatchStub(t, binDir, "agy", antigravityStructuredOK)
-	env := []string{
-		"PATH=" + testPath(binDir),
-		"AL_TEST_LOG=" + logPath,
-	}
-	var stdout bytes.Buffer
-	err := executeFreshDispatch(dispatchExecRequest{
-		Root:     root,
-		Agent:    AgentAntigravity,
-		Model:    "Gemini 3.5 Flash (High)",
-		Prompt:   "Review",
-		Env:      env,
-		Stdout:   &stdout,
-		Stderr:   &bytes.Buffer{},
-		LookPath: mockLookPath(binDir),
-	})
-	if err != nil {
-		t.Fatalf("dispatch error: %v", err)
-	}
-	if stdout.String() != "agy ok" {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	assertFileContains(t, logPath, `"method":"session/set_model"`)
-	assertFileContains(t, logPath, `"modelId":"Gemini 3.5 Flash (High)"`)
-	assertFileDoesNotContain(t, logPath, "Gemini 3.1 Pro (High)")
-}
-
-func TestRunAntigravityExactSlugCapturesStructuredEvents(t *testing.T) {
-	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	binDir := t.TempDir()
-	logPath := filepath.Join(t.TempDir(), "agy.log")
-	writeDispatchStub(t, binDir, "agy", antigravityStructuredOK)
-	var stdout bytes.Buffer
-	err := executeFreshDispatch(dispatchExecRequest{
-		Root:            root,
-		Agent:           AgentAntigravity,
-		Model:           "gemini-helium-xhigh",
-		ReasoningEffort: "xhigh",
-		Prompt:          "Review",
-		Env:             []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath, "AL_TEST_AGY_ANSWER=agy structured ok"},
-		Stdout:          &stdout,
-		Stderr:          &bytes.Buffer{},
-		LookPath:        mockLookPath(binDir),
-	})
-	if err != nil {
-		t.Fatalf("exact-slug dispatch error: %v", err)
-	}
-	if stdout.String() != "agy structured ok" {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	assertFileContains(t, logPath, "ARG_0=acp")
-	assertFileContains(t, logPath, "ARG_1=--stdio")
-	assertFileContains(t, logPath, `"method":"session/set_model"`)
-	assertFileContains(t, logPath, `"modelId":"gemini-helium-xhigh"`)
 }
 
 func TestRunAntigravityRejectsEmptySessionID(t *testing.T) {
@@ -729,10 +630,7 @@ printf '{"type":"agent_message","message":"ok"}\n'
 		Stderr:   &stderr,
 		LookPath: mockLookPath(binDir),
 	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitTargetFailure {
-		t.Fatalf("expected ExitTargetFailure (70), got %T: %v", err, err)
-	}
+	requireDispatchExitCode(t, err, ExitTargetFailure)
 	if strings.Contains(stderr.String(), "bogus-rejected-model is not recognized") {
 		t.Fatalf("provider stderr leaked to caller: %q", stderr.String())
 	}

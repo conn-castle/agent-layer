@@ -1,7 +1,6 @@
 package agentdispatch
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -53,18 +52,12 @@ func TestBuildChildPromptExactBytes(t *testing.T) {
 
 func TestBuildChildPromptRequiresPromptOrSkill(t *testing.T) {
 	_, err := BuildChildPrompt(&config.ProjectConfig{}, AgentCodex, "", "")
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUsage {
-		t.Fatalf("expected ExitUsage, got %T: %v", err, err)
-	}
+	requireDispatchExitCode(t, err, ExitUsage)
 }
 
 func TestBuildChildPromptMissingSkill(t *testing.T) {
 	_, err := BuildChildPrompt(&config.ProjectConfig{}, AgentCodex, "Review", "missing")
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitConfig {
-		t.Fatalf("expected ExitConfig, got %T: %v", err, err)
-	}
+	requireDispatchExitCode(t, err, ExitConfig)
 }
 
 // TestValidateSkillProjectionRejectsSymlink exercises F6: a synced

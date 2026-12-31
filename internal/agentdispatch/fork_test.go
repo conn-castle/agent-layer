@@ -208,11 +208,7 @@ func TestForkChildWithoutProviderSessionCannotContinue(t *testing.T) {
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	_, err = persistConfirmedTermination(run.Dir, nil)
 	mustNoErr(t, err)
-	var exit *ExitError
-	err = Continue(ContinueOptions{Root: root, Handle: child.Name, Prompt: "x", Stdout: &bytes.Buffer{}})
-	if !errors.As(err, &exit) || exit.Code != ExitContinuationAcceptanceUnknown {
-		t.Fatalf("continued a failed fork: %v", err)
-	}
+	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: child.Name, Prompt: "x", Stdout: &bytes.Buffer{}}), ExitContinuationAcceptanceUnknown)
 }
 
 func TestForkRefusesIsolatedSource(t *testing.T) {
