@@ -75,23 +75,36 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	// Validate the small base config before opening the lock so missing or
-	// invalid projects keep their direct user-facing errors. Skill trees are
-	// loaded only once, inside the locked combined snapshot below.
-	if _, err := config.LoadConfigFS(os.DirFS(configRoot), configRoot, config.DefaultPaths(configRoot).ConfigPath); err != nil {
+	// Validate the small base config before opening the lock so missing,
+	// invalid, or disabled projects fail without creating the lock or running
+	// import recovery/pruning. Skill trees are loaded only once, inside the
+	// locked combined snapshot below.
+	baseConfig, err := config.LoadConfigFS(os.DirFS(configRoot), configRoot, config.DefaultPaths(configRoot).ConfigPath)
+	if err != nil {
+		return err
+	}
+	if err := ensureEnabled(name, enabled(baseConfig)); err != nil {
 		return err
 	}
 	var project *config.ProjectConfig
 	var result *sync.Result
 	policy := sync.PolicyForEnv(nil)
-	err := policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	err = policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		if err := ensureEnabled(name, enabled(&loaded.Config)); err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		project = loaded
+		// Sync writes in steps without rollback. Once it starts, let it finish
+		// updating generated files and the linked worktree stamp under the lock.
 		var runErr error
-		result, runErr = policy.EnsureLockedProjectForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, loaded)
-		return runErr
+		result, runErr = policy.EnsureLockedProjectForWorkspace(context.WithoutCancel(ctx), sync.RealSystem{}, configRoot, workspaceRoot, loaded)
+		if runErr != nil {
+			return runErr
+		}
+		return ctx.Err()
 	})
 	if err != nil {
 		return err

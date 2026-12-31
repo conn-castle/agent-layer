@@ -126,7 +126,7 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 	mutated := []byte("---\nname: alpha\ndescription: mutated\n---\nnew bytes")
 	var selectorCalls atomic.Int32
 	err = RunWithStderr(context.Background(), root, "antigravity", func(cfg *config.Config) *bool {
-		if selectorCalls.Add(1) == 1 {
+		if selectorCalls.Add(1) == 2 {
 			if writeErr := os.WriteFile(source, mutated, 0o600); writeErr != nil {
 				t.Fatalf("mutate source: %v", writeErr)
 			}
@@ -136,8 +136,8 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := selectorCalls.Load(); got != 1 {
-		t.Fatalf("expected enabled selector to run once, got %d", got)
+	if got := selectorCalls.Load(); got != 2 {
+		t.Fatalf("expected enabled selector to run twice (pre-lock and locked), got %d", got)
 	}
 	projected, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md")) // #nosec G304 -- test-controlled path.
 	if err != nil || string(projected) != string(original) {
@@ -150,24 +150,54 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 }
 
 func TestRunRespectsCanceledContext(t *testing.T) {
-	root := t.TempDir()
-	minimalRepo().write(t, root)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	t.Run("canceled before lock", func(t *testing.T) {
+		root := t.TempDir()
+		minimalRepo().write(t, root)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
 
-	launched := false
-	err := RunWithStderr(ctx, root, "antigravity", func(cfg *config.Config) *bool {
-		return cfg.Agents.Antigravity.Enabled
-	}, func(*config.ProjectConfig, *run.Info, []string, []string) error {
-		launched = true
-		return nil
-	}, false, nil, "v1.0.0", os.Stderr)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
-	if launched {
-		t.Fatal("launch should not run when context is canceled")
-	}
+		launched := false
+		err := RunWithStderr(ctx, root, "antigravity", func(cfg *config.Config) *bool {
+			return cfg.Agents.Antigravity.Enabled
+		}, func(*config.ProjectConfig, *run.Info, []string, []string) error {
+			launched = true
+			return nil
+		}, false, nil, "v1.0.0", os.Stderr)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if launched {
+			t.Fatal("launch should not run when context is canceled")
+		}
+	})
+
+	t.Run("canceled after load skips sync and launch", func(t *testing.T) {
+		root := t.TempDir()
+		minimalRepo().write(t, root)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var calls atomic.Int32
+		launched := false
+		err := RunWithStderr(ctx, root, "antigravity", func(cfg *config.Config) *bool {
+			if calls.Add(1) == 2 {
+				cancel()
+			}
+			return cfg.Agents.Antigravity.Enabled
+		}, func(*config.ProjectConfig, *run.Info, []string, []string) error {
+			launched = true
+			return nil
+		}, false, nil, "v1.0.0", os.Stderr)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if launched {
+			t.Fatal("launch should not run when context is canceled")
+		}
+		if _, statErr := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected sync to be skipped after pre-sync cancel, stat err=%v", statErr)
+		}
+	})
 }
 
 func TestRunDisabled(t *testing.T) {
@@ -182,6 +212,9 @@ func TestRunDisabled(t *testing.T) {
 	}, false, nil, "v1.0.0", os.Stderr)
 	if err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected disabled error, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, ".agent-layer", "sync.lock")); !os.IsNotExist(statErr) {
+		t.Fatalf("disabled launch should fail before creating project lock, stat err=%v", statErr)
 	}
 }
 
