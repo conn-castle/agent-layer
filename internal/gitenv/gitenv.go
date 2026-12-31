@@ -31,6 +31,22 @@ var discoveryVariables = []string{
 	"GIT_PREFIX",
 }
 
+// nonInteractiveVariables are dropped by FilterNonInteractive. GIT_NAMESPACE
+// stays out of discoveryVariables so launched agent sessions keep user-selected
+// ref namespaces; pathspec overrides would change how git reads literal paths;
+// the rest are replaced with values that disable prompts and optional locks.
+var nonInteractiveVariables = []string{
+	"GIT_NAMESPACE",
+	"GIT_LITERAL_PATHSPECS",
+	"GIT_GLOB_PATHSPECS",
+	"GIT_NOGLOB_PATHSPECS",
+	"GIT_ICASE_PATHSPECS",
+	"GIT_TERMINAL_PROMPT",
+	"GIT_ASKPASS",
+	"SSH_ASKPASS",
+	"GIT_OPTIONAL_LOCKS",
+}
+
 // WithoutDiscovery returns the current process environment with every
 // repository-discovery variable removed, so git resolves the repository from the
 // directory it is given. Assign it to exec.Cmd.Env whenever a git subprocess is
@@ -44,6 +60,17 @@ func WithoutDiscovery() []string {
 // configuration overrides.
 func FilterDiscovery(environ []string) []string {
 	return withoutDiscovery(environ)
+}
+
+// FilterNonInteractive returns a copy of environ with discovery and pathspec
+// variables removed and credential prompts and optional index locks disabled,
+// so git fails fast instead of blocking on a terminal.
+func FilterNonInteractive(environ []string) []string {
+	cleaned := slices.DeleteFunc(withoutDiscovery(environ), func(entry string) bool {
+		name, _, found := strings.Cut(entry, "=")
+		return found && slices.Contains(nonInteractiveVariables, name)
+	})
+	return append(cleaned, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_OPTIONAL_LOCKS=0")
 }
 
 // withoutDiscovery filters an explicit environment, so the behavior is testable

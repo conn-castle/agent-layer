@@ -26,6 +26,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
@@ -531,10 +532,27 @@ func LegacyInstruction(name string) string {
 
 // RecoverBoth uses trusted coordinates for both kinds before any source consumer.
 func RecoverBoth(root string) error {
-	return RecoverBothInDir(filepath.Join(root, ".agent-layer"))
+	return RecoverBothInDir(filepath.Join(root, projectpaths.AgentLayerDir))
 }
 
-const kindInstructions = "instructions"
+func recoveryTargetsInDir(base string) []Targets {
+	configPath := filepath.Join(base, projectpaths.ConfigFileName)
+	return []Targets{
+		{
+			ImportedSkillsDir: filepath.Join(base, projectpaths.ImportedSkillsDirName),
+			LocalSkillsDir:    filepath.Join(base, projectpaths.SkillsDirName),
+			SkillsLockPath:    filepath.Join(base, projectpaths.SkillsLockFileName),
+			ConfigPath:        configPath,
+		},
+		{
+			ImportedSkillsDir: filepath.Join(base, projectpaths.ImportedInstructionsDirName),
+			LocalSkillsDir:    filepath.Join(base, projectpaths.InstructionsDirName),
+			SkillsLockPath:    filepath.Join(base, projectpaths.InstructionsLockFileName),
+			ConfigPath:        configPath,
+			ExactFiles:        true,
+		},
+	}
+}
 
 // RecoverBothInDir recovers interrupted skill and instruction transactions rooted
 // directly under base (such as <repo>/.agent-layer or <userConfigDir>).
@@ -542,16 +560,14 @@ func RecoverBothInDir(base string) error {
 	if _, err := recoveryDirectoryExists(base); err != nil {
 		return err
 	}
-	var targets []Targets
-	for _, kind := range []string{"skills", kindInstructions} {
-		target := Targets{ImportedSkillsDir: filepath.Join(base, kind+"-imported"), LocalSkillsDir: filepath.Join(base, kind), SkillsLockPath: filepath.Join(base, kind+".lock.json"), ConfigPath: filepath.Join(base, "config.toml"), ExactFiles: kind == kindInstructions}
+	targets := recoveryTargetsInDir(base)
+	for _, target := range targets {
 		if err := validateRecoveryRoots(target, false); err != nil {
 			return err
 		}
 		if err := CheckAdoptionStaging(StagingRoot(target.ImportedSkillsDir)); err != nil {
 			return err
 		}
-		targets = append(targets, target)
 	}
 	for _, target := range targets {
 		if err := Recover(target); err != nil {
@@ -568,8 +584,7 @@ func HasPendingStagingInDir(base string) (string, error) {
 	if err != nil || !exists {
 		return "", err
 	}
-	for _, kind := range []string{"skills", kindInstructions} {
-		target := Targets{ImportedSkillsDir: filepath.Join(base, kind+"-imported"), LocalSkillsDir: filepath.Join(base, kind), SkillsLockPath: filepath.Join(base, kind+".lock.json"), ConfigPath: filepath.Join(base, "config.toml"), ExactFiles: kind == kindInstructions}
+	for _, target := range recoveryTargetsInDir(base) {
 		if err := validateRecoveryRoots(target, false); err != nil {
 			return "", err
 		}

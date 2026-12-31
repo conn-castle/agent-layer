@@ -17,8 +17,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
@@ -39,10 +39,6 @@ const (
 	TrackingPinned = "pinned"
 )
 
-// commitIDLengths are the object-id widths Git uses. Anything else is not an
-// object id and must never reach a Git command or a merge-base comparison.
-var commitIDLengths = map[int]struct{}{40: {}, 64: {}}
-
 // treeHashPrefix is the algorithm prefix every canonical skill tree hash
 // carries. skilltree.Tree.Hash is the only producer.
 const treeHashPrefix = "sha256:"
@@ -53,11 +49,11 @@ const treeHashField = "tree_hash"
 // these instead of guessing whether a configured ref names a branch.
 const (
 	// RefKindBranch marks a ref resolved to refs/heads/<name>.
-	RefKindBranch = "branch"
+	RefKindBranch = gitref.RefKindBranch
 	// RefKindTag marks a ref resolved to refs/tags/<name>.
-	RefKindTag = "tag"
+	RefKindTag = gitref.RefKindTag
 	// RefKindCommit marks a ref given directly as an object id.
-	RefKindCommit = "commit"
+	RefKindCommit = gitref.RefKindCommit
 )
 
 // ErrMissing reports that no lockfile exists yet. Callers distinguish this from
@@ -268,137 +264,16 @@ func FindOverlap(paths []string) (ancestor string, current string, overlaps bool
 	return "", "", false
 }
 
-// ValidateRepository rejects a repository reference that embeds a literal
-// credential, while accepting one that references a secret by placeholder.
-//
-// A repository URL is written into config.toml, copied into this lockfile, and
-// printed in status output and Git command errors. A literal secret would be
-// published to all three, so it is refused. A `${AL_*}` placeholder is not a
-// secret: the placeholder text is what stays canonical everywhere, and the
-// value it names is resolved only at the Git access boundary. That mirrors how
-// MCP server URLs and headers reference secrets.
-//
-// A literal credential can reach a URL three ways, and all three are refused: a
-// password component, userinfo on any scheme that is not a known identity-only
-// transport, and a value under a secret-like query key. Only the scp-like
-// `user@host:path` form and an `ssh://user@host/path` or `git://user@host/path`
-// username are ordinary identifiers rather than secrets, so only those stay
-// accepted literally.
+// ValidateRepository delegates to gitref.ValidateRepository to keep skilllock's
+// validation surface intact without owning generic Git URL rules.
 func ValidateRepository(repository string) error {
-	// The AL_ namespace is the only one `.agent-layer/.env` exposes, so any
-	// other placeholder can never resolve and is reported now rather than as a
-	// missing value at the first Git access.
-	for _, name := range envref.Names(repository) {
-		if !envref.IsAgentLayerName(name) {
-			return fmt.Errorf("placeholder ${%s} is outside the %s namespace that .agent-layer/.env provides", name, envref.AgentLayerPrefix)
-		}
-	}
-
-	// A credential can ride in the query string as well as in userinfo. The key
-	// vocabulary is the one the MCP policy warning already uses, so both places
-	// agree on what counts as a secret parameter.
-	if key, found := envref.LiteralSecretQueryKey(repository); found {
-		return fmt.Errorf("repository URL embeds a literal secret in its %q query parameter; reference it as ${%sNAME} from .agent-layer/.env, or let a Git credential helper or SSH supply the credential",
-			key, envref.AgentLayerPrefix)
-	}
-
-	scheme, rest, ok := strings.Cut(repository, "://")
-	if !ok {
-		return validateRepositoryTransport(repository)
-	}
-	authority, _, _ := strings.Cut(rest, "/")
-	// Userinfo ends at the last "@" in the authority, so a literal "@" inside a
-	// password is not mistaken for the host separator.
-	at := strings.LastIndex(authority, "@")
-	if at < 0 {
-		return validateRepositoryTransport(repository)
-	}
-	userinfo := authority[:at]
-	username, password, hasPassword := strings.Cut(userinfo, ":")
-
-	// The rejected value is never echoed back: repeating it in the error would
-	// reproduce the exposure this rule exists to prevent.
-	switch {
-	case hasPassword && !envref.IsEntirelyPlaceholders(password):
-		return fmt.Errorf("repository URL embeds a literal password; reference it as ${%sNAME} from .agent-layer/.env, or let a Git credential helper or SSH supply it", envref.AgentLayerPrefix)
-	case !hasPassword && !allowsLiteralUsername(scheme) && !envref.IsEntirelyPlaceholders(username):
-		return fmt.Errorf("repository URL embeds literal credentials in its userinfo; reference them as ${%sNAME} from .agent-layer/.env, or let a Git credential helper or SSH supply them", envref.AgentLayerPrefix)
-	}
-	return validateRepositoryTransport(repository)
+	return gitref.ValidateRepository(repository)
 }
 
-func validateRepositoryTransport(repository string) error {
-	if index := strings.Index(repository, "::"); index > 0 && isLiteralScheme(repository[:index]) {
-		return fmt.Errorf("repository remote-helper transport %q is not supported; use https, ssh, git, file, an scp-style SSH reference, or a local path", strings.ToLower(repository[:index]))
-	}
-	if scheme, explicit := explicitGitTransport(repository); explicit && !allowedGitTransport(scheme) {
-		return fmt.Errorf("repository transport %q is not supported; use https, ssh, git, file, an scp-style SSH reference, or a local path", scheme)
-	}
-	return nil
+// TrimRefPadding delegates to gitref.TrimRefPadding.
+func TrimRefPadding(ref string) string {
+	return gitref.TrimRefPadding(ref)
 }
-
-// explicitGitTransport returns a literal URL transport. Local paths and
-// scp-style SSH references have no explicit transport and remain supported.
-// Remote helpers are rejected before this function. Placeholder-built schemes
-// are resolved only at execution, where the runner's protocol allowlist is
-// authoritative.
-func explicitGitTransport(repository string) (string, bool) {
-	index := strings.Index(repository, "://")
-	if index > 0 {
-		scheme := repository[:index]
-		if isLiteralScheme(scheme) {
-			return strings.ToLower(scheme), true
-		}
-	}
-	return "", false
-}
-
-func isLiteralScheme(value string) bool {
-	for index, char := range value {
-		switch {
-		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z':
-		case index > 0 && char >= '0' && char <= '9':
-		case index > 0 && (char == '+' || char == '-' || char == '.'):
-		default:
-			return false
-		}
-	}
-	return value != ""
-}
-
-func allowedGitTransport(scheme string) bool {
-	switch scheme {
-	case "https", "ssh", "git", "file":
-		return true
-	default:
-		return false
-	}
-}
-
-// identityOnlySchemes are the transports whose userinfo names an account rather
-// than carrying a credential, so a literal username stays acceptable.
-var identityOnlySchemes = map[string]struct{}{
-	"ssh": {},
-	"git": {},
-}
-
-// allowsLiteralUsername reports whether a bare literal username is an identity
-// on this scheme rather than a token.
-//
-// Only the named transports qualify. Every other scheme — including one built
-// from a placeholder, whose resolved value is unknowable here — is treated as
-// possibly web, because `${AL_SCHEME}://token@host` would otherwise hand git
-// `https://token@host` while passing validation.
-func allowsLiteralUsername(scheme string) bool {
-	_, ok := identityOnlySchemes[strings.ToLower(strings.TrimSpace(scheme))]
-	return ok
-}
-
-// TrimRefPadding removes incidental ASCII whitespace around a configured Git
-// ref or branch name. Git rejects ASCII space and control characters in ref
-// names, so this never changes a valid ref, while Unicode whitespace, which Git
-// accepts inside names, is preserved.
-func TrimRefPadding(ref string) string { return strings.Trim(ref, " \t\n\v\f\r") }
 
 // requiredField is one lock field that must be non-empty after trim. Native Git
 // refs use TrimRefPadding so a Unicode-whitespace name still counts as present.
@@ -480,7 +355,7 @@ func validateEntry(entry Entry, instructions bool) error {
 		// entry from the source-advance check while never advancing.
 		return fmt.Errorf("tracking %q requires ref_kind %q, not %q", TrackingTracked, RefKindBranch, entry.RefKind)
 	}
-	if err := validateCommitID(entry.Commit); err != nil {
+	if err := gitref.ValidateCommitID(entry.Commit); err != nil {
 		return fmt.Errorf("commit %q is invalid: %w", entry.Commit, err)
 	}
 	if entry.RefKind == RefKindCommit && entry.ResolvedRef != entry.Commit {
@@ -516,7 +391,7 @@ func validatePublication(publication Publication) error {
 	if publication.Branch != TrimRefPadding(publication.Branch) {
 		return fmt.Errorf("branch %q is not normalized", publication.Branch)
 	}
-	if err := validateCommitID(publication.Commit); err != nil {
+	if err := gitref.ValidateCommitID(publication.Commit); err != nil {
 		return fmt.Errorf("commit %q is invalid: %w", publication.Commit, err)
 	}
 	if err := validateTreeHash(publication.TreeHash); err != nil {
@@ -538,13 +413,6 @@ func validateSkillName(name string) error {
 		return fmt.Errorf("name %q must not start with a dot", name)
 	}
 	return nil
-}
-
-func validateCommitID(commit string) error {
-	if _, ok := commitIDLengths[len(commit)]; !ok {
-		return fmt.Errorf("a git object id is 40 or 64 hexadecimal characters")
-	}
-	return requireHex(commit)
 }
 
 func validateTreeHash(hash string) error {

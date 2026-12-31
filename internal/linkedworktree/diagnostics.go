@@ -12,11 +12,11 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
-	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -179,21 +179,17 @@ func InspectWarnings(configRoot, workspaceRoot string) []warnings.Warning {
 // IgnoredPaths checks Git's effective rules for sync outputs. Empty directories
 // must also be ignored after sync replaces them with symlinks.
 func IgnoredPaths(ctx context.Context, workspaceRoot string, paths []string, emptyDirs ...string) (bool, error) {
-	runner, err := gitrepo.NewRunner(nil)
-	if err != nil {
-		return false, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ignored, err := runner.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
+	ignored, err := root.IgnoredWorktreePaths(ctx, workspaceRoot, paths)
 	if err != nil || !ignored {
 		return false, err
 	}
 	for _, path := range emptyDirs {
-		pattern, err := runner.WorktreeIgnorePattern(ctx, workspaceRoot, path)
+		pattern, err := root.WorktreeIgnorePattern(ctx, workspaceRoot, path)
 		if err == nil && strings.HasSuffix(pattern, "/") {
 			// A directory-only rule suffices only if the parent is ignored.
-			pattern, err = runner.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
+			pattern, err = root.WorktreeIgnorePattern(ctx, workspaceRoot, filepath.Dir(path))
 		}
 		if err != nil || pattern == "" {
 			// Unconfirmed coverage counts as missing so the warning still appears.

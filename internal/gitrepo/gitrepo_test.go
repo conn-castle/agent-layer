@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
-	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
@@ -80,35 +80,6 @@ func (r *testRepo) commit(message string) string {
 	return r.git("rev-parse", "HEAD")
 }
 
-func TestIgnoredWorktreePaths(t *testing.T) {
-	repo := newTestRepo(t, "main")
-	repo.write(".gitignore", "*.local\n", 0o644)
-	repo.write("project/tracked.local", "tracked\n", 0o644)
-	repo.git("add", "-f", "project/tracked.local")
-	repo.commit("track a file matching the ignore rules")
-	runner, err := NewRunner(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, dir string
-		paths     []string
-		want      bool
-	}{
-		{name: "all ignored", paths: []string{"first.local", "second.local"}, want: true},
-		{name: "partially ignored", paths: []string{"first.local", "second.txt"}},
-		{name: "tracked despite matching rule", paths: []string{"first.local", "project/tracked.local"}},
-		{name: "relative to subdirectory", dir: "project", paths: []string{"first.local", "second.local"}, want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := runner.IgnoredWorktreePaths(context.Background(), filepath.Join(repo.dir, tc.dir), tc.paths)
-			if err != nil || got != tc.want {
-				t.Fatalf("ignore coverage = %t, %v; want %t, nil", got, err, tc.want)
-			}
-		})
-	}
-}
-
 // literalRepository wraps a reference that carries no placeholder, which is
 // what every fixture that is not exercising secret resolution uses.
 func literalRepository(reference string) Repository {
@@ -151,11 +122,11 @@ func TestResolveProvesRefKindFromTheRemote(t *testing.T) {
 		wantRef  string
 		wantKind string
 	}{
-		{name: "omitted resolves the default branch", ref: "", wantRef: "trunk", wantKind: skilllock.RefKindBranch},
-		{name: "branch", ref: "feature", wantRef: "feature", wantKind: skilllock.RefKindBranch},
-		{name: "tag", ref: "v1.0.0", wantRef: "v1.0.0", wantKind: skilllock.RefKindTag},
-		{name: "annotated tag", ref: "v1.1.0", wantRef: "v1.1.0", wantKind: skilllock.RefKindTag},
-		{name: "commit id", ref: commit, wantRef: commit, wantKind: skilllock.RefKindCommit},
+		{name: "omitted resolves the default branch", ref: "", wantRef: "trunk", wantKind: gitref.RefKindBranch},
+		{name: "branch", ref: "feature", wantRef: "feature", wantKind: gitref.RefKindBranch},
+		{name: "tag", ref: "v1.0.0", wantRef: "v1.0.0", wantKind: gitref.RefKindTag},
+		{name: "annotated tag", ref: "v1.1.0", wantRef: "v1.1.0", wantKind: gitref.RefKindTag},
+		{name: "commit id", ref: commit, wantRef: commit, wantKind: gitref.RefKindCommit},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -699,31 +670,8 @@ func TestDestinationPublicationCannotRunHooksOrFilters(t *testing.T) {
 	}
 }
 
-// TestIsCommitIDAcceptsOnlyFullObjectIDs proves an abbreviated id is never
-// treated as an unambiguous commit selection.
-func TestIsCommitIDAcceptsOnlyFullObjectIDs(t *testing.T) {
-	t.Parallel()
-	// Both widths git uses are accepted, matching the widths skilllock records:
-	// a SHA-256 repository's 64-character id must resolve as a commit rather
-	// than being looked up as a branch or tag name that does not exist.
-	for _, value := range []string{
-		"0123456789abcdef0123456789abcdef01234567",
-		strings.Repeat("ab", 32),
-		" \t" + strings.Repeat("ab", 20) + "\r\n",
-	} {
-		if !IsCommitID(value) {
-			t.Fatalf("%d-character object id was rejected", len(value))
-		}
-	}
-	for _, value := range []string{"0123456", "main", "v1.0.0", strings.Repeat("g", 40), strings.Repeat("a", 41), strings.Repeat("a", 63), "\u00a0" + strings.Repeat("a", 40), strings.Repeat("a", 64) + "\u00a0"} {
-		if IsCommitID(value) {
-			t.Fatalf("%q was treated as a commit id", value)
-		}
-	}
-}
-
 // TestResolveNormalizesAnUppercaseCommitID proves a configured object id is
-// recorded in the lowercase form git prints. skilllock only accepts lowercase
+// recorded in the lowercase form git prints. Lockfiles only accept lowercase
 // hex, so an uppercase id recorded verbatim would make the lock unwritable and
 // would never compare equal to a later resolution of the same commit.
 func TestResolveNormalizesAnUppercaseCommitID(t *testing.T) {
@@ -739,16 +687,8 @@ func TestResolveNormalizesAnUppercaseCommitID(t *testing.T) {
 	if resolution.Commit != commit || resolution.Ref != commit {
 		t.Fatalf("resolution = %+v, want lowercase commit %s", resolution, commit)
 	}
-	entry := skilllock.Entry{
-		Name: "alpha", Repository: repo.dir, Selector: "skills/alpha", SelectedPath: "skills/alpha",
-		ConfiguredRef: strings.ToUpper(commit), ResolvedRef: resolution.Ref, RefKind: resolution.Kind,
-		Tracking: skilllock.TrackingPinned, Commit: resolution.Commit,
-		TreeHash: "sha256:" + strings.Repeat("0", 64),
-	}
-	lock := skilllock.New()
-	lock.Upsert(entry)
-	if _, err := lock.Marshal(); err != nil {
-		t.Fatalf("the resolved commit is not recordable in the lock: %v", err)
+	if err := gitref.ValidateCommitID(resolution.Commit); err != nil {
+		t.Fatalf("the resolved commit is not lowercase hex: %v", err)
 	}
 }
 
@@ -766,6 +706,9 @@ func TestNonInteractiveEnvDropsInheritedRepositorySelection(t *testing.T) {
 		"GIT_OBJECT_DIRECTORY=/elsewhere/.git/objects",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES=/other/objects",
 		"GIT_NAMESPACE=ns",
+		"GIT_CEILING_DIRECTORIES=/elsewhere",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM=1",
+		"GIT_PREFIX=sub/",
 		"GIT_ALLOW_PROTOCOL=ext:file",
 		"GIT_PROTOCOL_FROM_USER=1",
 		"GIT_LITERAL_PATHSPECS=1",
@@ -774,7 +717,7 @@ func TestNonInteractiveEnvDropsInheritedRepositorySelection(t *testing.T) {
 		"GIT_ICASE_PATHSPECS=1",
 	})
 	joined := strings.Join(env, "\n")
-	for _, leaked := range []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_COMMON_DIR=", "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES=", "GIT_NAMESPACE="} {
+	for _, leaked := range []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_COMMON_DIR=", "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES=", "GIT_NAMESPACE=", "GIT_CEILING_DIRECTORIES=", "GIT_DISCOVERY_ACROSS_FILESYSTEM=", "GIT_PREFIX="} {
 		if strings.Contains(joined, leaked) {
 			t.Fatalf("%s survived into the isolated environment: %v", leaked, env)
 		}
@@ -1230,19 +1173,19 @@ func TestResolveDefaultBranchKeepsNativeIdentity(t *testing.T) {
 			_, source := newTestSource(t, repo)
 			ctx := context.Background()
 			got, err := source.Resolve(ctx, "")
-			if err != nil || got != (Resolution{Ref: branch, Kind: skilllock.RefKindBranch, Commit: branchCommit}) {
+			if err != nil || got != (Resolution{Ref: branch, Kind: gitref.RefKindBranch, Commit: branchCommit}) {
 				t.Fatalf("default resolution = %+v, %v; want branch %q at %s", got, err, branch, branchCommit)
 			}
 			if err := source.Fetch(ctx, got.Commit); err != nil {
 				t.Fatalf("fetch default branch commit: %v", err)
 			}
-			if !IsCommitID(branch) {
+			if !gitref.IsCommitID(branch) {
 				if _, err := source.Resolve(ctx, branch); err == nil || !strings.Contains(err.Error(), "both a branch and a tag") {
 					t.Fatalf("explicit ambiguous ref error = %v", err)
 				}
 			}
 			got, err = source.Resolve(ctx, tagCommit)
-			if err != nil || got.Kind != skilllock.RefKindCommit || got.Commit != tagCommit {
+			if err != nil || got.Kind != gitref.RefKindCommit || got.Commit != tagCommit {
 				t.Fatalf("explicit object id resolution = %+v, %v", got, err)
 			}
 		})
@@ -1270,14 +1213,14 @@ func TestResolvePreservesLiteralUnicodeRefs(t *testing.T) {
 		kind   string
 		commit string
 	}{
-		{"feature\u00a0next", skilllock.RefKindBranch, literalCommit},
-		{"\u00a0feature", skilllock.RefKindBranch, literalCommit},
-		{"feature\u00a0", skilllock.RefKindBranch, literalCommit},
-		{"\u00a0", skilllock.RefKindBranch, literalCommit},
-		{"\u00a0" + siblingCommit, skilllock.RefKindBranch, literalCommit},
-		{"castle\u2003v1", skilllock.RefKindTag, literalCommit},
-		{"\u2003v1", skilllock.RefKindTag, literalCommit},
-		{" \tfeature\r\n\v\f", skilllock.RefKindBranch, siblingCommit},
+		{"feature\u00a0next", gitref.RefKindBranch, literalCommit},
+		{"\u00a0feature", gitref.RefKindBranch, literalCommit},
+		{"feature\u00a0", gitref.RefKindBranch, literalCommit},
+		{"\u00a0", gitref.RefKindBranch, literalCommit},
+		{"\u00a0" + siblingCommit, gitref.RefKindBranch, literalCommit},
+		{"castle\u2003v1", gitref.RefKindTag, literalCommit},
+		{"\u2003v1", gitref.RefKindTag, literalCommit},
+		{" \tfeature\r\n\v\f", gitref.RefKindBranch, siblingCommit},
 	} {
 		t.Run(tt.ref, func(t *testing.T) {
 			got, err := source.Resolve(context.Background(), tt.ref)

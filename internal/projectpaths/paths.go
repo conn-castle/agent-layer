@@ -8,6 +8,18 @@ import (
 	"strings"
 )
 
+// Names under .agent-layer/ and the machine-level User Config directory.
+const (
+	AgentLayerDir               = ".agent-layer"
+	ConfigFileName              = "config.toml"
+	InstructionsDirName         = "instructions"
+	ImportedInstructionsDirName = "instructions-imported"
+	InstructionsLockFileName    = "instructions.lock.json"
+	SkillsDirName               = "skills"
+	ImportedSkillsDirName       = "skills-imported"
+	SkillsLockFileName          = "skills.lock.json"
+)
+
 // Project-relative storage directories.
 const (
 	Working    = ".agent-layer/working"

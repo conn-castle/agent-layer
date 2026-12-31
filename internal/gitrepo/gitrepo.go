@@ -17,22 +17,13 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 
+	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
-	"github.com/conn-castle/agent-layer/internal/skilllock"
 )
-
-// commitIDPattern matches a full object id in either width Git uses: 40
-// characters for SHA-1 and 64 for SHA-256. Abbreviated ids are not accepted as
-// configured refs because they are ambiguous. The widths match the ones
-// skilllock accepts, so a configured id and a locked id are never classified
-// differently.
-var commitIDPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // ErrGitUnavailable reports that no usable `git` executable is on PATH.
 var ErrGitUnavailable = errors.New("git executable not found on PATH")
@@ -63,23 +54,6 @@ func NewRunner(env map[string]string) (*Runner, error) {
 // it, so the resolved value is known to the redactor.
 func (r *Runner) Secrets() *Secrets { return r.secrets }
 
-// repositorySelectionVars are the environment variables Git uses to choose a
-// repository, work tree, index, or object store instead of discovering them
-// from the working directory. Inheriting any of them would let an ambient value
-// redirect an isolated import at the consuming project's repository, which is
-// exactly the isolation this package promises, so they are dropped rather than
-// overridden. Credential and identity configuration stays authoritative;
-// GIT_CONFIG_NOSYSTEM and the credential environment are untouched here.
-var repositorySelectionVars = []string{
-	"GIT_DIR=",
-	"GIT_WORK_TREE=",
-	"GIT_INDEX_FILE=",
-	"GIT_COMMON_DIR=",
-	"GIT_OBJECT_DIRECTORY=",
-	"GIT_ALTERNATE_OBJECT_DIRECTORIES=",
-	"GIT_NAMESPACE=",
-}
-
 // gitPolicyVars are replaced rather than inherited. GIT_ALLOW_PROTOCOL sets
 // Git's default protocol policy to never and enables only the listed
 // transports; GIT_PROTOCOL_FROM_USER prevents nested Git operations from
@@ -87,16 +61,6 @@ var repositorySelectionVars = []string{
 var gitPolicyVars = []string{
 	"GIT_ALLOW_PROTOCOL=",
 	"GIT_PROTOCOL_FROM_USER=",
-}
-
-// gitPathspecVars can globally disable or change pathspec magic. Agent Layer
-// supplies explicit literal pathspecs, so inheriting any of these would change
-// the meaning of its validated repository paths.
-var gitPathspecVars = []string{
-	"GIT_LITERAL_PATHSPECS=",
-	"GIT_GLOB_PATHSPECS=",
-	"GIT_NOGLOB_PATHSPECS=",
-	"GIT_ICASE_PATHSPECS=",
 }
 
 // nonInteractiveEnv disables every interactive credential and SSH prompt so a
@@ -107,30 +71,13 @@ var gitPathspecVars = []string{
 // command operates only on its caller-owned directory and approved transports.
 func nonInteractiveEnv(base []string) []string {
 	filtered := make([]string, 0, len(base)+6)
-	for _, entry := range base {
-		switch {
-		case strings.HasPrefix(entry, "GIT_TERMINAL_PROMPT="),
-			strings.HasPrefix(entry, "GIT_ASKPASS="),
-			strings.HasPrefix(entry, "SSH_ASKPASS="),
-			strings.HasPrefix(entry, "GIT_OPTIONAL_LOCKS="):
-			continue
-		}
-		if hasAnyPrefix(entry, repositorySelectionVars) {
-			continue
-		}
+	for _, entry := range gitenv.FilterNonInteractive(base) {
 		if hasAnyPrefix(entry, gitPolicyVars) {
-			continue
-		}
-		if hasAnyPrefix(entry, gitPathspecVars) {
 			continue
 		}
 		filtered = append(filtered, entry)
 	}
 	return append(filtered,
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ASKPASS=",
-		"SSH_ASKPASS=",
-		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_ALLOW_PROTOCOL=https:ssh:git:file",
 		"GIT_PROTOCOL_FROM_USER=0",
 	)
@@ -336,49 +283,4 @@ func (r *Runner) commandError(args []string, stderr string, err error) *CommandE
 		Stderr: r.secrets.Redact(stderr),
 		Err:    err,
 	}
-}
-
-// IsCommitID reports whether value is a full object id rather than a symbolic
-// ref name.
-func IsCommitID(value string) bool {
-	return commitIDPattern.MatchString(strings.ToLower(skilllock.TrimRefPadding(value)))
-}
-
-// IgnoredWorktreePath reports whether path is untracked and ignored in dir's
-// worktree. Git failures are returned so callers protecting secrets fail closed.
-func (r *Runner) IgnoredWorktreePath(ctx context.Context, dir, path string) (bool, error) {
-	_, code, err := r.runAllowExitInput(ctx, dir, nil, []int{1}, nil, "check-ignore", "--quiet", "--", path)
-	return code == 0, err
-}
-
-// IgnoredWorktreePaths reports whether every relative path is untracked and
-// ignored in dir's worktree. check-ignore echoes matching paths in input order.
-func (r *Runner) IgnoredWorktreePaths(ctx context.Context, dir string, paths []string) (bool, error) {
-	var input bytes.Buffer
-	for _, path := range paths {
-		input.WriteString("./" + filepath.ToSlash(path))
-		input.WriteByte(0)
-	}
-	out, _, err := r.runAllowExitInput(ctx, dir, input.Bytes(), []int{1}, nil, "check-ignore", "--stdin", "-z")
-	return err == nil && bytes.Equal(out, input.Bytes()), err
-}
-
-// WorktreeIgnorePattern returns the effective positive pattern for path using
-// ignore rules alone. The caller must separately check index membership.
-func (r *Runner) WorktreeIgnorePattern(ctx context.Context, dir, path string) (string, error) {
-	input := []byte("./" + filepath.ToSlash(path) + "\x00")
-	out, _, err := r.runAllowExitInput(ctx, dir, input, []int{1}, nil, "check-ignore", "--no-index", "--verbose", "--stdin", "-z")
-	if err != nil || len(out) == 0 {
-		return "", err
-	}
-	// Verbose NUL output contains source, line, pattern, and path.
-	fields := bytes.Split(out, []byte{0})
-	if len(fields) != 5 || !bytes.Equal(fields[3], input[:len(input)-1]) {
-		return "", fmt.Errorf("git check-ignore returned an unexpected match for %q", path)
-	}
-	pattern := string(fields[2])
-	if strings.HasPrefix(pattern, "!") {
-		return "", nil
-	}
-	return pattern, nil
 }
