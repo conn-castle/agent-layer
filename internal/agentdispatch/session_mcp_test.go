@@ -969,7 +969,7 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	}
 	defaultRoot := filepath.Join(canonicalTmp, fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid()))
 	require.Equal(t, defaultRoot, string(sessionmcp.DefaultRuntimeRoot()))
-	require.NotEqual(t, defaultRoot, string(sessionRuntime))
+	require.NotEqual(t, defaultRoot, string(*sessionRuntime))
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	definition, err := sessionmcp.DefinitionPath(root, runtimeSessionID)

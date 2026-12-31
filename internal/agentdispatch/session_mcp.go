@@ -7,12 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
-
-// TestMain replaces this root before running tests or re-executed workers.
-var sessionRuntime = sessionmcp.DefaultRuntimeRoot()
 
 // validateSessionMCPServersForProject checks target's session MCP capability
 // before the servers themselves.
@@ -30,7 +28,7 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 // RunSessionMCPServerWithOptions runs the hidden `al __dispatch-session-mcp`
 // wrapper for one server staged by the invocation in runDir.
 func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath string, digest string, verifyHandshake bool) error {
-	return sessionRuntime.RunServer(runDir, serverName, specPath, digest, verifyHandshake)
+	return sessionruntime.Root.RunServer(runDir, serverName, specPath, digest, verifyHandshake)
 }
 
 // withRunLockIfDirExists serializes private session MCP runtime cleanup with
@@ -53,7 +51,7 @@ func removeSessionMCPArtifacts(runDir string) error {
 	if runDir == "" {
 		return nil
 	}
-	rtDir, err := sessionRuntime.Dir(runDir)
+	rtDir, err := sessionruntime.Root.Dir(runDir)
 	if err != nil {
 		return err
 	}
@@ -84,7 +82,7 @@ func removeSessionMCPRuntimeDir(runDir string) error {
 	if runDir == "" {
 		return nil
 	}
-	rtDir, err := sessionRuntime.Dir(runDir)
+	rtDir, err := sessionruntime.Root.Dir(runDir)
 	if err != nil {
 		return err
 	}

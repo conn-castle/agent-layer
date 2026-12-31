@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -826,7 +827,7 @@ func (c *acpClient) verifySessionMCPReady(sessionID string) error {
 				}
 			}
 		}
-		handshakesReady, pending, err := sessionRuntime.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
+		handshakesReady, pending, err := sessionruntime.Root.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
 		if err != nil {
 			return err
 		}
@@ -855,7 +856,7 @@ func (c *acpClient) verifySessionMCPReady(sessionID string) error {
 			}
 			// Re-verify handshake status and live process ownership after draining
 			// queued ACP frames so a server that crashed during drain cannot slip through.
-			recheckReady, _, err := sessionRuntime.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
+			recheckReady, _, err := sessionruntime.Root.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
 			if err != nil {
 				return err
 			}

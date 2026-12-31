@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
@@ -198,7 +199,7 @@ func observeTerminationInDirEnv(dir string, env []string, record RunRecord) (con
 		return true, record.TerminationObservation, record.TerminationProof
 	}
 	confirmed, observation, proof = observeTermination(record)
-	if confirmed && dir != "" && !sessionRuntime.Stopped(dir, true) {
+	if confirmed && dir != "" && !sessionruntime.Root.Stopped(dir, true) {
 		return false, terminationObservationGroupLive, ""
 	}
 	if confirmed && isolatedContainerTracked(record) && isolatedRunContainers(env, record).VerifyAbsent() != nil {

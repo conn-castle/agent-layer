@@ -22,6 +22,8 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -761,7 +763,13 @@ func TestMCPConversationLifecycle(t *testing.T) {
 	require.Equal(t, dispatchcontract.StateFailed, failed.State)
 	require.Contains(t, failed.Error, "provider refused")
 
-	source := complete(t, root, session, startInput{Agent: agentdispatch.AgentClaude, Prompt: "one"})
+	// The worker must stage Claude's skill settings under the test runtime root.
+	require.NotEqual(t, sessionmcp.DefaultRuntimeRoot(), sessionruntime.Root)
+	source := complete(t, root, session, startInput{Agent: agentdispatch.AgentClaude, Prompt: "one", AllowedSkills: &[]string{}})
+	args, err := os.ReadFile(filepath.Join(filepath.Dir(source.ResultPath), "observed-args.txt"))
+	require.NoError(t, err)
+	require.Contains(t, string(args), "--settings "+string(sessionruntime.Root)+"/")
+
 	require.NotNil(t, source.Usage)
 	require.Equal(t, new(0.25), source.Usage.CostUSD)
 	for _, name := range []string{ToolWait, ToolInspect} {
