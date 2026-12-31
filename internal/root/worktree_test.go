@@ -6,7 +6,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -301,4 +304,29 @@ func TestWorktreeIgnoreHelpers(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+
+	env := checkIgnoreEnv([]string{
+		"PATH=/usr/bin",
+		"GIT_DIR=/elsewhere/.git",
+		"GIT_NAMESPACE=team-a",
+		"GIT_LITERAL_PATHSPECS=1",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM=1",
+	})
+	require.True(t, slices.Contains(env, "GIT_DISCOVERY_ACROSS_FILESYSTEM=1"))
+	for _, dropped := range []string{"GIT_DIR=", "GIT_NAMESPACE=", "GIT_LITERAL_PATHSPECS="} {
+		require.False(t, slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, dropped) }))
+	}
+
+	// A stalled git wrapper that spawns a pipe-holding child must terminate when
+	// ctx expires rather than hanging past the deadline, without a trailing ": ".
+	fakeBin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(fakeBin, "git"), []byte("#!/bin/sh\n/bin/sleep 30 &\nwait\n"), 0o700)) // #nosec G306 -- owner-executable shell fixture.
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	timeoutCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := IgnoredWorktreePath(timeoutCtx, repo, "first.local")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, strings.HasSuffix(err.Error(), ": "))
+	require.Less(t, time.Since(start), 5*time.Second)
 }

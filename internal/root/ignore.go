@@ -3,7 +3,6 @@ package root
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 // IgnoredWorktreePath reports whether path is untracked and ignored in dir's
@@ -55,19 +55,36 @@ func WorktreeIgnorePattern(ctx context.Context, dir, path string) (string, error
 // checkIgnore runs `git check-ignore` in dir and returns its output and exit
 // status. Status 1 means no path matched and is not an error.
 func checkIgnore(ctx context.Context, dir string, input []byte, args ...string) ([]byte, int, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"check-ignore"}, args...)...) // #nosec G204 -- fixed git subcommand; paths are literal arguments or stdin records.
+	//nolint:noctx // ownedprocess.Run owns context cancellation and stops the process group.
+	cmd := exec.Command("git", append([]string{"check-ignore"}, args...)...) // #nosec G204 -- fixed git subcommand; paths are literal arguments or stdin records.
 	cmd.Dir = dir
-	cmd.Env = gitenv.FilterNonInteractive(os.Environ())
+	cmd.Env = checkIgnoreEnv(os.Environ())
 	cmd.Stdin = bytes.NewReader(input)
-	out, err := cmd.Output()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return out, 0, nil
-	case !errors.As(err, &exitErr):
-		return nil, -1, fmt.Errorf("git check-ignore failed: %w", err)
-	case exitErr.ExitCode() == 1:
-		return out, 1, nil
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := ownedprocess.Run(ctx, cmd)
+	if err == nil {
+		return stdout.Bytes(), 0, nil
 	}
-	return nil, -1, fmt.Errorf("git check-ignore failed: %w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+		return stdout.Bytes(), 1, nil
+	}
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return nil, -1, fmt.Errorf("git check-ignore failed: %w: %s", err, msg)
+	}
+	return nil, -1, fmt.Errorf("git check-ignore failed: %w", err)
+}
+
+// checkIgnoreEnv strips discovery and pathspec overrides like FilterNonInteractive
+// while preserving GIT_DISCOVERY_ACROSS_FILESYSTEM so cross-mount subprojects
+// match FindGitRoot when the user explicitly opted into crossing mounts.
+func checkIgnoreEnv(environ []string) []string {
+	env := gitenv.FilterNonInteractive(environ)
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, "GIT_DISCOVERY_ACROSS_FILESYSTEM=") {
+			env = append(env, entry)
+		}
+	}
+	return env
 }

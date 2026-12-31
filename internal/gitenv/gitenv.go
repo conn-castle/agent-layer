@@ -26,16 +26,17 @@ var discoveryVariables = []string{
 	"GIT_INDEX_FILE",
 	"GIT_OBJECT_DIRECTORY",
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-	"GIT_NAMESPACE",
 	"GIT_CEILING_DIRECTORIES",
 	"GIT_DISCOVERY_ACROSS_FILESYSTEM",
 	"GIT_PREFIX",
 }
 
-// nonInteractiveVariables are dropped by FilterNonInteractive. The pathspec
-// overrides would change how git reads the literal paths callers pass; the rest
-// are replaced with values that disable prompts and optional index locks.
+// nonInteractiveVariables are dropped by FilterNonInteractive. GIT_NAMESPACE
+// stays out of discoveryVariables so launched agent sessions keep user-selected
+// ref namespaces; pathspec overrides would change how git reads literal paths;
+// the rest are replaced with values that disable prompts and optional locks.
 var nonInteractiveVariables = []string{
+	"GIT_NAMESPACE",
 	"GIT_LITERAL_PATHSPECS",
 	"GIT_GLOB_PATHSPECS",
 	"GIT_NOGLOB_PATHSPECS",
@@ -66,8 +67,8 @@ func FilterDiscovery(environ []string) []string {
 // so git fails fast instead of blocking on a terminal.
 func FilterNonInteractive(environ []string) []string {
 	cleaned := slices.DeleteFunc(withoutDiscovery(environ), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return slices.Contains(nonInteractiveVariables, name)
+		name, _, found := strings.Cut(entry, "=")
+		return found && slices.Contains(nonInteractiveVariables, name)
 	})
 	return append(cleaned, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_OPTIONAL_LOCKS=0")
 }

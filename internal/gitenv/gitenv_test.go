@@ -13,6 +13,7 @@ func TestWithoutDiscoveryDropsOnlyRedirectingVariables(t *testing.T) {
 	// dropping too much silently discards credentials and config the caller set.
 	kept := []string{
 		"GIT_AUTHOR_NAME=keep me",
+		"GIT_NAMESPACE=team-a",
 		"GIT_SSH_COMMAND=ssh -i key",
 		"GIT_CONFIG_GLOBAL=/tmp/gitconfig",
 		"PATH=/usr/bin",
@@ -56,8 +57,8 @@ func TestWithoutDiscoveryReadsTheProcessEnvironment(t *testing.T) {
 }
 
 func TestFilterNonInteractiveDisablesPromptsAndDropsOverrides(t *testing.T) {
-	got := FilterNonInteractive([]string{"PATH=/usr/bin", "GIT_DIR=/elsewhere/.git", "GIT_ICASE_PATHSPECS=1", "GIT_ASKPASS=/bin/askpass"})
-	want := []string{"PATH=/usr/bin", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_OPTIONAL_LOCKS=0"}
+	got := FilterNonInteractive([]string{"PATH=/usr/bin", "GIT_DIR=/elsewhere/.git", "GIT_NAMESPACE=team-a", "GIT_ICASE_PATHSPECS=1", "GIT_ASKPASS=/bin/askpass", "GIT_ASKPASS"})
+	want := []string{"PATH=/usr/bin", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_OPTIONAL_LOCKS=0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("FilterNonInteractive = %v, want %v", got, want)
 	}
