@@ -251,7 +251,6 @@ func TestNormalizePierRejectsAmbiguousAndMalformedEvidence(t *testing.T) {
 	model, effort := mustParseModel(t, "luna:low")
 	stage := t.TempDir()
 	jobs := filepath.Join(stage, "jobs", "job")
-	mustMkdirAll(t, jobs)
 	request := ExecutionRequest{
 		EventID: "event", Attempt: 1, Task: "example-task", Model: model,
 		Effort: effort, Arm: ArmBaseline, TaskChecksum: "task-checksum",
@@ -514,8 +513,6 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 	stage := t.TempDir()
 	sessions := filepath.Join(stage, "jobs", "job", "agent", "sessions")
 	dispatch := filepath.Join(stage, "jobs", "job", "agent", "agent-layer-dispatch")
-	mustMkdirAll(t, sessions)
-	mustMkdirAll(t, dispatch)
 	fixture := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	for name, id := range map[string]string{
 		"coordinator.jsonl": "shared-cost-session",
@@ -664,8 +661,6 @@ func TestCodexCostRejectsDispatchWithoutRequestLevelSessionEvidence(t *testing.T
 	stage := t.TempDir()
 	sessions := filepath.Join(stage, "jobs", "job", "agent", "sessions")
 	dispatch := filepath.Join(stage, "jobs", "job", "agent", "agent-layer-dispatch")
-	mustMkdirAll(t, sessions)
-	mustMkdirAll(t, dispatch)
 	fixture := mustReadFile(t, filepath.Join("testdata", "codex-session-cost.jsonl"))
 	mustWriteFile(t, filepath.Join(sessions, "coordinator.jsonl"), fixture, 0o600)
 	mustWriteFile(t, filepath.Join(dispatch, "missing.json"),
@@ -837,7 +832,6 @@ func TestCodexCostRejectsNoUsageWithoutProvenCallerCancellation(t *testing.T) {
 func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T) {
 	stage := t.TempDir()
 	dispatch := filepath.Join(stage, "jobs", "job", "agent", "agent-layer-dispatch")
-	mustMkdirAll(t, dispatch)
 	for index, item := range []struct {
 		session string
 		cost    float64
@@ -991,7 +985,6 @@ func TestProviderCapacityRequiresExactProviderTranscriptEvidence(t *testing.T) {
 func TestTreatmentRuntimePreflightRequiresEvidenceWithoutProviderSession(t *testing.T) {
 	stage := writePierStage(t, "task-checksum", .5, 0)
 	evidence := filepath.Join(stage, "jobs", "one", "agent", dispatchEvidenceDir)
-	mustMkdirAll(t, evidence)
 	for _, name := range []string{"codex-mcp-preflight.json", "dispatch-options-preflight.json"} {
 		mustWriteFile(t, filepath.Join(evidence, name), []byte("{}\n"), 0o600)
 	}
@@ -1139,7 +1132,6 @@ func writePierStage(t *testing.T, checksum string, score, cost float64) string {
 	t.Helper()
 	stage := t.TempDir()
 	jobs := filepath.Join(stage, "jobs", "one")
-	mustMkdirAll(t, jobs)
 	started := time.Now().UTC().Add(-time.Second)
 	raw := map[string]any{
 		"trial_name":    "example-task__Abc1234",
@@ -1152,8 +1144,7 @@ func writePierStage(t *testing.T, checksum string, score, cost float64) string {
 		}},
 		"exception_info": nil,
 	}
-	data := mustMarshalJSON(t, raw)
-	mustWriteFile(t, filepath.Join(jobs, "result.json"), data, 0o600)
+	mustWriteJSON(t, filepath.Join(jobs, "result.json"), raw)
 	patch := filepath.Join(jobs, "artifacts", "model.patch")
 	mustWriteFile(t, patch, []byte("diff --git a/a b/a\n"), 0o600)
 	verifier := filepath.Join(jobs, "verifier", "run.log")

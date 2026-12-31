@@ -16,8 +16,7 @@ func writeCatalogManifest(t *testing.T, checkout string, count int, ids ...strin
 	for _, id := range ids {
 		records = append(records, map[string]string{"task_id": id})
 	}
-	data := mustMarshalJSON(t, map[string]any{"task_count": count, "tasks": records})
-	mustWriteFile(t, filepath.Join(checkout, "tasks", taskCatalogManifestFile), data, 0o600)
+	mustWriteJSON(t, filepath.Join(checkout, "tasks", taskCatalogManifestFile), map[string]any{"task_count": count, "tasks": records})
 }
 
 func TestPinnedTaskCatalogMustAgreeWithItsManifest(t *testing.T) {

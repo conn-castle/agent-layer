@@ -1138,8 +1138,7 @@ func TestStudyTreatmentPinRejectsMutatedPinMetadata(t *testing.T) {
 		t.Fatalf("study pin has unexpected schema/identity: %#v", pin)
 	}
 	pin.SchemaVersion = "deepswe-matrix-treatment-pin-v1"
-	data := mustMarshalJSON(t, pin)
-	mustWriteFile(t, pinPath, data, 0o600)
+	mustWriteJSON(t, pinPath, pin)
 	candidate := copyStudyTreatmentBundle(t, pinned)
 	if _, err := pinStudyTreatmentBundle(repoRoot, BenchmarkSourceDeepSWE, candidate); err == nil || !strings.Contains(err.Error(), "conflicts with immutable content") {
 		t.Fatalf("mutated study pin was accepted: %v", err)

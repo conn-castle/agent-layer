@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -267,73 +268,78 @@ func TestRunStudyRecordsAuthenticationPreflightWithoutChangingIdentity(t *testin
 func TestRunStudyRegeneratesCompleteCachedStudiesWithoutAuthentication(t *testing.T) {
 	for _, test := range []struct {
 		name, selection string
+		manifestOnly    bool
 	}{
-		{name: adapterCodex, selection: "luna:low"},
-		{name: providerClaude, selection: "opus:high"},
+		{"codex/with report", "luna:low", false},
+		{"codex/manifest only", "luna:low", true},
+		{"claude/with report", "opus:high", false},
+		{"claude/manifest only", "opus:high", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			eachCachedReportState(t, func(t *testing.T, manifestOnly bool) {
-				model, effort := mustParseModel(t, test.selection)
-				root := t.TempDir()
-				writeBareStudy(t, root, model.Name, effort)
-				checks, preparedCalls := stubStudyInfrastructure(t, root)
-				if model.Adapter == adapterCodex {
-					checks.validateAuthentication = validateAuthentication
-					writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
-					installAuthCommandStubs(t, successfulCodexStatusScript(), "")
-				}
-				first := mustRunTestStudy(t, checks, root)
-				if first.Completed != 2 || first.Missing != 0 || first.JSONPath == "" {
-					t.Fatalf("seeded study=%#v", first)
-				}
-				if *preparedCalls != 1 {
-					t.Fatalf("seeded task preparation calls=%d", *preparedCalls)
-				}
-				if manifestOnly {
-					removeStudyReport(t, root, first.StudyID)
-				}
+			model, effort := mustParseModel(t, test.selection)
+			root := t.TempDir()
+			writeBareStudy(t, root, model.Name, effort)
+			checks, preparedCalls := stubStudyInfrastructure(t, root)
+			if model.Adapter == adapterCodex {
+				checks.validateAuthentication = validateAuthentication
+				writeJSONCredential(t, filepath.Join(root, ".codex", "auth.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
+				installAuthCommandStubs(t, successfulCodexStatusScript(), "")
+			}
+			first := mustRunTestStudy(t, checks, root)
+			if first.Completed != 2 || first.Missing != 0 || first.JSONPath == "" {
+				t.Fatalf("seeded study=%#v", first)
+			}
+			if *preparedCalls != 1 {
+				t.Fatalf("seeded task preparation calls=%d", *preparedCalls)
+			}
+			if test.manifestOnly {
+				mustRemove(t, first.JSONPath)
+			}
 
-				checks = blockStudyPreparation(t)
-				switch model.Adapter {
-				case adapterCodex:
-					mustRemove(t, filepath.Join(root, ".codex", "auth.json"))
-				case adapterClaudeCode:
-					writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
+			checks = blockStudyPreparation(t)
+			switch model.Adapter {
+			case adapterCodex:
+				mustRemove(t, filepath.Join(root, ".codex", "auth.json"))
+			case adapterClaudeCode:
+				writeJSONCredential(t, filepath.Join(root, ".claude-config", ".credentials.json"), []byte(`{"token":"`+authPreflightSecret+`"}`))
+			}
+			executor := &studyWorkflowExecutor{}
+			second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *preparedCalls != 1 {
+				t.Fatalf("cached regeneration prepared tasks %d times", *preparedCalls)
+			}
+			if calls := executor.requests(); len(calls) != 0 {
+				t.Fatalf("cached regeneration reached provider execution: %#v", calls)
+			}
+			if second.StudyID != first.StudyID || second.Experiments[0].Identity != first.Experiments[0].Identity {
+				t.Fatalf("cached identity changed: first=%#v second=%#v", first, second)
+			}
+			if second.Completed != 2 || second.Missing != 0 || second.JSONPath == "" {
+				t.Fatalf("cached regeneration=%#v", second)
+			}
+			raw := mustReadFile(t, second.JSONPath)
+			if strings.Contains(string(raw), authPreflightSecret) {
+				t.Fatalf("regenerated report leaked credential: %s", raw)
+			}
+			var report StudyReport
+			if err := json.Unmarshal(raw, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.StudyID != first.StudyID || len(report.Experiments) != 1 || report.Experiments[0].CompletedCells != 2 {
+				t.Fatalf("regenerated report=%#v", report)
+			}
+			// Only the prior Codex report holds provenance to carry forward.
+			preflight := report.Experiments[0].AuthenticationPreflight
+			if model.Adapter == adapterCodex && !test.manifestOnly {
+				if preflight == nil || preflight.AuthenticationMethod != codexAuthMethodChatGPT {
+					t.Fatalf("cached regeneration lost authentication provenance: %#v", preflight)
 				}
-				executor := &studyWorkflowExecutor{}
-				second, err := checks.runStudy(context.Background(), StudyOptions{RepoRoot: root, StudyPath: filepath.Join(root, "study.toml")}, executor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if *preparedCalls != 1 {
-					t.Fatalf("cached regeneration prepared tasks %d times", *preparedCalls)
-				}
-				if calls := executor.requests(); len(calls) != 0 {
-					t.Fatalf("cached regeneration reached provider execution: %#v", calls)
-				}
-				if second.StudyID != first.StudyID || second.Experiments[0].Identity != first.Experiments[0].Identity {
-					t.Fatalf("cached identity changed: first=%#v second=%#v", first, second)
-				}
-				if second.Completed != 2 || second.Missing != 0 || second.JSONPath == "" {
-					t.Fatalf("cached regeneration=%#v", second)
-				}
-				if raw := mustReadFile(t, second.JSONPath); strings.Contains(string(raw), authPreflightSecret) {
-					t.Fatalf("regenerated report leaked credential: %s", raw)
-				}
-				report := mustReadStudyJSON[StudyReport](t, second.JSONPath)
-				if report.StudyID != first.StudyID || len(report.Experiments) != 1 || report.Experiments[0].CompletedCells != 2 {
-					t.Fatalf("regenerated report=%#v", report)
-				}
-				// Only the prior Codex report holds provenance to carry forward.
-				preflight := report.Experiments[0].AuthenticationPreflight
-				if model.Adapter == adapterCodex && !manifestOnly {
-					if preflight == nil || preflight.AuthenticationMethod != codexAuthMethodChatGPT {
-						t.Fatalf("cached regeneration lost authentication provenance: %#v", preflight)
-					}
-				} else if preflight != nil {
-					t.Fatalf("cached report invented authentication provenance: %#v", preflight)
-				}
-			})
+			} else if preflight != nil {
+				t.Fatalf("cached report invented authentication provenance: %#v", preflight)
+			}
 		})
 	}
 }
@@ -355,7 +361,7 @@ func seedCachedStudy(t *testing.T, manifestOnly bool) (string, StudyOutcome, *in
 	checks, preparedCalls := stubStudyInfrastructure(t, root)
 	first := mustRunTestStudy(t, checks, root)
 	if manifestOnly {
-		removeStudyReport(t, root, first.StudyID)
+		mustRemove(t, first.JSONPath)
 	}
 	return root, first, preparedCalls
 }
@@ -364,16 +370,17 @@ func studyManifestPath(root, studyID string) string {
 	return deepSWEStatePath(root, "studies", studyID, "study-manifest.json")
 }
 
-func firstArmStatePath(t *testing.T, root, studyID string) string {
+func firstArmResultPath(t *testing.T, root, studyID string) string {
 	t.Helper()
 	manifest := mustReadStudyJSON[immutableStudyManifest](t, studyManifestPath(root, studyID))
-	return deepSWEStatePath(root, "studies", studyID, "arms", manifest.Arms[0].ID)
+	arm := deepSWEStatePath(root, "studies", studyID, "arms", manifest.Arms[0].ID)
+	return armResultPath(arm, "first-task", 1)
 }
 
 func TestRunStudyRejectsCorruptCachedEvidenceWithoutTaskSetup(t *testing.T) {
 	eachCachedReportState(t, func(t *testing.T, manifestOnly bool) {
 		root, first, preparedCalls := seedCachedStudy(t, manifestOnly)
-		mustWriteFile(t, armResultPath(firstArmStatePath(t, root, first.StudyID), "first-task", 1), []byte("not-json"), 0o600)
+		mustWriteFile(t, firstArmResultPath(t, root, first.StudyID), []byte("not-json"), 0o600)
 
 		if _, err := runTestStudy(t, blockStudyPreparation(t), root); err == nil || !strings.Contains(err.Error(), "inspect immutable study cell") {
 			t.Fatalf("corrupt cached error=%v", err)
@@ -399,11 +406,16 @@ func TestRunStudyRejectsMissingAndConflictingCachedArmManifests(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, first, preparedCalls := seedCachedStudy(t, false)
-			manifests, err := filepath.Glob(deepSWEStatePath(root, "studies", first.StudyID, "arms", "*", "manifest.json"))
-			if err != nil || len(manifests) != 1 {
-				t.Fatalf("arm manifests=%v err=%v", manifests, err)
+			armRoot := deepSWEStatePath(root, "studies", first.StudyID, "arms")
+			entries, err := os.ReadDir(armRoot)
+			if err != nil {
+				t.Fatal(err)
 			}
-			manifestPath := manifests[0]
+			dirs := slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return !entry.IsDir() })
+			if len(dirs) != 1 {
+				t.Fatalf("expected one arm directory, got %v", dirs)
+			}
+			manifestPath := filepath.Join(armRoot, dirs[0].Name(), "manifest.json")
 			test.mutate(t, manifestPath)
 			_, statErr := os.Stat(manifestPath)
 
@@ -445,9 +457,7 @@ func TestRunStudyRejectsUnboundedHistoricalStudyInspection(t *testing.T) {
 	for i := 0; i < maxHistoricalStudyDirectories+1; i++ {
 		mustMkdirAll(t, filepath.Join(studies, fmt.Sprintf("%04d", i)))
 	}
-	checks.validateAuthentication = func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-		return nil, fmt.Errorf("unbounded inspection reached authentication")
-	}
+	checks.validateAuthentication = failAuthentication("unbounded inspection reached authentication")
 	_, err := runTestStudy(t, checks, root)
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exceeded %d historical study directories", maxHistoricalStudyDirectories)) {
 		t.Fatalf("error=%v", err)
@@ -649,7 +659,7 @@ func testTreatmentStudyCache(t *testing.T, hash string, withoutReport bool) {
 		}
 	}
 	if withoutReport {
-		removeStudyReport(t, root, first.StudyID)
+		mustRemove(t, first.JSONPath)
 	}
 
 	stageCalls = 0
@@ -682,57 +692,42 @@ func testTreatmentStudyCache(t *testing.T, hash string, withoutReport bool) {
 
 func TestRunStudyFallsThroughToAuthenticationWhenManifestOnlyCandidateIsUnusable(t *testing.T) {
 	const reachedAuthentication = "unusable candidate reached authentication"
-	failStaging := func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-		return nil, fmt.Errorf("unusable candidate reached bundle staging")
-	}
 	for _, test := range []struct {
-		name      string
-		treatment bool
-		// invalidate makes the seeded study unusable and returns the staging
-		// function for the second run.
-		invalidate func(t *testing.T, root, studyID string) func(string, *preparedStudy) ([]*TreatmentBundle, error)
+		name       string
+		treatment  bool
+		invalidate func(t *testing.T, root, studyID string, checks *studyChecks)
 		forbidden  []string
 	}{
-		{
-			"declaration-compatible sibling with different identity", true,
-			func(t *testing.T, root, _ string) func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+		{"declaration-compatible sibling with different identity", true,
+			func(t *testing.T, root, _ string, _ *studyChecks) {
 				mustWriteFile(t, filepath.Join(root, "config.toml"), []byte("changed-config\n"), 0o600)
-				return failStaging
-			},
-			[]string{"more than one historical state directory", "conflicts with its immutable manifest"},
-		},
-		{
-			"current treatment pins do not match", true,
-			func(*testing.T, string, string) func(string, *preparedStudy) ([]*TreatmentBundle, error) {
+			}, []string{"more than one historical state directory", "conflicts with its immutable manifest"}},
+		{"current treatment pins do not match", true,
+			func(_ *testing.T, _, _ string, checks *studyChecks) {
 				mismatched := fakeStudyTreatmentBundle()
 				mismatched.ManifestHash = "other-manifest-hash"
-				return stageTestBundles(mismatched)
-			},
-			[]string{"execution receipt does not match", "inspect immutable study cell"},
-		},
-		{
-			"cells are missing", false,
-			func(t *testing.T, root, studyID string) func(string, *preparedStudy) ([]*TreatmentBundle, error) {
-				mustRemove(t, armResultPath(firstArmStatePath(t, root, studyID), "first-task", 1))
-				return failStaging
-			},
-			[]string{"missing required cell evidence"},
-		},
+				checks.stageBundles = stageTestBundles(mismatched)
+			}, []string{"execution receipt does not match", "inspect immutable study cell"}},
+		{"cells are missing", false,
+			func(t *testing.T, root, studyID string, _ *studyChecks) {
+				mustRemove(t, firstArmResultPath(t, root, studyID))
+			}, []string{"missing required cell evidence"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			checks, preparedCalls := stubStudyInfrastructure(t, root)
-			if !test.treatment {
-				writeParsedBareStudy(t, root, "luna:low")
-			} else {
+			if test.treatment {
 				writeParsedTreatmentStudy(t, root, "luna:low")
 				checks.stageBundles = stageTestBundles(fakeStudyTreatmentBundle())
+			} else {
+				writeParsedBareStudy(t, root, "luna:low")
 			}
 			first := mustRunTestStudy(t, checks, root)
-			removeStudyReport(t, root, first.StudyID)
+			mustRemove(t, first.JSONPath)
 
-			checks.stageBundles = test.invalidate(t, root, first.StudyID)
+			checks.stageBundles = blockStudyPreparation(t).stageBundles
 			checks.validateAuthentication = failAuthentication(reachedAuthentication)
+			test.invalidate(t, root, first.StudyID, &checks)
 			_, err := runTestStudy(t, checks, root)
 			if err == nil || !strings.Contains(err.Error(), reachedAuthentication) {
 				t.Fatalf("error=%v", err)
@@ -781,7 +776,7 @@ func TestManifestOnlyCachedStudyCompleteDoesNotMutateCallerStudyID(t *testing.T)
 
 func TestRecoveryOnlyRegeneratesCompletedHistoricalTreatmentReportWithoutRestagingCurrentInputs(t *testing.T) {
 	fixture := setupCompletedHistoricalTreatmentStudyForRecovery(t)
-	removeStudyReport(t, fixture.root, fixture.first.StudyID)
+	mustRemove(t, fixture.first.JSONPath)
 
 	recovered, err := blockStudyPreparation(t).runStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
@@ -811,10 +806,11 @@ func TestRecoveryOnlyRegeneratesCompletedHistoricalTreatmentReportWithoutRestagi
 
 func TestRecoveryOnlyRejectsPinTemplateProvenanceThatConflictsWithStudyContract(t *testing.T) {
 	fixture := setupCompletedHistoricalTreatmentStudyForRecovery(t)
-	pin := mustReadStudyJSON[studyTreatmentPin](t, filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, fixture.bundle.ManifestHash), "pin.json"))
+	pinPath := filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, fixture.bundle.ManifestHash), "pin.json")
+	pin := mustReadStudyJSON[studyTreatmentPin](t, pinPath)
 	pin.TemplatesCommit = strings.Repeat("d", 40)
-	mustWriteJSON(t, filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, fixture.bundle.ManifestHash), "pin.json"), pin)
-	removeStudyReport(t, fixture.root, fixture.first.StudyID)
+	mustWriteJSON(t, pinPath, pin)
+	mustRemove(t, fixture.first.JSONPath)
 
 	_, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
@@ -834,11 +830,12 @@ func TestRecoveryOnlyOmitsUnauthenticatedLegacyTemplateProvenance(t *testing.T) 
 		manifest.Arms[i].TemplatesDirty = false
 	}
 	mustWriteJSON(t, manifestPath, manifest)
-	pin := mustReadStudyJSON[studyTreatmentPin](t, filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, hash), "pin.json"))
+	pinPath := filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, hash), "pin.json")
+	pin := mustReadStudyJSON[studyTreatmentPin](t, pinPath)
 	pin.TemplatesCommit = strings.Repeat("e", 40)
 	pin.TemplatesDirty = true
-	mustWriteJSON(t, filepath.Join(studyTreatmentPinRoot(fixture.root, BenchmarkSourceDeepSWE, hash), "pin.json"), pin)
-	removeStudyReport(t, fixture.root, fixture.first.StudyID)
+	mustWriteJSON(t, pinPath, pin)
+	mustRemove(t, fixture.first.JSONPath)
 
 	recovered, err := RunStudy(context.Background(), StudyOptions{
 		RepoRoot: fixture.root, StudyPath: filepath.Join(fixture.root, "study.toml"), RecoveryOnly: true,
@@ -884,8 +881,8 @@ func TestRunStudyRejectsMultipleCompleteManifestOnlyMatches(t *testing.T) {
 	if err := os.Rename(hidden, filepath.Join(studies, first.StudyID)); err != nil {
 		t.Fatal(err)
 	}
-	removeStudyReport(t, root, first.StudyID)
-	removeStudyReport(t, root, second.StudyID)
+	mustRemove(t, first.JSONPath)
+	mustRemove(t, second.JSONPath)
 
 	if _, err := runTestStudy(t, blockStudyPreparation(t), root); err == nil || !strings.Contains(err.Error(), "matches more than one historical state directory") {
 		t.Fatalf("error=%v", err)
@@ -919,7 +916,7 @@ func TestListPlausibleCompletedCachedStudiesDeduplicatesReportAndManifest(t *tes
 		t.Fatalf("deduplicated regeneration=%#v calls=%#v", second, executor.requests())
 	}
 
-	removeStudyReport(t, root, first.StudyID)
+	mustRemove(t, first.JSONPath)
 	candidates, err = listPlausibleCompletedCachedStudies(root, &prepared)
 	if err != nil {
 		t.Fatal(err)
@@ -1009,8 +1006,7 @@ func TestRequireJSONCredentialFileRejectsNamedPipeWithoutBlocking(t *testing.T) 
 func writeParsedTreatmentStudy(t *testing.T, root, selection string) {
 	t.Helper()
 	model, effort := mustParseModel(t, selection)
-	selectionData := mustMarshalJSON(t, matrixSelectionFixture())
-	writeStudyInputFixture(t, root, "selection.json", string(selectionData))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	writeStudyTreatmentConfig(t, root)
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"Treatment\"\nmodel = \""+model.Name+"\"\nreasoning = \""+effort+"\"\nconfig = \"config.toml\"\n")
 }
@@ -1042,8 +1038,7 @@ type completedHistoricalTreatmentRecoveryFixture struct {
 func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHistoricalTreatmentRecoveryFixture {
 	t.Helper()
 	root := t.TempDir()
-	selectionData := mustMarshalJSON(t, matrixSelectionFixture())
-	writeStudyInputFixture(t, root, "selection.json", string(selectionData))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	writeStudyTreatmentConfig(t, root)
 	writeStudyInputFixture(t, filepath.Join(root, "instructions"), "01_prime_directive.md", "Read CONTEXT.md before starting.\n")
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"Treatment\"\nmodel = \"luna\"\nreasoning = \"low\"\nconfig = \"config.toml\"\ninstructions = \"instructions\"\n")
@@ -1088,23 +1083,15 @@ func setupCompletedHistoricalTreatmentStudyForRecovery(t *testing.T) completedHi
 	}
 }
 
-func removeStudyReport(t *testing.T, root, studyID string) {
-	t.Helper()
-	path := deepSWEStatePath(root, "studies", studyID, "report", "report.json")
-	mustRemove(t, path)
-}
-
 func blockStudyPreparation(t *testing.T) studyChecks {
 	t.Helper()
 	return studyChecks{
-		datasets:         defaultPinnedDatasets(),
-		diskCapacity:     unexpectedDiskCapacity,
-		hostArchitecture: func(context.Context) (string, error) { return "", fmt.Errorf("unexpected Docker architecture check") },
-		preflight:        func([]parsedSelection) error { return fmt.Errorf("unexpected prerequisite discovery") },
-		verifyPier:       func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
-		validateAuthentication: func(context.Context, string, []parsedSelection) (map[string]AuthenticationPreflight, error) {
-			return nil, fmt.Errorf("unexpected authentication")
-		},
+		datasets:               defaultPinnedDatasets(),
+		diskCapacity:           unexpectedDiskCapacity,
+		hostArchitecture:       func(context.Context) (string, error) { return "", fmt.Errorf("unexpected Docker architecture check") },
+		preflight:              func([]parsedSelection) error { return fmt.Errorf("unexpected prerequisite discovery") },
+		verifyPier:             func(context.Context) error { return fmt.Errorf("unexpected Pier verification") },
+		validateAuthentication: failAuthentication("unexpected authentication"),
 		stageBundles: func(string, *preparedStudy) ([]*TreatmentBundle, error) {
 			return nil, fmt.Errorf("unexpected treatment staging")
 		},
@@ -1142,8 +1129,7 @@ func writeParsedBareStudy(t *testing.T, root, selection string) {
 
 func writeBareStudy(t *testing.T, root, model, reasoning string) {
 	t.Helper()
-	selectionData := mustMarshalJSON(t, matrixSelectionFixture())
-	writeStudyInputFixture(t, root, "selection.json", string(selectionData))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	writeStudyInputFixture(t, root, "study.toml", "selection = \"selection.json\"\n[[experiments]]\nname = \"Bare\"\nmodel = \""+model+"\"\nreasoning = \""+reasoning+"\"\n")
 }
 

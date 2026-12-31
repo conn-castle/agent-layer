@@ -54,8 +54,7 @@ func TestIncompleteResultRequiresAdapterProviderCheckpoint(t *testing.T) {
 		"schema": "agent-layer-provider-checkpoint-v1", "completed_at": checkpoint.ProviderCompletedAt,
 		"agent_result": map[string]any{"cost_usd": .25},
 	}
-	data, _ := json.Marshal(provider)
-	mustWriteFile(t, filepath.Join(agentDir, providerCheckpointFile), data, 0o600)
+	mustWriteJSON(t, filepath.Join(agentDir, providerCheckpointFile), provider)
 	if !replayableVerifierFailure(agentDir, nil, checkpoint) {
 		t.Fatal("adapter clean-completion checkpoint was rejected")
 	}
@@ -64,11 +63,10 @@ func TestIncompleteResultRequiresAdapterProviderCheckpoint(t *testing.T) {
 func TestInterruptedVerifierWithNullResultReplaysFromProviderCheckpoint(t *testing.T) {
 	agentDir := t.TempDir()
 	completedAt := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
-	data, _ := json.Marshal(map[string]any{
+	mustWriteJSON(t, filepath.Join(agentDir, providerCheckpointFile), map[string]any{
 		"schema": "agent-layer-provider-checkpoint-v1", "completed_at": completedAt,
 		"agent_result": map[string]any{"cost_usd": .25},
 	})
-	mustWriteFile(t, filepath.Join(agentDir, providerCheckpointFile), data, 0o600)
 	result := pierTaskResult{VerifierExecution: &struct {
 		StartedAt  time.Time `json:"started_at"`
 		FinishedAt time.Time `json:"finished_at"`
@@ -167,14 +165,9 @@ func TestMergeRetainedProviderEvidenceKeepsOriginalAgentAndReplayVerifier(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	var originalDocument map[string]json.RawMessage
-	data, err := os.ReadFile(originalResultPath) // #nosec G304 -- path is beneath a test-owned temporary directory.
-	if err != nil || json.Unmarshal(data, &originalDocument) != nil {
-		t.Fatalf("read original result: %v", err)
-	}
+	originalDocument := mustReadStudyJSON[map[string]json.RawMessage](t, originalResultPath)
 	originalDocument["future_pier_field"] = json.RawMessage(`{"preserved":true}`)
-	data, _ = json.Marshal(originalDocument)
-	mustWriteFile(t, originalResultPath, data, 0o600)
+	mustWriteJSON(t, originalResultPath, originalDocument)
 	patch, agent, original, err := retainedProviderEvidence(originalStage, request)
 	if err != nil {
 		t.Fatal(err)
@@ -196,10 +189,9 @@ func TestMergeRetainedProviderEvidenceKeepsOriginalAgentAndReplayVerifier(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err = os.ReadFile(mergedResultPath) // #nosec G304 -- path is beneath a test-owned temporary directory.
-	var mergedDocument map[string]json.RawMessage
-	if err != nil || json.Unmarshal(data, &mergedDocument) != nil || string(mergedDocument["future_pier_field"]) != `{"preserved":true}` {
-		t.Fatalf("future Pier result field was not preserved: %v, %s", err, mergedDocument["future_pier_field"])
+	mergedDocument := mustReadStudyJSON[map[string]json.RawMessage](t, mergedResultPath)
+	if string(mergedDocument["future_pier_field"]) != `{"preserved":true}` {
+		t.Fatalf("future Pier result field was not preserved: %s", mergedDocument["future_pier_field"])
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(patch)), "agent", "grok.jsonl")); err != nil {
 		t.Fatalf("source provider evidence changed: %v", err)
@@ -214,14 +206,9 @@ func TestMergeRetainedProviderEvidenceFillsMissingFinishTimeFromReplay(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	var originalDocument map[string]json.RawMessage
-	data, err := os.ReadFile(originalResultPath) // #nosec G304 -- path is beneath a test-owned temporary directory.
-	if err != nil || json.Unmarshal(data, &originalDocument) != nil {
-		t.Fatalf("read original result: %v", err)
-	}
+	originalDocument := mustReadStudyJSON[map[string]json.RawMessage](t, originalResultPath)
 	delete(originalDocument, "finished_at")
-	data, _ = json.Marshal(originalDocument)
-	mustWriteFile(t, originalResultPath, data, 0o600)
+	mustWriteJSON(t, originalResultPath, originalDocument)
 	patch, agent, original, err := retainedProviderEvidence(originalStage, request)
 	if err != nil || original == nil || !original.FinishedAt.IsZero() {
 		t.Fatalf("retained evidence = %#v, %v", original, err)

@@ -574,9 +574,6 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	run2Out := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "run2.stdout")
 	run1Rec := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "run1.json")
 	run2Rec := filepath.Join(acpStage, "jobs", "task", "agent-layer-dispatch", "run2.json")
-	for _, p := range []string{coordPath, run1Out} {
-		mustMkdirAll(t, filepath.Dir(p))
-	}
 	coordStream := `{"event":"result","result":{"status":"SUCCESS","conversation_id":"coord-1","response":"ok","usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":2}}}` + "\n"
 	childTurn1 := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"shared-acp-sess"}}` + "\n" +
 		`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":30,"cachedReadTokens":800,"cachedWriteTokens":0,"thoughtTokens":10,"totalTokens":930}}}` + "\n"

@@ -32,8 +32,7 @@ func writeAuditCatalogFixture(t *testing.T, checkout string, tasks ...string) {
 			ID string `json:"task_id"`
 		}{ID: task})
 	}
-	data := mustMarshalJSON(t, manifest)
-	mustWriteFile(t, filepath.Join(root, taskCatalogManifestFile), data, 0o600)
+	mustWriteJSON(t, filepath.Join(root, taskCatalogManifestFile), manifest)
 }
 
 func auditTaskImage(task string) string {

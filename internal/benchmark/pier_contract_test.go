@@ -3,7 +3,6 @@
 package benchmark
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,16 +364,9 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 	}
 	readJSON := func(path string) server {
 		t.Helper()
-		var document struct {
+		document := mustReadStudyJSON[struct {
 			MCPServers map[string]server `json:"mcpServers"`
-		}
-		data, err := os.ReadFile(filepath.Join(bundle.Root, path)) // #nosec G304 -- path is a fixed launcher file inside the test-owned bundle.
-		if err == nil {
-			err = json.Unmarshal(data, &document)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		}](t, filepath.Join(bundle.Root, path))
 		return document.MCPServers["agent-layer"]
 	}
 	readTOML := func(path string) server {
@@ -382,11 +374,8 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 		var document struct {
 			MCPServers map[string]server `toml:"mcp_servers"`
 		}
-		data, err := os.ReadFile(filepath.Join(bundle.Root, path)) // #nosec G304 -- path is a fixed launcher file inside the test-owned bundle.
-		if err == nil {
-			err = toml.Unmarshal(data, &document)
-		}
-		if err != nil {
+		data := mustReadFile(t, filepath.Join(bundle.Root, path))
+		if err := toml.Unmarshal(data, &document); err != nil {
 			t.Fatal(err)
 		}
 		return document.MCPServers["agent-layer"]
@@ -434,13 +423,7 @@ func TestMCPPreflightAcceptsGeneratedLaunchers(t *testing.T) {
 		{"name": "missing", "kind": "file", "want": false, "document": map[string]any{"mcpServers": map[string]any{}}},
 	}
 	casesPath := filepath.Join(t.TempDir(), "cases.json")
-	data, err := json.Marshal(cases)
-	if err == nil {
-		err = os.WriteFile(casesPath, data, 0o600)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, casesPath, cases)
 	script := `
 import json
 import os

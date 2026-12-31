@@ -1,7 +1,6 @@
 package benchmark
 
 import (
-	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -12,13 +11,7 @@ import (
 )
 
 func TestStudyReportSchemaV2OneRepetitionLeavesInferenceUnavailable(t *testing.T) {
-	report := twoArmStudyReport(t, matrixSelectionFixture(), map[string][]float64{
-		"first-task":  {.8},
-		"second-task": {.4},
-	}, map[string][]float64{
-		"first-task":  {.2},
-		"second-task": {.6},
-	}, Model{}, "")
+	report := twoArmStudyReport(t, matrixSelectionFixture(), "luna:low")
 	if len(report.Comparisons) != 1 || report.Comparisons[0].Available || report.Comparisons[0].InferenceSource != "" || report.Comparisons[0].HolmAdjustedPValue != nil {
 		t.Fatalf("schema v2 comparison = %#v", report.Comparisons)
 	}
@@ -31,13 +24,7 @@ func TestStudyReportOneRepetitionUsesPublishedProxy(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
 	selection.Tasks[0].PublishedVariance.SampleVariance = .16
 	selection.Tasks[1].PublishedVariance.SampleVariance = .09
-	report := twoArmStudyReport(t, selection, map[string][]float64{
-		"first-task":  {.8},
-		"second-task": {.4},
-	}, map[string][]float64{
-		"first-task":  {.2},
-		"second-task": {.6},
-	}, Model{}, "")
+	report := twoArmStudyReport(t, selection, "luna:low")
 	if len(report.Comparisons) != 1 {
 		t.Fatalf("comparisons = %#v", report.Comparisons)
 	}
@@ -67,17 +54,12 @@ func TestStudyReportOneRepetitionUsesPublishedProxy(t *testing.T) {
 }
 
 func TestStudyReportObservedInferenceSupersedesPublishedProxy(t *testing.T) {
-	selection := matrixSelectionFixtureV3(.04)
-	for index := range selection.Tasks {
-		selection.Tasks[index].Repetitions = 2
-	}
-	report := twoArmStudyReport(t, selection, map[string][]float64{
-		"first-task":  {.2, .4},
-		"second-task": {.6, .8},
-	}, map[string][]float64{
-		"first-task":  {.4, .8},
-		"second-task": {.1, .3},
-	}, Model{}, "")
+	fixture := newStudyReportFixture(t, twoRepetitions(matrixSelectionFixtureV3(.04)), "Bare", "Agent Layer")
+	fixture.score(t, 0, "first-task", true, .2, .4)
+	fixture.score(t, 0, "second-task", true, .6, .8)
+	fixture.score(t, 1, "first-task", true, .4, .8)
+	fixture.score(t, 1, "second-task", true, .1, .3)
+	report, _, _ := fixture.build(t)
 	if len(report.Comparisons) != 1 || report.Comparisons[0].InferenceSource != inferenceSourceObserved || report.Comparisons[0].PublishedProxy != nil {
 		t.Fatalf("observed should supersede proxy: %#v", report.Comparisons)
 	}
@@ -89,13 +71,7 @@ func TestStudyReportObservedInferenceSupersedesPublishedProxy(t *testing.T) {
 func TestStudyReportPublishedProxyAllowsZeroTaskVariance(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
 	selection.Tasks[0].PublishedVariance.SampleVariance = 0
-	report := twoArmStudyReport(t, selection, map[string][]float64{
-		"first-task":  {.8},
-		"second-task": {.4},
-	}, map[string][]float64{
-		"first-task":  {.2},
-		"second-task": {.6},
-	}, Model{}, "")
+	report := twoArmStudyReport(t, selection, "luna:low")
 	comparison := report.Comparisons[0]
 	if !comparison.Available || comparison.InferenceSource != inferenceSourcePublishedProxy {
 		t.Fatalf("zero-task-variance comparison = %#v", comparison)
@@ -108,14 +84,7 @@ func TestStudyReportPublishedProxyAllowsZeroTaskVariance(t *testing.T) {
 
 func TestStudyReportMismatchWarningsAppearInJSONAndHTML(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
-	sol, medium := mustParseModel(t, "sol:medium")
-	report := twoArmStudyReport(t, selection, map[string][]float64{
-		"first-task":  {.8},
-		"second-task": {.4},
-	}, map[string][]float64{
-		"first-task":  {.2},
-		"second-task": {.6},
-	}, sol, medium)
+	report := twoArmStudyReport(t, selection, "sol:medium")
 	want := "Selector/executed mismatch: executed model/reasoning is gpt-5-6-sol/medium; selector published evidence is from gpt-5-6-luna/low."
 	if !slices.Contains(report.Experiments[1].ComparabilityWarnings, want) {
 		t.Fatalf("missing mismatch warning: %#v", report.Experiments[1].ComparabilityWarnings)
@@ -154,36 +123,12 @@ func TestStudyReportMismatchWarningsAppearInJSONAndHTML(t *testing.T) {
 }
 
 func TestStudyReportPublishedProxyKeepsHolmFamily(t *testing.T) {
-	selection := matrixSelectionFixtureV3(.04)
-	root := t.TempDir()
-	model, effort := mustParseModel(t, "luna:low")
-	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}}
-	checksums := map[string]string{"first-task": "first-checksum", "second-task": "second-checksum"}
-	arms := []matrixArm{
-		matrixArmFixture(root, "A", ArmBaseline, model, effort, tasks),
-		matrixArmFixture(root, "B", ArmBaseline, model, effort, tasks),
-		matrixArmFixture(root, "C", ArmBaseline, model, effort, tasks),
+	fixture := newStudyReportFixture(t, matrixSelectionFixtureV3(.04), "A", "B", "C")
+	for arm, score := range []float64{.9, .1, .5} {
+		fixture.score(t, arm, "first-task", true, score)
+		fixture.score(t, arm, "second-task", true, score)
 	}
-	rewriteStudyAttempt(t, arms[0], "first-task", 1, checksums["first-task"], .9, 1)
-	rewriteStudyAttempt(t, arms[0], "second-task", 1, checksums["second-task"], .9, 1)
-	rewriteStudyAttempt(t, arms[1], "first-task", 1, checksums["first-task"], .1, 1)
-	rewriteStudyAttempt(t, arms[1], "second-task", 1, checksums["second-task"], .1, 1)
-	rewriteStudyAttempt(t, arms[2], "first-task", 1, checksums["first-task"], .5, 1)
-	rewriteStudyAttempt(t, arms[2], "second-task", 1, checksums["second-task"], .5, 1)
-	report, _, _, err := buildStudyReport(preparedStudy{
-		selection: selection, selectionID: "selection", studyID: strings.Repeat("p", 64),
-		experiments: []preparedStudyExperiment{
-			{studyExperiment: studyExperiment{Name: "A"}, model: model, effort: effort, identity: "a"},
-			{studyExperiment: studyExperiment{Name: "B"}, model: model, effort: effort, identity: "b"},
-			{studyExperiment: studyExperiment{Name: "C"}, model: model, effort: effort, identity: "c"},
-		},
-	}, matrixPreparation{
-		selection: selection, selectionID: "selection", stateDir: filepath.Join(root, "study"), tasks: tasks, checksums: checksums,
-		environments: map[string]string{"first-task": "env-1", "second-task": "env-2"}, arms: arms, taskConcurrency: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	report, _, _ := fixture.build(t)
 	if len(report.Comparisons) != 3 || report.HolmFamily.Size != 3 {
 		t.Fatalf("holm family = %#v comparisons = %#v", report.HolmFamily, report.Comparisons)
 	}
@@ -350,52 +295,17 @@ func independentPublishedMoments(left, right []StudyTaskReport) pairwiseMoments 
 	return moments
 }
 
-func twoArmStudyReport(t *testing.T, selection matrixSelection, leftScores, rightScores map[string][]float64, rightModel Model, rightEffort string) StudyReport {
+func twoArmStudyReport(t *testing.T, selection matrixSelection, rightTarget string) StudyReport {
 	t.Helper()
-	root := t.TempDir()
-	model, effort := mustParseModel(t, "luna:low")
-	if rightModel.PublishedIdentifier == "" {
-		rightModel, rightEffort = model, effort
-	}
-	tasks := make([]benchmarkPlanTask, 0, len(selection.Tasks))
-	checksums := map[string]string{}
-	environments := map[string]string{}
-	for _, selected := range selection.Tasks {
-		tasks = append(tasks, benchmarkPlanTask{ID: selected.ID, RepetitionsPerArm: selected.Repetitions})
-		checksums[selected.ID] = selected.ID + "-checksum"
-		if selected.ID == "second-task" {
-			environments[selected.ID] = "env-2"
-		} else {
-			environments[selected.ID] = "env-1"
-		}
-	}
-	left := matrixArmFixture(root, "Bare", ArmBaseline, model, effort, tasks)
-	right := matrixArmFixture(root, "Agent Layer", ArmBaseline, rightModel, rightEffort, tasks)
-	writeArmScores(t, left, leftScores, checksums)
-	writeArmScores(t, right, rightScores, checksums)
-	report, _, _, err := buildStudyReport(preparedStudy{
-		selection: selection, selectionID: "selection", studyID: strings.Repeat("s", 64),
-		experiments: []preparedStudyExperiment{
-			{studyExperiment: studyExperiment{Name: "Bare"}, model: model, effort: effort, identity: "left"},
-			{studyExperiment: studyExperiment{Name: "Agent Layer"}, model: rightModel, effort: rightEffort, identity: "right"},
-		},
-	}, matrixPreparation{
-		selection: selection, selectionID: "selection", stateDir: filepath.Join(root, "study"), tasks: tasks, checksums: checksums,
-		environments: environments, arms: []matrixArm{left, right}, taskConcurrency: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := newStudyReportFixture(t, selection, "Bare", "Agent Layer")
+	right := &fixture.arms[1].Loaded
+	right.Model, right.Effort = mustParseModel(t, rightTarget)
+	fixture.score(t, 0, "first-task", true, .8)
+	fixture.score(t, 0, "second-task", true, .4)
+	fixture.score(t, 1, "first-task", true, .2)
+	fixture.score(t, 1, "second-task", true, .6)
+	report, _, _ := fixture.build(t)
 	return report
-}
-
-func writeArmScores(t *testing.T, arm matrixArm, scores map[string][]float64, checksums map[string]string) {
-	t.Helper()
-	for task, values := range scores {
-		for attempt, score := range values {
-			rewriteStudyAttempt(t, arm, task, attempt+1, checksums[task], score, 1)
-		}
-	}
 }
 
 func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
@@ -411,20 +321,7 @@ func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
 	if selection.SchemaVersion != matrixSelectionSchemaVersion {
 		t.Fatalf("selection schema = %d", selection.SchemaVersion)
 	}
-	raw := mustReadFile(t, filepath.Join(studyDir, "study-manifest.json"))
-	var manifest struct {
-		StudyID                   string            `json:"study_id"`
-		TaskChecksums             map[string]string `json:"task_checksums"`
-		TaskEnvironmentIdentities map[string]string `json:"task_environment_identities"`
-		Arms                      []struct {
-			Name               string `json:"name"`
-			ID                 string `json:"id"`
-			BundleManifestHash string `json:"bundle_manifest_hash"`
-		} `json:"arms"`
-	}
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		t.Fatal(err)
-	}
+	manifest := mustReadStudyJSON[immutableStudyManifest](t, filepath.Join(studyDir, "study-manifest.json"))
 	model, effort := mustParseModel(t, "grok-4.6:low")
 	tasks := make([]benchmarkPlanTask, 0, len(selection.Tasks))
 	for _, task := range selection.Tasks {
@@ -435,9 +332,9 @@ func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
 	for _, contract := range manifest.Arms {
 		mode := ArmBaseline
 		var bundle *TreatmentBundle
-		if contract.BundleManifestHash != "" {
+		if contract.Bundle != "" {
 			mode = ArmTreatment
-			bundle = &TreatmentBundle{ManifestHash: contract.BundleManifestHash}
+			bundle = &TreatmentBundle{ManifestHash: contract.Bundle}
 		}
 		loaded := loadedBenchmarkPlan{Model: model, Effort: effort}
 		loaded.Plan.Tasks = append([]benchmarkPlanTask(nil), tasks...)
@@ -457,7 +354,7 @@ func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
 		experiments: experiments,
 	}, matrixPreparation{
 		selection: selection, selectionID: selectionID, stateDir: outDir, tasks: tasks,
-		checksums: manifest.TaskChecksums, environments: manifest.TaskEnvironmentIdentities,
+		checksums: manifest.Checksums, environments: manifest.Environments,
 		arms: arms, taskConcurrency: 1,
 	})
 	if err != nil {

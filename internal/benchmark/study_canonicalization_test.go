@@ -2,7 +2,6 @@ package benchmark
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,7 +49,7 @@ func TestStudyReadAutomaticallyCanonicalizesAffectedLegacyMatrixEvidence(t *test
 
 func TestStudyReadPrefersPreexistingValidCanonicalRecordForEligibleLegacyEvidence(t *testing.T) {
 	arm, path := writeCanonicalizableEvidence(t, "matrices", true)
-	raw := readStoredStudyResult(t, path)
+	raw := mustReadStudyJSON[AttemptResult](t, path)
 	corrected, err := applyScoreCorrections(raw, path)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +77,7 @@ func TestStudyReadIgnoresPreexistingCanonicalRecordOutsideEligibleHistoricalEvid
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			arm, path := writeStudyEvidence(t, test.root, test.task, test.checksum, false)
-			raw := readStoredStudyResult(t, path)
+			raw := mustReadStudyJSON[AttemptResult](t, path)
 			canonical := raw
 			canonical.F2PPassed, canonical.F2PScore = 1, .5
 			writeCanonicalStudyResult(t, path, canonical)
@@ -129,7 +128,7 @@ func TestHistoricalCanonicalMatrixReusePromotesCorrectedResultIntoStudyReport(t 
 	}
 
 	destinationPath := armResultPath(destination.StateDir, obsidianAutoTOCTask, 1)
-	promoted := readStoredStudyResult(t, destinationPath)
+	promoted := mustReadStudyJSON[AttemptResult](t, destinationPath)
 	if promoted.F2PPassed != 1 || promoted.F2PScore != .5 {
 		t.Fatalf("promoted study result retained obsolete score: %#v", promoted)
 	}
@@ -202,16 +201,6 @@ func writeStudyEvidenceAt(t *testing.T, root, evidenceRoot, task, checksum strin
 	return arm, path
 }
 
-func readStoredStudyResult(t *testing.T, path string) AttemptResult {
-	t.Helper()
-	data := mustReadFile(t, path)
-	var result AttemptResult
-	if err := json.Unmarshal(data, &result); err != nil {
-		t.Fatal(err)
-	}
-	return result
-}
-
 func writeCanonicalStudyResult(t *testing.T, resultPath string, corrected AttemptResult) {
 	t.Helper()
 	data := mustReadFile(t, resultPath)
@@ -238,9 +227,7 @@ func completeStudyCorrectionGradedTests(f2pTests ...map[string]string) []map[str
 func writeStudyCorrectionReports(t *testing.T, resultPath, eventID string, gradedTests, featureTests []map[string]string) {
 	t.Helper()
 	verifier := filepath.Join(filepath.Dir(resultPath), "artifacts", eventID, "jobs", eventID, "task", "verifier")
-	mustMkdirAll(t, filepath.Join(verifier, "reports"))
 	for path, tests := range map[string][]map[string]string{filepath.Join(verifier, "ctrf.json"): gradedTests, filepath.Join(verifier, "reports", "new_ctrf.json"): featureTests} {
-		data := mustMarshalJSON(t, map[string]any{"results": map[string]any{"tests": tests}})
-		mustWriteFile(t, path, data, 0o600)
+		mustWriteJSON(t, path, map[string]any{"results": map[string]any{"tests": tests}})
 	}
 }

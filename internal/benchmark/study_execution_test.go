@@ -180,9 +180,8 @@ func TestStudySelectionSchemaV3AcceptsPublishedGrokConfigurationMapping(t *testi
 
 func TestStudySelectionLoadsSchemaV3PublishedVariance(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
-	data := mustMarshalJSON(t, selection)
 	path := filepath.Join(t.TempDir(), "selection.json")
-	mustWriteFile(t, path, data, 0o600)
+	mustWriteJSON(t, path, selection)
 	loaded, identity, err := loadMatrixSelection(path, nil)
 	if err != nil {
 		t.Fatal(err)

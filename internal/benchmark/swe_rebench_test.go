@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
-
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
 func writeSWERebenchTaskFixture(t *testing.T, tasksDir, taskID, imageDigest string) {
@@ -83,8 +81,7 @@ func makeSWERebenchSelection(model, reasoning, costSource, configID, pubModel, p
 
 func writeSWERebenchStudyFiles(t *testing.T, dir string, sel matrixSelection) string {
 	t.Helper()
-	raw := mustMarshalJSON(t, sel)
-	mustWriteFile(t, filepath.Join(dir, "selection.json"), raw, 0o600)
+	mustWriteJSON(t, filepath.Join(dir, "selection.json"), sel)
 	studyPath := filepath.Join(dir, "study.toml")
 	studyTOML := fmt.Sprintf("selection = \"selection.json\"\n[[experiments]]\nname = \"bare\"\nmodel = %q\nreasoning = %q\n", sel.Selector.Model, sel.Selector.Reasoning)
 	mustWriteFile(t, studyPath, []byte(studyTOML), 0o600)
@@ -135,7 +132,7 @@ func TestDeepSWEStudyCacheReuseAndManifestContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed DeepSWE study: %v", err)
 	}
-	manifest := mustReadStudyJSON[immutableStudyManifest](t, deepSWEStatePath(root, "studies", seeded.StudyID, "study-manifest.json"))
+	manifest := mustReadStudyJSON[immutableStudyManifest](t, studyManifestPath(root, seeded.StudyID))
 	if len(manifest.Arms) != 1 || manifest.Arms[0].Adapter != wantAdapter || manifest.VerifierContract != "" {
 		t.Fatalf("manifest recorded adapter=%+v verifier=%q, want %s and empty verifier contract", manifest.Arms, manifest.VerifierContract, wantAdapter)
 	}
@@ -593,34 +590,7 @@ func TestSWERebenchRecoveryOnlyTerminalVerifierTimeout(t *testing.T) {
 	request := studyCellRequest(repoRoot, &arm, "Org__Repo-10", 1, harborChecksum, envHash)
 	request.EventID, request.expectedPierTaskChecksum, request.executionCheckpointed = "swe-terminal-timeout-event", stagedChecksum, true
 
-	stageRoot := filepath.Join(repoRoot, projectpaths.Working)
-	mustMkdirAll(t, stageRoot)
-	stage, err := os.MkdirTemp(stageRoot, "benchmark-"+request.EventID+"-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := copyRequiredTree(retainedGrokStageFixture(t, request), stage); err != nil {
-		t.Fatal(err)
-	}
-	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	raw := mustReadStudyJSON[map[string]any](t, resultPath)
-	started := time.Now().UTC().Add(-time.Minute)
-	raw["task_name"], raw["trial_name"], raw["task_checksum"] = "Org__Repo-10", "Org__Repo-10__Abc1234", stagedChecksum
-	raw["agent_info"].(map[string]any)["version"] = model.ProviderClientVersion
-	raw["verifier_result"] = nil
-	raw["exception_info"] = map[string]any{"exception_type": "VerifierTimeoutError", "exception_message": "timed out", "exception_traceback": verifierExecTimeoutTraceback}
-	raw["verifier"] = map[string]any{"started_at": started, "finished_at": started.Add(30 * time.Second)}
-	mustWriteJSON(t, resultPath, raw)
-	mustWriteFile(t, filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("running tests\n"), 0o600)
-	for _, err := range []error{
-		writePierExecutionCheckpoint(request, stage),
-		markPierProviderCompleted(request, started.Add(-time.Second)),
-		sanitizePierArtifacts(request, stage),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	stageTerminalVerifierTimeout(t, request)
 
 	checks := studyChecks{datasets: datasets, replayVerifier: PierExecutor{runDocker: noDockerResources}.replayVerifier}
 	recovered, err := checks.recoverTerminalVerifierTimeoutCells(context.Background(), repoRoot, matrixPreparation{

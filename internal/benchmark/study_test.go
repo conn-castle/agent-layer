@@ -372,67 +372,65 @@ func (executor *studyWorkflowExecutor) requests() []ExecutionRequest {
 	return append([]ExecutionRequest(nil), executor.calls...)
 }
 
-// studyReportFixture is a luna:low study over the two fixture tasks with one
-// baseline arm per name; tests score its arms and then build the report.
-type studyReportFixture struct {
-	study       preparedStudy
-	preparation matrixPreparation
-}
+type studyReportFixture struct{ matrixPreparation }
 
-func newStudyReportFixture(t *testing.T, repetitions int, names ...string) *studyReportFixture {
+func newStudyReportFixture(t *testing.T, selection matrixSelection, names ...string) *studyReportFixture {
 	t.Helper()
 	root := t.TempDir()
-	selection := matrixSelectionFixture()
-	var tasks []benchmarkPlanTask
-	for index := range selection.Tasks {
-		selection.Tasks[index].Repetitions = repetitions
-		tasks = append(tasks, benchmarkPlanTask{ID: selection.Tasks[index].ID, RepetitionsPerArm: repetitions})
-	}
 	selectionID, err := hashCanonical(selection)
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, effort := mustParseModel(t, "luna:low")
-	fixture := &studyReportFixture{
-		study: preparedStudy{selection: selection, selectionID: selectionID, studyID: strings.Repeat("s", 64)},
-		preparation: matrixPreparation{
-			selection: selection, selectionID: selectionID, stateDir: filepath.Join(root, "study"), tasks: tasks,
-			checksums:       map[string]string{"first-task": "first-checksum", "second-task": "second-checksum"},
-			environments:    map[string]string{"first-task": "env-1", "second-task": "env-2"},
-			taskConcurrency: 1,
-		},
+	fixture := &studyReportFixture{matrixPreparation{
+		selection: selection, selectionID: selectionID, stateDir: filepath.Join(root, "study"),
+		checksums:       map[string]string{"first-task": "first-checksum", "second-task": "second-checksum"},
+		environments:    map[string]string{"first-task": "env-1", "second-task": "env-2"},
+		taskConcurrency: 1,
+	}}
+	for _, task := range selection.Tasks {
+		fixture.tasks = append(fixture.tasks, benchmarkPlanTask{ID: task.ID, RepetitionsPerArm: task.Repetitions})
 	}
+	model, effort := mustParseModel(t, "luna:low")
 	for index, name := range names {
-		identity := string(rune('a' + index))
-		arm := matrixArmFixture(root, name, ArmBaseline, model, effort, tasks)
-		arm.ID = strings.Repeat(identity, 64)
-		fixture.preparation.arms = append(fixture.preparation.arms, arm)
-		fixture.study.experiments = append(fixture.study.experiments, preparedStudyExperiment{
-			studyExperiment: studyExperiment{Name: name}, model: model, effort: effort, identity: identity,
-		})
+		arm := matrixArmFixture(root, name, ArmBaseline, model, effort, fixture.tasks)
+		arm.ID = strings.Repeat(string(rune('a'+index)), 64)
+		fixture.arms = append(fixture.arms, arm)
 	}
 	return fixture
 }
 
-// score records one completed attempt per score for an arm's task.
 func (fixture *studyReportFixture) score(t *testing.T, arm int, task string, conformant bool, scores ...float64) {
 	t.Helper()
 	for index, score := range scores {
-		rewriteStudyAttemptConformance(t, fixture.preparation.arms[arm], task, index+1, fixture.preparation.checksums[task], score, 1, conformant)
+		rewriteStudyAttemptConformance(t, fixture.arms[arm], task, index+1, fixture.checksums[task], score, 1, conformant)
 	}
 }
 
 func (fixture *studyReportFixture) build(t *testing.T) (StudyReport, string, string) {
 	t.Helper()
-	report, jsonPath, htmlPath, err := buildStudyReport(fixture.study, fixture.preparation)
+	study := preparedStudy{selection: fixture.selection, selectionID: fixture.selectionID, studyID: strings.Repeat("s", 64)}
+	for _, arm := range fixture.arms {
+		study.experiments = append(study.experiments, preparedStudyExperiment{
+			studyExperiment: studyExperiment{Name: arm.Label}, model: arm.Loaded.Model, effort: arm.Loaded.Effort, identity: strings.ToLower(arm.Label),
+		})
+	}
+	report, jsonPath, htmlPath, err := buildStudyReport(study, fixture.matrixPreparation)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return report, jsonPath, htmlPath
 }
 
+func twoRepetitions(selection matrixSelection) matrixSelection {
+	for index := range selection.Tasks {
+		selection.Tasks[index].Repetitions = 2
+	}
+	return selection
+}
+
 func TestStudyReportUsesWithinCellWelchVarianceAndHolmFamily(t *testing.T) {
-	fixture := newStudyReportFixture(t, 2, "A", "B", "C")
+	fixture := newStudyReportFixture(t, twoRepetitions(matrixSelectionFixture()), "A", "B", "C")
+	fixture.taskConcurrency = 4
 	fixture.score(t, 0, "first-task", true, .2, .4)
 	fixture.score(t, 0, "second-task", true, .6, .8)
 	fixture.score(t, 1, "first-task", true, .4, .8)
@@ -453,10 +451,10 @@ func TestStudyReportUsesWithinCellWelchVarianceAndHolmFamily(t *testing.T) {
 }
 
 func TestStudyReportDisclosesTerminalVerifierTestTimeouts(t *testing.T) {
-	fixture := newStudyReportFixture(t, 1, "Bare")
+	fixture := newStudyReportFixture(t, matrixSelectionFixture(), "Bare")
 	fixture.score(t, 0, "first-task", true, 0)
 	fixture.score(t, 0, "second-task", true, .5)
-	path := armResultPath(fixture.preparation.arms[0].StateDir, "first-task", 1)
+	path := armResultPath(fixture.arms[0].StateDir, "first-task", 1)
 	timedOut := mustReadStudyJSON[AttemptResult](t, path)
 	timedOut.VerifierOutcome = verifierOutcomeTestTimeout
 	mustWriteJSON(t, path, timedOut)
@@ -470,8 +468,9 @@ func TestStudyReportDisclosesTerminalVerifierTestTimeouts(t *testing.T) {
 }
 
 func TestStudyReportGatesNoncompliantComparisonsAndKeepsEligibleHolmFamily(t *testing.T) {
-	fixture := newStudyReportFixture(t, 2, "Noncompliant", "Conformant", "Unconstrained")
-	arms := fixture.preparation.arms
+	fixture := newStudyReportFixture(t, twoRepetitions(matrixSelectionFixture()), "Noncompliant", "Conformant", "Unconstrained")
+	fixture.taskConcurrency = 4
+	arms := fixture.arms
 	arms[0].Mode, arms[1].Mode = ArmTreatment, ArmTreatment
 	arms[0].Bundle = &TreatmentBundle{Manifest: TreatmentManifest{
 		Mode: TreatmentInstructionsAndSkills, RequiredRoles: []string{requiredRoleImplementer},
@@ -521,7 +520,7 @@ func dereference(value *float64) float64 {
 }
 
 func TestStudyReportPreservesPartialAndOneExperimentWithoutInference(t *testing.T) {
-	fixture := newStudyReportFixture(t, 1, "Only")
+	fixture := newStudyReportFixture(t, matrixSelectionFixture(), "Only")
 	fixture.score(t, 0, "first-task", true, .2)
 	report, jsonPath, htmlPath := fixture.build(t)
 	if report.Experiments[0].Score != nil || report.Experiments[0].Tasks[1].RepetitionsCompleted != 0 || len(report.Comparisons) != 0 || !slices.Contains(report.Limitations, "This study declares one experiment, so there are no pairwise comparisons.") {
@@ -536,7 +535,8 @@ func TestStudyReportPreservesPartialAndOneExperimentWithoutInference(t *testing.
 }
 
 func TestStudyProviderWarningsRequireEvidenceOnBothExperiments(t *testing.T) {
-	fixture := newStudyReportFixture(t, 1, "Observed", "Missing")
+	fixture := newStudyReportFixture(t, matrixSelectionFixture(), "Observed", "Missing")
+	fixture.taskConcurrency = 0
 	fixture.score(t, 0, "first-task", true, .2)
 	fixture.score(t, 0, "second-task", true, .2)
 	report, _, _ := fixture.build(t)
@@ -710,8 +710,7 @@ func TestStudyValidatesExplicitInputsAndIdentity(t *testing.T) {
 	root := t.TempDir()
 	selection := matrixSelectionFixture()
 	selectionPath := filepath.Join(root, "selection.json")
-	data := mustMarshalJSON(t, selection)
-	mustWriteFile(t, selectionPath, data, 0o600)
+	mustWriteJSON(t, selectionPath, selection)
 	mustWriteFile(t, filepath.Join(root, "config.toml"), []byte("[agents.codex]\nenabled = true\n"), 0o600)
 	for _, directory := range []string{"instructions", "skills"} {
 		mustWriteFile(t, filepath.Join(root, directory, "input.md"), []byte("input\n"), 0o600)
@@ -798,8 +797,7 @@ func TestStudyValidatesExplicitInputsAndIdentity(t *testing.T) {
 func TestStudyRequiredDispatchRolesParticipateInIdentity(t *testing.T) {
 	writeSkillsStudy := func(t *testing.T, root, roles string) string {
 		t.Helper()
-		selection := mustMarshalJSON(t, matrixSelectionFixture())
-		writeStudyInputFixture(t, root, "selection.json", string(selection))
+		mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 		writeStudySkillsInputs(t, root)
 		body := "selection = \"selection.json\"\n[[experiments]]\nname = \"Skills\"\nmodel = \"luna\"\nreasoning = \"low\"\nconfig = \"config.toml\"\nskills = \"skills\"\nentry_prompt = \"prompt.md\"\nrequired_dispatch_roles = " + roles + "\n"
 		path := filepath.Join(root, "study.toml")
@@ -837,8 +835,7 @@ func TestStudyRequiredDispatchRolesParticipateInIdentity(t *testing.T) {
 
 func TestStudySnapshotsDeclaredInputsBeforeStagingTreatment(t *testing.T) {
 	root := t.TempDir()
-	selection := mustMarshalJSON(t, matrixSelectionFixture())
-	writeStudyInputFixture(t, root, "selection.json", string(selection))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	configPath := writeStudyTreatmentConfig(t, root)
 	originalConfig := mustReadFile(t, configPath)
 	studyPath := filepath.Join(root, "study.toml")
@@ -868,8 +865,7 @@ func TestStudyRejectsInvalidSkillPromptBeforeCalls(t *testing.T) {
 	root := t.TempDir()
 	selection := matrixSelectionFixture()
 	selection.SchemaVersion = 1
-	data := mustMarshalJSON(t, selection)
-	mustWriteFile(t, filepath.Join(root, "selection.json"), data, 0o600)
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), selection)
 	mustWriteFile(t, filepath.Join(root, "config.toml"), []byte("config\n"), 0o600)
 	mustWriteFile(t, filepath.Join(root, "skills", "skill.md"), []byte("skill\n"), 0o600)
 	mustWriteFile(t, filepath.Join(root, "prompt.md"), []byte("no placeholder"), 0o600)
@@ -883,17 +879,6 @@ func TestStudyRejectsInvalidSkillPromptBeforeCalls(t *testing.T) {
 }
 
 func TestStudyRejectsInvalidDeclaredSchemaAndInputs(t *testing.T) {
-	validSelection := func(t *testing.T, root string) {
-		t.Helper()
-		data := mustMarshalJSON(t, matrixSelectionFixture())
-		mustWriteFile(t, filepath.Join(root, "selection.json"), data, 0o600)
-	}
-	write := func(t *testing.T, root, body string) string {
-		t.Helper()
-		path := filepath.Join(root, "study.toml")
-		mustWriteFile(t, path, []byte(body), 0o600)
-		return path
-	}
 	bare := "selection = \"selection.json\"\n[[experiments]]\nname = \"Bare\"\nmodel = \"luna\"\nreasoning = \"low\"\n"
 	for _, test := range []struct {
 		name  string
@@ -940,11 +925,13 @@ func TestStudyRejectsInvalidDeclaredSchemaAndInputs(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			validSelection(t, root)
+			mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 			if test.setup != nil {
 				test.setup(t, root)
 			}
-			_, err := prepareStudy(StudyOptions{RepoRoot: root, StudyPath: write(t, root, test.body)})
+			path := filepath.Join(root, "study.toml")
+			mustWriteFile(t, path, []byte(test.body), 0o600)
+			_, err := prepareStudy(StudyOptions{RepoRoot: root, StudyPath: path})
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want %q", err, test.want)
 			}
@@ -954,8 +941,7 @@ func TestStudyRejectsInvalidDeclaredSchemaAndInputs(t *testing.T) {
 
 func TestStudyRejectsSymlinkDeclaredInputs(t *testing.T) {
 	root := t.TempDir()
-	selection := mustMarshalJSON(t, matrixSelectionFixture())
-	writeStudyInputFixture(t, root, "selection.json", string(selection))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	writeStudyInputFixture(t, root, "config-target.toml", "config")
 	if err := os.Symlink("config-target.toml", filepath.Join(root, "config.toml")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)

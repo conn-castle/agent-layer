@@ -9,7 +9,6 @@ import (
 func TestLoadBenchmarkTaskTimeoutsReportsEffectiveProviderAndVerifierDeadlines(t *testing.T) {
 	checkout := t.TempDir()
 	root := filepath.Join(checkout, "tasks", "example-task")
-	mustMkdirAll(t, root)
 	document := `[agent]
 timeout_sec = 90
 [environment]

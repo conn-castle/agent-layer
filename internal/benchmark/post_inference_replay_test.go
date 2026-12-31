@@ -2,7 +2,6 @@ package benchmark
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -64,11 +63,7 @@ func (executor *postInferenceReplayExecutor) callCount() int {
 func rewriteReplayProvider(t *testing.T, stage, provider string) {
 	t.Helper()
 	path := filepath.Join(stage, "jobs", "one", "result.json")
-	data := mustReadFile(t, path)
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustReadStudyJSON[map[string]any](t, path)
 	result["agent_info"] = map[string]any{"model_info": map[string]any{"provider": provider}}
 	mustWriteJSON(t, path, result)
 }
@@ -91,7 +86,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifestPath := deepSWEStatePath(root, "studies", dry.StudyID, "study-manifest.json")
+	manifestPath := studyManifestPath(root, dry.StudyID)
 	manifest := mustReadStudyJSON[immutableStudyManifest](t, manifestPath)
 	if len(manifest.Arms) != 1 {
 		t.Fatalf("fixture replay study arms=%#v", manifest.Arms)

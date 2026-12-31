@@ -25,8 +25,8 @@ const verifierExecTimeoutTraceback = `Traceback:
 
 func terminalVerifierTimeoutFixture(t *testing.T) (ExecutionRequest, string) {
 	t.Helper()
-	repoRoot := t.TempDir()
-	taskRoot := deepSWEStatePath(repoRoot, "checkouts", DeepSWECommit, "tasks", "example-task")
+	request := recoveryRequestFixture(t)
+	taskRoot := deepSWEStatePath(request.RepoRoot, "checkouts", DeepSWECommit, "tasks", request.Task)
 	mustWriteFile(t, filepath.Join(taskRoot, "instruction.md"), []byte("Implement the task.\n"), 0o600)
 	config := `{"f2p_node_ids":["one","two"," ","two","three"],"p2p_node_ids":[]}`
 	mustWriteFile(t, filepath.Join(taskRoot, "tests", "config.json"), []byte(config), 0o600)
@@ -34,26 +34,32 @@ func terminalVerifierTimeoutFixture(t *testing.T) (ExecutionRequest, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := recoveryRequestFixture(t)
-	request.RepoRoot, request.EvidenceDir = repoRoot, filepath.Join(t.TempDir(), "arm")
+	request.EvidenceDir = filepath.Join(request.EvidenceDir, "arm")
 	request.EventID, request.TaskChecksum, request.executionCheckpointed = "terminal-timeout-event", checksum, true
 	request.Model, request.Effort = mustParseModel(t, modelGrok45+":low")
-	stage := stageRetainedGrokFailure(t, request, filepath.Join(repoRoot, projectpaths.Working), map[string]any{
+	return request, stageTerminalVerifierTimeout(t, request)
+}
+
+func stageTerminalVerifierTimeout(t *testing.T, request ExecutionRequest) string {
+	t.Helper()
+	stage := stageRetainedGrokRun(t, request, filepath.Join(request.RepoRoot, projectpaths.Working))
+	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
+	result, started := failedPierResult(t, resultPath, map[string]string{
 		"exception_type": "VerifierTimeoutError", "exception_message": "timed out", "exception_traceback": verifierExecTimeoutTraceback,
 	})
-	resultPath := filepath.Join(stage, "jobs", "one", "result.json")
-	result := mustReadStudyJSON[map[string]any](t, resultPath)
 	result["agent_info"].(map[string]any)["version"] = request.Model.ProviderClientVersion
+	if request.expectedPierTaskChecksum != "" {
+		result["task_name"], result["trial_name"], result["task_checksum"] = request.Task, request.Task+"__Abc1234", request.expectedPierTaskChecksum
+	}
 	mustWriteJSON(t, resultPath, result)
 	mustWriteFile(t, filepath.Join(stage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("running candidate tests\n"), 0o600)
-	// The provider finished before the verifier started a minute ago.
-	if err := markPierProviderCompleted(request, time.Now().UTC().Add(-2*time.Minute)); err != nil {
+	if err := markPierProviderCompleted(request, started.Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := sanitizePierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
-	return request, stage
+	return stage
 }
 
 func TestTerminalVerifierTestTimeoutRequiresExecutionBoundaryAndRedirectionFile(t *testing.T) {
@@ -233,7 +239,7 @@ func TestRetainedTerminalVerifierTestTimeoutCanonicalizesWithoutReplay(t *testin
 	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("retained diagnostic stage remained after terminal timeout finalization: %v", err)
 	}
-	requireNoStagedRun(t, request.RepoRoot, "benchmark-verifier-replay-")
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-verifier-replay-")
 }
 
 func TestVerifierReplayTerminalTestTimeoutFinalizesInsteadOfCheckpointingAgain(t *testing.T) {
@@ -247,9 +253,11 @@ func TestVerifierReplayTerminalTestTimeoutFinalizesInsteadOfCheckpointingAgain(t
 		t.Fatalf("checkpoint = %#v found=%t err=%v", checkpoint, found, err)
 	}
 	replayStage := writePierStage(t, request.TaskChecksum, .5, 0)
-	failStagedPierResult(t, replayStage, map[string]any{
+	path := filepath.Join(replayStage, "jobs", "one", "result.json")
+	replay, _ := failedPierResult(t, path, map[string]string{
 		"exception_type": "VerifierTimeoutError", "exception_traceback": verifierExecTimeoutTraceback,
 	})
+	mustWriteJSON(t, path, replay)
 	mustWriteFile(t, filepath.Join(replayStage, "jobs", "one", "verifier", "test-stdout.txt"), []byte("candidate tests running\n"), 0o600)
 	result, err := finalizeVerifierReplayEvidence(replayStage, providerStage, agentDir, patch, original, checkpoint, request)
 	if err != nil || result.VerifierOutcome != verifierOutcomeTestTimeout {
@@ -320,7 +328,7 @@ func TestRecoveryOnlyCanonicalizesTerminalTimeoutWithoutSchedulingExecution(t *t
 	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovery-only left retained staging directory: %v", err)
 	}
-	requireNoStagedRun(t, request.RepoRoot, "benchmark-verifier-replay-")
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-verifier-replay-")
 }
 
 func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
@@ -332,17 +340,17 @@ func TestRecoveryOnlySkipsUnclassifiedVerifierTimeout(t *testing.T) {
 	if _, err := os.Stat(stage); err != nil {
 		t.Fatalf("unclassified timeout stage was removed: %v", err)
 	}
-	if _, found, err := matchingPierExecutionCheckpoint(request); err != nil || !found {
+	checkpoint, found, err := matchingPierExecutionCheckpoint(request)
+	if err != nil || !found {
 		t.Fatalf("unclassified timeout checkpoint = found=%t err=%v", found, err)
 	}
-	checkpoint, _, _ := matchingPierExecutionCheckpoint(request)
 	recoveryRequest := request
 	recoveryRequest.EventID = checkpoint.EventID
 	recoveryRequest.recoveryOnly = true
 	if _, err := (PierExecutor{runDocker: noDockerResources}).replayVerifier(context.Background(), recoveryRequest, checkpoint); err == nil || !strings.Contains(err.Error(), "recovery-only mode refuses verifier replay") {
 		t.Fatalf("recovery-only replay guard = %v", err)
 	}
-	requireNoStagedRun(t, request.RepoRoot, "benchmark-verifier-replay-")
+	requireNoStagedRun(t, request.RepoRoot, stage, "benchmark-verifier-replay-")
 }
 
 func TestRecoveryOnlyBindsRetainedStudyBeforeCurrentAdapterIdentity(t *testing.T) {

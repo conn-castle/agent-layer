@@ -19,18 +19,14 @@ func TestCustomRunnerStudyValidationAndBundleStaging(t *testing.T) {
 	repo := t.TempDir()
 	studyDir := filepath.Join(repo, "study")
 	mustWriteJSON(t, filepath.Join(studyDir, "selection.json"), matrixSelectionFixture())
-	mustMkdirAll(t, filepath.Join(studyDir, "treatment"))
-	_ = writeStudyTreatmentConfig(t, filepath.Join(studyDir, "treatment"))
+	writeStudyTreatmentConfig(t, filepath.Join(studyDir, "treatment"))
 	runnerDir := filepath.Join(studyDir, "runner")
 	mustWriteFile(t, filepath.Join(runnerDir, "run"), []byte("#!/bin/sh\nexit 0\n"), 0o600)
 	mustWriteFile(t, filepath.Join(runnerDir, "setup"), []byte("#!/bin/sh\necho setup\n"), 0o600)
 	mustWriteFile(t, filepath.Join(runnerDir, "helper.txt"), []byte("v1\n"), 0o600)
 	mustMkdirAll(t, filepath.Join(runnerDir, "empty-dir"))
 	helperScript := filepath.Join(runnerDir, "bin", "drive.sh")
-	mustWriteFile(t, helperScript, []byte("#!/bin/sh\necho hi\n"), 0o600)
-	if err := os.Chmod(helperScript, 0o700); err != nil { // #nosec G302 -- executable helper script test fixture.
-		t.Fatal(err)
-	}
+	writeExecutable(t, helperScript, "#!/bin/sh\necho hi\n")
 	mustWriteFile(t, filepath.Join(studyDir, "instructions", "00_rules.md"), []byte("be thorough\n"), 0o600)
 	writeStudy := func(body string) string {
 		path := filepath.Join(studyDir, "study.toml")
@@ -210,7 +206,6 @@ func TestCustomRunnerCostAccountingConformanceAndPreflight(t *testing.T) {
 	// 1. Claude custom-runner: ignores Pier coordinator cost and sums multi-turn dispatch continue.
 	claudeStage := t.TempDir()
 	dispatchDir := filepath.Join(claudeStage, "jobs", "task", "agent", dispatchEvidenceDir)
-	mustMkdirAll(t, dispatchDir)
 	for _, run := range []struct {
 		id   string
 		cost float64

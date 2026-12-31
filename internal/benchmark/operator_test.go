@@ -2,7 +2,6 @@ package benchmark
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -390,8 +389,7 @@ func TestStudyTaskPreparationEmitsItsOwnStage(t *testing.T) {
 func TestRunStudyPreflightsApplicableArmsTaskFirstAndReclaimsOnce(t *testing.T) {
 	root := t.TempDir()
 	model, effort := mustParseModel(t, "luna:low")
-	selection := mustMarshalJSON(t, matrixSelectionFixture())
-	writeStudyInputFixture(t, root, "selection.json", string(selection))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	writeStudyTreatmentConfig(t, root)
 	for directory, contents := range map[string]string{"control-instructions": "control instructions\n", "treatment-instructions": "treatment instructions\n"} {
 		mustWriteFile(t, filepath.Join(root, directory, "INSTRUCTIONS.md"), []byte(contents), 0o600)
@@ -464,9 +462,7 @@ func TestAutomaticTaskConcurrencyIsAlwaysSafe(t *testing.T) {
 
 func TestResolveStudyTaskImageRetentionPolicy(t *testing.T) {
 	root := t.TempDir()
-	data, err := json.Marshal(matrixSelectionFixture())
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "selection.json"), data, 0o600))
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), matrixSelectionFixture())
 	studyPath := filepath.Join(root, "study.toml")
 	require.NoError(t, os.WriteFile(studyPath, []byte("selection = \"selection.json\"\n"), 0o600))
 
@@ -537,8 +533,7 @@ func TestPreflightDefersReclaimToPaidExecutionWithoutLeaking(t *testing.T) {
 func TestStudyTaskIDsReadsSelectionWithoutTreatmentSetup(t *testing.T) {
 	root := t.TempDir()
 	selection := matrixSelectionFixture()
-	data := mustMarshalJSON(t, selection)
-	mustWriteFile(t, filepath.Join(root, "selection.json"), data, 0o600)
+	mustWriteJSON(t, filepath.Join(root, "selection.json"), selection)
 	mustWriteFile(t, filepath.Join(root, "study.toml"), []byte("selection = \"selection.json\"\n[[experiments]]\nname = \"intentionally incomplete\"\n"), 0o600)
 	tasks, err := StudyTaskIDs(filepath.Join(root, "study.toml"))
 	if err != nil {
@@ -788,9 +783,8 @@ func TestInitStudyCreatesSelfContainedSafeSnapshot(t *testing.T) {
 	require.FileExists(t, filepath.Join(repo, ".agents", "skills", "personal-skill", "SKILL.md"))
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".agent-layer", "skills", "empty-wip"), 0o700))
 	t.Setenv("GIT_CONFIG_COUNT", "0")
-	selectionData := mustMarshalJSON(t, matrixSelectionFixture())
 	selectionPath := filepath.Join(repo, "website-selection.json")
-	mustWriteFile(t, selectionPath, selectionData, 0o600)
+	mustWriteJSON(t, selectionPath, matrixSelectionFixture())
 	destination := filepath.Join(repo, "benchmarks", "study-one")
 	require.NoError(t, os.MkdirAll(destination, 0o700))
 	studyPath, err := InitStudy(InitStudyOptions{RepoRoot: repo, SelectionPath: selectionPath, Directory: filepath.Join("benchmarks", "study-one")})
