@@ -71,25 +71,50 @@ func readProcStat(pid int) (state byte, start string, err error) {
 	return state, start, nil
 }
 
+// vanishedPolicy controls how scanProc treats a non-leader PID that disappears
+// between listing /proc and inspecting it.
+type vanishedPolicy uint8
+
+const (
+	ignoreVanished vanishedPolicy = iota
+	// rejectGroupVanished rejects a vanished non-leader PID only after Getpgid
+	// already placed it in the owned group. Used after SIGKILL: Linux
+	// serializes kill(-pgid, SIGKILL) against fork via tasklist_lock, so no
+	// signalable member can fork a survivor, while unrelated host churn cannot
+	// veto confirmation.
+	rejectGroupVanished
+	// rejectAnyVanished rejects any vanished non-leader PID. Used before
+	// SIGKILL without child-subreaper retention so a member that forked and was
+	// reaped by init mid-scan cannot pass confirmation.
+	rejectAnyVanished
+)
+
 // groupState observes the leader and its original group without reaping.
-// During a confirmation pass without child-subreaper retention, any vanished
-// non-leader PID conservatively treats the group as still active so a member
-// that forked and was reaped by init mid-scan cannot pass confirmation.
-func groupState(pgid int, dead map[int]string, confirm bool) (leaderLive, groupLive bool, err error) {
-	rejectVanished := false
+func groupState(pgid int, dead map[int]string, confirm, killed bool) (leaderLive, groupLive bool, err error) {
+	return scanGroup("/proc", pgid, dead, confirm, killed)
+}
+
+func scanGroup(root string, pgid int, dead map[int]string, confirm, killed bool) (leaderLive, groupLive bool, err error) {
+	policy := ignoreVanished
 	if confirm {
 		subreaper, err := childSubreaperState()
 		if err != nil {
 			return false, false, err
 		}
-		rejectVanished = subreaper == 0
+		if subreaper == 0 {
+			if killed {
+				policy = rejectGroupVanished
+			} else {
+				policy = rejectAnyVanished
+			}
+		}
 	}
-	return scanProc("/proc", pgid, dead, rejectVanished)
+	return scanProc(root, pgid, dead, policy)
 }
 
 // scanProc skips unobservable unrelated processes, but fails closed for members
 // of the owned group or an unreaped leader that has moved to another group.
-func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (leaderLive, groupLive bool, err error) {
+func scanProc(root string, pgid int, dead map[int]string, vanished vanishedPolicy) (leaderLive, groupLive bool, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, false, fmt.Errorf("observe owned process group: %w", err)
@@ -103,7 +128,7 @@ func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (
 		// busy host. The unreaped leader is always observed, even if it moved.
 		actualGroup, groupErr := syscall.Getpgid(pid)
 		if errors.Is(groupErr, syscall.ESRCH) {
-			if rejectVanished && pid != pgid {
+			if vanished == rejectAnyVanished && pid != pgid {
 				return false, true, nil
 			}
 			continue
@@ -113,7 +138,7 @@ func scanProc(root string, pgid int, dead map[int]string, rejectVanished bool) (
 		}
 		content, readErr := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
 		if processVanished(readErr) {
-			if rejectVanished && pid != pgid {
+			if pid != pgid && (vanished == rejectAnyVanished || (vanished == rejectGroupVanished && groupErr == nil && actualGroup == pgid)) {
 				return false, true, nil
 			}
 			continue
