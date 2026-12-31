@@ -29,6 +29,7 @@ func TestRootedMCPWorkspace(t *testing.T) {
 	}
 	outside := t.TempDir()
 
+	deps := defaultCLIDeps()
 	for _, tc := range []struct {
 		name, fbWS, fbWD, envWS, mcpWD, wantWS, wantWD string
 		fbLinked, sharedHome                           bool
@@ -45,7 +46,7 @@ func TestRootedMCPWorkspace(t *testing.T) {
 		{"wt-local-ignores-other-env", wtB, wtB, wtA, wtBSub, wtB, wtBSub, true, false},
 		{"wt-local-neutral-cwd", wtB, wtB, root, outside, wtB, wtB, true, false},
 	} {
-		ws, wd, err := rootedMCPWorkspace(root, tc.fbWS, tc.fbWD, tc.fbLinked, tc.sharedHome, tc.envWS, tc.mcpWD)
+		ws, wd, err := rootedMCPWorkspace(deps, root, tc.fbWS, tc.fbWD, tc.fbLinked, tc.sharedHome, tc.envWS, tc.mcpWD)
 		if err != nil || ws != tc.wantWS || wd != tc.wantWD {
 			t.Fatalf("%s: got (%q, %q, %v), want (%q, %q, nil)", tc.name, ws, wd, err, tc.wantWS, tc.wantWD)
 		}
@@ -57,7 +58,7 @@ func TestRootedMCPWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, sharedHome := range []bool{false, true} {
-			if ws, wd, err := rootedMCPWorkspace(root, root, root, false, sharedHome, "", dir); err != nil || ws != root || wd != root {
+			if ws, wd, err := rootedMCPWorkspace(deps, root, root, root, false, sharedHome, "", dir); err != nil || ws != root || wd != root {
 				t.Fatalf("%s sharedHome=%t: got (%q, %q, %v), want fallback %q", home, sharedHome, ws, wd, err, root)
 			}
 		}
@@ -67,13 +68,13 @@ func TestRootedMCPWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(brokenWT, ".git"), []byte("gitdir: /nonexistent/.git/worktrees/broken\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := rootedMCPWorkspace(root, root, root, false, true, brokenWT, outside); err == nil {
+	if _, _, err := rootedMCPWorkspace(deps, root, root, root, false, true, brokenWT, outside); err == nil {
 		t.Fatal("expected fail-closed error on malformed linked-worktree metadata")
 	}
 }
 
 func TestDispatchHelpWiresAsyncSurface(t *testing.T) {
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	cmd.SetArgs([]string{"--help"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
@@ -100,7 +101,7 @@ func TestDispatchHelpWiresAsyncSurface(t *testing.T) {
 // generated MCP client configuration while staying out of the documented five
 // command public surface an agent reads from `al dispatch --help`.
 func TestDispatchMCPServerIsWiredButHidden(t *testing.T) {
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	child, _, err := cmd.Find([]string{dispatchMCPServerCommand})
 	if err != nil || child == cmd || child.Name() != dispatchMCPServerCommand {
 		t.Fatalf("mcp-server not wired: child=%v err=%v", child, err)
@@ -124,7 +125,7 @@ func TestDispatchStartMaxDepthFlagValidation(t *testing.T) {
 	t.Setenv(clients.EnvDispatchActive, "0")
 	t.Setenv(clients.EnvDispatchMaxDepth, "")
 
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	startCmd, _, err := cmd.Find([]string{"start"})
 	if err != nil {
 		t.Fatal(err)

@@ -1,34 +1,16 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
-	alsync "github.com/conn-castle/agent-layer/internal/sync"
-	"github.com/conn-castle/agent-layer/internal/terminal"
-	"github.com/conn-castle/agent-layer/internal/wizard"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 )
 
-var runWizardProfile = func(ctx context.Context, root string, pinVersion string, profilePath string, apply bool, out io.Writer) error {
-	return wizard.RunProfile(ctx, root, alsync.RunContext, pinVersion, profilePath, apply, out)
-}
-
-var runWizardAnswers = func(ctx context.Context, root string, pinVersion string, answersPath string, out io.Writer) error {
-	ui, err := wizard.NewScriptedUIFromFile(answersPath)
-	if err != nil {
-		return err
-	}
-	return wizard.RunWithWriter(ctx, root, ui, alsync.RunContext, pinVersion, out)
-}
-
-var cleanupWizardBackups = wizard.CleanupBackups
-
-func newWizardCmd() *cobra.Command {
+func newWizardCmd(deps cliDeps) *cobra.Command {
 	var profilePath string
 	var answersPath string
 	var yes bool
@@ -40,22 +22,22 @@ func newWizardCmd() *cobra.Command {
 		Long:  messages.WizardLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			wd, err := getwd()
+			wd, err := deps.getwd()
 			if err != nil {
 				return err
 			}
-			if wtRoots, isLinked, err := detectLinkedWorktree(wd); err != nil {
+			if wtRoots, isLinked, err := projectroot.DetectLinkedWorktree(wd); err != nil {
 				return err
 			} else if isLinked {
 				return refuseLinkedWorktreeMutation(messages.WizardUse, wtRoots)
 			}
-			root, _, err := resolveInitRoot(false)
+			root, _, err := resolveInitRoot(deps, false)
 			if err != nil {
 				return err
 			}
 
 			if cleanupBackups {
-				removed, cleanErr := cleanupWizardBackups(root)
+				removed, cleanErr := deps.cleanupWizardBackups(root)
 				if cleanErr != nil {
 					return cleanErr
 				}
@@ -70,7 +52,7 @@ func newWizardCmd() *cobra.Command {
 				return nil
 			}
 
-			pinned, err := resolvePinVersion("", Version)
+			pinned, err := resolvePinVersion("", deps.version)
 			if err != nil {
 				return err
 			}
@@ -85,18 +67,18 @@ func newWizardCmd() *cobra.Command {
 			}
 
 			if profilePath != "" {
-				return runWizardProfile(commandContext(cmd), root, pinned, profilePath, yes, cmd.OutOrStdout())
+				return deps.runWizardProfile(commandContext(cmd), root, pinned, profilePath, yes, cmd.OutOrStdout())
 			}
 
 			if answersPath != "" {
-				return runWizardAnswers(cmd.Context(), root, pinned, answersPath, cmd.OutOrStdout())
+				return deps.runWizardAnswers(cmd.Context(), root, pinned, answersPath, cmd.OutOrStdout())
 			}
 
-			if !isTerminal() {
+			if !deps.isTerminal() {
 				return errors.New(messages.WizardRequiresTerminal)
 			}
 
-			return runWizard(cmd.Context(), root, pinned)
+			return deps.runWizard(cmd.Context(), root, pinned)
 		},
 	}
 
@@ -106,7 +88,3 @@ func newWizardCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cleanupBackups, "cleanup-backups", false, messages.WizardCleanupBackupsFlagHelp)
 	return cmd
 }
-
-// isTerminal is a seam for tests to force non-interactive behavior.
-// The default implementation uses terminal.IsInteractive().
-var isTerminal = terminal.IsInteractive

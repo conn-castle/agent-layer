@@ -1,6 +1,9 @@
 package providerhome
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Repo-local home directories and the path overrides used by native clients.
 const (
@@ -75,6 +78,23 @@ func Select(configRoot, workspaceRoot, current, dirName string, set, localConfig
 		selected = expected
 	}
 	return Selection{Home: selected, Export: true, Foreign: !atMain}
+}
+
+// IsSharedHomeDir reports whether dir is, or is inside, a provider home managed
+// under configRoot. All checkouts share those homes, so a client process
+// running there does not identify the active workspace.
+func IsSharedHomeDir(configRoot, dir string) bool {
+	canonicalDir := ResolvePath(dir)
+	for _, homeName := range []string{
+		AntigravityDirName, CodexDirName, GrokDirName, ClaudeDirName, MuseDataDirName,
+	} {
+		homePath := ResolvePath(filepath.Join(configRoot, homeName))
+		rel, err := filepath.Rel(homePath, canonicalDir)
+		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))) {
+			return true
+		}
+	}
+	return false
 }
 
 // Canonical returns the physical, lexically clean form of path for identity

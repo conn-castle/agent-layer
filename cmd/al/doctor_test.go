@@ -110,12 +110,8 @@ func TestMCPDiscoveryReporter_ReportAfterStop(t *testing.T) {
 }
 
 func TestStartMCPDiscoveryReporter_NonZero(t *testing.T) {
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
 	var output bytes.Buffer
-	reporter, stop := startMCPDiscoveryReporter([]string{"srv1"}, &output)
+	reporter, stop := startMCPDiscoveryReporter([]string{"srv1"}, false, &output)
 	if reporter == nil {
 		t.Fatal("expected reporter")
 	}

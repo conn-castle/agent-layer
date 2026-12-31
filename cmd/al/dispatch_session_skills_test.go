@@ -26,7 +26,7 @@ func TestDispatchCLISessionSkillsFlagsAndOptions(t *testing.T) {
 	}
 
 	// 1. `al dispatch options` advertises session_skills.supported for all 5 providers.
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)

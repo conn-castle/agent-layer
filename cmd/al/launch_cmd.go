@@ -43,7 +43,7 @@ type launchSpec struct {
 }
 
 // newLaunchCmds builds every agent launcher subcommand.
-func newLaunchCmds() []*cobra.Command {
+func newLaunchCmds(deps cliDeps) []*cobra.Command {
 	specs := []launchSpec{
 		{
 			use: messages.ClaudeUse, short: messages.ClaudeShort, agent: agentClaude,
@@ -88,21 +88,21 @@ func newLaunchCmds() []*cobra.Command {
 	}
 	cmds := make([]*cobra.Command, 0, len(specs))
 	for _, spec := range specs {
-		cmds = append(cmds, newLaunchCmd(spec))
+		cmds = append(cmds, newLaunchCmd(deps, spec))
 	}
 	return cmds
 }
 
 // newLaunchCmd builds a launcher that forwards its arguments to the client.
 // Flag parsing is disabled so client flags pass through untouched.
-func newLaunchCmd(spec launchSpec) *cobra.Command {
+func newLaunchCmd(deps cliDeps, spec launchSpec) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                spec.use,
 		Short:              spec.short,
 		Long:               spec.long,
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -113,7 +113,7 @@ func newLaunchCmd(spec launchSpec) *cobra.Command {
 			if noSync {
 				return runner.RunNoSyncForWorkspaceWithStderr(roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, cmd.ErrOrStderr())
 			}
-			return runner.RunForWorkspaceWithStderr(commandContext(cmd), roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, Version, cmd.ErrOrStderr())
+			return runner.RunForWorkspaceWithStderr(commandContext(cmd), roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, deps.version, cmd.ErrOrStderr())
 		},
 	}
 	if spec.noSync {

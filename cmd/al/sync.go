@@ -20,7 +20,7 @@ import (
 // ErrSyncCompletedWithWarnings is returned when sync completes but warnings were generated.
 var ErrSyncCompletedWithWarnings = errors.New(messages.SyncCompletedWithWarnings)
 
-func newSyncCmd() *cobra.Command {
+func newSyncCmd(deps cliDeps) *cobra.Command {
 	var ifUnsynced bool
 	cmd := &cobra.Command{
 		Use:   messages.SyncUse,
@@ -28,7 +28,7 @@ func newSyncCmd() *cobra.Command {
 		Long:  messages.SyncLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -51,7 +51,7 @@ func newSyncCmd() *cobra.Command {
 				}
 			}
 			if cfg.Warnings.VersionUpdateOnSync != nil && *cfg.Warnings.VersionUpdateOnSync {
-				updatewarn.WarnIfOutdated(commandContext(cmd), Version, stderr)
+				updatewarn.WarnIfOutdated(commandContext(cmd), deps.version, stderr)
 			}
 			runSync := sync.RunForWorkspaceContext
 			if ifUnsynced {

@@ -10,13 +10,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 )
 
-var chimeSoundRunner chime.SoundRunner = chime.SystemSoundRunner{}
-
 const (
 	commandHook = "hook"
 )
 
-func newHookCmd() *cobra.Command {
+func newHookCmd(deps cliDeps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    commandHook,
 		Short:  "Internal provider hook handlers",
@@ -26,7 +24,7 @@ func newHookCmd() *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	cmd.AddCommand(newHookChimeCmd())
+	cmd.AddCommand(newHookChimeCmd(deps))
 	cmd.AddCommand(newHookHerdRCmd())
 	museCmd := &cobra.Command{Use: "muse-mcp <project-root>", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		return musepolicy.HandleMCP(args[0], cmd.InOrStdin(), cmd.OutOrStdout())
@@ -48,14 +46,14 @@ func newHookHerdRCmd() *cobra.Command {
 	}
 }
 
-func newHookChimeCmd() *cobra.Command {
+func newHookChimeCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use:    "chime <provider>",
 		Short:  "Handle a provider completion chime event",
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return chime.Handle(args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), chimeSoundRunner)
+			return chime.Handle(args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), deps.chimeSoundRunner)
 		},
 	}
 }

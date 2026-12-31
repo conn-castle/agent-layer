@@ -38,16 +38,15 @@ func (ui *stubUpgradeKeepListUI) MultiSelect(title string, options []string, sel
 
 func TestBuildUpgradePrompter_SelectUnknownsToKeepInteractive(t *testing.T) {
 	ui := &stubUpgradeKeepListUI{selected: []string{"docs/agent-layer/NOTES.md"}}
-	original := newUpgradeKeepListUI
-	newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return ui }
-	t.Cleanup(func() { newUpgradeKeepListUI = original })
+	deps := defaultCLIDeps()
+	deps.newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return ui }
 
-	cmd := newUpgradeCmd()
+	cmd := newUpgradeCmd(deps)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("\n"))
-	p := buildUpgradePrompter(cmd)
+	p := buildUpgradePrompter(deps, cmd)
 	paths := []string{".agent-layer/local", "docs/agent-layer/NOTES.md"}
 	selected, err := p.SelectUnknownsToKeepFunc(paths)
 	if err != nil {
@@ -79,15 +78,14 @@ func TestBuildUpgradePrompter_SelectUnknownsToKeepInteractive(t *testing.T) {
 
 func TestBuildUpgradePrompter_SelectUnknownsToKeepBackContinues(t *testing.T) {
 	ui := &stubUpgradeKeepListUI{err: wizard.ErrBack}
-	original := newUpgradeKeepListUI
-	newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return ui }
-	t.Cleanup(func() { newUpgradeKeepListUI = original })
+	deps := defaultCLIDeps()
+	deps.newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return ui }
 
-	cmd := newUpgradeCmd()
+	cmd := newUpgradeCmd(deps)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("\n"))
-	p := buildUpgradePrompter(cmd)
+	p := buildUpgradePrompter(deps, cmd)
 	selected, err := p.SelectUnknownsToKeepFunc([]string{".agent-layer/local"})
 	if err != nil || len(selected) != 0 {
 		t.Fatalf("back selection = %v, err = %v; want no selection and no error", selected, err)
@@ -95,18 +93,19 @@ func TestBuildUpgradePrompter_SelectUnknownsToKeepBackContinues(t *testing.T) {
 }
 
 func TestBuildUpgradePrompter_DeleteUnknownTmpAllInteractive(t *testing.T) {
+	deps := defaultCLIDeps()
 	// Tmp deletion is destructive: the interactive prompt requires a
 	// double-confirm. The first call answers "y" to the initial prompt and
 	// "y" to the destructive confirm, so the call returns true. The second
 	// call answers "n" to the initial prompt and skips the confirm. The
 	// third call answers "y" then "n", verifying that declining the
 	// destructive confirm aborts the deletion even after an initial "yes".
-	cmd := newUpgradeCmd()
+	cmd := newUpgradeCmd(deps)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("y\ny\nn\ny\nn\n"))
 
-	p := buildUpgradePrompter(cmd)
+	p := buildUpgradePrompter(deps, cmd)
 	yes, err := p.DeleteUnknownTmpAllFunc([]string{".agent-layer/tmp/a", ".agent-layer/tmp/b"})
 	if err != nil {
 		t.Fatalf("DeleteUnknownTmpAll(yes): %v", err)
@@ -131,13 +130,14 @@ func TestBuildUpgradePrompter_DeleteUnknownTmpAllInteractive(t *testing.T) {
 }
 
 func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
-	cmd := newUpgradeCmd()
+	deps := defaultCLIDeps()
+	cmd := newUpgradeCmd(deps)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("y\n"))
 
-	p := buildUpgradePrompter(cmd)
+	p := buildUpgradePrompter(deps, cmd)
 	apply, err := p.StatuslineSourcePreviewFunc(install.DiffPreview{
 		Path:         ".agent-layer/claude-statusline.sh",
 		Category:     install.DiffPreviewCategoryStatusline,
@@ -166,7 +166,7 @@ func TestPrintDiffPreviews(t *testing.T) {
 		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
 		{Path: "file-b.txt", UnifiedDiff: ""},
 	}
-	if err := printDiffPreviews(&buf, "Test Header", previews); err != nil {
+	if err := printDiffPreviews(&buf, "Test Header", previews, false); err != nil {
 		t.Fatalf("printDiffPreviews: %v", err)
 	}
 	output := buf.String()
@@ -186,7 +186,7 @@ func TestPrintDiffPreviews(t *testing.T) {
 
 	// Empty previews should be a no-op.
 	var empty bytes.Buffer
-	if err := printDiffPreviews(&empty, "Header", nil); err != nil {
+	if err := printDiffPreviews(&empty, "Header", nil, false); err != nil {
 		t.Fatalf("printDiffPreviews empty: %v", err)
 	}
 	if empty.Len() != 0 {
@@ -195,7 +195,7 @@ func TestPrintDiffPreviews(t *testing.T) {
 
 	// No header.
 	var noHeader bytes.Buffer
-	if err := printDiffPreviews(&noHeader, "", previews[:1]); err != nil {
+	if err := printDiffPreviews(&noHeader, "", previews[:1], false); err != nil {
 		t.Fatalf("printDiffPreviews no header: %v", err)
 	}
 	if strings.Contains(noHeader.String(), "Test Header") {
@@ -203,106 +203,40 @@ func TestPrintDiffPreviews(t *testing.T) {
 	}
 }
 
-// enableTestColorOutput configures the fatih/color library and isTerminal stub
-// to force ANSI color output in tests. The fatih/color library reads NO_COLOR
-// at init time and caches the result in color.NoColor, so we must both clear
-// the env var and explicitly set the package-level bool. If fatih/color adds
-// additional environment checks in future versions, this helper may need
-// updating to account for them.
-func enableTestColorOutput(t *testing.T) {
-	t.Helper()
-	t.Setenv("NO_COLOR", "")
-	t.Setenv("TERM", "xterm-256color")
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origNoColor := color.NoColor
-	color.NoColor = false
-	t.Cleanup(func() { color.NoColor = origNoColor })
-
-	origAdded := diffColorAdded
-	origRemoved := diffColorRemoved
-	origHunk := diffColorHunk
-	diffColorAdded = color.New(color.FgGreen)
-	diffColorRemoved = color.New(color.FgRed)
-	diffColorHunk = color.New(color.FgCyan)
-	t.Cleanup(func() {
-		diffColorAdded = origAdded
-		diffColorRemoved = origRemoved
-		diffColorHunk = origHunk
-	})
-}
-
-// disableTestColorOutput configures the fatih/color library to suppress ANSI
-// output. See enableTestColorOutput for context on the fatih/color coupling.
-func disableTestColorOutput(t *testing.T) {
-	t.Helper()
-	t.Setenv("TERM", "xterm-256color")
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origNoColor := color.NoColor
-	color.NoColor = true
-	t.Cleanup(func() { color.NoColor = origNoColor })
-
-	origAdded := diffColorAdded
-	origRemoved := diffColorRemoved
-	origHunk := diffColorHunk
-	diffColorAdded = color.New(color.FgGreen)
-	diffColorRemoved = color.New(color.FgRed)
-	diffColorHunk = color.New(color.FgCyan)
-	t.Cleanup(func() {
-		diffColorAdded = origAdded
-		diffColorRemoved = origRemoved
-		diffColorHunk = origHunk
-	})
-}
-
-func TestPrintDiffPreviews_ColorizedWhenInteractive(t *testing.T) {
-	enableTestColorOutput(t)
-
-	var buf bytes.Buffer
-	previews := []install.DiffPreview{
-		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n"},
-	}
-	if err := printDiffPreviews(&buf, "Header", previews); err != nil {
-		t.Fatalf("printDiffPreviews colorized: %v", err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "\x1b[") {
-		t.Fatalf("expected ANSI color sequences in output:\n%s", output)
-	}
-	if !strings.Contains(output, "Diff for file-a.txt:") {
-		t.Fatalf("expected diff label in output:\n%s", output)
-	}
-}
-
-func TestPrintDiffPreviews_NoColorFallback(t *testing.T) {
-	disableTestColorOutput(t)
-
-	var buf bytes.Buffer
-	previews := []install.DiffPreview{
-		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
-	}
-	if err := printDiffPreviews(&buf, "Header", previews); err != nil {
-		t.Fatalf("printDiffPreviews no-color: %v", err)
-	}
-	if strings.Contains(buf.String(), "\x1b[") {
-		t.Fatalf("expected plain output without ANSI color sequences:\n%s", buf.String())
+func TestBuildUpgradePrompter_ColorizesDiffsOnlyForColorTerminals(t *testing.T) {
+	originalNoColor := color.NoColor
+	t.Cleanup(func() { color.NoColor = originalNoColor })
+	for _, tc := range []struct{ terminal, noColor, want bool }{
+		{terminal: true, want: true},
+		{terminal: true, noColor: true},
+		{},
+	} {
+		color.NoColor = tc.noColor
+		deps := defaultCLIDeps()
+		deps.isTerminal = func() bool { return tc.terminal }
+		cmd := newUpgradeCmd(deps)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetIn(bytes.NewBufferString("y\n"))
+		if _, err := buildUpgradePrompter(deps, cmd).OverwritePreviewFunc(install.DiffPreview{
+			Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out.String(), "\x1b["); got != tc.want {
+			t.Errorf("%+v: colorized = %v in:\n%s", tc, got, out.String())
+		}
+		if !strings.Contains(out.String(), "Diff for file-a.txt:") {
+			t.Errorf("%+v: missing diff label in:\n%s", tc, out.String())
+		}
 	}
 }
 
 func TestWriteSinglePreviewBlock_ColorizedWhenInteractive(t *testing.T) {
-	enableTestColorOutput(t)
-
 	var buf bytes.Buffer
 	preview := install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"}
 	ew := &errWriter{w: &buf}
-	writeSinglePreviewBlock(ew, preview)
+	writeSinglePreviewBlock(ew, preview, true)
 	if ew.err != nil {
 		t.Fatalf("writeSinglePreviewBlock colorized: %v", ew.err)
 	}
@@ -322,7 +256,7 @@ func TestRenderUpgradePlanText_ConfigMigrationEntries(t *testing.T) {
 			{Key: "mcp.timeout", From: "30s", To: "60s"},
 		},
 	}
-	if err := renderUpgradePlanText(&buf, plan, nil); err != nil {
+	if err := renderUpgradePlanText(&buf, plan, nil, false); err != nil {
 		t.Fatalf("renderUpgradePlanText: %v", err)
 	}
 	output := buf.String()
@@ -414,12 +348,13 @@ func TestWriteUpgradeSkippedCategoryNotes_NotExplicit(t *testing.T) {
 }
 
 func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T) {
-	cmd := newUpgradeCmd()
+	deps := defaultCLIDeps()
+	cmd := newUpgradeCmd(deps)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(bytes.NewBufferString("y\nn\n"))
 
-	p := buildUpgradePrompter(cmd)
+	p := buildUpgradePrompter(deps, cmd)
 
 	accepted, err := p.ConfigSetDefaultFunc("new.required", "alpha", "needed for test", nil)
 	if err != nil {
@@ -493,7 +428,7 @@ func TestPrintDiffPreviewSummary_RendersStats(t *testing.T) {
 		{Path: "file-a.txt", LinesAdded: 5, LinesRemoved: 2},
 		{Path: "longer-name.md", LinesAdded: 0, LinesRemoved: 7},
 	}
-	if err := printDiffPreviewSummary(&buf, "Header", previews); err != nil {
+	if err := printDiffPreviewSummary(&buf, "Header", previews, false); err != nil {
 		t.Fatalf("printDiffPreviewSummary: %v", err)
 	}
 	output := buf.String()
@@ -513,13 +448,11 @@ func TestPrintDiffPreviewSummary_RendersStats(t *testing.T) {
 }
 
 func TestPrintDiffPreviewSummary_Colorizes(t *testing.T) {
-	enableTestColorOutput(t)
-
 	var buf bytes.Buffer
 	previews := []install.DiffPreview{
 		{Path: "a.txt", LinesAdded: 3, LinesRemoved: 1},
 	}
-	if err := printDiffPreviewSummary(&buf, "Header", previews); err != nil {
+	if err := printDiffPreviewSummary(&buf, "Header", previews, true); err != nil {
 		t.Fatalf("printDiffPreviewSummary: %v", err)
 	}
 	output := buf.String()
@@ -529,13 +462,11 @@ func TestPrintDiffPreviewSummary_Colorizes(t *testing.T) {
 }
 
 func TestPrintDiffPreviewSummary_ZeroCountsPlainEvenWhenColorized(t *testing.T) {
-	enableTestColorOutput(t)
-
 	var buf bytes.Buffer
 	previews := []install.DiffPreview{
 		{Path: "a.txt", LinesAdded: 0, LinesRemoved: 0},
 	}
-	if err := printDiffPreviewSummary(&buf, "Header", previews); err != nil {
+	if err := printDiffPreviewSummary(&buf, "Header", previews, true); err != nil {
 		t.Fatalf("printDiffPreviewSummary: %v", err)
 	}
 	if strings.Contains(buf.String(), "\x1b[") {
@@ -552,7 +483,7 @@ func TestPromptUnifiedOverwriteSections_DeclinesViewDiffByDefaultThenApplies(t *
 	}
 	managed, memory, err := promptUnifiedOverwriteSections(in, &out, previews, []install.DiffPreview{
 		{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
-	})
+	}, false)
 	if err != nil {
 		t.Fatalf("promptUnifiedOverwriteSections: %v", err)
 	}
@@ -587,7 +518,7 @@ func TestPromptUnifiedOverwriteSections_AsksViewDiffOnce(t *testing.T) {
 	memory := []install.DiffPreview{
 		{Path: "docs/agent-layer/ROADMAP.md", UnifiedDiff: "--- a\n+++ b\n-foo\n+bar\n", LinesAdded: 1, LinesRemoved: 1},
 	}
-	applyManaged, applyMemory, err := promptUnifiedOverwriteSections(in, &out, managed, memory)
+	applyManaged, applyMemory, err := promptUnifiedOverwriteSections(in, &out, managed, memory, false)
 	if err != nil {
 		t.Fatalf("promptUnifiedOverwriteSections: %v", err)
 	}
@@ -616,7 +547,7 @@ func TestPromptUnifiedOverwriteSections_NoDiffBodySkipsViewPrompt(t *testing.T) 
 	in := strings.NewReader("y\nn\n")
 	managed := []install.DiffPreview{{Path: "managed.txt"}}
 	memory := []install.DiffPreview{{Path: "docs/agent-layer/ROADMAP.md"}}
-	applyManaged, applyMemory, err := promptUnifiedOverwriteSections(in, &out, managed, memory)
+	applyManaged, applyMemory, err := promptUnifiedOverwriteSections(in, &out, managed, memory, false)
 	if err != nil {
 		t.Fatalf("promptUnifiedOverwriteSections: %v", err)
 	}
@@ -641,12 +572,13 @@ func TestHasNonEmptyDiff(t *testing.T) {
 }
 
 func TestBuildUpgradePrompter_UnifiedCallbackInteractive(t *testing.T) {
-	cmd := newUpgradeCmd()
+	deps := defaultCLIDeps()
+	cmd := newUpgradeCmd(deps)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(strings.NewReader("n\nn\ny\n"))
-	p := buildUpgradePrompter(cmd)
+	p := buildUpgradePrompter(deps, cmd)
 	managed, memory, err := p.OverwriteAllUnifiedPreviewFunc(
 		[]install.DiffPreview{{Path: ".agent-layer/gitignore.block", UnifiedDiff: "-old\n+new\n"}},
 		[]install.DiffPreview{{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: "-old\n+new\n"}},
@@ -689,12 +621,13 @@ func TestUpgradePromptCancellationRollsBackWithoutInput(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := newUpgradeCmd()
+	deps := defaultCLIDeps()
+	cmd := newUpgradeCmd(deps)
 	cmd.SetContext(ctx)
 	cmd.SetIn(input)
 	prompted := make(chan struct{}, 1)
 	cmd.SetOut(promptCancelWriter{prompted: prompted})
-	prompter := buildUpgradePrompter(cmd)
+	prompter := buildUpgradePrompter(deps, cmd)
 	done := make(chan error, 1)
 	go func() {
 		done <- install.Run(root, install.Options{Context: ctx, System: install.RealSystem{}, Overwrite: true, PinVersion: "1.0.0", Prompter: prompter, WarnWriter: io.Discard})
@@ -747,11 +680,12 @@ func (w promptCancelWriter) Write(p []byte) (int, error) {
 func TestUpgradePromptCancellationRejectsBufferedApproval(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := newUpgradeCmd()
+	deps := defaultCLIDeps()
+	cmd := newUpgradeCmd(deps)
 	cmd.SetContext(ctx)
 	cmd.SetIn(strings.NewReader("n\ny\n"))
 	cmd.SetOut(promptCancelWriter{prompt: messages.UpgradeOverwriteAllPrompt, cancel: cancel})
-	prompter := buildUpgradePrompter(cmd)
+	prompter := buildUpgradePrompter(deps, cmd)
 	previews := []install.DiffPreview{{Path: ".agent-layer/gitignore.block", UnifiedDiff: "custom diff"}}
 	managed, memory, err := prompter.OverwriteAllUnifiedPreviewFunc(previews, nil)
 	if !errors.Is(err, context.Canceled) || managed || memory {

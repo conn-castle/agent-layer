@@ -12,24 +12,22 @@ import (
 	"github.com/conn-castle/agent-layer/internal/organizescratch"
 )
 
-// captureOrganizeScratch swaps in a recorder for the organizer and returns the
-// options the command hands it.
-func captureOrganizeScratch(t *testing.T) *organizescratch.Options {
-	t.Helper()
-	original := runOrganizeScratch
+// captureOrganizeScratch returns deps whose organizer records the options the
+// command hands it.
+func captureOrganizeScratch() (cliDeps, *organizescratch.Options) {
+	deps := defaultCLIDeps()
 	captured := &organizescratch.Options{}
-	runOrganizeScratch = func(_ context.Context, opts organizescratch.Options, _, _ io.Writer) error {
+	deps.runOrganizeScratch = func(_ context.Context, opts organizescratch.Options, _, _ io.Writer) error {
 		*captured = opts
 		return nil
 	}
-	t.Cleanup(func() { runOrganizeScratch = original })
-	return captured
+	return deps, captured
 }
 
 func TestOrganizeScratchCommandIsHiddenButRegistered(t *testing.T) {
 	// Hidden keeps `al --help` focused on the documented workflow; registered is
 	// what makes it callable by anyone who finds it in the repo.
-	root := newRootCmd()
+	root := newRootCmd(defaultCLIDeps())
 	command, _, err := root.Find([]string{organizeScratchCommandName})
 	if err != nil {
 		t.Fatalf("find %s: %v", organizeScratchCommandName, err)
@@ -41,8 +39,8 @@ func TestOrganizeScratchCommandIsHiddenButRegistered(t *testing.T) {
 
 func TestOrganizeScratchCommandRequiresRoot(t *testing.T) {
 	// This command moves real files, so it must never pick a directory itself.
-	captureOrganizeScratch(t)
-	command := newOrganizeScratchCmd()
+	deps, _ := captureOrganizeScratch()
+	command := newOrganizeScratchCmd(deps)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{})
@@ -53,8 +51,8 @@ func TestOrganizeScratchCommandRequiresRoot(t *testing.T) {
 }
 
 func TestOrganizeScratchCommandPassesFlagsThrough(t *testing.T) {
-	captured := captureOrganizeScratch(t)
-	command := newOrganizeScratchCmd()
+	deps, captured := captureOrganizeScratch()
+	command := newOrganizeScratchCmd(deps)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{
@@ -76,7 +74,7 @@ func TestOrganizeScratchCommandPassesFlagsThrough(t *testing.T) {
 }
 
 func TestOrganizeScratchCommandPrefersExistingLiteralRoot(t *testing.T) {
-	captured := captureOrganizeScratch(t)
+	deps, captured := captureOrganizeScratch()
 	dir := t.TempDir()
 	literal := filepath.Join(dir, "scratch ")
 	for _, path := range []string{literal, filepath.Join(dir, "scratch")} {
@@ -84,7 +82,7 @@ func TestOrganizeScratchCommandPrefersExistingLiteralRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	command := newOrganizeScratchCmd()
+	command := newOrganizeScratchCmd(deps)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--root", literal})
@@ -99,7 +97,7 @@ func TestOrganizeScratchCommandPrefersExistingLiteralRoot(t *testing.T) {
 func TestOrganizeScratchCommandRejectsNestedKeepPath(t *testing.T) {
 	for _, keep := range []string{"sub/dir", `sub\dir`} {
 		t.Run(keep, func(t *testing.T) {
-			command := newOrganizeScratchCmd()
+			command := newOrganizeScratchCmd(defaultCLIDeps())
 			command.SetOut(&bytes.Buffer{})
 			command.SetErr(&bytes.Buffer{})
 			command.SetArgs([]string{"--root", t.TempDir(), "--keep", keep})
@@ -113,8 +111,8 @@ func TestOrganizeScratchCommandRejectsNestedKeepPath(t *testing.T) {
 
 func TestOrganizeScratchCommandDefaultsMinGroup(t *testing.T) {
 	// The default is named rather than embedded in the run, so `--help` states it.
-	captured := captureOrganizeScratch(t)
-	command := newOrganizeScratchCmd()
+	deps, captured := captureOrganizeScratch()
+	command := newOrganizeScratchCmd(deps)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--root", "/tmp/scratch"})
@@ -132,8 +130,8 @@ func TestOrganizeScratchCommandDefaultsMinGroup(t *testing.T) {
 func TestOrganizeScratchCommandAccumulatesRepeatedKeep(t *testing.T) {
 	// The script this replaced accumulated every --keep occurrence. Last-one-wins
 	// would silently relocate a path the caller explicitly asked to protect.
-	captured := captureOrganizeScratch(t)
-	command := newOrganizeScratchCmd()
+	deps, captured := captureOrganizeScratch()
+	command := newOrganizeScratchCmd(deps)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--root", "/tmp/scratch", "--keep", "venv", "--keep", ".venv,node_modules"})

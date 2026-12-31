@@ -9,7 +9,7 @@ import (
 )
 
 func TestHookCommandIsHidden(t *testing.T) {
-	root := newRootCmd()
+	root := newRootCmd(defaultCLIDeps())
 	hook, _, err := root.Find([]string{"hook"})
 	if err != nil {
 		t.Fatalf("find hook command: %v", err)
@@ -43,15 +43,14 @@ func TestHookHerdRRejectsLifecycleArguments(t *testing.T) {
 }
 
 func TestHookChimeCommandWiresStreams(t *testing.T) {
-	original := chimeSoundRunner
 	plays := 0
-	chimeSoundRunner = soundRunnerFunc(func() error {
+	deps := defaultCLIDeps()
+	deps.chimeSoundRunner = soundRunnerFunc(func() error {
 		plays++
 		return nil
 	})
-	t.Cleanup(func() { chimeSoundRunner = original })
 
-	cmd := newHookChimeCmd()
+	cmd := newHookChimeCmd(deps)
 	cmd.SetArgs([]string{chime.ProviderCodex})
 	cmd.SetIn(strings.NewReader(`{"hook_event_name":"Stop","stop_hook_active":false}`))
 	var stdout, stderr bytes.Buffer
@@ -66,7 +65,7 @@ func TestHookChimeCommandWiresStreams(t *testing.T) {
 }
 
 func TestHookChimeCommandPropagatesHandlerErrors(t *testing.T) {
-	cmd := newHookChimeCmd()
+	cmd := newHookChimeCmd(defaultCLIDeps())
 	cmd.SetArgs([]string{"unsupported"})
 	cmd.SetIn(strings.NewReader(`{}`))
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unsupported provider") {

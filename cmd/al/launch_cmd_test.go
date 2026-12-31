@@ -28,7 +28,7 @@ func TestClientLaunchDiagnosticsUseCommandStderr(t *testing.T) {
 			root := writeClientLaunchDiagnosticRepo(t, false)
 			var gotArgs []string
 			launchCalls := 0
-			cmd := newLaunchCmd(launchSpec{
+			cmd := newLaunchCmd(defaultCLIDeps(), launchSpec{
 				use: "test", short: "test", agent: "vscode",
 				enabled: func(cfg *config.Config) *bool { return cfg.Agents.VSCode.Enabled },
 				launch: func(_ *config.ProjectConfig, _ *run.Info, _ []string, args []string) error {
@@ -83,7 +83,7 @@ func TestClientLaunchQuietSuppressesCommandDiagnostics(t *testing.T) {
 			root := writeClientLaunchDiagnosticRepo(t, tt.configQuiet)
 			var gotArgs []string
 			launchCalls := 0
-			cmd := newLaunchCmd(launchSpec{
+			cmd := newLaunchCmd(defaultCLIDeps(), launchSpec{
 				use: "test", short: "test", agent: "vscode",
 				enabled: func(cfg *config.Config) *bool { return cfg.Agents.VSCode.Enabled },
 				launch: func(_ *config.ProjectConfig, _ *run.Info, _ []string, args []string) error {
@@ -187,7 +187,7 @@ func TestSplitLaunchArgs(t *testing.T) {
 // launchCmdNamed returns the launcher subcommand with the given name.
 func launchCmdNamed(t *testing.T, name string) *cobra.Command {
 	t.Helper()
-	for _, cmd := range newLaunchCmds() {
+	for _, cmd := range newLaunchCmds(defaultCLIDeps()) {
 		if cmd.Name() == name {
 			return cmd
 		}

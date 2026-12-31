@@ -10,28 +10,16 @@ import (
 )
 
 func TestWizardCommandInteractiveRunsWizard(t *testing.T) {
-	originalIsTerminal := isTerminal
-	originalGetwd := getwd
-	originalRunWizard := runWizard
-	originalRunWizardProfile := runWizardProfile
-	originalCleanup := cleanupWizardBackups
-	t.Cleanup(func() {
-		isTerminal = originalIsTerminal
-		getwd = originalGetwd
-		runWizard = originalRunWizard
-		runWizardProfile = originalRunWizardProfile
-		cleanupWizardBackups = originalCleanup
-	})
-
-	isTerminal = func() bool { return true }
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return true }
 
 	wantRoot := t.TempDir()
-	getwd = func() (string, error) { return wantRoot, nil }
+	deps.getwd = func() (string, error) { return wantRoot, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	wizardCalled := false
-	runWizard = func(gotCtx context.Context, root string, _ string) error {
+	deps.runWizard = func(gotCtx context.Context, root string, _ string) error {
 		wizardCalled = true
 		if gotCtx != ctx {
 			t.Fatal("wizard did not receive the command context")
@@ -42,7 +30,7 @@ func TestWizardCommandInteractiveRunsWizard(t *testing.T) {
 		return nil
 	}
 
-	cmd := newWizardCmd()
+	cmd := newWizardCmd(deps)
 	cmd.SetContext(ctx)
 	if err := cmd.RunE(cmd, nil); err != nil {
 		t.Fatalf("wizard RunE error: %v", err)
@@ -53,25 +41,20 @@ func TestWizardCommandInteractiveRunsWizard(t *testing.T) {
 }
 
 func TestWizardCommandAnswersPassesContext(t *testing.T) {
-	originalGetwd := getwd
-	originalRunWizardAnswers := runWizardAnswers
-	t.Cleanup(func() {
-		getwd = originalGetwd
-		runWizardAnswers = originalRunWizardAnswers
-	})
 	root := t.TempDir()
-	getwd = func() (string, error) { return root, nil }
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return root, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	called := false
-	runWizardAnswers = func(gotCtx context.Context, _ string, _ string, path string, _ io.Writer) error {
+	deps.runWizardAnswers = func(gotCtx context.Context, _ string, _ string, path string, _ io.Writer) error {
 		called = true
 		if gotCtx != ctx || path != "answers.json" {
 			t.Fatal("scripted wizard did not receive the command context and answers path")
 		}
 		return nil
 	}
-	cmd := newWizardCmd()
+	cmd := newWizardCmd(deps)
 	cmd.SetContext(ctx)
 	if err := cmd.Flags().Set("answers", "answers.json"); err != nil {
 		t.Fatal(err)
@@ -85,15 +68,14 @@ func TestWizardCommandAnswersPassesContext(t *testing.T) {
 }
 
 func TestWizardCommandRejectsProfileAndAnswersTogether(t *testing.T) {
-	originalGetwd := getwd
-	t.Cleanup(func() { getwd = originalGetwd })
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	getwd = func() (string, error) { return root, nil }
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return root, nil }
 
-	cmd := newWizardCmd()
+	cmd := newWizardCmd(deps)
 	if err := cmd.Flags().Set("profile", "profile.toml"); err != nil {
 		t.Fatal(err)
 	}
@@ -107,15 +89,14 @@ func TestWizardCommandRejectsProfileAndAnswersTogether(t *testing.T) {
 }
 
 func TestWizardCommandRejectsYesWithoutProfile(t *testing.T) {
-	originalGetwd := getwd
-	t.Cleanup(func() { getwd = originalGetwd })
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	getwd = func() (string, error) { return root, nil }
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return root, nil }
 
-	cmd := newWizardCmd()
+	cmd := newWizardCmd(deps)
 	if err := cmd.Flags().Set("yes", "true"); err != nil {
 		t.Fatal(err)
 	}
@@ -126,22 +107,10 @@ func TestWizardCommandRejectsYesWithoutProfile(t *testing.T) {
 }
 
 func TestWizardCommandProfileModeNonInteractive(t *testing.T) {
-	originalIsTerminal := isTerminal
-	originalGetwd := getwd
-	originalRunWizard := runWizard
-	originalRunWizardProfile := runWizardProfile
-	originalCleanup := cleanupWizardBackups
-	t.Cleanup(func() {
-		isTerminal = originalIsTerminal
-		getwd = originalGetwd
-		runWizard = originalRunWizard
-		runWizardProfile = originalRunWizardProfile
-		cleanupWizardBackups = originalCleanup
-	})
-
-	isTerminal = func() bool { return false }
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return false }
 	root := t.TempDir()
-	getwd = func() (string, error) { return root, nil }
+	deps.getwd = func() (string, error) { return root, nil }
 
 	profilePath := root + "/profile.toml"
 	if err := os.WriteFile(profilePath, []byte(`[approvals]
@@ -165,7 +134,7 @@ enabled = true
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	called := false
-	runWizardProfile = func(gotCtx context.Context, gotRoot string, _ string, gotPath string, apply bool, _ io.Writer) error {
+	deps.runWizardProfile = func(gotCtx context.Context, gotRoot string, _ string, gotPath string, apply bool, _ io.Writer) error {
 		called = true
 		if gotCtx != ctx {
 			t.Fatal("profile did not receive the command context")
@@ -182,7 +151,7 @@ enabled = true
 		return nil
 	}
 
-	cmd := newWizardCmd()
+	cmd := newWizardCmd(deps)
 	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"--profile", profilePath, "--yes"})
 	if err := cmd.Execute(); err != nil {
@@ -194,24 +163,14 @@ enabled = true
 }
 
 func TestWizardCommandCleanupBackups(t *testing.T) {
-	originalIsTerminal := isTerminal
-	originalGetwd := getwd
-	originalRunWizardProfile := runWizardProfile
-	originalCleanup := cleanupWizardBackups
-	t.Cleanup(func() {
-		isTerminal = originalIsTerminal
-		getwd = originalGetwd
-		runWizardProfile = originalRunWizardProfile
-		cleanupWizardBackups = originalCleanup
-	})
-
 	root := t.TempDir()
-	getwd = func() (string, error) { return root, nil }
-	cleanupWizardBackups = func(string) ([]string, error) {
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return root, nil }
+	deps.cleanupWizardBackups = func(string) ([]string, error) {
 		return []string{".agent-layer/config.toml.bak"}, nil
 	}
 
-	cmd := newWizardCmd()
+	cmd := newWizardCmd(deps)
 	cmd.SetArgs([]string{"--cleanup-backups"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("cleanup execute error: %v", err)

@@ -16,7 +16,7 @@ func TestCompletionInstallPathBash(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", xdg)
 
-	path, note, err := completionInstallPath("bash")
+	path, note, err := completionInstallPath(defaultCLIDeps(), "bash")
 	if err != nil {
 		t.Fatalf("completionInstallPath error: %v", err)
 	}
@@ -33,7 +33,7 @@ func TestCompletionInstallPathFish(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 
-	path, note, err := completionInstallPath("fish")
+	path, note, err := completionInstallPath(defaultCLIDeps(), "fish")
 	if err != nil {
 		t.Fatalf("completionInstallPath error: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestCompletionInstallPathZshUsesFpath(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("FPATH", dir)
 
-	path, note, err := completionInstallPath("zsh")
+	path, note, err := completionInstallPath(defaultCLIDeps(), "zsh")
 	if err != nil {
 		t.Fatalf("completionInstallPath error: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestCompletionInstallPathZshFallback(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", xdg)
 	t.Setenv("FPATH", filepath.Join(xdg, "missing"))
 
-	path, note, err := completionInstallPath("zsh")
+	path, note, err := completionInstallPath(defaultCLIDeps(), "zsh")
 	if err != nil {
 		t.Fatalf("completionInstallPath error: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestCompletionInstallPathZshFallback(t *testing.T) {
 }
 
 func TestNewCompletionCmd(t *testing.T) {
-	cmd := newCompletionCmd()
+	cmd := newCompletionCmd(defaultCLIDeps())
 	if cmd.Use != "completion [bash|zsh|fish]" {
 		t.Errorf("unexpected usage: %s", cmd.Use)
 	}
@@ -115,7 +115,7 @@ func TestNewCompletionCmd_Install(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", xdg)
 
-	cmd := newCompletionCmd()
+	cmd := newCompletionCmd(defaultCLIDeps())
 	buf := new(bytes.Buffer)
 
 	root := &cobra.Command{Use: "al"}
@@ -138,7 +138,7 @@ func TestNewCompletionCmd_Install(t *testing.T) {
 }
 
 func TestNewCompletionCmd_UnknownShell(t *testing.T) {
-	cmd := newCompletionCmd()
+	cmd := newCompletionCmd(defaultCLIDeps())
 	buf := new(bytes.Buffer)
 
 	root := &cobra.Command{Use: "al"}
@@ -153,7 +153,7 @@ func TestNewCompletionCmd_UnknownShell(t *testing.T) {
 	}
 }
 func TestGenerateCompletion(t *testing.T) {
-	cmd := newCompletionCmd()
+	cmd := newCompletionCmd(defaultCLIDeps())
 
 	tests := []struct {
 		shell   string
@@ -217,7 +217,7 @@ func TestFirstWritableFpath(t *testing.T) {
 	pathList := []string{invalidDir, validDir}
 	t.Setenv("FPATH", strings.Join(pathList, string(filepath.ListSeparator)))
 
-	got, ok := firstWritableFpath()
+	got, ok := firstWritableFpath(defaultCLIDeps())
 	if !ok {
 		t.Fatal("expected to find a writable directory")
 	}
@@ -241,32 +241,26 @@ func TestHelperProcess(t *testing.T) {
 func TestFirstWritableFpath_ExecFail(t *testing.T) {
 	t.Setenv("FPATH", "")
 
-	origLookPath := lookPath
-	origExecCommand := execCommand
-	defer func() {
-		lookPath = origLookPath
-		execCommand = origExecCommand
-	}()
-
+	deps := defaultCLIDeps()
 	// Case 1: LookPath fails
-	lookPath = func(file string) (string, error) {
+	deps.lookPath = func(file string) (string, error) {
 		return "", fmt.Errorf("not found")
 	}
-	_, ok := firstWritableFpath()
+	_, ok := firstWritableFpath(deps)
 	if ok {
 		t.Error("expected failure when LookPath fails")
 	}
 
 	// Case 2: Exec fails
-	lookPath = func(file string) (string, error) {
+	deps.lookPath = func(file string) (string, error) {
 		return "zsh", nil
 	}
-	execCommand = func(name string, arg ...string) *exec.Cmd {
+	deps.completionExec = func(name string, arg ...string) *exec.Cmd {
 		// Run a command that fails
 		cmd := exec.Command("false")
 		return cmd
 	}
-	_, ok = firstWritableFpath()
+	_, ok = firstWritableFpath(deps)
 	if ok {
 		t.Error("expected failure when exec fails")
 	}
@@ -275,20 +269,14 @@ func TestFirstWritableFpath_ExecFail(t *testing.T) {
 func TestFirstWritableFpath_ExecZshSkipsEmpty(t *testing.T) {
 	t.Setenv("FPATH", "")
 
-	origLookPath := lookPath
-	origExecCommand := execCommand
-	t.Cleanup(func() {
-		lookPath = origLookPath
-		execCommand = origExecCommand
-	})
-
-	lookPath = func(string) (string, error) {
+	deps := defaultCLIDeps()
+	deps.lookPath = func(string) (string, error) {
 		return "zsh", nil
 	}
 
 	tempDir := t.TempDir()
 	output := fmt.Sprintf("\n\n%s\n", tempDir)
-	execCommand = func(name string, arg ...string) *exec.Cmd {
+	deps.completionExec = func(name string, arg ...string) *exec.Cmd {
 		cs := []string{"-test.run=TestHelperProcess", "--", name}
 		cs = append(cs, arg...)
 		cmd := exec.Command(os.Args[0], cs...) //nolint:gosec // standard test re-exec pattern
@@ -296,7 +284,7 @@ func TestFirstWritableFpath_ExecZshSkipsEmpty(t *testing.T) {
 		return cmd
 	}
 
-	got, ok := firstWritableFpath()
+	got, ok := firstWritableFpath(deps)
 	if !ok {
 		t.Fatal("expected success via zsh exec")
 	}
