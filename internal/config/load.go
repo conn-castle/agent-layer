@@ -52,8 +52,6 @@ func LoadEnv(path string) (map[string]string, error) {
 	return parseEnvFile(path, data, err)
 }
 
-// parseEnvFile turns the result of reading the .env file at path into its AL_
-// values.
 func parseEnvFile(path string, data []byte, err error) (map[string]string, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

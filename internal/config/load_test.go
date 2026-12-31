@@ -90,7 +90,8 @@ func TestLoadProjectConfig(t *testing.T) {
 }
 
 func TestLoadProjectConfigMissingConfig(t *testing.T) {
-	_, err := LoadProjectConfigForWorkspace(t.TempDir(), "")
+	root := t.TempDir()
+	_, err := LoadProjectConfigForWorkspace(root, root)
 	require.ErrorContains(t, err, "missing config file")
 }
 

@@ -120,35 +120,26 @@ func ShouldExpandPath(value string) bool {
 	return strings.HasPrefix(trimmed, "~") || strings.HasPrefix(trimmed, "${"+BuiltinRepoRootEnvVar+"}")
 }
 
-// expandHome replaces a leading "~" path element with the user's home directory.
-func expandHome(path string) (string, error) {
-	if !strings.HasPrefix(path, "~") {
-		return path, nil
-	}
-	if len(path) > 1 && path[1] != '/' && path[1] != '\\' {
-		return "", errors.New("cannot expand user-specific home dir")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, path[1:]), nil
-}
-
 // ExpandPath expands "~" and resolves relative paths against repoRoot.
 // value is the resolved string (placeholders already substituted).
 func ExpandPath(value string, repoRoot string) (string, error) {
-	expanded, err := expandHome(value)
-	if err != nil {
-		return "", err
+	if strings.HasPrefix(value, "~") {
+		if len(value) > 1 && value[1] != '/' && value[1] != '\\' {
+			return "", errors.New("cannot expand user-specific home dir")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		value = filepath.Join(home, value[1:])
 	}
-	if filepath.IsAbs(expanded) {
-		return filepath.Clean(expanded), nil
+	if filepath.IsAbs(value) {
+		return filepath.Clean(value), nil
 	}
 	if repoRoot == "" {
 		return "", fmt.Errorf(messages.ConfigRepoRootRequiredPath)
 	}
-	return filepath.Clean(filepath.Join(repoRoot, expanded)), nil
+	return filepath.Join(repoRoot, value), nil
 }
 
 // ExpandPathIfNeeded expands value when the raw input signals a path placeholder.

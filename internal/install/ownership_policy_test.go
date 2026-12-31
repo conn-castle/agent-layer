@@ -2,8 +2,9 @@ package install
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestOwnershipPolicyForPath(t *testing.T) {
@@ -29,16 +30,13 @@ func TestOwnershipPolicyForPath(t *testing.T) {
 }
 
 func TestBuildOwnershipComparable_MemoryMarkerErrors(t *testing.T) {
+	const path = "docs/agent-layer/BACKLOG.md"
+	_, err := buildOwnershipComparable(path, []byte("# BACKLOG\n"))
+	require.ErrorContains(t, err, "missing")
+
 	const marker = "<!-- ENTRIES START -->\n"
-	for content, want := range map[string]string{
-		"# BACKLOG\n\nmissing marker\n":               "missing",
-		"# BACKLOG\n" + marker + "content\n" + marker: "must appear exactly once",
-	} {
-		_, err := buildOwnershipComparable("docs/agent-layer/BACKLOG.md", []byte(content))
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("buildOwnershipComparable(%q) error = %v, want %q", content, err, want)
-		}
-	}
+	_, err = buildOwnershipComparable(path, []byte(marker+marker))
+	require.ErrorContains(t, err, "must appear exactly once")
 }
 
 func TestOwnershipPolicyPayload_RoundTrip(t *testing.T) {

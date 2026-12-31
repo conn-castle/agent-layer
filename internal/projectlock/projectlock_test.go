@@ -79,10 +79,7 @@ func newLockTestRoot(t *testing.T) string {
 // same-process goroutine test (TestRunWithProjectSerializesConcurrentRuns)
 // cannot detect because its processLock mutex serializes the goroutines alone.
 func TestAcquireProjectSyncLockHoldsOSFileLock(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	root := newLockTestRoot(t)
 	lockPath := DirPath(filepath.Join(root, ".agent-layer"))
 
 	// Mirror withProjectSyncLock: hold the process token before acquiring so
@@ -368,12 +365,12 @@ func TestLockTimesOutUnderSustainedContention(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a timeout")
 	}
-	for _, want := range []string{DirPath(filepath.Join(root, ".agent-layer")), "30s", "another sync may still be generating files"} {
+	dir := filepath.Join(root, ".agent-layer")
+	for _, want := range []string{DirPath(dir), "30s", "another sync may still be generating files"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("timeout error %q does not contain %q", err, want)
 		}
 	}
-	dir := filepath.Join(root, ".agent-layer")
 	blocked := func() error { t.Fatal("read ran under contention"); return nil }
 	require.ErrorContains(t, WithReadOnlyDir(t.Context(), sys, dir, blocked), "30s for read lock")
 	ctx, cancel := context.WithCancel(t.Context())

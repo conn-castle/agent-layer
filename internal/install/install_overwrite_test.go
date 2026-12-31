@@ -342,17 +342,12 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 }
 
 func TestIsMemoryDocPath(t *testing.T) {
-	for path, want := range map[string]bool{
-		"docs/agent-layer":                  true,
-		"docs/agent-layer/ROADMAP.md":       true,
-		".agent-layer/claude-statusline.sh": false,
-		".agent-layer/gitignore.block":      false,
-		"docs/other/file.md":                false,
-	} {
-		if got := isMemoryDocPath(path); got != want {
-			t.Errorf("isMemoryDocPath(%q) = %v, want %v", path, got, want)
-		}
-	}
+	require.True(t, isMemoryDocPath("docs/agent-layer"))
+	require.True(t, isMemoryDocPath("docs/agent-layer/ROADMAP.md"))
+	require.False(t, isMemoryDocPath(".agent-layer/claude-statusline.sh"))
+	require.False(t, isMemoryDocPath(".agent-layer/codex-statusline.toml"))
+	require.False(t, isMemoryDocPath(".agent-layer/gitignore.block"))
+	require.False(t, isMemoryDocPath("docs/other/file.md"))
 }
 
 func TestRun_ApplyPolicyMatrix(t *testing.T) {

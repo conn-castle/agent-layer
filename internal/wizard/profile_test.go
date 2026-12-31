@@ -64,7 +64,7 @@ func TestRunProfile_Apply(t *testing.T) {
 		require.Same(t, ctx, gotCtx)
 		require.NoDirExists(t, emptyDir)
 		syncCalled = true
-		return &alsync.Result{}, projectlock.WithContext(t.Context(), projectlock.RealSystem{}, root, func() error { return nil })
+		return &alsync.Result{}, projectlock.WithContext(gotCtx, projectlock.RealSystem{}, root, func() error { return nil })
 	}, "", profilePath, true, &out)
 	require.NoError(t, err)
 	require.True(t, syncCalled)

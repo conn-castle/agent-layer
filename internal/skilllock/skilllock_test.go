@@ -386,12 +386,8 @@ func TestCloneIsolatesPendingState(t *testing.T) {
 		t.Fatal("Remove reported no entry for a present skill")
 	}
 
-	if len(original.Skills) != 1 || original.Skills[0].Name != "alpha" {
-		t.Fatalf("original mutated by clone: %+v", original.Skills)
-	}
-	if len(clone.Skills) != 1 || clone.Skills[0].Name != "beta" {
-		t.Fatalf("clone = %+v, want only beta", clone.Skills)
-	}
+	require.Equal(t, []Entry{validEntry("alpha")}, original.Skills)
+	require.Equal(t, []Entry{validEntry("beta")}, clone.Skills)
 	if clone.Remove("absent") {
 		t.Fatal("Remove reported success for an absent skill")
 	}

@@ -708,17 +708,42 @@ func (inst *installer) editMigrationConfig(edit func(*tomlpatch.Editor, map[stri
 	return true, nil
 }
 
-// nestedConfigTables returns the tables parts traverses, from cfg to the table
-// holding the final key. It stops at the first missing table, so the result has
-// len(parts) tables only when every intermediate table exists.
-func nestedConfigTables(cfg map[string]any, parts []string) ([]map[string]any, error) {
+func getNestedConfigValue(cfg map[string]any, parts []string) (any, bool, error) {
+	parents, err := configParentTables(cfg, parts)
+	if err != nil || len(parents) < len(parts) {
+		return nil, false, err
+	}
+	current := parents[len(parents)-1]
+	value, ok := current[parts[len(parts)-1]]
+	return value, ok, nil
+}
+
+func setNestedConfigValue(cfg map[string]any, parts []string, value any) error {
+	parents, err := configParentTables(cfg, parts)
+	if err != nil {
+		return err
+	}
+	current := parents[len(parents)-1]
+	for idx := len(parents) - 1; idx < len(parts)-1; idx++ {
+		next := make(map[string]any)
+		current[parts[idx]] = next
+		current = next
+	}
+	current[parts[len(parts)-1]] = value
+	return nil
+}
+
+// configParentTables collects the existing tables along a key path, stopping
+// at the first missing table. Deletion uses the same path to prune empty tables.
+func configParentTables(cfg map[string]any, parts []string) ([]map[string]any, error) {
 	if len(parts) == 0 {
 		return nil, fmt.Errorf("config key path is required")
 	}
-	tables := make([]map[string]any, 1, len(parts))
-	tables[0] = cfg
-	for idx, segment := range parts[:len(parts)-1] {
-		value, ok := tables[idx][segment]
+	parents := make([]map[string]any, 0, len(parts))
+	parents = append(parents, cfg)
+	current := cfg
+	for idx := 0; idx < len(parts)-1; idx++ {
+		value, ok := current[parts[idx]]
 		if !ok {
 			break
 		}
@@ -726,51 +751,28 @@ func nestedConfigTables(cfg map[string]any, parts []string) ([]map[string]any, e
 		if !ok {
 			return nil, fmt.Errorf("config key path %s traverses non-table value", strings.Join(parts[:idx+1], "."))
 		}
-		tables = append(tables, nested)
+		current = nested
+		parents = append(parents, current)
 	}
-	return tables, nil
-}
-
-func getNestedConfigValue(cfg map[string]any, parts []string) (any, bool, error) {
-	tables, err := nestedConfigTables(cfg, parts)
-	if err != nil || len(tables) < len(parts) {
-		return nil, false, err
-	}
-	value, ok := tables[len(tables)-1][parts[len(parts)-1]]
-	return value, ok, nil
-}
-
-// setNestedConfigValue sets the value at parts, creating missing tables.
-func setNestedConfigValue(cfg map[string]any, parts []string, value any) error {
-	tables, err := nestedConfigTables(cfg, parts)
-	if err != nil {
-		return err
-	}
-	current := tables[len(tables)-1]
-	for _, segment := range parts[len(tables)-1 : len(parts)-1] {
-		next := make(map[string]any)
-		current[segment] = next
-		current = next
-	}
-	current[parts[len(parts)-1]] = value
-	return nil
+	return parents, nil
 }
 
 func deleteNestedConfigValue(cfg map[string]any, parts []string) (bool, error) {
-	tables, err := nestedConfigTables(cfg, parts)
-	if err != nil || len(tables) < len(parts) {
+	parents, err := configParentTables(cfg, parts)
+	if err != nil || len(parents) < len(parts) {
 		return false, err
 	}
-	current, leaf := tables[len(tables)-1], parts[len(parts)-1]
+	current := parents[len(parents)-1]
+	leaf := parts[len(parts)-1]
 	if _, ok := current[leaf]; !ok {
 		return false, nil
 	}
 	delete(current, leaf)
 	// Prune empty intermediate tables left behind by the deletion.
 	// Walk backward from the deepest parent to the root (exclusive).
-	for i := len(tables) - 1; i > 0; i-- {
-		if len(tables[i]) == 0 {
-			delete(tables[i-1], parts[i-1])
+	for i := len(parents) - 1; i > 0; i-- {
+		if len(parents[i]) == 0 {
+			delete(parents[i-1], parts[i-1])
 		}
 	}
 	return true, nil

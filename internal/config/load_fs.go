@@ -12,7 +12,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
 type skillTreeFS struct {
@@ -43,11 +42,7 @@ func (s skillTreeFS) Lstat(name string) (os.FileInfo, error) {
 }
 
 func (s skillTreeFS) ReadDir(name string) ([]os.DirEntry, error) {
-	fsPath, err := fsPathFromRoot(s.root, name)
-	if err != nil {
-		return nil, err
-	}
-	return fs.ReadDir(s.fsys, fsPath)
+	return readDirFS(s.fsys, s.root, name)
 }
 
 func (s skillTreeFS) ReadFile(name string) ([]byte, error) {
@@ -159,15 +154,7 @@ func LoadEnvFS(fsys fs.FS, root string, path string) (map[string]string, error) 
 // root is used for path resolution when dir is absolute; dir is used for error messages.
 // Directories without a supported skill file fail loudly.
 func LoadSkillsFS(fsys fs.FS, root string, dir string) ([]Skill, error) {
-	return loadSkills(
-		dir,
-		func(path string) ([]fs.DirEntry, error) {
-			return readDirFS(fsys, root, path)
-		},
-		func(path string) (skilltree.Tree, error) {
-			return skilltree.Read(skillTreeFS{fsys: fsys, root: root}, path)
-		},
-	)
+	return loadSkills(dir, skillTreeFS{fsys: fsys, root: root})
 }
 
 // LoadImportedSkillsFS reads .agent-layer/skills-imported from fsys using the
