@@ -134,7 +134,7 @@ type isolatedProviderLaunch struct {
 }
 
 func (launch *isolatedProviderLaunch) mcpCommand(serverName string) *exec.Cmd {
-	args := launch.StagedMCP.WrapperArgs(launch.RunDir, serverName, launch.VerifyMCPHandshake)
+	args := launch.StagedMCP.WrapperArgs(serverName, launch.VerifyMCPHandshake)
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
 	return cmd
@@ -535,11 +535,11 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	staged, err := stageSessionMCPSpec(run.Dir, workDir, childEnv, overrides.MCP)
+	staged, err := sessionRuntime.Stage(run.Dir, workDir, childEnv, overrides.MCP)
 	if err != nil {
 		return providerCommand{}, err
 	}
-	rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
+	rtDir, err := sessionRuntime.EnsureDir(run.Dir)
 	if err != nil {
 		return providerCommand{}, err
 	}

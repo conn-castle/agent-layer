@@ -39,7 +39,7 @@ const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
 // leaked when it ends.
 func TestMain(m *testing.M) {
 	if inheritedRTRoot := strings.TrimSpace(os.Getenv(testSessionMCPRuntimeRootEnv)); inheritedRTRoot != "" {
-		sessionMCPRuntimeRootFunc = func() string { return inheritedRTRoot }
+		sessionRuntime = sessionmcp.RuntimeRoot(inheritedRTRoot)
 	}
 	selfLeaseWorkerHelper()
 	if len(os.Args) > 1 && os.Args[1] == WorkerCommand {
@@ -64,7 +64,7 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		sessionMCPRTRoot, err = createIsolatedSessionMCPRuntimeRoot()
 		if err == nil {
-			sessionMCPRuntimeRootFunc = func() string { return sessionMCPRTRoot }
+			sessionRuntime = sessionmcp.RuntimeRoot(sessionMCPRTRoot)
 			err = os.Setenv(testSessionMCPRuntimeRootEnv, sessionMCPRTRoot)
 		}
 	}

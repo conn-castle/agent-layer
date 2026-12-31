@@ -1,15 +1,12 @@
 package sessionmcp
 
 import (
-	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,47 +28,31 @@ func requireExitCode(t *testing.T, err error, code int) {
 	require.Equal(t, code, exit.Code)
 }
 
-func writeMCPConfigFile(t *testing.T, dir string, name string, content string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	return path
-}
-
-// registerSelf records this process as server's wrapper and returns a ready
-// status that also names it as the child.
-func registerSelf(t *testing.T, rtDir, server, nonce string) handshakeStatus {
-	t.Helper()
-	pid := os.Getpid()
-	start := ownedprocess.StartIdentity(pid)
-	require.NoError(t, mcpprocs.Activate(rtDir))
-	require.NoError(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
-		return mcpprocs.Process{Server: server, PID: pid, ProcessGroupID: pid, ProcessStartIdentity: start}, nil
-	}))
-	return handshakeStatus{Server: server, Nonce: nonce, PID: pid, ProcessStartIdentity: start, ChildPID: pid, ChildStartIdentity: start, Ready: true}
+func testRuntime(t *testing.T) RuntimeRoot {
+	return RuntimeRoot(filepath.Join(t.TempDir(), "runtime"))
 }
 
 func TestResolveServersStrictValidation(t *testing.T) {
 	dir := t.TempDir()
-	validA := writeMCPConfigFile(t, dir, "a.json", `{
+	write := func(t *testing.T, name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	validA := write(t, "a.json", `{
 		"mcpServers": {
 			"z-tool": {"type": "stdio", "command": "/bin/z", "args": ["--a", "${LIT}"], "env": {"PATH": "/custom/bin", "TOK": "v"}},
 			"a-tool": {"command": "/bin/a"}
 		}
 	}`)
-	validB := writeMCPConfigFile(t, dir, "b.json", `{"mcpServers": {"m-tool": {"command": "/bin/m"}}}`)
+	validB := write(t, "b.json", `{"mcpServers": {"m-tool": {"command": "/bin/m"}}}`)
 
 	servers, err := ResolveServers([]string{validA, validB}, nil)
-	if err != nil {
-		t.Fatalf("resolve valid configs: %v", err)
-	}
-	wantNames := []string{"a-tool", "m-tool", "z-tool"}
-	if got := ServerNames(servers); !slices.Equal(got, wantNames) {
-		t.Fatalf("resolved names = %v, want %v", got, wantNames)
-	}
-	if servers[2].Env["PATH"] != "/custom/bin" || servers[2].Args[1] != "${LIT}" {
-		t.Fatalf("server fields not preserved verbatim: %#v", servers[2])
-	}
+	require.NoError(t, err)
+	require.Equal(t, []string{"a-tool", "m-tool", "z-tool"}, ServerNames(servers))
+	require.Equal(t, "/custom/bin", servers[2].Env["PATH"])
+	require.Equal(t, "${LIT}", servers[2].Args[1])
 
 	invalidCases := []struct {
 		name string
@@ -103,33 +84,35 @@ func TestResolveServersStrictValidation(t *testing.T) {
 		{"case-aliased server args rejected", `{"mcpServers": {"a": {"command": "/bin/a", "Args": ["--x"]}}}`},
 	}
 	for _, tc := range invalidCases {
-		path := writeMCPConfigFile(t, dir, strings.ReplaceAll(tc.name, " ", "_")+".json", tc.json)
-		_, err := ResolveServers([]string{path}, nil)
-		if err == nil {
-			t.Errorf("%s: expected error, got nil", tc.name)
-			continue
-		}
-		requireExitCode(t, err, dispatchcontract.ExitUsage)
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResolveServers([]string{write(t, "invalid.json", tc.json)}, nil)
+			requireExitCode(t, err, dispatchcontract.ExitUsage)
+		})
 	}
 
-	// Empty path, directory path, and duplicate across files all fail with ExitUsage.
 	for _, paths := range [][]string{{""}, {"   "}, {dir}, {validA, validA}} {
 		_, err := ResolveServers(paths, nil)
 		requireExitCode(t, err, dispatchcontract.ExitUsage)
 	}
+
+	_, err = ResolveServers([]string{write(t, "utf8.json", "{\"mcpServers\":{\"wf\":{\"command\":\"/bin/\xff\"}}}")}, nil)
+	require.ErrorContains(t, err, "UTF-8")
+	_, err = ResolveServers([]string{write(t, "unpaired.json", `{"mcpServers":{"wf":{"command":"/bin/wf","args":["\uD800"]}}}`)}, nil)
+	require.ErrorContains(t, err, "surrogate")
+	_, err = ResolveServers([]string{write(t, "paired.json", `{"mcpServers":{"wf":{"command":"/bin/wf","args":["\uD83C\uDFF0"]}}}`)}, nil)
+	require.NoError(t, err)
 }
 
 func TestValidateForProjectCollisionsAndPolicyConflicts(t *testing.T) {
-	enabled := true
-	disabled := false
+	enabled, disabled := true, false
 	project := &config.ProjectConfig{}
 	project.Config.MCP.Servers = []config.MCPServer{
-		{ID: "proj-enabled", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/p"},
-		{ID: "proj-disabled", Enabled: &disabled, Transport: config.TransportStdio, Command: "/bin/d"},
-		{ID: "docs.internal", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/docs", Clients: []string{"claude"}},
-		{ID: "muse-srv", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/ms", Clients: []string{"muse"}},
-		{ID: "foo_bar", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/fb"},
-		{ID: "grok__admin", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/ga"},
+		{ID: "proj-enabled", Enabled: &enabled},
+		{ID: "proj-disabled", Enabled: &disabled},
+		{ID: "docs.internal", Enabled: &enabled, Clients: []string{"claude"}},
+		{ID: "muse-srv", Enabled: &enabled, Clients: []string{"muse"}},
+		{ID: "foo_bar", Enabled: &enabled},
+		{ID: "grok__admin", Enabled: &enabled},
 	}
 	project.Config.Agents.Codex.AgentSpecific = config.ProviderPassthrough{
 		config.CodexMCPServersKey: map[string]any{"codex-custom": map[string]any{"command": "/bin/c"}},
@@ -138,174 +121,86 @@ func TestValidateForProjectCollisionsAndPolicyConflicts(t *testing.T) {
 		"permissions": map[string]any{"deny": []any{"mcp__denied_srv__*"}},
 	}
 
-	cases := []struct {
-		name    string
-		client  string
-		servers []Server
-		code    int
-	}{
-		{"collides with agent-layer on grok", projection.ClientGrok, []Server{{Name: "agent-layer", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with agent-layer on antigravity", projection.ClientAntigravity, []Server{{Name: "agent-layer", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with agent-layer", projection.ClientCodex, []Server{{Name: "agent-layer", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with agent_layer normalized", projection.ClientCodex, []Server{{Name: "agent_layer", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with enabled project server", projection.ClientClaude, []Server{{Name: "proj-enabled", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with disabled project server", projection.ClientClaude, []Server{{Name: "proj-disabled", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with codex agent_specific mcp_servers", projection.ClientCodex, []Server{{Name: "codex-custom", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with claude normalized namespace", projection.ClientClaude, []Server{{Name: "docs_internal", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"collides with muse normalized namespace", projection.ClientMuse, []Server{{Name: "muse_srv", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"grok session prefix of project server with double underscore", projection.ClientGrok, []Server{{Name: "grok", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"antigravity session prefix of project server", projection.ClientAntigravity, []Server{{Name: "foo", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"antigravity project prefix of session server", projection.ClientAntigravity, []Server{{Name: "proj-enabled_extra", Command: "/bin/w"}}, dispatchcontract.ExitUsage},
-		{"antigravity ambiguous session server pair", projection.ClientAntigravity, []Server{{Name: "wf", Command: "/bin/a"}, {Name: "wf_sub", Command: "/bin/b"}}, dispatchcontract.ExitUsage},
-		{"duplicate normalized session servers", projection.ClientMuse, []Server{{Name: "wf-a", Command: "/bin/a"}, {Name: "wf_a", Command: "/bin/b"}}, dispatchcontract.ExitUsage},
-		{"claude permissions.deny conflict", projection.ClientClaude, []Server{{Name: "denied_srv", Command: "/bin/w"}}, dispatchcontract.ExitConfig},
-	}
-	for _, tc := range cases {
-		err := ValidateForProject(project, tc.client, tc.servers)
-		if err == nil {
-			t.Errorf("%s: expected error, got nil", tc.name)
-			continue
+	servers := func(names ...string) []Server {
+		var result []Server
+		for _, name := range names {
+			result = append(result, Server{Name: name, Command: "/bin/w"})
 		}
-		requireExitCode(t, err, tc.code)
+		return result
 	}
-	for _, client := range []string{projection.ClientCodex, projection.ClientClaude, projection.ClientMuse, projection.ClientGrok, projection.ClientAntigravity} {
-		if err := ValidateForProject(project, client, []Server{{Name: "wf", Command: "/bin/w"}}); err != nil {
-			t.Errorf("%s valid session MCP server rejected: %v", client, err)
+	for client, names := range map[string][]string{
+		projection.ClientGrok:        {"agent-layer", "grok"},
+		projection.ClientAntigravity: {"agent-layer", "foo", "proj-enabled_extra"},
+		projection.ClientCodex:       {"agent-layer", "agent_layer", "codex-custom"},
+		projection.ClientClaude:      {"proj-enabled", "proj-disabled", "docs_internal"},
+		projection.ClientMuse:        {"muse_srv"},
+	} {
+		require.NoError(t, ValidateForProject(project, client, servers("wf")), client)
+		for _, name := range names {
+			t.Run(client+"/"+name, func(t *testing.T) {
+				requireExitCode(t, ValidateForProject(project, client, servers(name)), dispatchcontract.ExitUsage)
+			})
 		}
 	}
+	requireExitCode(t, ValidateForProject(project, projection.ClientAntigravity, servers("wf", "wf_sub")), dispatchcontract.ExitUsage)
+	collision := ValidateForProject(project, projection.ClientMuse, servers("wf-a", "wf_a"))
+	requireExitCode(t, collision, dispatchcontract.ExitUsage)
+	require.ErrorContains(t, collision, "share normalized namespace")
+	require.ErrorContains(t, ValidateForProject(project, projection.ClientMuse, servers("wf", "wf")), "duplicate session MCP server")
+	requireExitCode(t, ValidateForProject(project, projection.ClientClaude, servers("denied_srv")), dispatchcontract.ExitConfig)
+
+	project.Config.MCP.Servers = []config.MCPServer{{ID: "foo-bar", Enabled: &enabled}}
+	for _, name := range []string{"foo", "foo_bar"} {
+		require.ErrorContains(t, ValidateForProject(project, projection.ClientAntigravity, servers(name)), "ambiguous Antigravity")
+	}
+	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
+		"permissions": map[string]any{"ask": []any{"mcp__wf__*"}},
+	}
+	project.Config.Approvals.Mode = config.ApprovalModeAll
+	require.ErrorContains(t, ValidateForProject(project, projection.ClientClaude, servers("wf")), "permissions.ask")
+	project.Config.Approvals.Mode = config.ApprovalModeYOLO
+	require.NoError(t, ValidateForProject(project, projection.ClientClaude, servers("wf")))
 }
 
 func TestRunServerEnvWorkDirAndClosedFence(t *testing.T) {
-	rtDir := t.TempDir()
-	workDir := t.TempDir()
-	customBin := t.TempDir()
-
-	// Create an executable inside customBin (NOT on process PATH).
-	toolPath := filepath.Join(customBin, "custom-wf-mcp")
-	require.NoError(t, os.WriteFile(toolPath, []byte("#!/bin/sh\nexit 0\n"), 0o700)) // #nosec G306 -- executable fixture.
-	staged, err := Stage(rtDir, workDir, []string{"AMBIENT_CALLER=kept-through-muse", "AL_SESSION_MCP_LEAK=strip-me"}, []Server{{
+	root, runDir := testRuntime(t), t.TempDir()
+	workDir, customBin := t.TempDir(), t.TempDir()
+	testutil.WriteStub(t, customBin, "custom-wf-mcp")
+	staged, err := root.Stage(runDir, workDir, []string{"AMBIENT_CALLER=kept-through-muse", "AL_SESSION_MCP_LEAK=strip-me"}, []Server{{
 		Name:    "wf",
 		Command: "custom-wf-mcp",
 		Args:    []string{"--literal", "${KEEP_ME}"},
 		Env:     map[string]string{"PATH": customBin, "CUSTOM_VAR": "val-${LITERAL}"},
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(rtDir) // Restore the original directory after the wrapper changes it.
-	var gotPath string
-	var gotArgv []string
-	var gotEnv []string
-	var gotWD string
-	recordExec := func(argv0 string, argv []string, envv []string) error {
-		gotPath = argv0
-		gotArgv = slices.Clone(argv)
-		gotEnv = slices.Clone(envv)
-		var err error
-		gotWD, err = os.Getwd()
-		return err
-	}
+	require.NoError(t, err)
+	t.Chdir(runDir) // Restore the original directory after the wrapper changes it.
+	err = root.runServer(runDir, "wf", staged.specPath, strings.Repeat("0", 64), false, testutil.ForbiddenExec(t))
+	requireExitCode(t, err, dispatchcontract.ExitConfig)
+	require.ErrorContains(t, err, "integrity check failed")
 
-	// Wrong digest must fail closed without execing.
-	if err := runServer(rtDir, "wf", staged.SpecPath, strings.Repeat("0", 64), false, recordExec); err == nil || gotPath != "" {
-		t.Fatal("mismatched digest should have failed closed")
-	}
+	call, record := testutil.ExecRecorder(t, nil)
+	require.NoError(t, root.runServer(runDir, "wf", staged.specPath, staged.digest, false, record))
+	call.AssertCalled(t, filepath.Join(customBin, "custom-wf-mcp"), []string{"custom-wf-mcp", "--literal", "${KEEP_ME}"})
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	require.Equal(t, testutil.PhysicalPath(t, workDir), testutil.PhysicalPath(t, wd))
+	require.ElementsMatch(t, []string{"PATH=" + customBin, "CUSTOM_VAR=val-${LITERAL}", "AMBIENT_CALLER=kept-through-muse"}, call.Env)
 
-	require.NoError(t, runServer(rtDir, "wf", staged.SpecPath, staged.Digest, false, recordExec))
-	if gotPath != toolPath {
-		t.Errorf("resolved binary = %q, want %q", gotPath, toolPath)
-	}
-	if !slices.Equal(gotArgv, []string{"custom-wf-mcp", "--literal", "${KEEP_ME}"}) {
-		t.Errorf("argv = %v", gotArgv)
-	}
-	realWantWD, _ := filepath.EvalSymlinks(workDir)
-	realGotWD, _ := filepath.EvalSymlinks(gotWD)
-	if realGotWD != realWantWD {
-		t.Errorf("working dir = %q, want %q", realGotWD, realWantWD)
-	}
-	if !slices.Contains(gotEnv, "PATH="+customBin) || !slices.Contains(gotEnv, "CUSTOM_VAR=val-${LITERAL}") {
-		t.Errorf("env missing caller overrides: %v", gotEnv)
-	}
-	if !slices.Contains(gotEnv, "AMBIENT_CALLER=kept-through-muse") {
-		t.Errorf("ambient caller env from BaseEnv lost: %v", gotEnv)
-	}
-	if slices.Contains(gotEnv, "AL_SESSION_MCP_LEAK=strip-me") {
-		t.Errorf("internal AL_SESSION_MCP_* leaked into server env: %v", gotEnv)
-	}
-
-	// Process ownership must have been recorded in the private runtime dir before exec.
-	procs, err := mcpprocs.Close(rtDir)
-	if err != nil || len(procs) != 1 || procs[0].Server != "wf" || procs[0].PID != os.Getpid() {
-		t.Fatalf("recorded session MCP processes = %#v err=%v", procs, err)
-	}
-
-	// Once fenced closed, wrapper must refuse to exec.
-	gotPath = ""
-	if err := runServer(rtDir, "wf", staged.SpecPath, staged.Digest, false, recordExec); err == nil || gotPath != "" {
-		t.Fatalf("fenced wrapper should have refused without execing (err=%v, path=%q)", err, gotPath)
-	}
+	procs, err := mcpprocs.Close(filepath.Dir(staged.specPath))
+	require.NoError(t, err)
+	require.Len(t, procs, 1)
+	require.Equal(t, "wf", procs[0].Server)
+	require.Equal(t, os.Getpid(), procs[0].PID)
+	err = root.runServer(runDir, "wf", staged.specPath, staged.digest, false, testutil.ForbiddenExec(t))
+	requireExitCode(t, err, dispatchcontract.ExitUnavailable)
 }
 
-func TestReviewHardeningRegressions(t *testing.T) {
-	// 1. TOML basic string escaping must never emit Go-only \xNN escapes.
+func TestCodexConfigArgEscapesTOML(t *testing.T) {
 	const path = "/tmp/a\"b\\c\x01\n日本語"
 	const quoted = `"/tmp/a\"b\\c\u0001\n日本語"`
-	got := CodexConfigArg(path, Staged{Executable: path}, "wf")
+	got := Staged{Executable: path, runDir: path}.CodexConfigArg("wf")
 	if strings.Contains(got, `\x`) || !strings.Contains(got, "command="+quoted+",") || strings.Count(got, quoted) != 2 {
 		t.Fatalf("invalid TOML escaping in Codex command or args: %s", got)
-	}
-
-	// 2. Claude permissions.ask blocks session MCP in non-YOLO modes, allowed in YOLO.
-	project := &config.ProjectConfig{}
-	project.Config.Approvals.Mode = config.ApprovalModeAll
-	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
-		"permissions": map[string]any{"ask": []any{"mcp__wf__*"}},
-	}
-	if err := ValidateForProject(project, projection.ClientClaude, []Server{{Name: "wf", Command: "/bin/wf"}}); err == nil || !strings.Contains(err.Error(), "permissions.ask") {
-		t.Fatalf("expected Claude permissions.ask error in non-YOLO mode, got %v", err)
-	}
-	project.Config.Approvals.Mode = config.ApprovalModeYOLO
-	if err := ValidateForProject(project, projection.ClientClaude, []Server{{Name: "wf", Command: "/bin/wf"}}); err != nil {
-		t.Fatalf("unexpected Claude permissions.ask error in YOLO mode: %v", err)
-	}
-
-	// 3. Invalid UTF-8 and unpaired UTF-16 surrogates rejected in --mcp-config.
-	if _, err := parseConfigJSON([]byte("{\"mcpServers\":{\"wf\":{\"command\":\"/bin/\xff\"}}}")); err == nil || !strings.Contains(err.Error(), "UTF-8") {
-		t.Fatalf("expected invalid UTF-8 rejection, got %v", err)
-	}
-	if _, err := parseConfigJSON([]byte(`{"mcpServers":{"wf":{"command":"/bin/wf","args":["\uD800"]}}}`)); err == nil || !strings.Contains(err.Error(), "surrogate") {
-		t.Fatalf("expected unpaired surrogate rejection, got %v", err)
-	}
-	// Valid surrogate pair must still be accepted.
-	if _, err := parseConfigJSON([]byte(`{"mcpServers":{"wf":{"command":"/bin/wf","args":["\uD83C\uDFF0"]}}}`)); err != nil {
-		t.Fatalf("valid surrogate pair rejected: %v", err)
-	}
-
-	// 4. Antigravity hyphen/underscore prefix AND normalized equality collisions rejected at preflight.
-	project.Config.MCP.Servers = []config.MCPServer{{ID: "foo-bar", Enabled: testutil.BoolPtr(true), Transport: config.TransportStdio, Command: "/bin/true"}}
-	if err := ValidateForProject(project, projection.ClientAntigravity, []Server{{Name: "foo", Command: "/bin/wf"}}); err == nil || !strings.Contains(err.Error(), "ambiguous Antigravity") {
-		t.Fatalf("expected Antigravity hyphen/underscore prefix rejection, got %v", err)
-	}
-	if err := ValidateForProject(project, projection.ClientAntigravity, []Server{{Name: "foo_bar", Command: "/bin/wf"}}); err == nil || !strings.Contains(err.Error(), "ambiguous Antigravity") {
-		t.Fatalf("expected Antigravity normalized equality rejection for foo_bar vs foo-bar, got %v", err)
-	}
-
-	// 5. Zombie child process is rejected by HandshakesReady.
-	zombieCmd := exec.Command("true")
-	if err := zombieCmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = zombieCmd.Wait() })
-	require.Eventually(t, func() bool {
-		state, _ := ownedprocess.ObservePID(zombieCmd.Process.Pid)
-		return state == ownedprocess.PIDZombie
-	}, 2*time.Second, 10*time.Millisecond)
-	zombieRT := t.TempDir()
-	zombie := registerSelf(t, zombieRT, "z", "zn")
-	zombie.ChildPID, zombie.ChildStartIdentity = zombieCmd.Process.Pid, ownedprocess.StartIdentity(zombieCmd.Process.Pid)
-	require.NoError(t, writeHandshakeStatus(zombieRT, zombie))
-	if _, _, err := HandshakesReady(zombieRT, []string{"z"}, "zn"); err == nil || !strings.Contains(err.Error(), "child process exited") {
-		t.Fatalf("expected zombie child rejection, got %v", err)
 	}
 }
 
@@ -314,18 +209,14 @@ func TestProcessExitsDuringIdentityLookup(t *testing.T) {
 		t.Skip("requires the macOS ps identity lookup")
 	}
 	child := exec.Command("/bin/sleep", "30")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, child.Start())
 	t.Cleanup(func() {
 		_ = child.Process.Kill()
 		_ = child.Wait()
 	})
 	pid := child.Process.Pid
 	start := ownedprocess.StartIdentity(pid)
-	if start == "" {
-		t.Fatal("could not read child start identity")
-	}
+	require.NotEmpty(t, start)
 	bin := t.TempDir()
 	// Return the live child's identity after it exits. The production ps
 	// timeout also bounds the fixture's wait for an unreaped zombie.
@@ -343,9 +234,7 @@ printf '%%s\n' "$start"
 `, pid)
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o700)) // #nosec G306 -- executable fixture.
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := verifyProcessLive(pid, start, "server", "child process"); err == nil || !strings.Contains(err.Error(), "exited before inference started") {
-		t.Fatalf("expected exit during identity lookup, got %v", err)
-	}
+	require.ErrorContains(t, verifyProcessLive(pid, start, "server", "child process"), "exited before inference started")
 }
 
 func TestStageStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
@@ -355,49 +244,84 @@ func TestStageStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
 		base = append(base, key+"=inherited-secret")
 	}
 	server := Server{Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit"}}
-	staged, err := Stage(t.TempDir(), t.TempDir(), base, []Server{server})
+	staged, err := testRuntime(t).Stage(t.TempDir(), t.TempDir(), base, []Server{server})
 	require.NoError(t, err)
-	raw, err := os.ReadFile(staged.SpecPath)
+	raw, err := os.ReadFile(staged.specPath)
 	require.NoError(t, err)
-	if bytes.Contains(raw, []byte("inherited-secret")) {
-		t.Fatal("inherited billing key in session MCP spec")
-	}
-	if env := buildProcessEnv(base, server.Env); !slices.Equal(env, []string{"KEEP=1", "ANTHROPIC_API_KEY=explicit"}) {
-		t.Fatalf("unexpected server environment: %v", env)
-	}
+	require.NotContains(t, string(raw), "inherited-secret")
+	require.Equal(t, []string{"KEEP=1", "ANTHROPIC_API_KEY=explicit"}, buildProcessEnv(base, server.Env))
 }
 
 func TestHandshakesReady(t *testing.T) {
 	t.Parallel()
-	const nonce = "hs-nonce-abc"
-	for name, tc := range map[string]struct {
-		change  func(*handshakeStatus)
+	root, runDir := testRuntime(t), t.TempDir()
+	rtDir, err := root.EnsureDir(runDir)
+	require.NoError(t, err)
+	pid := os.Getpid()
+	start := ownedprocess.StartIdentity(pid)
+	require.NoError(t, mcpprocs.Activate(rtDir))
+	require.NoError(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
+		return mcpprocs.Process{Server: "wf", PID: pid, ProcessGroupID: pid, ProcessStartIdentity: start}, nil
+	}))
+	child := exec.Command("true")
+	require.NoError(t, child.Start())
+	t.Cleanup(func() { _ = child.Wait() })
+	require.Eventually(t, func() bool {
+		state, _ := ownedprocess.ObservePID(child.Process.Pid)
+		return state == ownedprocess.PIDZombie
+	}, 2*time.Second, 10*time.Millisecond)
+
+	ready := handshakeStatus{Server: "wf", Nonce: "nonce", PID: pid, ProcessStartIdentity: start, ChildPID: pid, ChildStartIdentity: start, Ready: true}
+	zombie := ready
+	zombie.ChildPID, zombie.ChildStartIdentity = child.Process.Pid, ownedprocess.StartIdentity(child.Process.Pid)
+	noChild := ready
+	noChild.ChildPID, noChild.ChildStartIdentity = 0, ""
+	starting := noChild
+	starting.Ready = false
+	noPID := ready
+	noPID.PID, noPID.ProcessStartIdentity = 0, ""
+	for _, tc := range []struct {
+		status  handshakeStatus
 		nonce   string
-		pending bool
+		pending []string
 		wantErr string
 	}{
-		"ready":                    {},
-		"wrong nonce":              {nonce: "wrong-nonce", pending: true},
-		"startup incomplete":       {change: func(s *handshakeStatus) { s.Ready, s.ChildPID, s.ChildStartIdentity = false, 0, "" }, pending: true},
-		"missing process identity": {change: func(s *handshakeStatus) { s.PID, s.ProcessStartIdentity = 0, "" }, wantErr: "missing process identity"},
-		"ready without child":      {change: func(s *handshakeStatus) { s.ChildPID, s.ChildStartIdentity = 0, "" }, wantErr: "missing child process identity"},
-		"failed":                   {change: func(s *handshakeStatus) { s.Failed, s.Error = true, "boom" }, wantErr: "boom"},
+		{ready, "nonce", nil, ""},
+		{ready, "wrong", []string{"wf"}, ""},
+		{starting, "nonce", []string{"wf"}, ""},
+		{noPID, "nonce", nil, "missing process identity"},
+		{noChild, "nonce", nil, "missing child process identity"},
+		{zombie, "nonce", nil, "child process exited"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			rtDir := t.TempDir()
-			status := registerSelf(t, rtDir, "wf", nonce)
-			if tc.change != nil {
-				tc.change(&status)
-			}
-			require.NoError(t, writeHandshakeStatus(rtDir, status))
-			ready, pending, err := HandshakesReady(rtDir, []string{"wf"}, cmp.Or(tc.nonce, nonce))
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, !tc.pending, ready)
-			require.Equal(t, tc.pending, slices.Equal(pending, []string{"wf"}))
-		})
+		require.NoError(t, writeHandshakeStatus(rtDir, tc.status))
+		ok, pending, err := root.HandshakesReady(runDir, []string{"wf"}, tc.nonce)
+		if tc.wantErr != "" {
+			require.ErrorContains(t, err, tc.wantErr)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, len(tc.pending) == 0, ok)
+		require.Equal(t, tc.pending, pending)
+	}
+	require.NoError(t, writeHandshakeStatus(rtDir, ready))
+	require.NoError(t, writeHandshakeStatus(rtDir, handshakeStatus{Server: "bad", Failed: true, Error: "boom"}))
+	_, _, err = root.HandshakesReady(runDir, []string{"wf", "bad"}, "nonce")
+	require.ErrorContains(t, err, "boom")
+}
+
+func TestPathWithinDirFollowsLinksAndFailsClosed(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Symlink(root, filepath.Join(outside, "into-root")))
+	require.NoError(t, os.Symlink(filepath.Join(root, "missing"), filepath.Join(outside, "dangling")))
+	for path, want := range map[string]bool{
+		root:                                   true,
+		filepath.Join(root, "missing", "leaf"): true,
+		filepath.Join(outside, "into-root", "missing", "leaf"): true,
+		filepath.Join(outside, "dangling", "leaf"):             true,
+		"":                             true,
+		filepath.Join(outside, "leaf"): false,
+		root + "-sibling":              false,
+	} {
+		require.Equal(t, want, pathWithinDir(path, root), "path %q", path)
 	}
 }

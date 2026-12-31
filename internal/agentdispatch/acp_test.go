@@ -412,7 +412,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
+		rtDir, err := sessionRuntime.EnsureDir(run.Dir)
 		if err != nil {
 			t.Fatal(err)
 		}

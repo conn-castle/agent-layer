@@ -1,7 +1,6 @@
 // Package sessionmcp defines, stages, and runs the stdio MCP servers scoped to
-// one dispatched conversation. Dispatch owns each run's private runtime
-// directory, including its location, locking, and removal, and passes the
-// resolved path in.
+// one dispatched conversation. Dispatch selects the runtime root and owns
+// run locking and cleanup of the shared per-run directory.
 package sessionmcp
 
 import (
@@ -281,9 +280,9 @@ func validateStrictJSONValue(dec *json.Decoder, first json.Token, depth int) err
 	return nil
 }
 
-// ValidateServerName rejects names that are unsafe in file paths, provider
+// validateServerName rejects names that are unsafe in file paths, provider
 // config keys, or MCP tool namespaces.
-func ValidateServerName(name string) error {
+func validateServerName(name string) error {
 	if name == "" {
 		return exitError(dispatchcontract.ExitUsage, "session MCP server name must not be empty")
 	}
@@ -347,7 +346,7 @@ func hasUnpairedJSONSurrogate(data []byte) bool {
 }
 
 func validateServer(server Server) error {
-	if err := ValidateServerName(server.Name); err != nil {
+	if err := validateServerName(server.Name); err != nil {
 		return err
 	}
 	if !utf8.ValidString(server.Command) {
@@ -426,18 +425,16 @@ func ValidateForProject(project *config.ProjectConfig, client string, servers []
 	if len(servers) == 0 {
 		return nil
 	}
-	seenExact := make(map[string]struct{}, len(servers))
 	seenNormalized := make(map[string]string, len(servers))
 	for _, server := range servers {
 		if err := validateServer(server); err != nil {
 			return err
 		}
-		if _, dup := seenExact[server.Name]; dup {
-			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("duplicate session MCP server %q", server.Name))
-		}
-		seenExact[server.Name] = struct{}{}
 		norm := strings.ReplaceAll(server.Name, "-", "_")
 		if other, dup := seenNormalized[norm]; dup {
+			if other == server.Name {
+				return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("duplicate session MCP server %q", server.Name))
+			}
 			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP servers %q and %q share normalized namespace %q; rename one server", other, server.Name, norm))
 		}
 		seenNormalized[norm] = server.Name
@@ -516,12 +513,12 @@ func ValidateForProject(project *config.ProjectConfig, client string, servers []
 		// ("mcp_<server>_<tool>"), normalized with hyphens replaced by
 		// underscores. Validate in O(N * nameLen) via an index of normalized
 		// names rather than an O(N^2) pair scan.
-		return validateAntigravityNamespaces(project, projectIDs, servers)
+		return validateAntigravityNamespaces(project, projectIDs, servers, seenNormalized)
 	}
 	return nil
 }
 
-func validateAntigravityNamespaces(project *config.ProjectConfig, projectIDs map[string]struct{}, servers []Server) error {
+func validateAntigravityNamespaces(project *config.ProjectConfig, projectIDs map[string]struct{}, servers []Server, sessionNorm map[string]string) error {
 	projectNorm := make(map[string]string, len(projectIDs)+2)
 	for existing := range projectIDs {
 		projectNorm[strings.ReplaceAll(existing, "-", "_")] = existing
@@ -530,12 +527,6 @@ func validateAntigravityNamespaces(project *config.ProjectConfig, projectIDs map
 		projectNorm[strings.ReplaceAll(id, "-", "_")] = id
 	}
 	reservedNorm := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
-
-	sessionNorm := make(map[string]string, len(servers))
-	for _, server := range servers {
-		norm := strings.ReplaceAll(server.Name, "-", "_")
-		sessionNorm[norm] = server.Name
-	}
 
 	// Check every project/reserved server's underscore prefixes against sessionNorm,
 	// and every session server's underscore prefixes against projectNorm, reservedNorm, and sessionNorm.

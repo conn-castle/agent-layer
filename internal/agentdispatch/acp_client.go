@@ -15,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -163,23 +162,6 @@ type acpCachedToolEntry struct {
 type acpGrokMCPStatus struct {
 	Status string
 	Reason string
-}
-
-func buildACPMCPServerSpecs(runDir string, staged sessionmcp.Staged, servers []SessionMCPServer) []acpMCPServerSpec {
-	normalized := sessionmcp.NormalizeServers(servers)
-	if len(normalized) == 0 {
-		return []acpMCPServerSpec{}
-	}
-	specs := make([]acpMCPServerSpec, 0, len(normalized))
-	for _, srv := range normalized {
-		specs = append(specs, acpMCPServerSpec{
-			Name:    srv.Name,
-			Command: staged.Executable,
-			Args:    staged.WrapperArgs(runDir, srv.Name, true),
-			Env:     []acpEnvVar{},
-		})
-	}
-	return specs
 }
 
 // runACPDispatch executes one full ACP v1 dispatch invocation over stdin/stdout,
@@ -843,7 +825,7 @@ func (c *acpClient) verifySessionMCPReady(sessionID string) error {
 				}
 			}
 		}
-		handshakesReady, pending, err := checkSessionMCPHandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
+		handshakesReady, pending, err := sessionRuntime.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
 		if err != nil {
 			return err
 		}
@@ -872,7 +854,7 @@ func (c *acpClient) verifySessionMCPReady(sessionID string) error {
 			}
 			// Re-verify handshake status and live process ownership after draining
 			// queued ACP frames so a server that crashed during drain cannot slip through.
-			recheckReady, _, err := checkSessionMCPHandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
+			recheckReady, _, err := sessionRuntime.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
 			if err != nil {
 				return err
 			}

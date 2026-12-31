@@ -83,8 +83,7 @@ func TestBuildOptionsReportsSessionMCPServerSupport(t *testing.T) {
 func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T) {
 	executable, err := os.Executable()
 	mustNoErr(t, err)
-	executable, err = filepath.EvalSymlinks(executable)
-	mustNoErr(t, err)
+	executable = testutil.PhysicalPath(t, executable)
 	servers := []SessionMCPServer{
 		{Name: "beta-srv", Command: "/bin/beta", Args: []string{"--id", "2"}, Env: map[string]string{"PATH": "/b/bin"}},
 		{Name: "alpha-srv", Command: "/bin/alpha", Args: []string{"--id", "1"}, Env: map[string]string{"TOK": "secret"}},
@@ -113,7 +112,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			if err != nil {
 				t.Fatalf("claude %s/%s: %v", mode, dispatchMode, err)
 			}
-			claudeRTDir, err := sessionMCPRuntimeDirPath(claudeRun.Dir)
+			claudeRTDir, err := sessionRuntime.Dir(claudeRun.Dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -618,7 +617,7 @@ const sessionMCPProcsFile = "session-mcp-procs.json"
 
 func activeSessionMCPDir(t *testing.T, runDir string) string {
 	t.Helper()
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
+	rtDir, err := sessionRuntime.EnsureDir(runDir)
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
 	mustNoErr(t, mcpprocs.Activate(rtDir))
@@ -690,7 +689,7 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		go func() { waiter <- mcpprocs.Register(rtDir, late) }()
 		time.Sleep(50 * time.Millisecond)
 		mustNoErr(t, removeSessionMCPRuntimeDir(runDir))
-		_, err := ensureSessionMCPRuntimeDir(runDir)
+		_, err := sessionRuntime.EnsureDir(runDir)
 		return process, err
 	}))
 	require.Error(t, <-waiter)
@@ -705,7 +704,7 @@ func TestSessionMCPRuntimeCleanupRestoresPermissionsAndSparesLinkTargets(t *test
 
 	other := activeSessionMCPDir(t, t.TempDir())
 	linkedRun := t.TempDir()
-	linked, err := sessionMCPRuntimeDirPath(linkedRun)
+	linked, err := sessionRuntime.Dir(linkedRun)
 	mustNoErr(t, err)
 	mustNoErr(t, os.Symlink(other, linked))
 	require.NoError(t, removeSessionMCPRuntimeDir(linkedRun))
@@ -863,7 +862,7 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 		t.Fatalf("session not downgraded: %#v", reloaded)
 	}
 	// Private out-of-workspace runtime directory must be cleaned up after confirmed failure.
-	if rtDir, pErr := sessionMCPRuntimeDirPath(run.Dir); pErr == nil {
+	if rtDir, pErr := sessionRuntime.Dir(run.Dir); pErr == nil {
 		if _, statErr := os.Stat(rtDir); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("private session MCP runtime dir was not cleaned up after failure: %v", statErr)
 		}
@@ -889,7 +888,7 @@ func TestSessionMCPWrapperRejectsUnsafeServerNameBeforeCreatingFiles(t *testing.
 	err := RunSessionMCPServerWithOptions(runDir, "../../escape", "/nonexistent", "deadbeef", true)
 	requireDispatchExitCode(t, err, ExitUsage)
 	require.ErrorContains(t, err, "must contain only ASCII")
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	rtDir, err := sessionRuntime.Dir(runDir)
 	mustNoErr(t, err)
 	require.NoDirExists(t, rtDir)
 }
@@ -969,12 +968,8 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 		canonicalTmp = "/tmp"
 	}
 	defaultRoot := filepath.Join(canonicalTmp, fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid()))
-	if got := defaultSessionMCPRuntimeRoot(); got != defaultRoot {
-		t.Fatalf("defaultSessionMCPRuntimeRoot() with TMPDIR set = %q, want %q", got, defaultRoot)
-	}
-	if got := sessionMCPRuntimeRoot(); got == defaultRoot {
-		t.Fatalf("TestMain did not isolate sessionMCPRuntimeRoot() away from %q", defaultRoot)
-	}
+	require.Equal(t, defaultRoot, string(sessionmcp.DefaultRuntimeRoot()))
+	require.NotEqual(t, defaultRoot, string(sessionRuntime))
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	definition, err := sessionmcp.DefinitionPath(root, runtimeSessionID)
@@ -991,7 +986,7 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rtDir, err := sessionMCPRuntimeDirPath(run.Dir)
+	rtDir, err := sessionRuntime.Dir(run.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}

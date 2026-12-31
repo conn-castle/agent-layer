@@ -418,11 +418,11 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		return providerCommand{}, err
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		mcpConfigPath, err := sessionmcp.StageClaudeConfig(run.Dir, staged, overrides.MCP)
+		mcpConfigPath, err := sessionRuntime.StageClaudeConfig(staged, command.SessionMCPServers)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -457,7 +457,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 			seenRule[rule] = true
 			args = append(args, "--allowedTools", rule)
 		}
-		for _, rule := range projection.MCPRules(sessionmcp.ServerNames(overrides.MCP), projection.ClaudeMCPRule) {
+		for _, rule := range projection.MCPRules(command.SessionMCPServers, projection.ClaudeMCPRule) {
 			if seenRule[rule] {
 				continue
 			}
@@ -565,12 +565,12 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		for _, server := range sessionmcp.NormalizeServers(overrides.MCP) {
-			args = append(args, "-c", sessionmcp.CodexConfigArg(run.Dir, staged, server.Name))
+		for _, name := range command.SessionMCPServers {
+			args = append(args, "-c", staged.CodexConfigArg(name))
 		}
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
@@ -620,12 +620,9 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if err != nil {
 		return providerCommand{}, err
 	}
-	var staged sessionmcp.Staged
-	if len(overrides.MCP) > 0 {
-		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
-		if err != nil {
-			return providerCommand{}, err
-		}
+	staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	apiKeyAuth := config.UsesAPIKeyAuth(project.Config, target.Name)
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active || apiKeyAuth {
@@ -638,7 +635,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	command.Args = args
 	command.Env = providerenv.ConfigureAntigravity(command.Env)
 	command.SessionID = sessionID
-	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
+	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, command.SessionMCPServers)
 	return command, nil
 }
 
@@ -680,16 +677,11 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	default:
 		env = clients.SetEnv(env, grokSandboxEnv, grok.SandboxReadOnly)
 	}
-	var staged sessionmcp.Staged
-	if len(overrides.MCP) > 0 {
-		var err error
-		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
-		if err != nil {
-			return providerCommand{}, err
-		}
+	staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		var err error
 		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
 		if err != nil {
 			return providerCommand{}, err
@@ -698,7 +690,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	command.Args = args
 	command.Env = env
 	command.SessionID = sessionID
-	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
+	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, command.SessionMCPServers)
 	return command, nil
 }
 
@@ -729,13 +721,13 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		command.ObserveMuseApprovals = true
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		for _, server := range sessionmcp.NormalizeServers(overrides.MCP) {
-			wrapper := staged.WrapperArgs(run.Dir, server.Name, false)
-			cfgArg, err := sessionmcp.MuseConfigArg(server.Name, staged.Executable, wrapper)
+		for _, name := range command.SessionMCPServers {
+			wrapper := staged.WrapperArgs(name, false)
+			cfgArg, err := sessionmcp.MuseConfigArg(name, staged.Executable, wrapper)
 			if err != nil {
 				return providerCommand{}, err
 			}

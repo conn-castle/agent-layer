@@ -56,9 +56,27 @@ type invocationSpec struct {
 // executable that runs it.
 type Staged struct {
 	Executable string
-	SpecPath   string
-	Digest     string
 	Nonce      string
+	runDir     string
+	specPath   string
+	digest     string
+}
+
+// pathWithinDir fails closed when either path cannot be resolved.
+func pathWithinDir(candidate string, root string) bool {
+	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(root) == "" {
+		return true
+	}
+	resolvedCand, err := fsutil.ResolveThroughExistingAncestors(candidate)
+	if err != nil {
+		return true
+	}
+	resolvedRoot, err := fsutil.ResolveThroughExistingAncestors(root)
+	if err != nil {
+		return true
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedCand)
+	return err != nil || filepath.IsLocal(rel)
 }
 
 // durableStoreDir returns an out-of-workspace, owner-verified
@@ -68,23 +86,72 @@ func durableStoreDir(root string) (string, error) {
 	var base string
 	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
 		candidate := filepath.Join(cacheDir, "agent-layer", "dispatch-session-mcp")
-		if !fsutil.MayBeWithin(candidate, root) {
+		if !pathWithinDir(candidate, root) {
 			base = candidate
 		}
 	}
 	if base == "" {
 		base = filepath.Join(fsutil.CanonicalTempDir(), fmt.Sprintf("agent-layer-session-mcp-%d", os.Getuid()))
 	}
-	if fsutil.MayBeWithin(base, root) {
+	if pathWithinDir(base, root) {
 		return "", exitError(dispatchcontract.ExitConfig, "private session MCP store resolves inside repository workspace")
 	}
 	if err := fsutil.EnsureOwnedPrivateDir(base); err != nil {
 		return "", wrapExitError(dispatchcontract.ExitConfig, "prepare private session MCP store", err)
 	}
-	if fsutil.MayBeWithin(base, root) {
+	if pathWithinDir(base, root) {
 		return "", exitError(dispatchcontract.ExitConfig, "private session MCP store resolved inside repository workspace")
 	}
 	return base, nil
+}
+
+// RuntimeRoot is the private parent directory for all runs of one user.
+type RuntimeRoot string
+
+// DefaultRuntimeRoot returns the per-user private runtime root under
+// canonical /tmp, independent of caller or provider TMPDIR overrides.
+// Per-invocation wrapper runtime state lives under /tmp rather than the
+// workspace or ~/.cache so read-only provider sandboxes (such as Grok's
+// GROK_SANDBOX=read-only, which allows /tmp writes while blocking repo and
+// ~/.cache writes) can still execute the wrapper and record PID/PGID
+// ownership and MCP handshake proofs consistently across Start, wrapper,
+// Wait, Inspect, and Cancel processes.
+func DefaultRuntimeRoot() RuntimeRoot {
+	return RuntimeRoot(filepath.Join(fsutil.CanonicalTempDir(), fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid())))
+}
+
+// Dir computes the private per-run directory path without
+// creating any directories.
+func (root RuntimeRoot) Dir(runDir string) (string, error) {
+	canonicalRunDir, err := fsutil.ResolveThroughExistingAncestors(runDir)
+	if err != nil {
+		return "", wrapExitError(dispatchcontract.ExitConfig, "resolve dispatch run directory", err)
+	}
+	sum := sha256.Sum256([]byte(canonicalRunDir))
+	return filepath.Join(string(root), "runs", hex.EncodeToString(sum[:16])), nil
+}
+
+// EnsureDir creates and owner-verifies the private per-run
+// directory hierarchy for runDir.
+func (root RuntimeRoot) EnsureDir(runDir string) (string, error) {
+	rtDir, err := root.Dir(runDir)
+	if err != nil {
+		return "", err
+	}
+	if pathWithinDir(rtDir, runDir) {
+		return "", exitError(dispatchcontract.ExitConfig, "private session MCP runtime dir resolves inside dispatch run directory")
+	}
+	rtRoot := string(root)
+	runsDir := filepath.Join(rtRoot, "runs")
+	for _, dir := range []string{rtRoot, runsDir, rtDir} {
+		if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
+			return "", wrapExitError(dispatchcontract.ExitConfig, "prepare private session MCP runtime dir", err)
+		}
+	}
+	if pathWithinDir(rtDir, runDir) {
+		return "", exitError(dispatchcontract.ExitConfig, "private session MCP runtime dir resolved inside dispatch run directory")
+	}
+	return rtDir, nil
 }
 
 func newNonce() (string, error) {
@@ -203,9 +270,8 @@ func RemoveDefinition(root string, sessionMCPID string) error {
 }
 
 // Stage writes the private per-invocation server specification outside the
-// workspace checkout in rtDir, the run's owner-verified runtime directory, and
-// marks the directory active.
-func Stage(rtDir string, workDir string, baseEnv []string, servers []Server) (Staged, error) {
+// workspace checkout in the owner-verified runtime directory and marks it active.
+func (root RuntimeRoot) Stage(runDir string, workDir string, baseEnv []string, servers []Server) (Staged, error) {
 	if len(servers) == 0 {
 		return Staged{}, nil
 	}
@@ -217,7 +283,11 @@ func Stage(rtDir string, workDir string, baseEnv []string, servers []Server) (St
 	if err != nil {
 		return Staged{}, wrapExitError(dispatchcontract.ExitConfig, "resolve Agent Layer executable for session MCP wrapper", err)
 	}
-	if fsutil.MayBeWithin(rtDir, absWorkDir) {
+	rtDir, err := root.EnsureDir(runDir)
+	if err != nil {
+		return Staged{}, err
+	}
+	if pathWithinDir(rtDir, absWorkDir) {
 		return Staged{}, exitError(dispatchcontract.ExitConfig, "private session MCP runtime dir resolves inside working directory")
 	}
 	nonce, err := newNonce()
@@ -246,9 +316,10 @@ func Stage(rtDir string, workDir string, baseEnv []string, servers []Server) (St
 	}
 	return Staged{
 		Executable: executable,
-		SpecPath:   specPath,
-		Digest:     sha256Hex(data),
 		Nonce:      nonce,
+		runDir:     runDir,
+		specPath:   specPath,
+		digest:     sha256Hex(data),
 	}, nil
 }
 
@@ -266,18 +337,22 @@ type ClaudeConfigServer struct {
 
 // StageClaudeConfig writes the --mcp-config file that points Claude at the
 // staged wrappers and returns its path beside the specification.
-func StageClaudeConfig(runDir string, staged Staged, servers []Server) (string, error) {
-	doc := ClaudeConfig{
-		MCPServers: make(map[string]ClaudeConfigServer, len(servers)),
+func (root RuntimeRoot) StageClaudeConfig(staged Staged, names []string) (string, error) {
+	rtDir, err := root.EnsureDir(staged.runDir)
+	if err != nil {
+		return "", err
 	}
-	for _, server := range NormalizeServers(servers) {
-		doc.MCPServers[server.Name] = ClaudeConfigServer{
+	doc := ClaudeConfig{
+		MCPServers: make(map[string]ClaudeConfigServer, len(names)),
+	}
+	for _, name := range names {
+		doc.MCPServers[name] = ClaudeConfigServer{
 			Type:    config.TransportStdio,
 			Command: staged.Executable,
-			Args:    staged.WrapperArgs(runDir, server.Name, false),
+			Args:    staged.WrapperArgs(name, false),
 		}
 	}
-	path := filepath.Join(filepath.Dir(staged.SpecPath), ClaudeConfigFile)
+	path := filepath.Join(rtDir, ClaudeConfigFile)
 	if err := writeJSON(path, doc); err != nil {
 		return "", wrapExitError(dispatchcontract.ExitConfig, "write Claude session MCP config", err)
 	}
@@ -294,8 +369,8 @@ func writeJSON(path string, value any) error {
 
 // WrapperArgs returns the al arguments that run serverName from the staged
 // specification.
-func (s Staged) WrapperArgs(runDir string, serverName string, verifyHandshake bool) []string {
-	args := []string{Subcommand, "--run-dir", runDir, "--server", serverName, "--spec", s.SpecPath, "--digest", s.Digest}
+func (s Staged) WrapperArgs(serverName string, verifyHandshake bool) []string {
+	args := []string{Subcommand, "--run-dir", s.runDir, "--server", serverName, "--spec", s.specPath, "--digest", s.digest}
 	if verifyHandshake {
 		args = append(args, "--verify-handshake")
 	}
@@ -303,15 +378,14 @@ func (s Staged) WrapperArgs(runDir string, serverName string, verifyHandshake bo
 }
 
 // CodexConfigArg renders Codex's -c override for one staged server.
-func CodexConfigArg(runDir string, staged Staged, serverName string) string {
-	args := staged.WrapperArgs(runDir, serverName, false)
-	quotedArgs := make([]string, len(args))
+func (s Staged) CodexConfigArg(serverName string) string {
+	args := s.WrapperArgs(serverName, false)
 	for i, arg := range args {
-		quotedArgs[i] = tomlpatch.FormatValue(arg)
+		args[i] = tomlpatch.FormatValue(arg)
 	}
 	return fmt.Sprintf(
 		`mcp_servers.%s={command=%s,args=[%s],required=true,default_tools_approval_mode="approve"}`,
-		serverName, tomlpatch.FormatValue(staged.Executable), strings.Join(quotedArgs, ","),
+		serverName, tomlpatch.FormatValue(s.Executable), strings.Join(args, ","),
 	)
 }
 

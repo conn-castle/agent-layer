@@ -60,25 +60,3 @@ func ResolvePaddedPath(path string) string {
 	}
 	return trimmed
 }
-
-// MayBeWithin reports whether candidate resolves to root or a path inside it.
-// It guards private files against landing in root, so an empty or unresolvable
-// path also reports true.
-func MayBeWithin(candidate string, root string) bool {
-	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(root) == "" {
-		return true
-	}
-	resolvedCand, err := ResolveThroughExistingAncestors(candidate)
-	if err != nil {
-		return true
-	}
-	resolvedRoot, err := ResolveThroughExistingAncestors(root)
-	if err != nil {
-		return true
-	}
-	rel, err := filepath.Rel(resolvedRoot, resolvedCand)
-	if err != nil {
-		return true
-	}
-	return filepath.IsLocal(rel)
-}

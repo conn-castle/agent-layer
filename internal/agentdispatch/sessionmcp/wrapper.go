@@ -47,23 +47,26 @@ type handshakeStatus struct {
 	Error                string `json:"error,omitempty"`
 }
 
-// RunServer runs the hidden `al __dispatch-session-mcp` wrapper. It verifies the
-// out-of-workspace spec digest before isolating the process group, recording
-// ownership in rtDir, restoring caller environment and working directory, and
-// executing or relaying the target stdio MCP server.
-// serverName names files in rtDir, so callers must pass it through
-// ValidateServerName before creating rtDir.
-func RunServer(rtDir string, serverName string, specPath string, digest string, verifyHandshake bool) error {
-	return runServer(rtDir, serverName, specPath, digest, verifyHandshake, syscall.Exec)
+// RunServer runs the hidden session MCP wrapper, verifying the staged spec
+// before registering the process group and executing or relaying the server.
+func (root RuntimeRoot) RunServer(runDir, serverName, specPath, digest string, verifyHandshake bool) error {
+	return root.runServer(runDir, serverName, specPath, digest, verifyHandshake, syscall.Exec)
 }
 
-func runServer(rtDir string, serverName string, specPath string, digest string, verifyHandshake bool, execServer func(argv0 string, argv []string, envv []string) error) error {
+func (root RuntimeRoot) runServer(runDir, serverName, specPath, digest string, verifyHandshake bool, execServer func(string, []string, []string) error) error {
+	if strings.TrimSpace(runDir) == "" || strings.TrimSpace(serverName) == "" || strings.TrimSpace(specPath) == "" || strings.TrimSpace(digest) == "" {
+		return exitError(dispatchcontract.ExitUsage, "session MCP wrapper requires --run-dir, --server, --spec, and --digest")
+	}
+	if err := validateServerName(serverName); err != nil {
+		return err
+	}
+	rtDir, err := root.EnsureDir(runDir)
+	if err != nil {
+		return err
+	}
 	var specNonce string
 	recordFail := func(err error, safeReason string) error {
-		if verifyHandshake && err != nil {
-			if safeReason == "" {
-				safeReason = "session MCP startup failed"
-			}
+		if verifyHandshake {
 			_ = writeHandshakeStatus(rtDir, handshakeStatus{
 				Server:               serverName,
 				Nonce:                specNonce,
@@ -156,7 +159,14 @@ func readHandshakeStatus(rtDir string, serverName string) (handshakeStatus, bool
 
 // HandshakesReady reports whether every named server completed its startup
 // handshake for expectedNonce and is still live, along with those pending.
-func HandshakesReady(rtDir string, servers []string, expectedNonce string) (bool, []string, error) {
+func (root RuntimeRoot) HandshakesReady(runDir string, servers []string, expectedNonce string) (bool, []string, error) {
+	if len(servers) == 0 {
+		return true, nil, nil
+	}
+	rtDir, err := root.Dir(runDir)
+	if err != nil {
+		return false, nil, err
+	}
 	registered, err := mcpprocs.Snapshot(rtDir)
 	if err != nil {
 		return false, nil, wrapExitError(dispatchcontract.ExitConfig, err.Error(), err)
@@ -474,10 +484,17 @@ func registerProcess(rtDir string, serverName string) error {
 	}
 }
 
-// CloseAndTerminate fences any new session MCP wrapper starts in rtDir and
+// CloseAndTerminate fences any new session MCP wrapper starts for runDir and
 // terminates every tracked session MCP process group,
 // returning non-nil if any tracked group could not be proven stopped.
-func CloseAndTerminate(rtDir string, grace time.Duration) error {
+func (root RuntimeRoot) CloseAndTerminate(runDir string, grace time.Duration) error {
+	if runDir == "" {
+		return nil
+	}
+	rtDir, err := root.Dir(runDir)
+	if err != nil {
+		return err
+	}
 	procs, err := mcpprocs.Close(rtDir)
 	if err != nil {
 		return wrapExitError(dispatchcontract.ExitConfig, "close session MCP process list", err)
@@ -516,10 +533,17 @@ func terminateProcess(proc mcpprocs.Process, grace time.Duration) error {
 	return nil
 }
 
-// Stopped reports whether every tracked session MCP process group in rtDir is
+// Stopped reports whether every tracked session MCP process group for runDir is
 // provably dead (or its PID/PGID has been reused by an unrelated process).
 // fence also refuses later wrapper starts.
-func Stopped(rtDir string, fence bool) bool {
+func (root RuntimeRoot) Stopped(runDir string, fence bool) bool {
+	if runDir == "" {
+		return true
+	}
+	rtDir, err := root.Dir(runDir)
+	if err != nil {
+		return false
+	}
 	procs, err := mcpprocs.TrySnapshot(rtDir, fence)
 	if err != nil {
 		// A busy or unreadable list cannot prove that the servers stopped.

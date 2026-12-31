@@ -1,79 +1,18 @@
 package agentdispatch
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
-// sessionMCPRuntimeRootFunc resolves the per-user private runtime root.
-// Production always uses canonical /tmp independent of TMPDIR. Only TestMain
-// replaces it, once before any test runs, to keep the suite hermetic.
-var sessionMCPRuntimeRootFunc = defaultSessionMCPRuntimeRoot
-
-// sessionMCPRuntimeRoot returns the per-user private runtime root under
-// canonical /tmp, independent of caller or provider TMPDIR overrides.
-// Per-invocation wrapper runtime state lives under /tmp rather than the
-// workspace or ~/.cache so read-only provider sandboxes (such as Grok's
-// GROK_SANDBOX=read-only, which allows /tmp writes while blocking repo and
-// ~/.cache writes) can still execute the wrapper and record PID/PGID
-// ownership and MCP handshake proofs consistently across Start, wrapper,
-// Wait, Inspect, and Cancel processes.
-func sessionMCPRuntimeRoot() string {
-	return sessionMCPRuntimeRootFunc()
-}
-
-func defaultSessionMCPRuntimeRoot() string {
-	return filepath.Join(fsutil.CanonicalTempDir(), fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid()))
-}
-
-// sessionMCPRuntimeDirPath computes the private per-run directory path without
-// creating any directories.
-func sessionMCPRuntimeDirPath(runDir string) (string, error) {
-	canonicalRunDir, err := fsutil.ResolveThroughExistingAncestors(runDir)
-	if err != nil {
-		return "", wrapExitError(ExitConfig, "resolve dispatch run directory", err)
-	}
-	return filepath.Join(sessionMCPRuntimeRoot(), "runs", privateStoreKey(canonicalRunDir)), nil
-}
-
-// ensureSessionMCPRuntimeDir creates and owner-verifies the private per-run
-// directory hierarchy for runDir.
-func ensureSessionMCPRuntimeDir(runDir string) (string, error) {
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
-	if err != nil {
-		return "", err
-	}
-	if fsutil.MayBeWithin(rtDir, runDir) {
-		return "", exitError(ExitConfig, "private session MCP runtime dir resolves inside dispatch run directory")
-	}
-	rtRoot := sessionMCPRuntimeRoot()
-	runsDir := filepath.Join(rtRoot, "runs")
-	for _, dir := range []string{rtRoot, runsDir, rtDir} {
-		if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
-			return "", wrapExitError(ExitConfig, "prepare private session MCP runtime dir", err)
-		}
-	}
-	if fsutil.MayBeWithin(rtDir, runDir) {
-		return "", exitError(ExitConfig, "private session MCP runtime dir resolved inside dispatch run directory")
-	}
-	return rtDir, nil
-}
-
-func privateStoreKey(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:16])
-}
+// TestMain replaces this root before running tests or re-executed workers.
+var sessionRuntime = sessionmcp.DefaultRuntimeRoot()
 
 // validateSessionMCPServersForProject checks target's session MCP capability
 // before the servers themselves.
@@ -88,69 +27,10 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 	return sessionmcp.ValidateForProject(project, target.Name, servers)
 }
 
-// stageSessionMCPSpec stages servers in runDir's private runtime directory.
-func stageSessionMCPSpec(runDir string, workDir string, baseEnv []string, servers []SessionMCPServer) (sessionmcp.Staged, error) {
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
-	if err != nil {
-		return sessionmcp.Staged{}, err
-	}
-	return sessionmcp.Stage(rtDir, workDir, baseEnv, servers)
-}
-
 // RunSessionMCPServerWithOptions runs the hidden `al __dispatch-session-mcp`
 // wrapper for one server staged by the invocation in runDir.
 func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath string, digest string, verifyHandshake bool) error {
-	if strings.TrimSpace(runDir) == "" || strings.TrimSpace(serverName) == "" || strings.TrimSpace(specPath) == "" || strings.TrimSpace(digest) == "" {
-		return exitError(ExitUsage, "session MCP wrapper requires --run-dir, --server, --spec, and --digest")
-	}
-	if err := sessionmcp.ValidateServerName(serverName); err != nil {
-		return err
-	}
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
-	if err != nil {
-		return err
-	}
-	return sessionmcp.RunServer(rtDir, serverName, specPath, digest, verifyHandshake)
-}
-
-func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNonce string) (bool, []string, error) {
-	if len(servers) == 0 {
-		return true, nil, nil
-	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
-	if err != nil {
-		return false, nil, err
-	}
-	return sessionmcp.HandshakesReady(rtDir, servers, expectedNonce)
-}
-
-// closeAndTerminateSessionMCPProcesses fences any new session MCP wrapper
-// starts for runDir and terminates every tracked session MCP process group,
-// returning non-nil if any tracked group could not be proven stopped.
-func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) error {
-	if runDir == "" {
-		return nil
-	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
-	if err != nil {
-		return err
-	}
-	return sessionmcp.CloseAndTerminate(rtDir, grace)
-}
-
-// sessionMCPProcessesStopped reports whether every tracked session MCP process
-// group for runDir is provably dead (or its PID/PGID has been reused by an
-// unrelated process).
-func sessionMCPProcessesStopped(runDir string) bool {
-	return trySessionMCPProcessesStoppedAndFenced(runDir, false)
-}
-
-func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
-	if runDir == "" {
-		return true
-	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
-	return err == nil && sessionmcp.Stopped(rtDir, fence)
+	return sessionRuntime.RunServer(runDir, serverName, specPath, digest, verifyHandshake)
 }
 
 // withRunLockIfDirExists serializes private session MCP runtime cleanup with
@@ -173,7 +53,7 @@ func removeSessionMCPArtifacts(runDir string) error {
 	if runDir == "" {
 		return nil
 	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	rtDir, err := sessionRuntime.Dir(runDir)
 	if err != nil {
 		return err
 	}
@@ -204,7 +84,7 @@ func removeSessionMCPRuntimeDir(runDir string) error {
 	if runDir == "" {
 		return nil
 	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	rtDir, err := sessionRuntime.Dir(runDir)
 	if err != nil {
 		return err
 	}
