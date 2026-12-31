@@ -28,11 +28,10 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 )
 
-// Hidden command and mode flags used inside the container.
+// Hidden command and mode flag used inside the container.
 const (
-	Command          = "__dispatch-isolated-bridge"
-	mcpSocketFlag    = "--mcp-socket"
-	MuseMCPAllowFlag = "--muse-mcp-allow"
+	Command       = "__dispatch-isolated-bridge"
+	mcpSocketFlag = "--mcp-socket"
 )
 
 // Container paths provided by the image and the host's mounts.
@@ -64,6 +63,19 @@ const (
 	isolatedMuxMaxHandshakeBytes = 1 << 20 // 1 MiB
 	isolatedChildKillGrace       = 500 * time.Millisecond
 )
+
+// CheckExecutable restricts container entrypoints to the image's al binary.
+func CheckExecutable() error {
+	// On Linux /proc/self/exe already resolves symlinks.
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe != BinaryPath {
+		return fmt.Errorf("isolated commands may only run from %s", BinaryPath)
+	}
+	return nil
+}
 
 // Config locates the container directories the bridge stages.
 type Config struct {

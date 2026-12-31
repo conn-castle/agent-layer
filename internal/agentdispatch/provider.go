@@ -24,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/run"
@@ -214,17 +215,22 @@ func providerVersion(path string, agent string) (string, error) {
 func providerVersionWithContext(parent context.Context, path string, agent string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, providerVersionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version") // #nosec G204 -- path is resolved from the static provider registry.
-	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
-	cmd.WaitDelay = time.Second
-	output, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("read %s version: %w", agent, ctx.Err())
+	// #nosec G204 -- path is resolved from the static provider registry.
+	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
+	cmd := exec.Command(path, "--version")
+	// Muse's launcher updates in the background, and Run would kill that update
+	// when the probe exits. Leave updates to real Muse runs.
+	cmd.Env = append(config.WithoutAPIKeyEnvVars(os.Environ()), "MUSE_NO_AUTO_UPDATE=1")
+	var output strings.Builder
+	cmd.Stdout, cmd.Stderr = &output, &output
+	err := ownedprocess.Run(ctx, cmd)
+	if err == nil {
+		err = ctx.Err() // Run can succeed when ctx ends during its cleanup.
 	}
 	if err != nil {
 		return "", fmt.Errorf("read %s version: %w", agent, err)
 	}
-	return parseProviderVersion(agent, string(output))
+	return parseProviderVersion(agent, output.String())
 }
 
 func parseProviderVersion(agent, output string) (string, error) {

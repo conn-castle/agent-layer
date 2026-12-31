@@ -70,6 +70,10 @@ func allowDecision() map[string]any {
 	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": permissionRequest, "decision": map[string]any{"behavior": policyAllow}}}
 }
 
+// AllowMCPCommand is the hidden al command that runs AllowMCPServers for a
+// comma-separated list of server IDs.
+const AllowMCPCommand = "__dispatch-muse-mcp-allow"
+
 // AllowMCPServers answers one Muse permission request, allowing only tools in
 // the native namespaces of the given MCP server IDs. Isolated dispatch uses it
 // inside the container, where no project policy exists.

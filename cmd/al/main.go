@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/quietflag"
 	"github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/update"
@@ -80,6 +81,14 @@ func runMain(ctx context.Context, deps cliDeps, args []string, stdout io.Writer,
 		if code := isolatedbridge.Run(ctx, args[2:], stderr); code != 0 {
 			exit(code)
 		}
+		return
+	}
+	if len(args) == 3 && args[1] == musepolicy.AllowMCPCommand { // #nosec G602 -- exact length checked before indexing.
+		err := isolatedbridge.CheckExecutable()
+		if err == nil {
+			err = musepolicy.AllowMCPServers(strings.Split(args[2], ","), os.Stdin, stdout)
+		}
+		handleRunError(err, stderr, exit, false)
 		return
 	}
 	if len(args) == 2 && args[1] == update.RefreshCommand { // #nosec G602 -- exact length checked before indexing.

@@ -605,12 +605,16 @@ func TestRunMainIsolatedBridgeBypassesDispatchAndRefusesNonContainerPath(t *test
 		t.Fatal("isolated bridge must bypass version dispatch")
 		return nil
 	}
-	for _, mode := range [][]string{nil, {"--mcp-socket", "/nonexistent.sock"}, {"--muse-mcp-allow", "tools"}} {
+	for _, args := range [][]string{
+		{"al", "__dispatch-isolated-bridge"},
+		{"al", "__dispatch-isolated-bridge", "--mcp-socket", "/nonexistent.sock"},
+		{"al", "__dispatch-muse-mcp-allow", "tools"},
+	} {
 		var out bytes.Buffer
 		code := 0
-		runMain(context.Background(), deps, append([]string{"al", "__dispatch-isolated-bridge"}, mode...), &out, &out, func(c int) { code = c })
+		runMain(context.Background(), deps, args, &out, &out, func(c int) { code = c })
 		if code != 1 || !strings.Contains(out.String(), "/opt/al/bin/al") {
-			t.Fatalf("%v: got code=%d output=%q, want exit 1 mentioning /opt/al/bin/al", mode, code, out.String())
+			t.Fatalf("%v: got code=%d output=%q, want exit 1 mentioning /opt/al/bin/al", args, code, out.String())
 		}
 	}
 }

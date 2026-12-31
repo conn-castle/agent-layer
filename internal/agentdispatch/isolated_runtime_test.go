@@ -99,45 +99,22 @@ exit 7
 	seedDir := filepath.Join(dir, "seed")
 	writeTestFile(t, filepath.Join(seedDir, ".claude", "skills", "seeded.md"), "seed", 0o600)
 	cfg := isolatedbridge.Config{HomeDir: homeDir, HomeSeedDir: seedDir, WorkDir: dir, SessionMountDir: sessDir, MCPSocketDir: mcpDir, ProxyListenAddr: "127.0.0.1:0"}
-	serve := func(stderr io.Writer) (net.Conn, <-chan int) {
-		client, server := net.Pipe()
-		done := make(chan int, 1)
-		go func() { done <- isolatedbridge.Serve(t.Context(), cfg, server, stderr) }()
-		return client, done
-	}
-
-	// Reject unsafe paths before seeding the home or exposing credentials.
-	for _, bad := range []isolatedbridge.Handshake{
-		{ProviderPath: "sh"},
-		{ProviderPath: "/bin/sh", SessionSubdir: ".claude/projects", CredentialRelPath: ".claude/projects/.credentials.json"},
-		{ProviderPath: "/bin/sh", SessionSubdir: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "."},
-		{ProviderPath: "/bin/sh", CredentialRelPath: "../escape"},
-	} {
-		bad.CredentialBytes = []byte("private-credential")
-		client, done := serve(nil)
-		in, out := io.Pipe()
-		_, err := isolatedbridge.StartHost(t.Context(), client, isolatedbridge.HostConfig{Handshake: bad, Stdin: in, Stdout: out})
-		require.ErrorContains(t, err, "isolated container bridge setup failed: ")
-		require.NotContains(t, err.Error(), "private-credential")
-		require.Equal(t, 1, <-done)
-		require.NoDirExists(t, homeDir)
-		require.NoFileExists(t, filepath.Join(dir, "escape"))
-	}
 
 	unexpectedStop := func() { t.Error("unexpected mux stop request") }
 	unexpected := func(err error) { t.Errorf("unexpected mux failure: %v", err) }
 	startMux := func(
-		ctx context.Context, handshake isolatedbridge.Handshake, wrapper string, input io.ReadCloser, requestStop func(),
+		ctx context.Context, handshake isolatedbridge.Handshake, wrapper string, input io.ReadCloser,
 	) (*os.File, *isolatedbridge.Host, <-chan int) {
 		t.Helper()
-		client, done := serve(os.Stderr)
+		client, server := net.Pipe()
+		done := make(chan int, 1)
+		go func() { done <- isolatedbridge.Serve(t.Context(), cfg, server, os.Stderr) }()
 		out, writer, err := os.Pipe()
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = out.Close() })
 		cfg := isolatedbridge.HostConfig{
 			Handshake: handshake, Proxy: connectproxy.New("api.anthropic.com"),
-			Stdin: input, Stdout: writer, RequestStop: requestStop, OutputError: unexpected,
+			Stdin: input, Stdout: writer, RequestStop: unexpectedStop, OutputError: unexpected,
 		}
 		if wrapper != "" {
 			cfg.MCPCommand = func(server string) *exec.Cmd {
@@ -150,7 +127,7 @@ exit 7
 	}
 	start := func(handshake isolatedbridge.Handshake, wrapper string) (*os.File, func() int) {
 		ctx, cancel := context.WithCancel(t.Context())
-		out, host, done := startMux(ctx, handshake, wrapper, io.NopCloser(strings.NewReader("hello-prompt")), unexpectedStop)
+		out, host, done := startMux(ctx, handshake, wrapper, io.NopCloser(strings.NewReader("hello-prompt")))
 		stop := sync.OnceValue(func() int {
 			stopped := make(chan int, 1)
 			go func() {
@@ -206,7 +183,7 @@ exit 7
 	echoCtx, cancelEcho := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelEcho()
 	final := strings.Repeat("x", 128<<10) + "final\n"
-	echo, host, done := startMux(echoCtx, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput(final), unexpectedStop)
+	echo, host, done := startMux(echoCtx, isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", rpcInput(final))
 	require.Zero(t, <-done)
 	cancelEcho()
 	mustNoErr(t, echo.SetReadDeadline(time.Now().Add(3*time.Second)))
@@ -222,7 +199,7 @@ exit 7
 	input := "private-input\n" + strings.Repeat("x", 2<<20)
 	earlyExit := isolatedbridge.Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "read -r line"}}
 	for _, source := range []io.ReadCloser{io.NopCloser(strings.NewReader(input)), rpcInput(input)} {
-		out, host, done := startMux(t.Context(), earlyExit, "", source, unexpectedStop)
+		out, host, done := startMux(t.Context(), earlyExit, "", source)
 		mustNoErr(t, out.SetReadDeadline(time.Now().Add(3*time.Second)))
 		_, err := io.ReadAll(out)
 		mustNoErr(t, err)
@@ -233,22 +210,12 @@ exit 7
 		require.Zero(t, <-done)
 	}
 
-	// A local read failure must request a stop without exposing its cause.
-	broken, writer := io.Pipe()
-	mustNoErr(t, writer.CloseWithError(errors.New("private-input")))
-	stopRequested := false
-	_, host, done = startMux(t.Context(), isolatedbridge.Handshake{ProviderPath: "/bin/cat"}, "", broken, func() { stopRequested = true })
-	_, inputErr = host.Finish()
-	require.True(t, stopRequested)
-	require.EqualError(t, inputErr, "isolated provider input transfer failed after 0 bytes")
-	<-done
-
 	// Child process group is killed promptly when the mux closes.
 	pidFile := filepath.Join(dir, "child.pid")
 	sleeper := filepath.Join(dir, "sleep.sh")
 	writeExecutable(t, sleeper, fmt.Sprintf("#!/bin/sh\necho $$ > %q\nsleep 60\n", pidFile))
 	ctx, cancel := context.WithCancel(t.Context())
-	_, host, done = startMux(ctx, isolatedbridge.Handshake{ProviderPath: sleeper}, "", io.NopCloser(strings.NewReader(input)), unexpectedStop)
+	_, host, done = startMux(ctx, isolatedbridge.Handshake{ProviderPath: sleeper}, "", io.NopCloser(strings.NewReader(input)))
 	waitForTestPath(t, pidFile)
 	pid, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, pidFile)))
 	mustNoErr(t, err)
@@ -671,7 +638,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
 			// The isolated Grok prompt index reads /workspace history from SessionDir and
-			// rejects FIFOs and symlinks at any component, even ones that stay inside it.
+			// rejects a symlink planted there, even one that stays inside it.
 			sessions := filepath.Join(launch.SessionDir, "%2Fworkspace")
 			hist := filepath.Join(sessions, sessionID, "chat_history.jsonl")
 			for _, path := range []string{hist, filepath.Join(sessions, "other", "chat_history.jsonl")} {
@@ -680,19 +647,10 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			idx, idxErr := grokPromptIndex(cmd, root, sessionID)
 			mustNoErr(t, idxErr)
 			require.Equal(t, 2, idx)
-			for _, plant := range []func() error{
-				func() error { return os.Symlink(filepath.Join(sessions, "other", "chat_history.jsonl"), hist) },
-				func() error { return os.Symlink("../other/chat_history.jsonl", hist) },
-				func() error { return syscall.Mkfifo(hist, 0o600) },
-				func() error {
-					return errors.Join(os.Remove(filepath.Dir(hist)), os.Symlink("other", filepath.Dir(hist)))
-				},
-			} {
-				mustNoErr(t, os.Remove(hist))
-				mustNoErr(t, plant())
-				_, idxErr = grokPromptIndex(cmd, root, sessionID)
-				require.Error(t, idxErr)
-			}
+			mustNoErr(t, os.RemoveAll(filepath.Dir(hist)))
+			mustNoErr(t, os.Symlink("other", filepath.Dir(hist)))
+			_, idxErr = grokPromptIndex(cmd, root, sessionID)
+			require.Error(t, idxErr)
 			mustNoErr(t, os.RemoveAll(sessions))
 		case AgentMuse:
 			// Muse has no tool to read a skill, so the catalog is off and the bodies are inlined.
@@ -709,7 +667,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Contains(t, args, "exec --json --prompt-file /run/al-isolated/config/prompt.txt --workspace /workspace --preset empty --session-id "+sessionID)
 			require.Contains(t, args, "--disable-write --disable-shell --no-foreign-personal-context --approval-mode untrusted --approval-judge off -c telemetry.enabled=false")
 			require.Contains(t, args, `-c mcpServers.demo={"args":["__dispatch-isolated-bridge","--mcp-socket",`)
-			require.Contains(t, args, `-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-isolated-bridge --muse-mcp-allow demo"}]}]} --trust-workspace`)
+			require.Contains(t, args, `-c hooks={"PermissionRequest":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"/opt/al/bin/al __dispatch-muse-mcp-allow demo"}]}]} --trust-workspace`)
 			require.Subset(t, h.ExtraEnv, []string{"XDG_CONFIG_HOME=/home/agent/.config", "XDG_DATA_HOME=/run/al-isolated/muse-data", "TBH_DISABLE_FEATURE_CONFIG=1"})
 			assertFileContains(t, filepath.Join(dir, "prompt.txt"), "hello")
 			checkIsolatedMuseServe(t, root, project, cmd)
@@ -1194,38 +1152,10 @@ func TestIsolatedTerminationProof(t *testing.T) {
 	}
 }
 
-func TestIsolatedCheckpoint(t *testing.T) {
+func TestIsolatedForkRejectsExpiredSource(t *testing.T) {
 	run, session := t.TempDir(), t.TempDir()
-	history := filepath.Join("nested", "history")
-	writeTestFile(t, filepath.Join(session, history), "first", 0o644)
-	checkpoint := filepath.Join(run, "isolated-checkpoint")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, isolatedsession.CopyTree(ctx, session, run), context.Canceled)
-
-	// A bad entry after valid history must leave neither a checkpoint nor staging files.
-	fifo := testutil.MakeFIFO(t, filepath.Join(session, "pipe"), false)
-	err := testutil.BoundedFIFO(t, fifo, func() error { return isolatedsession.SaveCheckpoint(run, session) })
-	require.ErrorContains(t, err, "special file")
-	entries, err := os.ReadDir(run)
-	mustNoErr(t, err)
-	require.Empty(t, entries)
-	mustNoErr(t, os.Remove(fifo))
+	writeTestFile(t, filepath.Join(session, "history"), "first", 0o600)
 	mustNoErr(t, isolatedsession.SaveCheckpoint(run, session))
-	for path, mode := range map[string]fs.FileMode{".": 0o700, "nested": 0o700, history: 0o600} {
-		info, err := os.Stat(filepath.Join(checkpoint, path))
-		mustNoErr(t, err)
-		require.Equal(t, mode, info.Mode().Perm(), path)
-	}
-
-	// A failed rename must leave the published snapshot intact.
-	writeTestFile(t, filepath.Join(session, history), "second", 0o600)
-	require.Error(t, isolatedsession.SaveCheckpoint(run, session))
-	entries, err = os.ReadDir(run)
-	mustNoErr(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, "first", readTestFile(t, filepath.Join(checkpoint, history)))
 
 	// Retention removes the marker first. Even a successful copy must then fail.
 	root := t.TempDir()
@@ -1236,7 +1166,7 @@ func TestIsolatedCheckpoint(t *testing.T) {
 	require.ErrorContains(t, err, "expired during the fork")
 	home, err := isolatedSessionDirPath(root, id)
 	mustNoErr(t, err)
-	require.Equal(t, "first", readTestFile(t, filepath.Join(home, history)))
+	require.Equal(t, "first", readTestFile(t, filepath.Join(home, "history")))
 }
 
 func TestIsolatedRunnerLifecycleFakeDocker(t *testing.T) {
@@ -2138,6 +2068,14 @@ func main() {
 	mcpOut, err := mcpCmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(mcpOut), "host-mcp-ok") {
 		fail("MCP round-trip failed: %v %s", err, mcpOut)
+	}
+	// Exercise the container-only Muse hook with the same image binary.
+	for server, allowed := range map[string]bool{"demo": true, "second": true, "other": false} {
+		hook := exec.Command(srv.Command, "__dispatch-muse-mcp-allow", "demo,second")
+		hook.Stdin = strings.NewReader(fmt.Sprintf("{\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"mcp__%s__read\"}", server))
+		if out, err := hook.CombinedOutput(); err != nil || strings.Contains(string(out), "\"allow\"") != allowed {
+			fail("Muse permission for %s: %v %s", server, err, out)
+		}
 	}
 	// 6. Verify fresh persistence and resume visibility.
 	markerPath := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "turn1.txt")

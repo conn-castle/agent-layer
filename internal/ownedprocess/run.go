@@ -120,10 +120,10 @@ func Start(ctx context.Context, cmd *exec.Cmd) (wait func() error, err error) {
 	output := &outputGuard{}
 	// Caller-owned files pass straight to the child; no Go-side writes outlive wait.
 	if _, file := cmd.Stdout.(*os.File); cmd.Stdout != nil && !file {
-		cmd.Stdout = &guardedWriter{output, cmd.Stdout}
+		cmd.Stdout = guardedWriter{output, cmd.Stdout}
 	}
 	if _, file := cmd.Stderr.(*os.File); cmd.Stderr != nil && !file {
-		cmd.Stderr = &guardedWriter{output, cmd.Stderr}
+		cmd.Stderr = guardedWriter{output, cmd.Stderr}
 	}
 	// Child-exit notifications wake observation promptly without reaping the
 	// leader. Observation never forks, so it cannot wake itself. The timer
@@ -227,12 +227,14 @@ type outputGuard struct {
 	stopped bool
 }
 
+// guardedWriter is used by value so that guards around the same writer compare
+// equal. os/exec then gives stdout and stderr one pipe, which keeps their order.
 type guardedWriter struct {
 	*outputGuard
 	writer io.Writer
 }
 
-func (w *guardedWriter) Write(data []byte) (int, error) {
+func (w guardedWriter) Write(data []byte) (int, error) {
 	w.Lock()
 	defer w.Unlock()
 	if w.stopped {

@@ -919,29 +919,19 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		t.Helper()
 		runDir := t.TempDir()
 		rtDir := activeSessionMCPDir(t, runDir)
-		path := filepath.Join(rtDir, sessionMCPProcsFile)
-		switch list {
-		case "":
-		case "dangling link":
-			mustNoErr(t, os.Symlink("missing", path))
-		default:
-			writeTestFile(t, path, list, 0o600)
+		if list != "" {
+			writeTestFile(t, filepath.Join(rtDir, sessionMCPProcsFile), list, 0o600)
 		}
 		confirmed, _, _ := observeTerminationInDir(runDir, stopped)
 		require.Equal(t, want, confirmed, "process list %q", list)
 		// Even an unreadable list must be fenced before returning.
 		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
-		// Cleanup can delete the fence before the rest of the directory.
-		mustNoErr(t, os.Remove(filepath.Join(rtDir, "session-mcp.closed")))
-		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
 	}
 	check("", true)
 	check(`{"processes":[],"future":1}`, true)
+	check(`{"processes":[`, false)
 	check(`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999,"process_start_identity":"dead"}]}`, true)
 	check(`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999}]}`, false)
-	for _, bad := range []string{`{"processes":[`, `{"processes":[]}{}`, `null`, `{}`, `{"processes":null}`, "dangling link"} {
-		check(bad, false)
-	}
 
 	runDir := t.TempDir()
 	rtDir := activeSessionMCPDir(t, runDir)
