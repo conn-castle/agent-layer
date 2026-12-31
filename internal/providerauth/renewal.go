@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
 type nativeCredential struct {
@@ -356,6 +357,7 @@ var (
 	errRefreshRevoked   = errors.New("native renewal rejected a revoked grant")
 	errRefreshExpired   = errors.New("native renewal rejected an expired grant")
 	errRefreshTransient = errors.New("native renewal hit a transient verification error")
+	errRefreshRejected  = errors.New("native Codex rejected the renewal request")
 )
 
 // antigravity runs an agy subcommand that renews the stored login and maps the
@@ -408,44 +410,36 @@ func refreshCodex(ctx context.Context, n *nativeCredential) error {
 	}()
 	stopClose := context.AfterFunc(ctx, func() { _ = stdout.Close(); _ = stdin.Close() })
 	defer stopClose()
-	const initialize = `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agent_layer_quota","version":"1"}}}`
-	const accountRead = `{"method":"initialized"}` + "\n" + `{"id":2,"method":"account/read","params":{"refreshToken":true}}`
-	decoder := json.NewDecoder(io.LimitReader(stdout, maxPayloadSize))
-	for i, frame := range []string{initialize, accountRead} {
-		if _, err := io.WriteString(stdin, frame+"\n"); err != nil {
-			return err
-		}
-		for {
-			var reply struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Result *struct {
-					Account            json.RawMessage `json:"account"`
-					RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
-				} `json:"result"`
-				Error *struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if err := decoder.Decode(&reply); err != nil {
-				return err
-			}
-			if reply.Method != "" || len(reply.ID) != 1 || reply.ID[0] != byte('1'+i) {
-				continue
-			}
-			if reply.Error != nil {
-				if i == 1 {
-					if rejection := codexRefreshRejection(reply.Error.Message); rejection != nil {
-						return rejection
-					}
-				}
-				return errors.New("native Codex rejected the renewal request")
-			}
-			if i == 1 && reply.Result != nil && reply.Result.RequiresOpenAIAuth && rawJSONAbsent(reply.Result.Account) {
-				return errRefreshExpired
-			}
-			break
-		}
+	client := stdiorpc.New[stdiorpc.Error](io.LimitReader(stdout, maxPayloadSize), stdin, "")
+	init, err := client.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agent_layer_quota", "version": "1"}})
+	if err != nil {
+		return err
+	}
+	if init.Error != nil {
+		return errRefreshRejected
+	}
+	if err := client.Notify("initialized", nil); err != nil {
+		return err
+	}
+	reply, err := client.Call("account/read", map[string]any{"refreshToken": true})
+	if err != nil {
+		return err
+	}
+	if reply.Error != nil {
+		return codexRefreshRejection(reply.Error.Message)
+	}
+	if len(reply.Result) == 0 {
+		return nil
+	}
+	var result struct {
+		Account            json.RawMessage `json:"account"`
+		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
+	}
+	if err := json.Unmarshal(reply.Result, &result); err != nil {
+		return err
+	}
+	if result.RequiresOpenAIAuth && rawJSONAbsent(result.Account) {
+		return errRefreshExpired
 	}
 	return nil
 }
@@ -459,6 +453,6 @@ func codexRefreshRejection(message string) error {
 		strings.Contains(message, "you have since logged out or signed in to another account"):
 		return errRefreshExpired
 	default:
-		return nil
+		return errRefreshRejected
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
 func (r RunRecord) usesForkHost() bool {
@@ -136,12 +137,12 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	}
 	stop := context.AfterFunc(ctx, func() { _ = out.Close(); _ = in.Close() })
 	defer stop()
-	enc, dec := json.NewEncoder(in), json.NewDecoder(io.LimitReader(out, acpMaxFrameBytes))
+	limited := io.LimitReader(out, acpMaxFrameBytes)
 	var id string
 	if req.Target.Name == AgentMuse {
-		id, err = forkMuse(enc, dec, source, req.Run.Record)
+		id, err = forkMuse(in, limited, source, req.Run.Record)
 	} else {
-		id, err = forkCodex(enc, dec, source, req.WorkDir, apiKey)
+		id, err = forkCodex(in, limited, source, req.WorkDir, apiKey)
 	}
 	_ = in.Close()
 	_, drainErr := io.Copy(io.Discard, out)
@@ -181,8 +182,9 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	return id, err
 }
 
-func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunRecord) (string, error) {
-	if err := initializeMuseRPC(enc, dec); err != nil {
+func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunRecord) (string, error) {
+	client, err := newMuseRPCClient(stdin, stdout, false)
+	if err != nil {
 		return "", err
 	}
 	// MSP requires a UUIDv7 idempotency key. Keep the invocation's random
@@ -192,19 +194,13 @@ func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunR
 	params := map[string]any{
 		"sessionId": source.SessionID, "commandId": commandID, "excludeItems": true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
 	}
-	request := func(id int) (museRPCFrame, error) {
-		if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": id, jsonMethodKey: "session/fork", jsonParamsKey: params}); err != nil {
-			return museRPCFrame{}, err
-		}
-		return readMuseRPCResponse(dec, enc, id)
-	}
-	frame, err := request(2)
+	frame, err := callMuseRPC(client, "session/fork", params)
 	var rejection *museRPCError
 	if errors.As(err, &rejection) && rejection.Code == -32023 && rejection.Data.Kind == "forkBoundaryInvalid" && rejection.Data.Reason == "invalid_cut" {
 		// Muse 1.5.1 also returns this for brief contention with the parent.
 		// Retry only the explicit rejection, once with the same cut and key.
 		time.Sleep(350 * time.Millisecond)
-		frame, err = request(3)
+		frame, err = callMuseRPC(client, "session/fork", params)
 	}
 	if err != nil {
 		return "", err
@@ -229,48 +225,42 @@ func forkMuse(enc *json.Encoder, dec *json.Decoder, source *forkSource, run RunR
 	return result.Session.ID, nil
 }
 
-func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd string, apiKey string) (string, error) {
-	rpc := func(id int, method string, params any) (json.RawMessage, error) {
-		if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": id, jsonMethodKey: method, jsonParamsKey: params}); err != nil {
+func forkCodex(stdin io.Writer, stdout io.Reader, source *forkSource, cwd string, apiKey string) (string, error) {
+	client := stdiorpc.New[acpRPCError](stdout, stdin, jsonRPCVersion)
+	client.Handle = func(pending string, frame stdiorpc.Frame[acpRPCError]) error {
+		if frame.Method == "" {
+			return fmt.Errorf("wrong Codex response ID for %s", pending)
+		}
+		if len(frame.ID) > 0 {
+			return fmt.Errorf("unexpected Codex request during fork: %s", frame.Method)
+		}
+		return nil
+	}
+	rpc := func(method string, params any) (json.RawMessage, error) {
+		response, err := client.Call(method, params)
+		if err != nil {
 			return nil, err
 		}
-		for {
-			var response acpJSONRPCMessage
-			if err := dec.Decode(&response); err != nil {
-				return nil, err
-			}
-			if response.Method != "" {
-				if len(response.ID) > 0 {
-					return nil, fmt.Errorf("unexpected Codex request during fork: %s", response.Method)
-				}
-				continue
-			}
-			if !matchRPCID(response.ID, int64(id)) {
-				return nil, fmt.Errorf("wrong Codex response ID for %s", method)
-			}
-			if response.Error != nil {
-				return nil, fmt.Errorf("call Codex %s: %w", method, response.Error)
-			}
-			if len(response.Result) == 0 {
-				return nil, fmt.Errorf("no result from Codex %s", method)
-			}
-			return response.Result, nil
+		if response.Error != nil {
+			return nil, fmt.Errorf("call Codex %s: %w", method, response.Error)
 		}
+		if len(response.Result) == 0 {
+			return nil, fmt.Errorf("no result from Codex %s", method)
+		}
+		return response.Result, nil
 	}
-	if _, err := rpc(1, "initialize", map[string]any{jsonClientInfoKey: map[string]string{"name": "agent_layer", jsonVersionKey: "1"}}); err != nil {
+	if _, err := rpc(acpMethodInitialize, map[string]any{jsonClientInfoKey: map[string]string{"name": "agent_layer", jsonVersionKey: "1"}}); err != nil {
 		return "", err
 	}
-	if err := enc.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: rpcInitializedMethod}); err != nil {
+	if err := client.Notify(rpcInitializedMethod, nil); err != nil {
 		return "", err
 	}
-	nextID := 2
 	if apiKey != "" {
-		if _, err := rpc(nextID, "account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}); err != nil {
+		if _, err := rpc("account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}); err != nil {
 			return "", err
 		}
-		nextID++
 	}
-	raw, err := rpc(nextID, "thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
+	raw, err := rpc("thread/fork", map[string]any{jsonThreadIDKey: source.SessionID, "lastTurnId": source.Checkpoint, jsonCWDKey: cwd, "excludeTurns": true})
 	if err != nil {
 		return "", err
 	}
@@ -289,7 +279,7 @@ func forkCodex(enc *json.Encoder, dec *json.Decoder, source *forkSource, cwd str
 	}
 	// Child rollouts may reference the parent without repeating its events.
 	// Ask the host for the last inherited header before submitting a prompt.
-	raw, err = rpc(nextID+1, "thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
+	raw, err = rpc("thread/turns/list", map[string]any{jsonThreadIDKey: result.Thread.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
 	if err != nil {
 		return "", err
 	}

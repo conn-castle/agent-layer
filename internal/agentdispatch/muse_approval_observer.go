@@ -8,10 +8,11 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
 const (
-	museRPCVersionKey        = "version"
 	museApprovalMinPollDelay = 250 * time.Millisecond
 	museApprovalMaxPollDelay = 5 * time.Second
 )
@@ -42,13 +43,8 @@ func (err *museRPCError) Error() string {
 	return fmt.Sprintf("MSP error %d: %s", err.Code, err.Message)
 }
 
-type museRPCFrame struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Result  json.RawMessage `json:"result"`
-	Error   *museRPCError   `json:"error"`
-}
+type museRPCClient = stdiorpc.Client[museRPCError]
+type museRPCFrame = stdiorpc.Frame[museRPCError]
 
 type musePendingRequests struct {
 	Approvals []struct {
@@ -174,19 +170,16 @@ func (observer *museApprovalObserver) stop() error {
 }
 
 func observeMuseApprovals(ctx context.Context, stdin io.Writer, stdout io.Reader, sessionID, mode string, reportReady func(error)) error {
-	encoder := json.NewEncoder(stdin)
-	decoder := json.NewDecoder(stdout)
-	if err := initializeMuseRPC(encoder, decoder); err != nil {
+	client, err := newMuseRPCClient(stdin, stdout, true)
+	if err != nil {
 		return err
 	}
 
-	requestID := 2
 	sessionObserved := false
 	baseline := musePendingRequestIDs{approvals: map[string]struct{}{}}
 	lastLatency := time.Duration(0)
 	if mode == dispatchModeResume {
-		pending, latency, err := queryMusePendingRequests(encoder, decoder, sessionID, requestID)
-		requestID++
+		pending, latency, err := queryMusePendingRequests(client, sessionID)
 		lastLatency = latency
 		if err != nil {
 			var rpcErr *museRPCError
@@ -208,8 +201,7 @@ func observeMuseApprovals(ctx context.Context, stdin io.Writer, stdout io.Reader
 		if !waitMuseApprovalPoll(ctx, museApprovalPollDelay(lastLatency)) {
 			return nil
 		}
-		pending, latency, err := queryMusePendingRequests(encoder, decoder, sessionID, requestID)
-		requestID++
+		pending, latency, err := queryMusePendingRequests(client, sessionID)
 		lastLatency = latency
 		if err != nil {
 			var rpcErr *museRPCError
@@ -243,17 +235,9 @@ func observeMuseApprovals(ctx context.Context, stdin io.Writer, stdout io.Reader
 	}
 }
 
-func queryMusePendingRequests(encoder *json.Encoder, decoder *json.Decoder, sessionID string, requestID int) (musePendingRequests, time.Duration, error) {
+func queryMusePendingRequests(client *museRPCClient, sessionID string) (musePendingRequests, time.Duration, error) {
 	started := time.Now()
-	if err := encoder.Encode(map[string]any{
-		jsonRPCKey:    jsonRPCVersion,
-		"id":          requestID,
-		jsonMethodKey: "approval/listPending",
-		jsonParamsKey: map[string]any{jsonSessionIDCamelKey: sessionID},
-	}); err != nil {
-		return musePendingRequests{}, time.Since(started), err
-	}
-	frame, err := readMuseRPCResponse(decoder, encoder, requestID)
+	frame, err := callMuseRPC(client, "approval/listPending", map[string]any{jsonSessionIDCamelKey: sessionID})
 	latency := time.Since(started)
 	if err != nil {
 		return musePendingRequests{}, latency, err
@@ -306,33 +290,13 @@ func waitMuseApprovalPoll(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-func readMuseRPCResponse(decoder *json.Decoder, encoder *json.Encoder, requestID int) (museRPCFrame, error) {
-	wantID, _ := json.Marshal(requestID)
-	for {
-		var frame museRPCFrame
-		if err := decoder.Decode(&frame); err != nil {
-			return museRPCFrame{}, err
-		}
-		if frame.Method == "approval/request" || frame.Method == "userInput/request" {
-			if len(frame.ID) > 0 {
-				if err := encoder.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, "id": frame.ID, jsonResultKey: map[string]any{}}); err != nil {
-					return museRPCFrame{}, err
-				}
-			}
-			if frame.Method == "userInput/request" {
-				continue
-			}
-			return museRPCFrame{}, fmt.Errorf("muse dispatch is waiting for a human: %s", frame.Method)
-		}
-		if string(frame.ID) != string(wantID) {
-			continue
-		}
-		if frame.Error != nil {
-			return museRPCFrame{}, frame.Error
-		}
-		if len(frame.Result) == 0 {
-			return museRPCFrame{}, errors.New("MSP response omitted result")
-		}
-		return frame, nil
+func callMuseRPC(client *museRPCClient, method string, params any) (museRPCFrame, error) {
+	frame, err := client.Call(method, params)
+	if frame.Error != nil {
+		return frame, frame.Error
 	}
+	if err == nil && len(frame.Result) == 0 {
+		return frame, errors.New("MSP response omitted result")
+	}
+	return frame, err
 }
