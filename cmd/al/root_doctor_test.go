@@ -55,27 +55,14 @@ func TestDoctorCommand(t *testing.T) {
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// Test failure (no repo)
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		err := cmd.RunE(cmd, nil)
-		if err == nil {
-			t.Fatal("expected doctor failure in empty dir")
-		}
-	})
+	out, err := runDoctor(t, root, deps)
+	require.Error(t, err, out)
 
 	// Test success
 	writeDoctorTestRepo(t, root)
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		// Capture output? doctor prints to stdout.
-		// We just care about return code for now.
-		if err := cmd.RunE(cmd, nil); err != nil {
-			t.Fatalf("doctor failed in valid repo: %v", err)
-		}
-	})
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	out, err = runDoctor(t, root, deps)
+	require.NoError(t, err, out)
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommandSkipsMCPServerExcludedByOS(t *testing.T) {
@@ -91,9 +78,7 @@ func TestDoctorCommandSkipsMCPServerExcludedByOS(t *testing.T) {
 		"transport = \"stdio\"\ncommand = \"tool\"\nenv = { TOKEN = \"${AL_OTHER_OS_SECRET}\" }\n", otherOS)
 	t.Setenv("AL_OTHER_OS_SECRET", "")
 	configPath := config.DefaultPaths(root).ConfigPath
-	base, err := os.ReadFile(configPath) // #nosec G304 -- test-owned path.
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(configPath, append(base, server...), 0o600)) // #nosec G703 -- test-owned path.
+	writeTestFile(t, configPath, readTestFile(t, configPath)+server, 0o600)
 
 	out, err := runDoctor(t, root, deps)
 	require.NoError(t, err, out)
@@ -109,15 +94,9 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
 	t.Setenv(alenv.EnvNoNetwork, "1")
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		if err := cmd.RunE(cmd, nil); err != nil {
-			t.Fatalf("doctor failed when updates are skipped: %v", err)
-		}
-	})
-	if *calls != 0 {
-		t.Fatalf("expected update check to be skipped, got %d calls", *calls)
-	}
+	out, err := runDoctor(t, root, deps)
+	require.NoError(t, err, out)
+	require.Zero(t, *calls)
 }
 
 func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
@@ -127,15 +106,9 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 
 	output, err := runDoctor(t, root, deps)
 	require.NoError(t, err)
-	if !strings.Contains(output, messages.DoctorUpdateRateLimited) {
-		t.Fatalf("expected rate-limit message in output, got:\n%s", output)
-	}
-	if strings.Contains(output, messages.DoctorUpdateFailedRecommend) {
-		t.Fatalf("expected no network-failure recommendation block on rate limit, got:\n%s", output)
-	}
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	require.Contains(t, output, messages.DoctorUpdateRateLimited)
+	require.NotContains(t, output, messages.DoctorUpdateFailedRecommend)
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
@@ -154,38 +127,22 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 		return nil, warnings.MCPSummary{}
 	}
 
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		if err := cmd.RunE(cmd, nil); err == nil {
-			t.Fatal("expected doctor error for invalid config")
-		}
-	})
+	out, err := runDoctor(t, root, deps)
+	require.Error(t, err, out)
 	if calledInstructions || calledMCP {
 		t.Fatal("expected warning checks to be skipped when config is invalid")
 	}
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommand_WithWarnings(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root, exceedTokenThreshold)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		err := cmd.RunE(cmd, nil)
-		// Doctor should fail when warnings exist
-		if err == nil {
-			t.Fatal("expected doctor to fail when warnings exist")
-		}
-		if !strings.Contains(err.Error(), "doctor checks failed") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	// Doctor should fail when warnings exist
+	out, err := runDoctor(t, root, deps)
+	require.ErrorContains(t, err, "doctor checks failed", out)
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommand_QuietNoiseModeStillShowsWarnings(t *testing.T) {
@@ -193,21 +150,10 @@ func TestDoctorCommand_QuietNoiseModeStillShowsWarnings(t *testing.T) {
 	writeDoctorTestRepo(t, root, exceedTokenThreshold, quietWarnings)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
-	var out bytes.Buffer
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		cmd.SetOut(&out)
-		err := cmd.RunE(cmd, nil)
-		if err == nil {
-			t.Fatal("expected doctor to fail when warnings exist")
-		}
-	})
-	if !strings.Contains(out.String(), "WARNING INSTRUCTIONS_TOO_LARGE") {
-		t.Fatalf("expected instructions warning output, got:\n%s", out.String())
-	}
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	out, err := runDoctor(t, root, deps)
+	require.Error(t, err, out)
+	require.Contains(t, out, "WARNING INSTRUCTIONS_TOO_LARGE")
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommand_QuietFlagSuppressesWarningNotifications(t *testing.T) {
@@ -215,34 +161,19 @@ func TestDoctorCommand_QuietFlagSuppressesWarningNotifications(t *testing.T) {
 	writeDoctorTestRepo(t, root, exceedTokenThreshold)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
-	skillDir := filepath.Join(root, ".agent-layer", "skills", "alpha")
-	if err := os.MkdirAll(skillDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill dir: %v", err)
-	}
-	skillContent := `---
+	writeTestFile(t, filepath.Join(root, ".agent-layer", "skills", "alpha", "SKILL.md"), `---
 name: alpha
 description: test
 ---
 Body.
-`
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillContent), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
+`, 0o600)
 
 	output, err := runDoctor(t, root, deps, "--quiet")
 	require.NoError(t, err, output)
-	if strings.Contains(output, "[WARN]") {
-		t.Fatalf("expected --quiet to suppress warning results, got:\n%s", output)
-	}
-	if strings.Contains(output, "WARNING INSTRUCTIONS_TOO_LARGE") {
-		t.Fatalf("expected --quiet to suppress warning-system output, got:\n%s", output)
-	}
-	if strings.Contains(output, messages.DoctorWarningSystemHeader) {
-		t.Fatalf("expected --quiet to suppress warning-system header, got:\n%s", output)
-	}
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	require.NotContains(t, output, "[WARN]")
+	require.NotContains(t, output, "WARNING INSTRUCTIONS_TOO_LARGE")
+	require.NotContains(t, output, messages.DoctorWarningSystemHeader)
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommand_QuietFlagPreservesFailures(t *testing.T) {
@@ -254,12 +185,8 @@ func TestDoctorCommand_QuietFlagPreservesFailures(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected --quiet doctor to return non-nil error on FAIL; output:\n%s", out)
 	}
-	if !strings.Contains(out, messages.DoctorStatusFailLabel) {
-		t.Fatalf("expected --quiet to preserve %q in output, got:\n%s", messages.DoctorStatusFailLabel, out)
-	}
-	if *calls == 0 {
-		t.Fatal("expected update check to run")
-	}
+	require.Contains(t, out, messages.DoctorStatusFailLabel)
+	require.Positive(t, *calls)
 }
 
 func TestDoctorCommand_InstructionsError(t *testing.T) {
@@ -389,32 +316,13 @@ func TestDoctorCommand_FlatSkillsDetectedEvenWhenConfigFails(t *testing.T) {
 	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// Add a flat-format skill file.
-	skillsDir := filepath.Join(root, ".agent-layer", "skills")
-	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(skillsDir, "my-skill.md"), []byte("# test"), 0o600); err != nil {
-		t.Fatalf("write flat skill: %v", err)
-	}
+	writeTestFile(t, filepath.Join(root, ".agent-layer", "skills", "my-skill.md"), "# test", 0o600)
 
-	var out bytes.Buffer
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		cmd.SetOut(&out)
-		err := cmd.RunE(cmd, nil)
-		if err == nil {
-			t.Fatal("expected doctor to fail")
-		}
-	})
-
-	output := out.String()
+	output, err := runDoctor(t, root, deps)
+	require.Error(t, err, output)
 	// The FlatSkills check must appear even though config loading failed.
-	if !strings.Contains(output, messages.DoctorCheckNameFlatSkills) {
-		t.Fatalf("expected FlatSkills check in output when config fails, got:\n%s", output)
-	}
-	if !strings.Contains(output, "my-skill.md") {
-		t.Fatalf("expected flat skill filename in output, got:\n%s", output)
-	}
+	require.Contains(t, output, messages.DoctorCheckNameFlatSkills)
+	require.Contains(t, output, "my-skill.md")
 }
 
 // writeTestRepoLenientConfig writes a repo whose config fails STRICT validation
@@ -424,23 +332,11 @@ func TestDoctorCommand_FlatSkillsDetectedEvenWhenConfigFails(t *testing.T) {
 func writeTestRepoLenientConfig(t *testing.T, root string) {
 	t.Helper()
 	configDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, "instructions"), 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "instructions", "00_rules.md"), []byte("# Base"), 0o600); err != nil {
-		t.Fatalf("write rules: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "commands.allow"), []byte(""), 0o600); err != nil {
-		t.Fatalf("write commands.allow: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700))
+	writeTestFile(t, filepath.Join(configDir, "instructions", "00_rules.md"), "# Base", 0o600)
+	writeTestFile(t, filepath.Join(configDir, "commands.allow"), "", 0o600)
 	// `definitely_unknown_key` fails strict decoding but parses leniently.
-	configToml := `
+	writeTestFile(t, filepath.Join(configDir, "config.toml"), `
 definitely_unknown_key = true
 
 [approvals]
@@ -454,10 +350,7 @@ enabled = true
 enabled = false
 [agents.vscode]
 enabled = true
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
+`, 0o600)
 }
 
 func TestDoctorCommand_MalformedSkill_NoContradictorySkillsOK(t *testing.T) {
@@ -467,68 +360,32 @@ func TestDoctorCommand_MalformedSkill_NoContradictorySkillsOK(t *testing.T) {
 
 	// A directory-format skill whose SKILL.md fails to load, so the config check's
 	// lenient fallback emits a Skills FAIL and leaves cfg.Skills empty.
-	skillDir := filepath.Join(root, ".agent-layer", "skills", "broken")
-	if err := os.MkdirAll(skillDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("no frontmatter here"), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
+	writeTestFile(t, filepath.Join(root, ".agent-layer", "skills", "broken", "SKILL.md"), "no frontmatter here", 0o600)
 
-	var out bytes.Buffer
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		cmd.SetOut(&out)
-		if err := cmd.RunE(cmd, nil); err == nil {
-			t.Fatal("expected doctor to fail")
-		}
-	})
-
-	output := out.String()
+	output, err := runDoctor(t, root, deps)
+	require.Error(t, err, output)
 	// The Skills load failure must be reported.
-	if !strings.Contains(output, "Failed to load skills") {
-		t.Fatalf("expected Skills load failure, got:\n%s", output)
-	}
+	require.Contains(t, output, "Failed to load skills")
 	// The contradictory "No skills configured" OK line must NOT appear.
-	if strings.Contains(output, messages.DoctorSkillsNoneConfigured) {
-		t.Fatalf("did not expect contradictory %q line, got:\n%s", messages.DoctorSkillsNoneConfigured, output)
-	}
+	require.NotContains(t, output, messages.DoctorSkillsNoneConfigured)
 }
 
 func TestDoctorCommand_MalformedEnv_NoMissingSecretCascade(t *testing.T) {
 	root := t.TempDir()
 	writeTestRepoLenientConfig(t, root)
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer", "skills"), 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills"), 0o700))
 	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// A malformed .env (line without `=`).
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_NO_EQUALS_HERE\n"), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
+	writeTestFile(t, filepath.Join(root, ".agent-layer", ".env"), "AL_NO_EQUALS_HERE\n", 0o600)
 
-	var out bytes.Buffer
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		cmd.SetOut(&out)
-		if err := cmd.RunE(cmd, nil); err == nil {
-			t.Fatal("expected doctor to fail")
-		}
-	})
-
-	output := out.String()
+	output, err := runDoctor(t, root, deps)
+	require.Error(t, err, output)
 	// The .env parse failure must be surfaced with an actionable next step.
-	if !strings.Contains(output, "Could not read .agent-layer/.env") {
-		t.Fatalf("expected .env unreadable diagnostic, got:\n%s", output)
-	}
-	if !strings.Contains(output, messages.DoctorEnvFileUnreadableRecommend) {
-		t.Fatalf("expected actionable recommendation, got:\n%s", output)
-	}
+	require.Contains(t, output, "Could not read .agent-layer/.env")
+	require.Contains(t, output, messages.DoctorEnvFileUnreadableRecommend)
 	// The misleading "Missing secret" cascade must NOT be layered on top.
-	if strings.Contains(output, "Missing secret") {
-		t.Fatalf("did not expect misleading Missing secret cascade, got:\n%s", output)
-	}
+	require.NotContains(t, output, "Missing secret")
 }
 
 func TestStartMCPDiscoveryReporterZero(t *testing.T) {
@@ -732,14 +589,7 @@ func TestDoctorPrintsCompletedChecksWhileModelsAndUpdatesArePending(t *testing.T
 	writeDoctorTestRepo(t, root)
 	t.Setenv(alenv.EnvNoNetwork, "")
 	path := config.DefaultPaths(root).ConfigPath
-	data, err := os.ReadFile(path) // #nosec G304 -- test repo.
-	if err != nil {
-		t.Fatal(err)
-	}
-	data = []byte(strings.Replace(string(data), "[agents.grok]\nenabled = true", "[agents.grok]\nenabled = true\nmodel = \"test-model\"", 1))
-	if err := os.WriteFile(path, data, 0o600); err != nil { // #nosec G703 -- path belongs to the test repository.
-		t.Fatal(err)
-	}
+	writeTestFile(t, path, strings.Replace(readTestFile(t, path), "[agents.grok]\nenabled = true", "[agents.grok]\nenabled = true\nmodel = \"test-model\"", 1), 0o600)
 	deps, _ := doctorTestDeps(update.CheckResult{}, nil)
 	releaseModels, releaseUpdate := make(chan struct{}), make(chan struct{})
 	deps.doctor.models = func(_ *config.ProjectConfig, _ agentoptions.DiscoveryRequest, report func(doctor.Result)) []doctor.Result {
@@ -816,9 +666,7 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 		"agy":  "#!/bin/sh\n: > \"" + started + "\"\nexec /bin/sleep 30\n",
 		"grok": "#!/bin/sh\n: > \"" + later + "\"\necho grok 1.0.0\n",
 	} {
-		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o700); err != nil { // #nosec G306 -- test writes an executable shell stub (PATH-shadowed) for doctor subprocess checks.
-			t.Fatal(err)
-		}
+		writeTestFile(t, filepath.Join(binDir, name), script, 0o700)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 

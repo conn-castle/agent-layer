@@ -375,7 +375,7 @@ func validateRepoBRoot(repoB string) error {
 	}
 
 	// Must look like a Docusaurus repo root.
-	required := []string{packageJSONFile, docusaurusConfigFile, sidebarsFile, "src"}
+	required := []string{"package.json", "docusaurus.config.js", "sidebars.js", "src"}
 	for _, f := range required {
 		path := filepath.Join(repoB, f)
 		if _, err := os.Stat(path); err != nil {
