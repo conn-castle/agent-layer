@@ -240,6 +240,27 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
 		t.Fatalf("expired reservation not retired on disk: %#v", retired)
 	}
+	// Pre-origin mappings with saved start settings stay retryable; a durable
+	// mapping whose earlier run lost its isolated sandbox still fails closed.
+	legacyRetry, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+	mustNoErr(t, err)
+	legacyRetry.Record.PromptDelivery = promptNotDelivered
+	settleRecord(&legacyRetry.Record, dispatchStateFailed, recoveryRetrySafe)
+	if _, err := checkContinuationEligible(root, Session{Name: "pre-origin-retry", Agent: AgentCodex, State: sessionStatePending, Model: "gpt-test"}, legacyRetry.Record); err != nil {
+		t.Fatalf("pre-origin configured retry rejected: %v", err)
+	}
+	isoStart, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+	mustNoErr(t, err)
+	isoStart.Record.Sandbox = SandboxIsolated
+	settleRecord(&isoStart.Record, dispatchStateFailed, recoveryRetrySafe)
+	mustNoErr(t, writeRunRecord(isoStart.Dir, &isoStart.Record))
+	hostRetry, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+	mustNoErr(t, err)
+	hostRetry.Record.PreviousRunID, hostRetry.Record.ProviderSessionID = isoStart.Record.ID, "sess-1"
+	settleRecord(&hostRetry.Record, dispatchStateCompleted, recoveryResumeRequired)
+	writeTestFile(t, hostRetry.Record.AnswerPath, "ok\n", 0o600)
+	_, err = checkContinuationEligible(root, Session{Name: "lost-iso", Agent: AgentClaude, State: sessionStateDurable, ProviderSessionID: "sess-1"}, hostRetry.Record)
+	requireDispatchExitCode(t, err, ExitContinuationAcceptanceUnknown)
 }
 
 // TestRepeatedStartAfterInterruptedClaimGuidesInspect covers the crash window
