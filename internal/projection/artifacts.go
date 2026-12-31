@@ -3,7 +3,7 @@ package projection
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -48,10 +48,6 @@ const (
 	MuseApprovalHookCommandPrefix = "al hook muse-mcp "
 	// MuseApprovalHookMarker is the command suffix marker for Agent Layer's Muse MCP approval hook.
 	MuseApprovalHookMarker = " # agent-layer-mcp-approvals"
-	// GrokChimeHookCommand is the Stop hook command Agent Layer projects for Grok.
-	GrokChimeHookCommand = `al hook chime grok || { echo 'agent-layer chime handler unavailable' >&2; true; } # agent-layer-chime`
-	// ChimeHookTimeoutSeconds bounds every projected chime hook command.
-	ChimeHookTimeoutSeconds = 5
 )
 
 // ClaudeEnabled reports whether either Claude integration (CLI or VS Code) is enabled.
@@ -71,12 +67,7 @@ func ProjectMCPEnabled(agents config.AgentsConfig) bool {
 	return ClaudeEnabled(agents) || config.IsAgentEnabled(agents.Muse.Enabled)
 }
 
-// The ownership predicates below are shared by sync, which rewrites or removes
-// owned files, and upgrade readiness, which reports stale ones.
-
-// HasGeneratedFileMarker reports whether data contains the generated-file marker
-// anywhere. It suits retired outputs whose marker follows frontmatter; live
-// outputs have the stricter predicates below.
+// HasGeneratedFileMarker checks retired outputs where the marker may follow frontmatter.
 func HasGeneratedFileMarker(data []byte) bool {
 	return bytes.Contains(data, []byte(GeneratedFileMarker))
 }
@@ -101,22 +92,10 @@ func IsGeneratedProjectMCP(data []byte) bool {
 	return json.Unmarshal(data, &document) == nil && document.GeneratedBy == ProjectMCPGeneratedBy
 }
 
-// GrokChimeHook returns the managed Grok chime hook document as compact JSON.
-func GrokChimeHook() []byte {
-	return fmt.Appendf(nil, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%q,"timeout":%d}]}]}}`,
-		GrokChimeHookCommand, ChimeHookTimeoutSeconds)
-}
-
-// IsGrokChimeHook reports whether data is the complete managed hook document,
-// ignoring only JSON whitespace. Compacting preserves key order and duplicate
-// keys, so lookalike user hooks cannot decode into the managed shape.
-func IsGrokChimeHook(data []byte) bool {
-	var compact bytes.Buffer
-	return json.Compact(&compact, data) == nil && bytes.Equal(compact.Bytes(), GrokChimeHook())
-}
-
-// IsMuseApprovalHookCommand reports whether command is Agent Layer's Muse MCP approval hook.
-func IsMuseApprovalHookCommand(command string) bool {
+// IsMuseApprovalHandler reports whether a PermissionRequest handler runs our MCP approval hook.
+func IsMuseApprovalHandler(handler any) bool {
+	object, _ := handler.(map[string]any)
+	command, _ := object["command"].(string)
 	return strings.HasPrefix(command, MuseApprovalHookCommandPrefix) && strings.HasSuffix(command, MuseApprovalHookMarker)
 }
 
@@ -138,14 +117,8 @@ func HasMuseApprovalHook(data []byte) bool {
 		return true
 	}
 	for _, entry := range document.Hooks.PermissionRequest {
-		if entry.Hooks == nil {
+		if entry.Hooks == nil || slices.ContainsFunc(entry.Hooks, IsMuseApprovalHandler) {
 			return true
-		}
-		for _, handler := range entry.Hooks {
-			object, _ := handler.(map[string]any)
-			if command, _ := object["command"].(string); IsMuseApprovalHookCommand(command) {
-				return true
-			}
 		}
 	}
 	return false

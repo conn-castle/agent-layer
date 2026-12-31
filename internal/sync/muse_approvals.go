@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,14 +42,14 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 		return musePolicyReceiptReadError(receiptPath, receiptErr)
 	}
 	if !enabled && os.IsNotExist(receiptErr) {
-		owned, err := museLocalOwnershipEvidence(sys, path, projection.HasMuseApprovalHook)
-		if err != nil || !owned {
-			if err != nil {
-				return err
-			}
-			herdROwned, err = museLocalOwnershipEvidence(sys, path, containsMarker(agentLayerHerdRMarker))
-			if err != nil || !herdROwned {
-				return err
+		data, err := museLocalOwnershipEvidence(sys, path)
+		if err != nil {
+			return err
+		}
+		if !projection.HasMuseApprovalHook(data) {
+			herdROwned = bytes.Contains(data, []byte(agentLayerHerdRMarker))
+			if !herdROwned {
+				return nil
 			}
 		}
 	}
@@ -86,9 +87,7 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 			}
 			kept := []any{}
 			for _, handler := range handlers {
-				object, ok := handler.(map[string]any)
-				command, _ := object[chimeHandlerCommandKey].(string)
-				if ok && projection.IsMuseApprovalHookCommand(command) {
+				if projection.IsMuseApprovalHandler(handler) {
 					owned = true
 					continue
 				}

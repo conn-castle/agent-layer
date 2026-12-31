@@ -1,13 +1,15 @@
 package install
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -267,7 +269,11 @@ func TestDetectDisabledAgentArtifacts_FlagsGeneratedGrokConfig(t *testing.T) {
 		t.Fatalf("mkdir grok hooks: %v", err)
 	}
 	// Sync also owns a whitespace-reformatted managed document.
-	if err := os.WriteFile(hookPath, projection.GrokChimeHook(), 0o600); err != nil {
+	var reformatted bytes.Buffer
+	if err := json.Compact(&reformatted, chime.GrokHookDocument()); err != nil {
+		t.Fatalf("compact managed hook: %v", err)
+	}
+	if err := os.WriteFile(hookPath, reformatted.Bytes(), 0o600); err != nil {
 		t.Fatalf("write grok chime hook: %v", err)
 	}
 
@@ -426,39 +432,34 @@ func TestDetectDisabledAgentArtifactsPreservesHandwrittenMuseDispatch(t *testing
 	}
 }
 
-// Readiness must report exactly the files sync treats as Agent Layer output,
-// plus .mcp.json written before the provenance marker existed.
 func TestDetectDisabledAgentArtifacts_RequiresOwnership(t *testing.T) {
-	const museHook = `"command":"al hook muse-mcp '/repo' # agent-layer-mcp-approvals"`
-	for _, tc := range []struct {
-		name, path, data string
-		want             bool
-	}{
-		{"vscode block", ".vscode/settings.json", "{\r\n  // >>> agent-layer\r\n  // <<< agent-layer\r\n}\r\n", true},
-		{"vscode duplicate blocks", ".vscode/settings.json", "{\n// >>> agent-layer\n// <<< agent-layer\n// >>> agent-layer\n// <<< agent-layer\n}", true},
-		{"vscode marker text", ".vscode/settings.json", `{"note": "// >>> agent-layer // <<< agent-layer"}`, false},
-		{"codex marker below user rules", ".codex/rules/default.rules", "# mine\n# GENERATED FILE\n", false},
-		{"grok legacy header", ".grok/config.toml", "# GENERATED FILE — MAY CONTAIN SECRETS\n", true},
-		{"grok marker below user config", ".grok/config.toml", "# mine\n# GENERATED FILE\n", false},
-		{"mcp provenance", ".mcp.json", `{"_generatedBy":"agent-layer","mcpServers":{}}`, true},
-		{"mcp legacy prompt server", ".mcp.json", `{"mcpServers":{"agent-layer":{"command":"al","args":["mcp-prompts"]}}}`, true},
-		{"mcp other generator", ".mcp.json", `{"_generatedBy":"other","mcpServers":{"agent-layer":{"command":"al"}}}`, false},
-		{"muse hook", ".muse/hooks.json", `{"hooks":{"PermissionRequest":[{"hooks":[{"command":"mine"},{` + museHook + `}]}]}}`, true},
-		{"muse hook text", ".muse/hooks.json", `{"note":{` + museHook + `},"hooks":{"PermissionRequest":[{"hooks":[{"command":"mine"}]}]}}`, false},
-		{"muse damaged hook", ".muse/hooks.json", `{"hooks":{"PermissionRequest":[{"hooks":[{` + museHook, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			writeTransitionFile(t, root, tc.path, []byte(tc.data))
-			check, err := detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &config.Config{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := check != nil && strings.Contains(strings.Join(check.Details, "\n"), tc.path); got != tc.want {
-				t.Fatalf("reported = %t, want %t: %+v", got, tc.want, check)
-			}
-		})
+	check := func(path, data string, want bool) {
+		t.Helper()
+		root := t.TempDir()
+		writeTransitionFile(t, root, path, []byte(data))
+		finding, err := detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &config.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := finding != nil && strings.Contains(strings.Join(finding.Details, "\n"), path); got != want {
+			t.Errorf("%s reported = %t, want %t: %+v", path, got, want, finding)
+		}
 	}
+
+	check(".vscode/settings.json", "{\r\n  // >>> agent-layer\r\n  // <<< agent-layer\r\n}\r\n", true)
+	check(".vscode/settings.json", "{\n// >>> agent-layer\n// <<< agent-layer\n// >>> agent-layer\n// <<< agent-layer\n}", true)
+	check(".vscode/settings.json", `{"note": "// >>> agent-layer // <<< agent-layer"}`, false)
+	check(".codex/rules/default.rules", "# mine\n# GENERATED FILE\n", false)
+	check(".grok/config.toml", "# GENERATED FILE — MAY CONTAIN SECRETS\n", true)
+	check(".grok/config.toml", "# mine\n# GENERATED FILE\n", false)
+	check(".mcp.json", `{"_generatedBy":"agent-layer","mcpServers":{}}`, true)
+	check(".mcp.json", `{"mcpServers":{"agent-layer":{"command":"al","args":["mcp-prompts"]}}}`, true)
+	check(".mcp.json", `{"_generatedBy":"other","mcpServers":{"agent-layer":{"command":"al"}}}`, false)
+
+	const museHook = `"command":"al hook muse-mcp '/repo' # agent-layer-mcp-approvals"`
+	check(".muse/hooks.json", `{"hooks":{"PermissionRequest":[{"hooks":[{"command":"mine"},{`+museHook+`}]}]}}`, true)
+	check(".muse/hooks.json", `{"note":{`+museHook+`},"hooks":{"PermissionRequest":[{"hooks":[{"command":"mine"}]}]}}`, false)
+	check(".muse/hooks.json", `{"hooks":{"PermissionRequest":[{"hooks":[{`+museHook, true)
 }
 
 func TestDetectDisabledAgentArtifacts_ClaudeOwnedSkillRoot(t *testing.T) {

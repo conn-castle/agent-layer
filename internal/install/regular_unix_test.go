@@ -14,7 +14,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
-	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -104,11 +104,11 @@ func TestDisabledAgentArtifactsIgnoreLinkedAndSpecialCandidates(t *testing.T) {
 			hooks := filepath.Join(root, ".grok", "hooks")
 			hookPath := filepath.Join(hooks, "agent-layer-chime.json")
 			outside := filepath.Join(t.TempDir(), "agent-layer-chime.json")
-			if err := os.WriteFile(outside, projection.GrokChimeHook(), 0o600); err != nil {
+			if err := os.WriteFile(outside, chime.GrokHookDocument(), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if layout == "file parent" {
-				if err := os.WriteFile(filepath.Join(root, ".grok"), projection.GrokChimeHook(), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(root, ".grok"), chime.GrokHookDocument(), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			} else if layout == "linked parent" {
@@ -124,7 +124,7 @@ func TestDisabledAgentArtifactsIgnoreLinkedAndSpecialCandidates(t *testing.T) {
 			fifo := ""
 			switch layout {
 			case "regular":
-				if err := os.WriteFile(hookPath, projection.GrokChimeHook(), 0o600); err != nil {
+				if err := os.WriteFile(hookPath, chime.GrokHookDocument(), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			case "linked file":

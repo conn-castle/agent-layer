@@ -9,6 +9,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/launchers"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
@@ -55,12 +56,10 @@ func disabledClientArtifacts(agents config.AgentsConfig) []disabledArtifact {
 	}
 	if !config.IsAgentEnabled(agents.Grok.Enabled) {
 		file(projection.ClientGrok, projection.GrokConfigPath, projection.IsGeneratedGrokConfig)
-		file(projection.ClientGrok, projection.GrokChimeHookPath, projection.IsGrokChimeHook)
+		file(projection.ClientGrok, projection.GrokChimeHookPath, chime.IsGrokHookDocument)
 	}
 	if !projection.ProjectMCPEnabled(agents) {
-		file("project-mcp", projection.ProjectMCPPath, func(data []byte) bool {
-			return projection.IsGeneratedProjectMCP(data) || hasLegacyPromptServer(data)
-		})
+		file("project-mcp", projection.ProjectMCPPath, hasProjectMCPSignature)
 	}
 	if !config.IsAgentEnabled(agents.Muse.Enabled) {
 		file(projection.ClientMuse, projection.MuseSettingsPath, hasMuseManagedMCP)
@@ -72,11 +71,12 @@ func disabledClientArtifacts(agents config.AgentsConfig) []disabledArtifact {
 	return artifacts
 }
 
-// hasLegacyPromptServer recognizes .mcp.json output from before v0.10.0, which
-// had no provenance marker but always registered the retired prompt server.
-// Readiness reports it for manual removal; without the marker, sync never
-// deletes it.
-func hasLegacyPromptServer(data []byte) bool {
+// Readiness also reports legacy prompt servers for manual removal. Sync only
+// deletes .mcp.json when it has the current provenance marker.
+func hasProjectMCPSignature(data []byte) bool {
+	if projection.IsGeneratedProjectMCP(data) {
+		return true
+	}
 	var document struct {
 		Servers map[string]struct {
 			Args []string `json:"args"`

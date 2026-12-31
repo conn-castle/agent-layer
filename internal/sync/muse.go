@@ -62,8 +62,8 @@ func cleanMuseSettings(sys System, root string) error {
 		}
 	}
 	path := museSettingsPath(root)
-	owned, err := museLocalOwnershipEvidence(sys, path, containsMarker(`"`+projection.MuseManagedMCPKey+`"`))
-	if err != nil || !owned {
+	data, err := museLocalOwnershipEvidence(sys, path)
+	if err != nil || !bytes.Contains(data, []byte(`"`+projection.MuseManagedMCPKey+`"`)) {
 		return err
 	}
 	settings, err := readMuseSettings(sys, path)
@@ -93,7 +93,7 @@ func cleanMuseSettings(sys System, root string) error {
 		}
 		return nil
 	}
-	data, err := sys.MarshalIndent(settings, "", "  ")
+	data, err = sys.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -108,24 +108,16 @@ func museSettingsPath(root string) string {
 // deliberately checked before schema validation: disabled clients do not own
 // arbitrary user configuration. A damaged file retaining our marker still goes
 // through strict validation, so cleanup failures cannot silently strand grants.
-func museLocalOwnershipEvidence(sys System, path string, owns func([]byte) bool) (bool, error) {
+func museLocalOwnershipEvidence(sys System, path string) ([]byte, error) {
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return false, nil
+		return nil, nil
 	}
-	data, err := sys.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	return owns(data), nil
-}
-
-func containsMarker(marker string) func([]byte) bool {
-	return func(data []byte) bool { return bytes.Contains(data, []byte(marker)) }
+	return sys.ReadFile(path)
 }
