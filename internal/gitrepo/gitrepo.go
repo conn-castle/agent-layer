@@ -63,28 +63,15 @@ var gitPolicyVars = []string{
 	"GIT_PROTOCOL_FROM_USER=",
 }
 
-// gitPathspecVars can globally disable or change pathspec magic. Agent Layer
-// supplies explicit literal pathspecs, so inheriting any of these would change
-// the meaning of its validated repository paths.
-var gitPathspecVars = []string{
-	"GIT_LITERAL_PATHSPECS=",
-	"GIT_GLOB_PATHSPECS=",
-	"GIT_NOGLOB_PATHSPECS=",
-	"GIT_ICASE_PATHSPECS=",
-}
-
-// nonInteractiveEnv delegates repository-discovery and non-interactive
-// filtering to internal/gitenv, and replaces inherited protocol and pathspec
-// policies so each command operates only on its caller-owned directory and
-// approved transports.
+// nonInteractiveEnv delegates repository-discovery, pathspec, and
+// non-interactive filtering to internal/gitenv, and replaces inherited
+// protocol policy so each command operates only on its caller-owned directory
+// and approved transports.
 func nonInteractiveEnv(base []string) []string {
 	cleaned := gitenv.FilterNonInteractive(base)
 	filtered := make([]string, 0, len(cleaned)+2)
 	for _, entry := range cleaned {
 		if hasAnyPrefix(entry, gitPolicyVars) {
-			continue
-		}
-		if hasAnyPrefix(entry, gitPathspecVars) {
 			continue
 		}
 		filtered = append(filtered, entry)

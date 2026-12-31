@@ -59,12 +59,26 @@ func TestFilterNonInteractiveDisablesPromptsAndDropsDiscovery(t *testing.T) {
 	got := FilterNonInteractive([]string{
 		"PATH=/usr/bin",
 		"GIT_NAMESPACE=ns",
+		"GIT_LITERAL_PATHSPECS=1",
+		"GIT_GLOB_PATHSPECS=1",
+		"GIT_NOGLOB_PATHSPECS=1",
+		"GIT_ICASE_PATHSPECS=1",
 		"GIT_TERMINAL_PROMPT=1",
 		"GIT_ASKPASS=/bin/askpass",
 		"SSH_ASKPASS=/bin/ssh-askpass",
 		"GIT_OPTIONAL_LOCKS=1",
 	})
-	for _, dropped := range []string{"GIT_NAMESPACE=", "GIT_TERMINAL_PROMPT=1", "GIT_ASKPASS=/bin/askpass", "SSH_ASKPASS=/bin/ssh-askpass", "GIT_OPTIONAL_LOCKS=1"} {
+	for _, dropped := range []string{
+		"GIT_NAMESPACE=",
+		"GIT_LITERAL_PATHSPECS=",
+		"GIT_GLOB_PATHSPECS=",
+		"GIT_NOGLOB_PATHSPECS=",
+		"GIT_ICASE_PATHSPECS=",
+		"GIT_TERMINAL_PROMPT=1",
+		"GIT_ASKPASS=/bin/askpass",
+		"SSH_ASKPASS=/bin/ssh-askpass",
+		"GIT_OPTIONAL_LOCKS=1",
+	} {
 		if slices.ContainsFunc(got, func(entry string) bool { return strings.HasPrefix(entry, dropped) }) {
 			t.Errorf("%q survived FilterNonInteractive: %v", dropped, got)
 		}

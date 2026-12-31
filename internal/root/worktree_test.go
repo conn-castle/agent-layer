@@ -274,6 +274,9 @@ func TestParseWorktreeList(t *testing.T) {
 }
 
 func TestWorktreeIgnoreHelpers(t *testing.T) {
+	// Inherited pathspec overrides (for example from `git --literal-pathspecs`)
+	// cause `git check-ignore` to exit 128 unless stripped from the subprocess env.
+	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
 	repo := testutil.InitGitRepo(t, t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.local\n!keep.local\nonlydir/\n"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "project"), 0o750))

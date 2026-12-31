@@ -32,6 +32,15 @@ var discoveryVariables = []string{
 	"GIT_PREFIX",
 }
 
+// pathspecVariables globally alter pathspec magic parsing and cause commands
+// like `git check-ignore` to exit 128 when inherited from hooks or aliases.
+var pathspecVariables = []string{
+	"GIT_LITERAL_PATHSPECS",
+	"GIT_GLOB_PATHSPECS",
+	"GIT_NOGLOB_PATHSPECS",
+	"GIT_ICASE_PATHSPECS",
+}
+
 // nonInteractiveDefaults disable interactive credential/SSH prompts and
 // optional index locks so git subprocesses fail fast instead of blocking or
 // contending on locks.
@@ -57,20 +66,22 @@ func FilterDiscovery(environ []string) []string {
 	return withoutDiscovery(environ)
 }
 
-// NonInteractive returns the current process environment with discovery
-// variables removed and interactive prompts and optional index locks disabled.
+// NonInteractive returns the current process environment with discovery and
+// pathspec-override variables removed, and interactive prompts and optional
+// index locks disabled.
 func NonInteractive() []string {
 	return FilterNonInteractive(os.Environ())
 }
 
-// FilterNonInteractive returns a copy of environ with discovery variables
-// removed and interactive prompts and optional index locks disabled.
+// FilterNonInteractive returns a copy of environ with discovery and
+// pathspec-override variables removed, and interactive prompts and optional
+// index locks disabled.
 func FilterNonInteractive(environ []string) []string {
 	base := withoutDiscovery(environ)
 	cleaned := make([]string, 0, len(base)+len(nonInteractiveDefaults))
 	for _, entry := range base {
 		name, _, found := strings.Cut(entry, "=")
-		if found && isNonInteractiveVar(name) {
+		if found && (isNonInteractiveVar(name) || slices.Contains(pathspecVariables, name)) {
 			continue
 		}
 		cleaned = append(cleaned, entry)
