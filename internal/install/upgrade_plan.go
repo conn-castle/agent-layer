@@ -781,8 +781,7 @@ func detectUpgradeRenames(
 // Returns (false, nil) for non-section-aware files so the caller falls through
 // to the standard full-content comparison path.
 func (inst *installer) sectionAwareTemplateMatch(relPath string, absPath string, templatePath string) (bool, error) {
-	policy := ownershipPolicyForPath(relPath)
-	if policy != ownershipPolicyMemoryEntries && policy != ownershipPolicyMemoryRoadmap {
+	if memoryOwnershipPolicyForPath(relPath) == "" {
 		return false, nil
 	}
 	localBytes, err := inst.sys.ReadFile(absPath)
@@ -811,8 +810,7 @@ func splitSectionAwareUpdates(updates []upgradeChangeWithTemplate) (regular []up
 	regular = make([]upgradeChangeWithTemplate, 0, len(updates))
 	sectionAware = make([]upgradeChangeWithTemplate, 0)
 	for _, u := range updates {
-		policy := ownershipPolicyForPath(u.path)
-		if policy == ownershipPolicyMemoryEntries || policy == ownershipPolicyMemoryRoadmap {
+		if memoryOwnershipPolicyForPath(u.path) != "" {
 			sectionAware = append(sectionAware, u)
 		} else {
 			regular = append(regular, u)

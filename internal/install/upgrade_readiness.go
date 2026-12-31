@@ -107,15 +107,16 @@ func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCh
 	}
 
 	checks := make([]UpgradeReadinessCheck, 0, 9)
-	if _, strictErr := config.DecodeConfig(configBytes, true); strictErr != nil {
+	cfg, strictErr := config.DecodeConfig(configBytes, true)
+	if strictErr != nil {
 		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{strictErr.Error()}))
-	}
-
-	cfg, parseErr := config.DecodeConfig(configBytes, false)
-	if parseErr != nil {
-		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErr.Error()}))
-		sortReadinessChecks(checks)
-		return checks, nil
+		var parseErr error
+		cfg, parseErr = config.DecodeConfig(configBytes, false)
+		if parseErr != nil {
+			checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErr.Error()}))
+			sortReadinessChecks(checks)
+			return checks, nil
+		}
 	}
 
 	if validateErr := cfg.Validate(configRelPath); validateErr != nil {

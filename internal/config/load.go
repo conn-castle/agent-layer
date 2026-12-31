@@ -70,9 +70,6 @@ func LoadEnv(path string) (map[string]string, error) {
 
 // FilterAgentLayerEnv restricts .env values to the AL_ namespace.
 func FilterAgentLayerEnv(env map[string]string) map[string]string {
-	if len(env) == 0 {
-		return env
-	}
 	filtered := make(map[string]string, len(env))
 	for key, value := range env {
 		if strings.HasPrefix(key, "AL_") {

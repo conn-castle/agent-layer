@@ -19,7 +19,11 @@ func TestOwnershipPolicyForPath(t *testing.T) {
 		{path: ".agent-layer/config.toml", want: ""},
 	}
 	for _, tc := range cases {
-		if got := ownershipPolicyForPath(tc.path); got != tc.want {
+		got, err := ownershipPolicyForPath(tc.path)
+		if err != nil {
+			t.Fatalf("ownershipPolicyForPath(%q) error = %v", tc.path, err)
+		}
+		if got != tc.want {
 			t.Fatalf("ownershipPolicyForPath(%q) = %q, want %q", tc.path, got, tc.want)
 		}
 	}
