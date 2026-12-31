@@ -28,13 +28,16 @@ func stagePierContractAssets(t *testing.T) string {
 	return dir
 }
 
-// runPierContractPython runs script against the pinned Pier with dir's modules
-// importable. The script receives dir as sys.argv[1], followed by args.
+// runPierContractPython runs script against the pinned Pier with dir as its
+// PYTHONPATH, as production does. Replacing the inherited value keeps a local
+// Pier checkout from shadowing the pinned package. The script receives dir as
+// sys.argv[1], followed by args.
 func runPierContractPython(t *testing.T, dir, script string, args ...string) {
 	t.Helper()
-	script = "import sys\nsys.path.insert(0, sys.argv[1])\n" + script
 	args = append([]string{"--from", "datacurve-pier==" + PierVersion, "python", "-c", script, dir}, args...)
-	if output, err := exec.CommandContext(t.Context(), "uvx", args...).CombinedOutput(); err != nil { // #nosec G204 -- embedded tests load checked-in assets against their pinned runtime.
+	command := exec.CommandContext(t.Context(), "uvx", args...) // #nosec G204 -- embedded tests load checked-in assets against their pinned runtime.
+	command.Env = replaceEnvValue(os.Environ(), "PYTHONPATH", dir)
+	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("pinned Pier contract failed: %v\n%s", err, output)
 	}
 }
