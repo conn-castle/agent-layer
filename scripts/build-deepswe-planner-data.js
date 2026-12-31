@@ -6,8 +6,8 @@ const fs = require("fs");
 const { serializePlannerSnapshot } = require("./deltaselect-planner-data.js");
 const {
   CORRELATION_SAMPLES,
-  calculateTaskCalibration: coreCalculateTaskCalibration,
-  calculateTaskCorrelation: coreCalculateTaskCorrelation,
+  calculateTaskCalibration,
+  calculateTaskCorrelation,
   mean,
   pearsonCorrelation,
   quantile,
@@ -113,32 +113,6 @@ function trialExclusionReason(row) {
     return "invalid_cost";
   }
   return null;
-}
-
-/**
- * Calculate one task's deterministic one-run correlation distribution.
- * @param {object} task generated task with cells
- * @param {Map<string, number>} fullScores fixed full DeepSWE score by configuration
- * @param {string} sourceSha256 pinned source digest
- * @returns {object} compact correlation evidence
- */
-function calculateTaskCorrelation(task, fullScores, sourceSha256) {
-  return coreCalculateTaskCorrelation(
-    task,
-    fullScores,
-    sourceSha256,
-    COMPLETE_CELL_RUNS,
-  );
-}
-
-/**
- * Fit one task's F2P mean to the fixed full DeepSWE configuration score.
- * @param {object} task generated task with cells
- * @param {Map<string, number>} fullScores fixed full DeepSWE score by configuration
- * @returns {object|null} ordinary least-squares calibration and precision
- */
-function calculateTaskCalibration(task, fullScores) {
-  return coreCalculateTaskCalibration(task, fullScores, COMPLETE_CELL_RUNS);
 }
 
 /**
@@ -307,8 +281,13 @@ function buildSnapshot(trialsRoot, tasksRoot, provenance) {
         task,
         fullScores,
         provenance.sourceSha256,
+        COMPLETE_CELL_RUNS,
       ),
-      calibration: calculateTaskCalibration(task, fullScores),
+      calibration: calculateTaskCalibration(
+        task,
+        fullScores,
+        COMPLETE_CELL_RUNS,
+      ),
     }));
 
   const exclusionCounts = {};
@@ -391,8 +370,6 @@ if (require.main === module) {
 module.exports = {
   buildDeepSWEPlannerAsset,
   buildSnapshot,
-  calculateTaskCalibration,
-  calculateTaskCorrelation,
   pearsonCorrelation,
   quantile,
 };

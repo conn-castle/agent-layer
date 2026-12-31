@@ -1,157 +1,20 @@
 # Helper functions for Go tool tests in scripts/test-release.sh.
 
-run_go_tool_tests_updateformula() {
-  section "Go Tool Tests: updateformula"
+run_go_tool_unit_tests() {
+  section "Go Tool Tests: unit"
 
-  update_tool="./internal/tools/updateformula"
-  update_bin="$tmp_dir/updateformula"
-  update_ok=1
-
-  if [[ ! -f "$ROOT_DIR/$update_tool/main.go" ]]; then
-    fail "updateformula tool not found"
-  else
-    if (cd "$ROOT_DIR" && go build -buildvcs=false -tags tools -o "$update_bin" "$update_tool"); then
-      pass "updateformula tool built"
-    else
-      fail "updateformula tool build failed"
-      update_ok=0
-    fi
-
-    run_update_formula() {
-      "$update_bin" "$@"
-    }
-
-    if [[ "$update_ok" -ne 1 ]]; then
-      warn "Skipping updateformula tests because build failed"
-    else
-      # Test 1: Successfully render the binary formula
-      valid_formula="$tmp_dir/valid-formula.rb"
-      cat > "$valid_formula" << 'EOF'
-class AgentLayer < Formula
-  url "https://example.com/old-url.tar.gz"
-end
-EOF
-
-      formula_checksums="$tmp_dir/formula-checksums.txt"
-      cat > "$formula_checksums" << 'EOF'
-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ./al-darwin-arm64
-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee  al-darwin-amd64
-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  al-linux-arm64
-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  al-linux-amd64
-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  agent-layer-1.2.3.tar.gz
-EOF
-
-      if run_update_formula "$valid_formula" "v1.2.3" "$formula_checksums" 2>/dev/null; then
-        if grep -q 'url "https://github.com/conn-castle/agent-layer/releases/download/v1.2.3/al-darwin-arm64", using: :nounzip' "$valid_formula" && \
-           grep -q 'sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' "$valid_formula" && \
-           grep -q 'al-darwin-amd64", using: :nounzip' "$valid_formula" && \
-           grep -q 'sha256 "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"' "$valid_formula" && \
-           grep -q 'al-linux-arm64", using: :nounzip' "$valid_formula" && \
-           grep -q 'sha256 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$valid_formula" && \
-           grep -q 'al-linux-amd64", using: :nounzip' "$valid_formula" && \
-           grep -q 'sha256 "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"' "$valid_formula"; then
-          pass "updateformula: renders tagged binary asset urls and sha256 values"
-        else
-          fail "updateformula: binary formula content is missing expected asset urls or sha256 values"
-        fi
-      else
-        fail "updateformula: failed on valid formula render"
-      fi
-
-      # Test 2: Verify the formula keeps required Homebrew shape.
-      if grep -q 'on_macos do' "$valid_formula" && \
-         grep -q 'on_arm do' "$valid_formula" && \
-         grep -q 'on_intel do' "$valid_formula" && \
-         grep -q 'chmod 0555, bin/"al"' "$valid_formula" && \
-         grep -q 'generate_completions_from_executable(bin/"al", "completion")' "$valid_formula" && \
-         grep -q 'test do' "$valid_formula"; then
-        pass "updateformula: keeps required arch, executable mode, completion, and test blocks"
-      else
-        fail "updateformula: missing required arch, executable mode, completion, or test block"
-      fi
-
-      # Test 3: Verify removed source-build formula features stay removed.
-      if ! grep -q '^  version ' "$valid_formula" && ! grep -q 'depends_on "go"' "$valid_formula" && ! grep -q 'bottle do' "$valid_formula" && ! grep -q 'agent-layer-1.2.3.tar.gz' "$valid_formula"; then
-        pass "updateformula: drops redundant version and source-build-only content"
-      else
-        fail "updateformula: rendered formula still contains redundant version or source-build-only content"
-      fi
-
-      # Test 4: Exit code 1 when a required checksum is missing
-      missing_checksum_file="$tmp_dir/missing-checksums.txt"
-      cat > "$missing_checksum_file" << 'EOF'
-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  al-darwin-arm64
-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  al-linux-arm64
-EOF
-
-      if run_update_formula "$valid_formula" "v1.2.3" "$missing_checksum_file" >/dev/null 2>&1; then
-        fail "updateformula: should exit 1 when a required checksum is missing"
-      else
-        pass "updateformula: exits 1 when a required checksum is missing"
-      fi
-
-      # Test 5: Exit code 1 when formula file doesn't exist
-      if run_update_formula "$tmp_dir/no-such-formula.rb" "v1.2.3" "$formula_checksums" >/dev/null 2>&1; then
-        fail "updateformula: should exit 1 when formula file missing"
-      else
-        pass "updateformula: exits 1 when formula file missing"
-      fi
-
-      # Test 6: Exit code 1 when checksums file doesn't exist
-      if run_update_formula "$valid_formula" "v1.2.3" "$tmp_dir/no-such-checksums.txt" >/dev/null 2>&1; then
-        fail "updateformula: should exit 1 when checksums file missing"
-      else
-        pass "updateformula: exits 1 when checksums file missing"
-      fi
-
-      # Test 7: Exit code 1 when wrong number of arguments
-      if run_update_formula "$valid_formula" "v1.2.3" >/dev/null 2>&1; then
-        fail "updateformula: should exit 1 with wrong argument count"
-      else
-        pass "updateformula: exits 1 with wrong argument count"
-      fi
-    fi
-  fi
-}
-
-run_go_tool_tests_updateformula_unit() {
-  section "Go Tool Tests: updateformula (unit)"
-
-  # The updateformula package (and its tests) are guarded by the `tools` build
-  # tag, so `go test ./...` (used by make coverage) skips them. Run them
-  # explicitly here so the formula renderer's unit tests actually execute in CI.
-  if (cd "$ROOT_DIR" && go test -tags tools ./internal/tools/updateformula/); then
-    pass "updateformula unit tests passed"
-  else
-    fail "updateformula unit tests failed"
-  fi
-}
-
-run_go_tool_tests_gentemplatemanifest() {
-  section "Go Tool Tests: gentemplatemanifest"
-
-  # The gentemplatemanifest package (and its tests) are guarded by the `tools`
+  # Most internal/tools packages (and their tests) are guarded by the `tools`
   # build tag, so `go test ./...` (used by make coverage) skips them. Run them
-  # explicitly here so the manifest generator's managed/excluded partition
-  # completeness check actually executes in CI.
-  if (cd "$ROOT_DIR" && go test -tags tools ./internal/tools/gentemplatemanifest/); then
-    pass "gentemplatemanifest tests passed"
+  # all explicitly here so they actually execute in CI.
+  if (cd "$ROOT_DIR" && go test -tags tools ./internal/tools/...); then
+    pass "internal/tools unit tests passed"
   else
-    fail "gentemplatemanifest tests failed"
+    fail "internal/tools unit tests failed"
   fi
 }
 
 run_go_tool_tests_checktestevents() {
-  section "Go Tool Tests: checktestevents"
-
-  # The checktestevents package (and its tests) are guarded by the `tools`
-  # build tag, so `go test ./...` (used by make coverage) skips them. Run them
-  # explicitly here so the truncated-package check actually executes in CI.
-  if (cd "$ROOT_DIR" && go test -tags tools ./internal/tools/checktestevents/); then
-    pass "checktestevents tests passed"
-  else
-    fail "checktestevents tests failed"
-  fi
+  section "Go Tool Tests: checktestevents recipes"
 
   # Exercise the real recipes with a successful gotestsum run whose package
   # never finishes.

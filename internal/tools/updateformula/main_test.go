@@ -101,3 +101,32 @@ func TestRunFailsWhenChecksumIsMissing(t *testing.T) {
 		t.Fatalf("expected missing checksum error, got %s", stderr.String())
 	}
 }
+
+func TestRunRejectsInvalidArguments(t *testing.T) {
+	dir := t.TempDir()
+	formulaPath := filepath.Join(dir, "agent-layer.rb")
+	if err := os.WriteFile(formulaPath, []byte("old formula\n"), 0o644); err != nil {
+		t.Fatalf("write formula: %v", err)
+	}
+	missingFormula := filepath.Join(dir, "missing.rb")
+	missingChecksums := filepath.Join(dir, "missing.txt")
+
+	for _, tc := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"missing formula", missingFormula, []string{missingFormula, "v1.2.3", missingChecksums}},
+		{"missing checksums", missingChecksums, []string{formulaPath, "v1.2.3", missingChecksums}},
+		{"wrong argument count", "Usage", []string{formulaPath, "v1.2.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if code := run(append([]string{"updateformula"}, tc.args...), &stderr); code != 1 {
+				t.Fatalf("expected exit code 1, got %d", code)
+			}
+			if !bytes.Contains(stderr.Bytes(), []byte(tc.want)) {
+				t.Fatalf("expected error containing %q, got %s", tc.want, stderr.String())
+			}
+		})
+	}
+}

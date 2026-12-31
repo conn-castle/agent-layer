@@ -621,6 +621,7 @@ jobs:
         run: |
           set -euo pipefail
           repo_root="$(pwd)"
+          publish_website="${repo_root}/scripts/publish-website-update.sh"
           state_file="${RUNNER_TEMP}/website-stage-state"
           base_file="${RUNNER_TEMP}/website-stage-base-sha"
           bundle_path="${repo_root}/website-update/website-update.bundle"
@@ -629,76 +630,13 @@ jobs:
             base_sha="$(tr -d '[:space:]' < "${repo_root}/website-update/base_sha.txt")"
           fi
 
-          guard_no_newer_release_added() {
-            python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web" "${base_sha}" <<'PY'
-          import json, pathlib, re, subprocess, sys
-          tag = sys.argv[1].lstrip("v")
-          target = tuple(int(x) for x in tag.split("."))
-          web_dir = pathlib.Path(sys.argv[2])
-          base_sha = sys.argv[3].strip()
-          vpath = web_dir / "versions.json"
-          if not vpath.exists():
-              sys.exit(0)
-          def parse_newer(raw_json):
-              out = set()
-              for item in json.loads(raw_json):
-                  m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(item))
-                  if m and tuple(int(g) for g in m.groups()) > target:
-                      out.add(str(item))
-              return out
-          current_newer = parse_newer(vpath.read_text())
-          base_newer = set()
-          if base_sha:
-              proc = subprocess.run(
-                  ["git", "-c", "core.hooksPath=/dev/null", "-C", str(web_dir), "show", f"{base_sha}:versions.json"],
-                  capture_output=True, text=True
-              )
-              if proc.returncode == 0 and proc.stdout.strip():
-                  base_newer = parse_newer(proc.stdout)
-          added_newer = sorted(current_newer - base_newer)
-          if added_newer:
-              print(f"::error::agent-layer-web gained newer release(s) {added_newer} after build-website; refusing to overwrite with older release v{tag}.", file=sys.stderr)
-              sys.exit(1)
-          PY
-          }
-
-          regenerate_website() {
-            echo "Regenerating and validating website update against current agent-layer-web/main..."
-            guard_no_newer_release_added
-            (
-              cd "${repo_root}/agent-layer-web"
-              npm ci
-            )
-            (
-              cd "${repo_root}"
-              AL_NO_NETWORK=1 go run ./cmd/publish-site \
-                --tag "${RELEASE_TAG}" \
-                --repo-b-dir "agent-layer-web"
-            )
-            (
-              cd "${repo_root}/agent-layer-web"
-              npm run build
-            )
-            python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
-            (
-              cd "${repo_root}/agent-layer-web"
-              git -c core.hooksPath=/dev/null add -A
-              if git -c core.hooksPath=/dev/null diff --cached --quiet; then
-                echo "no-changes" > "${state_file}"
-              else
-                git -c core.hooksPath=/dev/null commit -m "Publish site for ${RELEASE_TAG}"
-                echo "ready" > "${state_file}"
-              fi
-            )
-          }
-
           cd "${repo_root}/agent-layer-web"
           git config user.name "agent-layer-bot"
           git config user.email "agent-layer-bot@users.noreply.github.com"
 
           current_sha="$(git rev-parse HEAD)"
           printf '%s\n' "${current_sha}" > "${base_file}"
-          guard_no_newer_release_added
+          "${publish_website}" guard "${base_sha}"
 
           if [[ -f "${repo_root}/website-update/no-changes" ]]; then
             if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
@@ -707,7 +645,7 @@ jobs:
               exit 0
             fi
             echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); regenerating..."
-            regenerate_website
+            "${publish_website}" regenerate "${base_sha}" "${state_file}"
             exit 0
           fi
 
@@ -725,7 +663,7 @@ jobs:
           fi
 
           echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); regenerating against current main..."
-          regenerate_website
+          "${publish_website}" regenerate "${base_sha}" "${state_file}"
 
       - name: Checkout homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -887,63 +825,17 @@ jobs:
             env -u WEB_PUSH_TOKEN git -c core.hooksPath=/dev/null "$@"
           }
 
-          guard_no_newer_release_added() {
-            env -u WEB_PUSH_TOKEN python3 - "${RELEASE_TAG}" "${repo_root}/agent-layer-web" "${build_base_sha:-${staged_base_sha}}" <<'PY'
-          import json, pathlib, re, subprocess, sys
-          tag = sys.argv[1].lstrip("v")
-          target = tuple(int(x) for x in tag.split("."))
-          web_dir = pathlib.Path(sys.argv[2])
-          base_sha = sys.argv[3].strip()
-          vpath = web_dir / "versions.json"
-          if not vpath.exists():
-              sys.exit(0)
-          def parse_newer(raw_json):
-              out = set()
-              for item in json.loads(raw_json):
-                  m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(item))
-                  if m and tuple(int(g) for g in m.groups()) > target:
-                      out.add(str(item))
-              return out
-          current_newer = parse_newer(vpath.read_text())
-          base_newer = set()
-          if base_sha:
-              proc = subprocess.run(
-                  ["git", "-c", "core.hooksPath=/dev/null", "-C", str(web_dir), "show", f"{base_sha}:versions.json"],
-                  capture_output=True, text=True
-              )
-              if proc.returncode == 0 and proc.stdout.strip():
-                  base_newer = parse_newer(proc.stdout)
-          added_newer = sorted(current_newer - base_newer)
-          if added_newer:
-              print(f"::error::agent-layer-web gained newer release(s) {added_newer} after build-website; refusing to overwrite with older release v{tag}.", file=sys.stderr)
-              sys.exit(1)
-          PY
-          }
-
           # Regenerate and validate against latest origin/main without exposing WEB_PUSH_TOKEN
           # or enabling repo-controlled git hooks. Sets refresh_state to "no-changes" or "ready".
           refresh_state=""
+          refresh_state_file="${RUNNER_TEMP}/website-refresh-state"
           refresh_and_validate_website() {
             refresh_state=""
             git_no_token reset --hard origin/main
             git_no_token clean -fd
-            guard_no_newer_release_added
-            env -u WEB_PUSH_TOKEN npm ci
-            (
-              cd "${repo_root}"
-              env -u WEB_PUSH_TOKEN AL_NO_NETWORK=1 go run ./cmd/publish-site \
-                --tag "${RELEASE_TAG}" \
-                --repo-b-dir "agent-layer-web"
-            )
-            env -u WEB_PUSH_TOKEN npm run build
-            env -u WEB_PUSH_TOKEN python3 "${repo_root}/scripts/check-website-assets.py" "${repo_root}/agent-layer-web/build"
-            git_no_token add -A
-            if git_no_token diff --cached --quiet; then
-              refresh_state="no-changes"
-              return 0
-            fi
-            git_no_token commit -m "Publish site for ${RELEASE_TAG}"
-            refresh_state="ready"
+            env -u WEB_PUSH_TOKEN "${repo_root}/scripts/publish-website-update.sh" regenerate \
+              "${build_base_sha:-${staged_base_sha}}" "${refresh_state_file}"
+            refresh_state="$(<"${refresh_state_file}")"
           }
 
           cd "${repo_root}/agent-layer-web"

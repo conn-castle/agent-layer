@@ -137,16 +137,7 @@ def exercise(args, muse, label):
                         if row.get("correlation_facts", {}).get("tool_name") == "mcp__agent_layer__dispatch_start"), None)
         f.require(started is not None, "Builtin dispatch_start result missing")
         builtin_id = started["invocation_id"]
-        stopped = False
-        try:
-            result = json.loads(f.run([str(args.al), "dispatch", "wait", builtin_id, "--condition", "termination_confirmed"], work, env, case / "builtin-wait", timeout=90))
-            stopped = result.get("termination_confirmed", False)
-            f.require(stopped and result.get("state") == "completed", str(result))
-        finally:
-            if not stopped:
-                f.run([str(args.al), "dispatch", "cancel", builtin_id], work, env, case / "builtin-cancel")
-                proof = json.loads(f.run([str(args.al), "dispatch", "wait", builtin_id, "--condition", "termination_confirmed"], work, env, case / "builtin-stopped", timeout=90))
-                f.require(proof.get("termination_confirmed"), "Builtin fixture termination unconfirmed")
+        f.wait_for_dispatch(args.al, builtin_id, work, env, case, "builtin")
         builtin_record = json.loads((work / RUNS / builtin_id / "dispatch.json").read_text())
         f.require(list((data / "muse/sessions").glob("**/" + builtin_record["provider_session_id"] + "/session.jsonl")), "Builtin dispatch used the wrong native data home")
         f.require(builtin_record.get("parent_run_id") == "native-fixture-parent", "Builtin dispatch lost parent run context")
@@ -189,16 +180,7 @@ def exercise(args, muse, label):
         state["next_call"] = ("request_user_input", {"questions": [{"id": "fixture", "header": "Fixture", "question": "Choose", "options": [{"label": "One", "description": "First"}, {"label": "Two", "description": "Second"}]}]})
         started = json.loads(f.run([str(args.al), "dispatch", "start", "--agent", "muse", "--model", "fixture-model", "--prompt", "Ask fixture question"], work, env, case / "input-start"))
         invocation = started["invocation_id"]
-        stopped = False
-        try:
-            result = json.loads(f.run([str(args.al), "dispatch", "wait", invocation, "--condition", "termination_confirmed"], work, env, case / "input-wait", timeout=90))
-            stopped = result.get("termination_confirmed", False)
-            f.require(result.get("state") == "completed" and stopped, str(result))
-        finally:
-            if not stopped:
-                f.run([str(args.al), "dispatch", "cancel", invocation], work, env, case / "input-cancel")
-                proof = json.loads(f.run([str(args.al), "dispatch", "wait", invocation, "--condition", "termination_confirmed"], work, env, case / "input-stopped", timeout=90))
-                f.require(proof.get("termination_confirmed"), "Input fixture termination unconfirmed")
+        f.wait_for_dispatch(args.al, invocation, work, env, case, "input")
         (case / "model-inputs.json").write_text(json.dumps(state["model_inputs"], indent=2))
         outputs = [item.get("output") for raw in state["model_inputs"] for item in json.loads(raw).get("input", [])
                    if isinstance(item, dict) and item.get("type") == "function_call_output"]
@@ -216,7 +198,6 @@ def policy_lock(args, muse):
     """Exercise native persistent approval under the same OS lock used by sync."""
     import fcntl
     import queue
-    import signal
     import time
     import uuid
 

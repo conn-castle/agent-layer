@@ -656,18 +656,6 @@ assert_exit_nonzero() {
   fi
 }
 
-# run_capturing <var_name> <cmd...> — run command, store combined stdout+stderr
-# in the named variable. Returns the command's exit code.
-run_capturing() {
-  local __var_name="$1"
-  shift
-  local __rc=0
-  local __output
-  __output=$("$@" 2>&1) || __rc=$?
-  eval "$__var_name=\$__output"
-  return "$__rc"
-}
-
 # assert_output_contains <output> <pattern> <label> — check captured output
 # contains the given fixed string (not regex).
 assert_output_contains() {
