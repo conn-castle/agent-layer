@@ -400,7 +400,7 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		}
 		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
 	}
-	if session.State == sessionStateUnconfigured {
+	if sessionStartUnconfigured(session, current) {
 		if !terminalDispatchState(current.State) || activeClaimBlocksReplacement(current) {
 			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already active in run %s", session.Name, current.ID))
 		}
@@ -446,6 +446,32 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		return targetMeta{}, exitError(ExitConfig, fmt.Sprintf("dispatch conversation %q has unsupported provider %q", session.Name, session.Agent))
 	}
 	return target, nil
+}
+
+// sessionStartUnconfigured reports whether a conversation mapping never
+// persisted its start settings, covering both new unconfigured mappings and
+// pre-fix bare pending mappings left by a failed or interrupted Start.
+func sessionStartUnconfigured(session Session, current RunRecord) bool {
+	if session.State == sessionStateUnconfigured {
+		return true
+	}
+	if session.State != sessionStatePending || session.ProviderSessionID != "" || current.PreviousRunID != "" || current.LaunchDigest != "" {
+		return false
+	}
+	if current.Sandbox != session.Sandbox || current.IsolatedHomeID != session.IsolatedHomeID {
+		return true
+	}
+	return session.OriginWorkspaceRoot == "" &&
+		session.OriginWorkDir == "" &&
+		session.Model == "" &&
+		session.ReasoningEffort == "" &&
+		!session.TargetPinned &&
+		session.MaxDepth == 0 &&
+		session.SessionSkills == nil &&
+		session.SessionMCPID == "" &&
+		session.SessionMCPDigest == "" &&
+		session.Sandbox == "" &&
+		session.IsolatedHomeID == ""
 }
 
 // A missing reservation record can be cleared. Malformed IDs and unreadable

@@ -250,6 +250,23 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	mustUpdateRun(t, root, run.Record.ID, markLauncherDead)
 	requireDispatchExitCode(t, Continue(opts), ExitContinuationAcceptanceUnknown)
 	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &unconfigured.Name}), ExitContinuationAcceptanceUnknown)
+
+	// Pre-upgrade bare "pending" mappings (no origin or settings saved) also fail closed.
+	for _, sandbox := range []string{"", SandboxIsolated} {
+		legacyRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+		mustNoErr(t, err)
+		legacy, err := reserveSession(root, legacyRun, testDispatchSessionRetention)
+		mustNoErr(t, err)
+		legacyRun.Record.Sandbox = sandbox
+		legacyRun.Record.PromptDelivery = promptNotDelivered
+		settleRecord(&legacyRun.Record, dispatchStateFailed, recoveryRetrySafe)
+		mustNoErr(t, writeRunRecord(legacyRun.Dir, &legacyRun.Record))
+		legacy.State, legacy.ActiveRunID = sessionStatePending, ""
+		mustNoErr(t, persistSession(root, legacy))
+		cont := testContinueOpts(root, legacy.Name, "Follow-up", refuseWorkerLaunch(t, "legacy bare mapping continued"))
+		requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)
+		requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &legacy.Name}), ExitContinuationAcceptanceUnknown)
+	}
 }
 
 // TestRepeatedStartAfterInterruptedClaimGuidesInspect covers the crash window
