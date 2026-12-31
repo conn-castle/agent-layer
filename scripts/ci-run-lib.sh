@@ -5,6 +5,7 @@
 # Set run_full_code, run_doc_only and run_website_built for a ci.yml run.
 inspect_ci_run_jobs() {
   local repo="$1" run_id="$2" parsed
+  run_full_code=false run_doc_only=false run_website_built=false
   [[ -n "$run_id" ]] || return 1
   if ! parsed="$(
     gh api --paginate "repos/${repo}/actions/runs/${run_id}/jobs?per_page=100" |

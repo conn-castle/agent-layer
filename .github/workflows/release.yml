@@ -621,7 +621,7 @@ jobs:
         run: |
           set -euo pipefail
           repo_root="$(pwd)"
-          source ./scripts/publish-website-update.sh
+          publish_website="${repo_root}/scripts/publish-website-update.sh"
           state_file="${RUNNER_TEMP}/website-stage-state"
           base_file="${RUNNER_TEMP}/website-stage-base-sha"
           bundle_path="${repo_root}/website-update/website-update.bundle"
@@ -636,7 +636,7 @@ jobs:
 
           current_sha="$(git rev-parse HEAD)"
           printf '%s\n' "${current_sha}" > "${base_file}"
-          guard_no_newer_release_added "${base_sha}"
+          "${publish_website}" guard "${base_sha}"
 
           if [[ -f "${repo_root}/website-update/no-changes" ]]; then
             if [[ -n "${base_sha}" && "${current_sha}" == "${base_sha}" ]]; then
@@ -656,8 +656,7 @@ jobs:
           fi
 
           echo "agent-layer-web/main moved since build-website (${base_sha:-unknown} -> ${current_sha}); regenerating against current main..."
-          regenerate_website
-          echo "${refresh_state}" > "${state_file}"
+          "${publish_website}" regenerate "${state_file}"
 
       - name: Checkout homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -815,12 +814,22 @@ jobs:
               "$@"
           }
 
-          source ./scripts/publish-website-update.sh
+          git_no_token() {
+            env -u WEB_PUSH_TOKEN git -c core.hooksPath=/dev/null "$@"
+          }
+
+          # Website build code may have modified this checkout, so its scripts run
+          # as separate processes without the push credentials.
+          publish_website() {
+            env -u WEB_PUSH_TOKEN "${repo_root}/scripts/publish-website-update.sh" "$@"
+          }
+
           refresh_and_validate_website() {
             git_no_token reset --hard origin/main
             git_no_token clean -fd
-            guard_no_newer_release_added "${build_base_sha:-${staged_base_sha}}"
-            regenerate_website
+            publish_website guard "${build_base_sha:-${staged_base_sha}}"
+            publish_website regenerate "${RUNNER_TEMP}/website-refresh-state"
+            refresh_state="$(<"${RUNNER_TEMP}/website-refresh-state")"
           }
 
           cd "${repo_root}/agent-layer-web"
