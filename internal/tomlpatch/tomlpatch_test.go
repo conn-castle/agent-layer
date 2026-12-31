@@ -195,6 +195,8 @@ func TestEditorRenameAndDeleteKey(t *testing.T) {
 		{"move out of inline", "a = { z = 1.0, old = [1, 2] } # tail\n" + next, "a.old", "next.new", "a = { z = 1.0 } # tail\n\n# next table\n[next]\nnew = [1, 2]\nk = 1\n"},
 		{"move into inline", "old = 'x' # why\na = { z = 1.0 }\n", "old", "a.new", "# why\na = { new = 'x', z = 1.0 }\n"},
 		{"delete table keeps next comments", "[a]\nx = 1\n\n[a.old]\ny = 1\n# y = 2\n" + next, "a.old", "", "[a]\nx = 1\n\n" + next[1:]},
+		{"delete last tables after blank lines", "z = 1\n[a]\nx = 1\n\n\n[a.sub]\ny = 2\n", "a", "", "z = 1\n"},
+		{"delete last tables without final newline", "[a]\nx = 1\n\n[a.sub]\ny = 2", "a", "", "\n"},
 		{"delete key prunes parents", "[a]\n[a.b]\n# note\nold = 1\n" + next, "a.b.old", "", "# note\n" + next},
 		{"delete dotted keys", "a.old.x = 1\na.old.y = 2\na.z = 3 # z\n", "a.old", "", "a.z = 3 # z\n"},
 		{"delete inline keeps comments", "a = {\n  # z\n  z = 1.0, # one\n  old = \"},\"\n}\n", "a.old", "", "a = {\n  # z\n  z = 1.0, # one\n}\n"},
@@ -212,7 +214,20 @@ func TestEditorRenameAndDeleteKey(t *testing.T) {
 			require.Equal(t, tc.want, editor.String())
 		})
 	}
-	require.Error(t, NewEditor("a = 1").RenameKey([]string{"a"}, []string{"a", "b"}))
+	for _, input := range []string{
+		"from = 1\n", // beneath itself
+		"from.to = { a = 1 }\n[from.b]\nk = 1\n",
+		"to = { a = 1 }\n[from]\nk = 1\n",
+		"[from]\nk = 1\n[to]\nx.a = 1\n", // the header would precede the dotted keys
+	} {
+		to := []string{"to", "x", "b"}
+		if strings.HasPrefix(input, "from") {
+			to = []string{"from", "to", "b"}
+		}
+		editor := NewEditor(input)
+		require.Error(t, editor.RenameKey([]string{"from"}, to), input)
+		require.Equal(t, input, editor.String())
+	}
 }
 
 func TestMultilineValueEndIndex_CoversStringsArraysAndTables(t *testing.T) {
@@ -711,6 +726,7 @@ func TestEditorSetPathValue(t *testing.T) {
 		{"root comment", `model = "old" # keep`, []string{"model"}, "gpt-5", "model = \"gpt-5\" # keep\n"},
 		{"table comment", "[tui]\nstatus_line = [\"old\"] # keep", []string{"tui", "status_line"}, []string{"new"}, "[tui]\nstatus_line = [\"new\"] # keep\n"},
 		{"multiline value comment", "[tui]\nstatus_line = [\n  \"old\", # gone\n] # keep", []string{"tui", "status_line"}, []string{"new"}, "[tui]\nstatus_line = [\"new\"] # keep\n"},
+		{"unclosed value", "model = [1 # gone", []string{"model"}, "gpt-5", model},
 		{"quoted equals", `"custom=key" = "old" # keep`, []string{"custom=key"}, "new", "\"custom=key\" = \"new\" # keep\n"},
 		{"duplicate", "model = \"a\"\nmodel = \"b\"\n" + hooks, []string{"model"}, "gpt-5", model + hooks},
 		{"attached comments", hooks, []string{"model"}, "gpt-5", model + hooks},

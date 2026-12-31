@@ -384,10 +384,15 @@ func (e *Editor) DeleteKey(path []string) {
 		return
 	}
 	if !e.removeInlinePath(path) {
-		for _, table := range slices.Backward(e.Tables()) {
-			if table.Parsed && PathHasPrefix(table.Path, path) {
-				e.RemoveTable(table)
+		// Removing a table can shift or shorten the others, so find each anew.
+		for {
+			tables := slices.DeleteFunc(e.Tables(), func(table Table) bool {
+				return !table.Parsed || !PathHasPrefix(table.Path, path)
+			})
+			if len(tables) == 0 {
+				break
 			}
+			e.RemoveTable(tables[len(tables)-1])
 		}
 		e.RemoveNamespace(path)
 	}
@@ -396,10 +401,26 @@ func (e *Editor) DeleteKey(path []string) {
 
 // RenameKey moves the value at from, whichever TOML form declares it, to the
 // absent path to. Values keep their source text; comments attached to a key
-// move with it unless to is inside an inline table, which cannot hold them.
+// move with it unless to is inside an inline table, which cannot hold them. It
+// returns an error and leaves the document unchanged when the result would not
+// be valid TOML, such as a [table] moved into an inline table.
 func (e *Editor) RenameKey(from []string, to []string) error {
+	original := slices.Clone(e.Lines)
+	err := e.renameKey(from, to)
+	if err == nil {
+		var parsed map[string]any
+		err = toml.Unmarshal([]byte(e.String()), &parsed)
+	}
+	if err != nil {
+		e.Lines = original
+		return fmt.Errorf("cannot rename TOML key %s to %s: %w", FormatDottedKeyPath(from), FormatDottedKeyPath(to), err)
+	}
+	return nil
+}
+
+func (e *Editor) renameKey(from []string, to []string) error {
 	if len(from) == 0 || len(to) == 0 || PathHasPrefix(to, from) {
-		return fmt.Errorf("cannot rename TOML key %q to %q", FormatDottedKeyPath(from), FormatDottedKeyPath(to))
+		return fmt.Errorf("a key cannot be empty or move beneath itself")
 	}
 	last := len(from) - 1
 	sameParent := slices.Equal(from[:last], to[:len(to)-1])
@@ -990,7 +1011,8 @@ func valueEnd(source string, start int) (end int, delimiter int) {
 		if at < 0 {
 			at = len(source)
 		}
-		terminates := depth == 0 && (at == len(source) || source[at] == ',' || source[at] == '}')
+		// An unclosed value ends with the source.
+		terminates := at == len(source) || depth == 0 && (source[at] == ',' || source[at] == '}')
 		if end < 0 && (terminates || depth == 0 && source[at] == '#') {
 			end = start + len(strings.TrimRight(source[start:at], " \t\r\n"))
 		}
@@ -1001,7 +1023,7 @@ func valueEnd(source string, start int) (end int, delimiter int) {
 		case '#':
 			newline := strings.IndexByte(source[at:], '\n')
 			if newline < 0 {
-				return end, len(source)
+				newline = len(source) - at - 1
 			}
 			at += newline
 		case '[', '{':

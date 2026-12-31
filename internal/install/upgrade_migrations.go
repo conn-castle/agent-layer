@@ -541,6 +541,8 @@ func (inst *installer) executeDeleteMigration(relPath string, requireGeneratedWa
 	return true, nil
 }
 
+const configMigrationLayoutFmt = "the layout of %s cannot hold the migrated key; edit it manually, then rerun 'al upgrade': %w"
+
 func (inst *installer) executeConfigRenameKeyMigration(fromKey string, toKey string) (bool, error) {
 	if strings.TrimSpace(fromKey) == strings.TrimSpace(toKey) {
 		return false, nil
@@ -578,7 +580,10 @@ func (inst *installer) executeConfigRenameKeyMigration(fromKey string, toKey str
 		if _, removeErr := deleteNestedConfigValue(cfg, fromParts); removeErr != nil {
 			return false, removeErr
 		}
-		return true, editor.RenameKey(fromParts, toParts)
+		if err := editor.RenameKey(fromParts, toParts); err != nil {
+			return false, fmt.Errorf(configMigrationLayoutFmt, upgradeMigrationConfigPath, err)
+		}
+		return true, nil
 	})
 }
 
@@ -668,7 +673,7 @@ func patchMigrationConfig(data []byte, edit func(*tomlpatch.Editor) error) ([]by
 	}
 	var patched map[string]any
 	if err := tomlv2.Unmarshal([]byte(result), &patched); err != nil {
-		return nil, nil, fmt.Errorf("the layout of %s cannot hold the migrated key; edit it manually, then rerun 'al upgrade': %w", upgradeMigrationConfigPath, err)
+		return nil, nil, fmt.Errorf(configMigrationLayoutFmt, upgradeMigrationConfigPath, err)
 	}
 	return []byte(result), patched, nil
 }
