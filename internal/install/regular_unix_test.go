@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 

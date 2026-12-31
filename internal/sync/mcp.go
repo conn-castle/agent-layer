@@ -2,7 +2,6 @@ package sync
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -152,7 +152,7 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 				dispatchEnv := append(projection.BuiltInDispatchEnvVars(), config.RequiredAPIKeyEnvVars(project.Config)...)
 				for _, key := range dispatchEnv {
 					fallback := ""
-					if key == projection.EnvDispatchActive {
+					if key == alenv.EnvDispatchActive {
 						// Empty depth is invalid; an ordinary session starts at zero.
 						fallback = "0"
 					}
@@ -183,13 +183,7 @@ func cleanMCPConfig(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	var document struct {
-		GeneratedBy string `json:"_generatedBy"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		return nil //nolint:nilerr // Unparseable content is not ownership proof; preserve user data.
-	}
-	if document.GeneratedBy != projection.ProjectMCPGeneratedBy {
+	if !projection.IsGeneratedProjectMCP(data) {
 		return nil
 	}
 	if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {

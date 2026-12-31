@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
 const configRelPath = agentLayerDirName + "/" + configFileName
@@ -391,7 +392,7 @@ func detectVSCodeNoSyncStaleness(project readinessProject, cfg *config.Config, c
 		if readErr != nil {
 			return nil, readinessErr("read", settingsPath, readErr)
 		}
-		if projection.HasVSCodeManagedBlock(settingsData) {
+		if vscodesettings.HasManagedBlock(settingsData) {
 			latestGenerated = maxModTime(latestGenerated, settingsInfo.ModTime())
 		} else {
 			details = append(details, "missing Agent Layer managed block in "+projection.VSCodeSettingsPath)
@@ -475,13 +476,13 @@ func floatingDetails(serverIndex int, serverID string, field string, value strin
 
 func detectDisabledAgentArtifacts(project readinessProject, cfg *config.Config) (*UpgradeReadinessCheck, error) {
 	details := make([]string, 0)
-	for _, artifact := range projection.DisabledClientArtifacts(cfg.Agents) {
+	for _, artifact := range disabledClientArtifacts(cfg.Agents) {
 		found, err := hasDisabledArtifact(project, artifact)
 		if err != nil {
 			return nil, err
 		}
 		if found {
-			details = append(details, fmt.Sprintf("%s: %s", artifact.Client, artifact.RelPath))
+			details = append(details, fmt.Sprintf("%s: %s", artifact.client, artifact.relPath))
 		}
 	}
 	workspace, err := os.Open(project.root)
@@ -508,9 +509,9 @@ func detectDisabledAgentArtifacts(project readinessProject, cfg *config.Config) 
 
 // Exclusive skill roots need only an Lstat. Read file contents only through
 // real directories and only for regular files, never symlinks or FIFOs.
-func hasDisabledArtifact(project readinessProject, artifact projection.ClientArtifact) (bool, error) {
-	if artifact.Evidence == nil {
-		path := filepath.Join(project.root, artifact.RelPath)
+func hasDisabledArtifact(project readinessProject, artifact disabledArtifact) (bool, error) {
+	if artifact.evidence == nil {
+		path := filepath.Join(project.root, artifact.relPath)
 		_, err := project.sys.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -521,7 +522,7 @@ func hasDisabledArtifact(project readinessProject, artifact projection.ClientArt
 		return true, nil
 	}
 	current := project.root
-	parts := strings.Split(artifact.RelPath, "/")
+	parts := strings.Split(artifact.relPath, "/")
 	for i, part := range parts {
 		current = filepath.Join(current, part)
 		info, err := project.sys.Lstat(current)
@@ -539,7 +540,7 @@ func hasDisabledArtifact(project readinessProject, artifact projection.ClientArt
 	if err != nil {
 		return false, readinessErr("read", current, err)
 	}
-	matched, err := artifact.Evidence(data)
+	matched, err := artifact.evidence(data)
 	if err != nil {
 		return false, readinessErr("evaluate", current, err)
 	}

@@ -31,19 +31,6 @@ const (
 	ClientVSCode      = "vscode"
 )
 
-// Dispatch context names set at launch and forwarded to the dispatch MCP server.
-// They live here because internal/clients imports this package.
-const (
-	// EnvDispatchActive tracks the current Agent Dispatch nesting depth inside dispatched children.
-	EnvDispatchActive = alenv.EnvDispatchActive
-	// EnvDispatchMaxDepth forwards the effective per-conversation maximum dispatch depth cap to dispatched children.
-	EnvDispatchMaxDepth = "AL_DISPATCH_MAX_DEPTH"
-	// EnvRunID identifies the current Agent Layer run.
-	EnvRunID = "AL_RUN_ID"
-	// EnvRunDir is the current Agent Layer run's directory.
-	EnvRunDir = "AL_RUN_DIR"
-)
-
 const (
 	// EnvMCPSharedHome marks MCP server processes launched from a shared
 	// main-home configuration (such as Antigravity's .agy/.../mcp_config.json
@@ -457,10 +444,10 @@ func RootMCPExclusions(cfg config.Config, client string) []string {
 // snapshotting their values into generated configuration.
 func BuiltInDispatchEnvVars() []string {
 	return []string{
-		EnvDispatchActive,
-		EnvDispatchMaxDepth,
-		EnvRunID,
-		EnvRunDir,
+		alenv.EnvDispatchActive,
+		alenv.EnvDispatchMaxDepth,
+		alenv.EnvRunID,
+		alenv.EnvRunDir,
 		config.EnvWorkspaceRoot,
 		config.EnvNoUserConfig,
 		config.EnvXDGConfigHome,

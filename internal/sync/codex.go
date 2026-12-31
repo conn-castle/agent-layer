@@ -159,8 +159,6 @@ func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning,
 	}, nil
 }
 
-const codexRulesGeneratedPrefix = "# " + projection.GeneratedFileMarker + "\n# Source: .agent-layer/commands.allow\n"
-
 // writeCodexRules generates .codex/rules/default.rules.
 func writeCodexRules(sys System, root string, project *config.ProjectConfig) error {
 	content := buildCodexRules(project)
@@ -261,7 +259,7 @@ func cleanCodexRules(sys System, root string) error {
 		}
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if !strings.HasPrefix(string(data), codexRulesGeneratedPrefix) {
+	if !projection.IsGeneratedCodexRules(data) {
 		return nil
 	}
 	if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -915,7 +913,7 @@ func tomlInlineTable(values map[string]string) string {
 
 func buildCodexRules(project *config.ProjectConfig) string {
 	var builder strings.Builder
-	builder.WriteString(codexRulesGeneratedPrefix)
+	builder.WriteString(projection.CodexRulesGeneratedPrefix)
 	builder.WriteString("# Regenerate: al sync\n\n")
 
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)

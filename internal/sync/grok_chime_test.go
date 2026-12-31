@@ -10,9 +10,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 )
+
+const wantGrokChimeHook = `{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "al hook chime grok || { echo 'agent-layer chime handler unavailable' >&2; true; } # agent-layer-chime",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+`
 
 func TestWriteGrokChimeHookWritesManagedStopHook(t *testing.T) {
 	t.Parallel()
@@ -30,12 +47,8 @@ func TestWriteGrokChimeHookWritesManagedStopHook(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read hook: %v", err)
 	}
-	got := string(data)
-	if !strings.Contains(got, agentLayerGrokChimeCommand) {
-		t.Fatalf("expected managed grok chime command, got:\n%s", got)
-	}
-	if !strings.Contains(got, `"Stop"`) {
-		t.Fatalf("expected Stop hook event, got:\n%s", got)
+	if string(data) != wantGrokChimeHook {
+		t.Fatalf("unexpected managed grok chime hook:\n%s", data)
 	}
 	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("idempotent writeGrokChimeHook: %v", err)
@@ -270,7 +283,7 @@ func TestWriteGrokChimeHookOwnsReformattedManagedContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read hook: %v", err)
 	}
-	if !bytes.Equal(data, chime.GrokHookDocument()) {
+	if string(data) != wantGrokChimeHook {
 		t.Fatalf("expected current managed hook contents, got:\n%s", data)
 	}
 

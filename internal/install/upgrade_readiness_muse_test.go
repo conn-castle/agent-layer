@@ -24,7 +24,7 @@ func TestReadinessMuseVSCodeSharedMCPWithoutClaude(t *testing.T) {
 			base := time.Now().Add(-time.Hour)
 			require.NoError(t, os.Chtimes(configPath, base, base))
 			require.NoError(t, os.MkdirAll(filepath.Join(root, ".vscode"), 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "settings.json"), []byte("// >>> agent-layer\n// <<< agent-layer\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "settings.json"), []byte("{\n  // >>> agent-layer\n  // <<< agent-layer\n}\n"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "mcp.json"), []byte("{}"), 0o600))
 			if state == "unchanged MCP" || state == "fresh" {
 				path := filepath.Join(root, ".mcp.json")
@@ -67,7 +67,7 @@ func TestReadinessSharedSkillsDoNotRequireGeneratedMarker(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, []byte("---\nname: alpha\ndescription: Example.\n---\n"), 0o600))
 			}
 			require.NoError(t, os.MkdirAll(filepath.Join(root, ".vscode"), 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "settings.json"), []byte("// >>> agent-layer\n// <<< agent-layer\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "settings.json"), []byte("{\n  // >>> agent-layer\n  // <<< agent-layer\n}\n"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "mcp.json"), []byte("{}"), 0o600))
 			checks, err := buildUpgradeReadinessChecks(readinessProject{root, RealSystem{}})
 			require.NoError(t, err)

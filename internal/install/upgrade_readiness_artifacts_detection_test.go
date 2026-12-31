@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -140,7 +140,7 @@ func TestDetectDisabledAgentArtifacts_FindsManagedArtifacts(t *testing.T) {
 
 	codexFiles := map[string]string{
 		filepath.Join(root, ".codex", "config.toml"):                 "# GENERATED FILE\n",
-		filepath.Join(root, ".codex", "rules", "default.rules"):      "# GENERATED FILE\n",
+		filepath.Join(root, ".codex", "rules", "default.rules"):      "# GENERATED FILE\n# Source: .agent-layer/commands.allow\n",
 		filepath.Join(root, ".codex", "skills", "alpha", "SKILL.md"): "<!--\n  GENERATED FILE\n-->\n",
 		filepath.Join(root, ".agent", "skills", "beta", "SKILL.md"):  "<!--\n  GENERATED FILE\n-->\n",
 	}
@@ -430,6 +430,36 @@ func TestDetectDisabledAgentArtifactsPreservesHandwrittenMuseDispatch(t *testing
 	if check != nil {
 		t.Fatalf("unowned settings reported: %#v", check)
 	}
+}
+
+func TestDetectDisabledAgentArtifacts_RequiresOwnership(t *testing.T) {
+	check := func(path, data string, want bool) {
+		t.Helper()
+		root := t.TempDir()
+		writeTransitionFile(t, root, path, []byte(data))
+		finding, err := detectDisabledAgentArtifacts(readinessProject{root, RealSystem{}}, &config.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := finding != nil && strings.Contains(strings.Join(finding.Details, "\n"), path); got != want {
+			t.Errorf("%s reported = %t, want %t: %+v", path, got, want, finding)
+		}
+	}
+
+	check(".vscode/settings.json", "{\r\n  // >>> agent-layer\r\n  // <<< agent-layer\r\n}\r\n", true)
+	check(".vscode/settings.json", "{\n// >>> agent-layer\n// <<< agent-layer\n// >>> agent-layer\n// <<< agent-layer\n}", true)
+	check(".vscode/settings.json", `{"note": "// >>> agent-layer // <<< agent-layer"}`, false)
+	check(".codex/rules/default.rules", "# mine\n# GENERATED FILE\n", false)
+	check(".grok/config.toml", "# GENERATED FILE — MAY CONTAIN SECRETS\n", true)
+	check(".grok/config.toml", "# mine\n# GENERATED FILE\n", false)
+	check(".mcp.json", `{"_generatedBy":"agent-layer","mcpServers":{}}`, true)
+	check(".mcp.json", `{"mcpServers":{"agent-layer":{"command":"al","args":["mcp-prompts"]}}}`, true)
+	check(".mcp.json", `{"_generatedBy":"other","mcpServers":{"agent-layer":{"command":"al"}}}`, false)
+
+	const museHook = `"command":"al hook muse-mcp '/repo' # agent-layer-mcp-approvals"`
+	check(".muse/hooks.json", `{"hooks":{"PermissionRequest":[{"hooks":[{"command":"mine"},{`+museHook+`}]}]}}`, true)
+	check(".muse/hooks.json", `{"note":{`+museHook+`},"hooks":{"PermissionRequest":[{"hooks":[{"command":"mine"}]}]}}`, false)
+	check(".muse/hooks.json", `{"hooks":{"PermissionRequest":[{"hooks":[{`+museHook, true)
 }
 
 func TestDetectDisabledAgentArtifacts_ClaudeOwnedSkillRoot(t *testing.T) {

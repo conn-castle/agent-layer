@@ -15,10 +15,8 @@ import (
 )
 
 const (
-	grokMCPServersKey       = "mcp_servers"
-	grokGeneratedMarker     = "# " + projection.GeneratedFileMarker + "\n"
-	grokLegacyGeneratedLine = "# " + projection.GeneratedFileMarker + " — MAY CONTAIN SECRETS\n"
-	grokHeader              = grokGeneratedMarker + `# MAY CONTAIN SECRETS. This file is gitignored; do not commit or share it.
+	grokMCPServersKey = "mcp_servers"
+	grokHeader        = projection.GrokConfigGeneratedPrefix + `# MAY CONTAIN SECRETS. This file is gitignored; do not commit or share it.
 # Source: .agent-layer/config.toml
 # Regenerate: al sync
 
@@ -64,7 +62,7 @@ func ensureGrokConfigTarget(sys System, grokDir, path string) error {
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if !grokConfigIsManaged(existing) {
+	if !projection.IsGeneratedGrokConfig(existing) {
 		return fmt.Errorf(messages.SyncGrokConfigOwnershipConflictFmt, path)
 	}
 	return nil
@@ -96,11 +94,6 @@ func validateGrokConfigFile(sys System, path string) (bool, error) {
 		return false, fmt.Errorf(messages.SyncGrokConfigTargetConflictFmt, path)
 	}
 	return true, nil
-}
-
-func grokConfigIsManaged(data []byte) bool {
-	return bytes.HasPrefix(data, []byte(grokGeneratedMarker)) ||
-		bytes.HasPrefix(data, []byte(grokLegacyGeneratedLine))
 }
 
 func buildGrokConfig(project *config.ProjectConfig, options projection.DispatchLauncherOptions) (string, error) {
@@ -245,7 +238,7 @@ func cleanGrokOutputs(sys System, root string) error {
 		if readErr != nil {
 			return fmt.Errorf(messages.SyncReadFailedFmt, path, readErr)
 		}
-		if grokConfigIsManaged(data) {
+		if projection.IsGeneratedGrokConfig(data) {
 			if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 			}

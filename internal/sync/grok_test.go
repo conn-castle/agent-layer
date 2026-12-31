@@ -312,8 +312,8 @@ func TestWriteGrokConfigRecognizesStableAndLegacyGeneratedMarkers(t *testing.T) 
 	project := &config.ProjectConfig{Env: map[string]string{}}
 
 	for _, existing := range []string{
-		grokGeneratedMarker + "# Header wording changed in a later release\ncustom = true\n",
-		grokLegacyGeneratedLine + "# This file is gitignored. Do not commit or share it.\n",
+		"# GENERATED FILE\n# Header wording changed in a later release\ncustom = true\n",
+		"# GENERATED FILE — MAY CONTAIN SECRETS\n# This file is gitignored. Do not commit or share it.\n",
 	} {
 		root := t.TempDir()
 		grokDir := filepath.Join(root, ".grok")
@@ -336,7 +336,7 @@ func TestWriteGrokConfigRecognizesStableAndLegacyGeneratedMarkers(t *testing.T) 
 		}
 	}
 
-	if grokConfigIsManaged([]byte("# Personal config\n# GENERATED FILE\n")) {
+	if projection.IsGeneratedGrokConfig([]byte("# Personal config\n# GENERATED FILE\n")) {
 		t.Fatal("generated marker away from the first line must not claim a user-owned config")
 	}
 }
