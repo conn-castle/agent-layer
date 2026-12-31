@@ -600,7 +600,7 @@ func TestCodexCostUsesRequestLevelUsageAndReconcilesChildren(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dispatch, "child.stdout"), []byte(execOutput), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cost, err := codexAttemptCost(stage)
+	cost, err := codexAttemptCostForMode(stage, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,9 +756,9 @@ func TestCodexCostRejectsDispatchWithoutRequestLevelSessionEvidence(t *testing.T
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexAttemptCost(stage); err == nil ||
+	if _, err := codexAttemptCostForMode(stage, false); err == nil ||
 		!strings.Contains(err.Error(), `dispatch session "missing-session" has no captured request-level session evidence`) {
-		t.Fatalf("codexAttemptCost() error = %v", err)
+		t.Fatalf("codexAttemptCostForMode() error = %v", err)
 	}
 }
 
@@ -791,7 +791,7 @@ func TestCodexCostOmitsCallerCancelledSessionWithoutUsage(t *testing.T) {
 		"continued.json": callerCancel,
 		"preflight.json": []byte(`{"id":"codex-mcp-preflight"}`),
 	})
-	cost, err := codexAttemptCost(stage)
+	cost, err := codexAttemptCostForMode(stage, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,7 +817,7 @@ func TestCodexCostBillsCallerCancelledSessionWithCompleteUsage(t *testing.T) {
 		"cancelled.json": []byte(`{"provider_session_id":"cancelled-session","state":"cancelled","terminal_reason":"cancelled by caller"}`),
 		"continued.json": []byte(`{"provider_session_id":"cancelled-session","state":"completed"}`),
 	})
-	cost, err := codexAttemptCost(stage)
+	cost, err := codexAttemptCostForMode(stage, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +920,7 @@ func TestCodexCostRejectsNoUsageWithoutProvenCallerCancellation(t *testing.T) {
 			want:       "decode codex session",
 		},
 	} {
-		if _, err := codexAttemptCost(writeCodexCostStage(t, test.sessions, test.dispatches)); err == nil ||
+		if _, err := codexAttemptCostForMode(writeCodexCostStage(t, test.sessions, test.dispatches), false); err == nil ||
 			!strings.Contains(err.Error(), test.want) {
 			t.Fatalf("%s error = %v", test.name, err)
 		}
@@ -954,7 +954,7 @@ func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T
 		}
 	}
 	coordinator := 3.0
-	cost, err := treatmentClaudeCost(stage, &coordinator)
+	cost, err := treatmentClaudeCostForMode(stage, &coordinator, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -969,7 +969,7 @@ func TestClaudeCostUsesProviderReportedCoordinatorAndDispatchTotals(t *testing.T
 	if err := os.Remove(filepath.Join(dispatch, "1.stdout")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := treatmentClaudeCost(stage, &coordinator); err == nil ||
+	if _, err := treatmentClaudeCostForMode(stage, &coordinator, false); err == nil ||
 		!strings.Contains(err.Error(), "1 of 2 dispatch sessions") {
 		t.Fatalf("incomplete Claude billing error = %v", err)
 	}

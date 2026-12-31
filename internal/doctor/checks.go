@@ -94,7 +94,7 @@ var bareSemverVersionRE = regexp.MustCompile(`^v?(\d+\.\d+\.\d+)$`)
 
 // museVersionRE matches the first X.Y.Z triple anywhere in `muse --version`
 // output.
-var museVersionRE = regexp.MustCompile(`\b(\d+\.\d+\.\d+)\b`)
+var museVersionRE = regexp.MustCompile(`\b\d+\.\d+\.\d+\b`)
 
 // parseCLIVersion extracts the bare X.Y.Z version from a CLI's `--version`
 // output. It accepts both the bare form (`1.0.2`) and the binary-prefixed line
@@ -108,11 +108,6 @@ func parseCLIVersion(output string, prefixedRE *regexp.Regexp) string {
 		return match[1]
 	}
 	return ""
-}
-
-// CheckStructure verifies the project directory.
-func CheckStructure(root string) []Result {
-	return CheckStructureForWorkspace(root, root)
 }
 
 // CheckStructureForWorkspace verifies project and linked-worktree storage.
@@ -150,15 +145,10 @@ func CheckStructureForWorkspace(configRoot, workspaceRoot string) []Result {
 	return results
 }
 
-// CheckConfig returns a lenient config on validation failures so downstream
-// checks can still run. CheckConfigForWorkspace also reports which inputs loaded.
-func CheckConfig(root string) ([]Result, *config.ProjectConfig) {
-	results, load := CheckConfigForWorkspace(root, root)
-	return results, load.Config
-}
-
 // CheckConfigForWorkspace validates configuration loaded from configRoot while
-// binding workspace placeholders (such as AL_REPO_ROOT) to workspaceRoot.
+// binding workspace placeholders (such as AL_REPO_ROOT) to workspaceRoot. On
+// validation failures it returns a lenient config so downstream checks can
+// still run, and reports which inputs loaded.
 func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, ConfigLoadStatus) {
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
@@ -410,83 +400,88 @@ func CheckAgents(ctx context.Context, cfg *config.ProjectConfig) []Result {
 	return results
 }
 
-// CheckMuseBinary verifies that Muse exists and meets the tested version floor.
-func CheckMuseBinary(ctx context.Context) []Result {
-	path, err := lookPathFunc(muse.ExecutableName)
+// binaryVersionCheck describes one provider CLI's version requirement and how
+// each outcome is reported.
+type binaryVersionCheck struct {
+	executable string
+	minimum    string
+	// failStatus is reported for every outcome other than a supported version.
+	failStatus Status
+	// parse extracts the bare X.Y.Z version, or "" when there is none.
+	parse func(output string) string
+
+	notFound, versionUnknown       string
+	versionFailedFmt, versionOKFmt string
+	// tooOldFmt receives the installed and minimum versions.
+	tooOldFmt string
+	// compareFailed describes a version that cannot be compared. When nil, such
+	// a version is reported as too old.
+	compareFailed func(versionValue string, err error) string
+
+	installRecommend, versionRecommend, upgradeRecommend string
+}
+
+// run verifies that the executable exists and meets the minimum version.
+func (c binaryVersionCheck) run(ctx context.Context) []Result {
+	fail := func(message, recommendation string) []Result {
+		return []Result{{Status: c.failStatus, CheckName: messages.DoctorCheckNameAgents, Message: message, Recommendation: recommendation}}
+	}
+	path, err := lookPathFunc(c.executable)
 	if err != nil {
-		return []Result{{Status: StatusWarn, CheckName: messages.DoctorCheckNameAgents, Message: "Muse binary not found", Recommendation: "Install Muse Code 1.3.0 or newer, then run al doctor again."}}
+		return fail(c.notFound, c.installRecommend)
 	}
 	output, err := commandOutputFunc(ctx, path, "--version")
 	if err != nil {
-		msg := config.RedactSecrets(fmt.Sprintf("Muse version check failed: %v", err), config.CollectAPIKeySecrets(os.Environ(), nil)...)
-		return []Result{{Status: StatusWarn, CheckName: messages.DoctorCheckNameAgents, Message: msg}}
+		return fail(config.RedactSecrets(fmt.Sprintf(c.versionFailedFmt, err), config.CollectAPIKeySecrets(os.Environ(), nil)...), c.versionRecommend)
 	}
-	match := museVersionRE.FindStringSubmatch(string(output))
-	if len(match) != 2 {
-		return []Result{{Status: StatusWarn, CheckName: messages.DoctorCheckNameAgents, Message: "Muse version could not be parsed"}}
+	versionValue := c.parse(string(output))
+	if versionValue == "" {
+		return fail(c.versionUnknown, c.versionRecommend)
 	}
-	cmp, err := version.Compare(match[1], muse.SupportedVersion)
+	cmp, err := version.Compare(versionValue, c.minimum)
+	if err != nil && c.compareFailed != nil {
+		return fail(c.compareFailed(versionValue, err), c.versionRecommend)
+	}
 	if err != nil || cmp < 0 {
-		return []Result{{Status: StatusWarn, CheckName: messages.DoctorCheckNameAgents, Message: fmt.Sprintf("Muse %s is older than tested version %s", match[1], muse.SupportedVersion), Recommendation: "Upgrade Muse Code."}}
+		return fail(fmt.Sprintf(c.tooOldFmt, versionValue, c.minimum), c.upgradeRecommend)
 	}
-	return []Result{{Status: StatusOK, CheckName: messages.DoctorCheckNameAgents, Message: fmt.Sprintf("Muse %s is installed", match[1])}}
+	return []Result{{Status: StatusOK, CheckName: messages.DoctorCheckNameAgents, Message: fmt.Sprintf(c.versionOKFmt, versionValue)}}
+}
+
+// CheckMuseBinary verifies that Muse exists and meets the tested version floor.
+func CheckMuseBinary(ctx context.Context) []Result {
+	return binaryVersionCheck{
+		executable:       muse.ExecutableName,
+		minimum:          muse.SupportedVersion,
+		failStatus:       StatusWarn,
+		parse:            museVersionRE.FindString,
+		notFound:         "Muse binary not found",
+		versionUnknown:   "Muse version could not be parsed",
+		versionFailedFmt: "Muse version check failed: %v",
+		versionOKFmt:     "Muse %s is installed",
+		tooOldFmt:        "Muse %s is older than tested version %s",
+		installRecommend: "Install Muse Code 1.3.0 or newer, then run al doctor again.",
+		upgradeRecommend: "Upgrade Muse Code.",
+	}.run(ctx)
 }
 
 // CheckAntigravityBinary verifies that agy exists and is at least v1.0.0.
 func CheckAntigravityBinary(ctx context.Context) []Result {
-	path, err := lookPathFunc("agy")
-	if err != nil {
-		return []Result{{
-			Status:         StatusFail,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        messages.DoctorAntigravityNotFound,
-			Recommendation: messages.DoctorAntigravityInstallRecommend,
-		}}
-	}
-	output, err := commandOutputFunc(ctx, path, "--version")
-	if err != nil {
-		msg := config.RedactSecrets(fmt.Sprintf(messages.DoctorAntigravityVersionFailedFmt, err), config.CollectAPIKeySecrets(os.Environ(), nil)...)
-		return []Result{{
-			Status:         StatusFail,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        msg,
-			Recommendation: messages.DoctorAntigravityInstallRecommend,
-		}}
-	}
-	versionText := string(output)
-	// parseCLIVersion strips any optional `v` prefix and accepts both the bare
-	// (`1.0.2`) and `agy`-prefixed output shapes, yielding a bare X.Y.Z triple.
-	versionValue := parseCLIVersion(versionText, agyVersionRE)
-	if versionValue == "" {
-		return []Result{{
-			Status:         StatusFail,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        messages.DoctorAntigravityVersionUnknown,
-			Recommendation: messages.DoctorAntigravityInstallRecommend,
-		}}
-	}
-	cmp, err := version.Compare(versionValue, "1.0.0")
-	if err != nil {
-		return []Result{{
-			Status:         StatusFail,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        messages.DoctorAntigravityVersionUnknown,
-			Recommendation: messages.DoctorAntigravityInstallRecommend,
-		}}
-	}
-	if cmp < 0 {
-		return []Result{{
-			Status:         StatusFail,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorAntigravityVersionTooOldFmt, versionValue),
-			Recommendation: messages.DoctorAntigravityInstallRecommend,
-		}}
-	}
-	return []Result{{
-		Status:    StatusOK,
-		CheckName: messages.DoctorCheckNameAgents,
-		Message:   fmt.Sprintf(messages.DoctorAntigravityVersionOKFmt, versionValue),
-	}}
+	return binaryVersionCheck{
+		executable:       "agy",
+		minimum:          "1.0.0",
+		failStatus:       StatusFail,
+		parse:            func(output string) string { return parseCLIVersion(output, agyVersionRE) },
+		notFound:         messages.DoctorAntigravityNotFound,
+		versionUnknown:   messages.DoctorAntigravityVersionUnknown,
+		versionFailedFmt: messages.DoctorAntigravityVersionFailedFmt,
+		versionOKFmt:     messages.DoctorAntigravityVersionOKFmt,
+		tooOldFmt:        messages.DoctorAntigravityVersionTooOldFmt,
+		compareFailed:    func(string, error) string { return messages.DoctorAntigravityVersionUnknown },
+		installRecommend: messages.DoctorAntigravityInstallRecommend,
+		versionRecommend: messages.DoctorAntigravityInstallRecommend,
+		upgradeRecommend: messages.DoctorAntigravityInstallRecommend,
+	}.run(ctx)
 }
 
 var grokVersionRE = regexp.MustCompile(`(?m)^grok(?:\s+version)?\s+v?(\d+\.\d+\.\d+)\b`)
@@ -495,64 +490,30 @@ var grokVersionRE = regexp.MustCompile(`(?m)^grok(?:\s+version)?\s+v?(\d+\.\d+\.
 // Missing or old binaries are warnings: Grok remains usable to configure, and
 // the user can still install or upgrade the CLI.
 func CheckGrokBinary(ctx context.Context) []Result {
-	path, err := lookPathFunc("grok")
-	if err != nil {
-		return []Result{{
-			Status:         StatusWarn,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        messages.DoctorGrokNotFound,
-			Recommendation: grokInstallRecommend(),
-		}}
-	}
-	output, err := commandOutputFunc(ctx, path, "--version")
-	if err != nil {
-		msg := config.RedactSecrets(fmt.Sprintf(messages.DoctorGrokVersionFailedFmt, err), config.CollectAPIKeySecrets(os.Environ(), nil)...)
-		return []Result{{
-			Status:         StatusWarn,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        msg,
-			Recommendation: grokInstallRecommend(),
-		}}
-	}
-	versionText := string(output)
-	versionValue := parseCLIVersion(versionText, grokVersionRE)
-	if versionValue == "" {
-		return []Result{{
-			Status:         StatusWarn,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        messages.DoctorGrokVersionUnknown,
-			Recommendation: grokInstallRecommend(),
-		}}
-	}
-	cmp, err := version.Compare(versionValue, grok.SupportedVersion)
-	if err != nil {
-		// parseCLIVersion only yields digit triples, so the only possible
-		// failure is a segment overflowing int. Report the bare strconv error
-		// without version.Compare's segment wrapper so the message is unchanged.
-		var segmentErr *strconv.NumError
-		if errors.As(err, &segmentErr) {
-			err = segmentErr
-		}
-		return []Result{{
-			Status:         StatusWarn,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorGrokVersionCompareFailedFmt, versionValue, err),
-			Recommendation: grokInstallRecommend(),
-		}}
-	}
-	if cmp < 0 {
-		return []Result{{
-			Status:         StatusWarn,
-			CheckName:      messages.DoctorCheckNameAgents,
-			Message:        fmt.Sprintf(messages.DoctorGrokVersionTooOldFmt, versionValue, grok.SupportedVersion),
-			Recommendation: grokInstallRecommend(),
-		}}
-	}
-	return []Result{{
-		Status:    StatusOK,
-		CheckName: messages.DoctorCheckNameAgents,
-		Message:   fmt.Sprintf(messages.DoctorGrokVersionOKFmt, versionValue),
-	}}
+	return binaryVersionCheck{
+		executable:       "grok",
+		minimum:          grok.SupportedVersion,
+		failStatus:       StatusWarn,
+		parse:            func(output string) string { return parseCLIVersion(output, grokVersionRE) },
+		notFound:         messages.DoctorGrokNotFound,
+		versionUnknown:   messages.DoctorGrokVersionUnknown,
+		versionFailedFmt: messages.DoctorGrokVersionFailedFmt,
+		versionOKFmt:     messages.DoctorGrokVersionOKFmt,
+		tooOldFmt:        messages.DoctorGrokVersionTooOldFmt,
+		compareFailed: func(versionValue string, err error) string {
+			// parseCLIVersion only yields digit triples, so the only possible
+			// failure is a segment overflowing int. Report the bare strconv error
+			// without version.Compare's segment wrapper so the message is unchanged.
+			var segmentErr *strconv.NumError
+			if errors.As(err, &segmentErr) {
+				err = segmentErr
+			}
+			return fmt.Sprintf(messages.DoctorGrokVersionCompareFailedFmt, versionValue, err)
+		},
+		installRecommend: grokInstallRecommend(),
+		versionRecommend: grokInstallRecommend(),
+		upgradeRecommend: grokInstallRecommend(),
+	}.run(ctx)
 }
 
 func grokInstallRecommend() string {

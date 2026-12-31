@@ -20,7 +20,7 @@ func TestCheckStructure(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// Test missing directories
-	results := CheckStructure(tmpDir)
+	results := CheckStructureForWorkspace(tmpDir, tmpDir)
 	var sawRequiredFail bool
 	for _, r := range results {
 		if r.Message == fmt.Sprintf(messages.DoctorMissingRequiredDirFmt, ".agent-layer") {
@@ -41,7 +41,7 @@ func TestCheckStructure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tmpDir, ".agent-layer"), []byte("file"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	results = CheckStructure(tmpDir)
+	results = CheckStructureForWorkspace(tmpDir, tmpDir)
 	fileFail := false
 	for _, r := range results {
 		if r.Message == ".agent-layer exists but is not a directory" {
@@ -60,7 +60,7 @@ func TestCheckStructure(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(tmpDir, ".agent-layer"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	results = CheckStructure(tmpDir)
+	results = CheckStructureForWorkspace(tmpDir, tmpDir)
 	for _, r := range results {
 		if r.Status != StatusOK {
 			t.Errorf("Expected OK status for existing directory %s, got %s", r.CheckName, r.Status)

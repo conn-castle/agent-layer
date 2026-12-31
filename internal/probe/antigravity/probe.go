@@ -3,11 +3,9 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -17,22 +15,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	clientantigravity "github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/probe"
 )
 
 const (
 	probePrompt          = "List the contents of any AGENTS.md you see, then summarize what skills you have access to (just names). State each MCP server name you can see. Finally, call the " + probe.FixtureToolName + " tool and report exactly what it returns."
 	maxProbeLogTailBytes = 1024 * 1024
-	// probeRunTimeout bounds one probe run. Exceeding it is recorded as an
-	// explicit timeout result rather than being conflated with a failed run.
-	probeRunTimeout = 45 * time.Second
 )
-
-// Probe runs a contained Antigravity capability probe under tmpRoot.
-func Probe(ctx context.Context, tmpRoot string) (*Result, error) {
-	return ProbeWithOptions(ctx, tmpRoot, probe.Auth{})
-}
 
 // ProbeWithOptions runs a contained Antigravity capability probe using project authentication.
 // Raw provider execution happens inside a private temporary staging directory
@@ -42,48 +31,20 @@ func ProbeWithOptions(ctx context.Context, tmpRoot string, auth probe.Auth) (*Re
 }
 
 func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, auth probe.Auth) (*Result, error) {
-	if tmpRoot == "" {
-		return nil, errors.New("antigravity probe requires a temporary root")
-	}
-	output, err := probe.NewOutput("Antigravity", outputLimit)
+	run, err := probe.NewContained(tmpRoot, "Antigravity", "agy", outputLimit, auth, clientantigravity.EnvAPIKey)
 	if err != nil {
 		return nil, err
 	}
-	agyPath, err := exec.LookPath("agy")
-	if err != nil {
-		return nil, fmt.Errorf("antigravity probe requires agy on PATH: %w", err)
-	}
-	probedAt := time.Now().UTC()
-	probeDir, err := probe.CreateDir(tmpRoot, "antigravity", probedAt)
-	if err != nil {
-		return nil, err
-	}
-	published := false
-	defer func() {
-		if !published {
-			_ = os.RemoveAll(probeDir)
-		}
-	}()
+	defer run.Close()
 
-	stageDir, err := probe.CreateStagingDir("antigravity", tmpRoot)
+	fixture, err := probeMCPFixtureCommand(run.StageDir)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(stageDir) }()
-
-	fixture, err := probeMCPFixtureCommand(stageDir)
+	stageWorkspaceDir, stageGeminiDir, stageLogDir, err := seedProbeWorkspace(run.StageDir, fixture, auth.APIKey != "")
 	if err != nil {
 		return nil, err
 	}
-	stageWorkspaceDir, stageGeminiDir, stageLogDir, err := seedProbeWorkspace(stageDir, fixture, auth.APIKey != "")
-	if err != nil {
-		return nil, err
-	}
-
-	env, secrets := auth.Environment(clientantigravity.EnvAPIKey)
-	version := probe.DetectVersion(ctx, agyPath, secrets)
-	runCtx, cancel := context.WithTimeout(ctx, probeRunTimeout)
-	defer cancel()
 
 	// Probe-only: headless agy cannot prompt for the command permission the
 	// fixed prompt needs. Pair auto-approval with --sandbox so the bypass
@@ -105,65 +66,43 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 		if cleanupSettings != nil {
 			defer cleanupSettings()
 		}
+		run.Env = clients.SetEnv(run.Env, clientantigravity.EnvAPIKey, auth.APIKey)
 	}
 	args = append(args, "--print", probePrompt)
-	// #nosec G204 -- agyPath is resolved from exec.LookPath("agy") and is the explicit probe target.
-	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
-	cmd := exec.Command(agyPath, args...)
-	cmd.Dir = stageWorkspaceDir
-	if auth.APIKey != "" {
-		env = clients.SetEnv(env, clientantigravity.EnvAPIKey, auth.APIKey)
-	}
-	env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
-	cmd.Env = env
-	cmd.Stdout = &output.Stdout
-	cmd.Stderr = &output.Stderr
+	run.Env = append(run.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=1", probe.FixtureMarkerEnvVar+"="+fixture.MarkerPath)
+	outcome := run.Run(ctx, stageWorkspaceDir, fixture.MarkerPath, args...)
 
-	start := time.Now()
-	runErr := ownedprocess.Run(runCtx, cmd)
-	elapsed := time.Since(start)
-	exitCode := probe.ExitCode(runErr)
-	mcpInvoked := probe.FixtureInvoked(fixture.MarkerPath)
-
-	stdoutBytes, stderrBytes := output.Redacted(secrets)
-	redactedStdout := string(stdoutBytes)
 	stageLogPath, rawLogText, logErr := latestLogText(stageLogDir)
-	logText := config.RedactSecrets(rawLogText, secrets...)
+	logText := config.RedactSecrets(rawLogText, run.Secrets...)
 
-	if err := probe.PublishSanitizedDir(stageDir, probeDir, secrets); err != nil {
-		return nil, fmt.Errorf("publish sanitized antigravity probe outputs: %w", err)
-	}
-	if err := probe.WriteOutputs(probeDir, "antigravity", stdoutBytes, stderrBytes); err != nil {
+	stdoutBytes, err := run.Publish()
+	if err != nil {
 		return nil, err
 	}
-	published = true
+	redactedStdout := string(stdoutBytes)
 
-	geminiDir := filepath.Join(probeDir, "agycfg")
+	geminiDir := filepath.Join(run.ProbeDir, "agycfg")
 	logPath := ""
 	if stageLogPath != "" {
 		logPath = filepath.Join(geminiDir, "antigravity-cli", "log", filepath.Base(stageLogPath))
 	}
 	result := &Result{
-		AgyVersion:       version,
-		ProbedAt:         probedAt,
-		ProbeDir:         probeDir,
-		WorkspaceDir:     filepath.Join(probeDir, "workspace"),
+		AgyVersion:       outcome.Version,
+		ProbedAt:         run.ProbedAt,
+		ProbeDir:         run.ProbeDir,
+		WorkspaceDir:     filepath.Join(run.ProbeDir, "workspace"),
 		AgyConfigDir:     geminiDir,
 		LogPath:          logPath,
-		ExitCode:         exitCode,
-		WallClockSeconds: int(elapsed.Round(time.Second).Seconds()),
-		// A run that outlives probeRunTimeout is reported as its own outcome.
-		// Folding it into a generic failure would hide whether the client never
-		// answered or answered wrongly.
-		TimedOut: errors.Is(runErr, context.DeadlineExceeded),
+		ExitCode:         outcome.ExitCode,
+		WallClockSeconds: outcome.WallClockSeconds,
+		TimedOut:         outcome.TimedOut,
+		Error:            outcome.Error,
 	}
-	if runErr != nil {
-		result.Error = config.RedactSecrets(runErr.Error(), secrets...)
-	} else if strings.Contains(redactedStdout, "⚠ agent executor error:") {
+	if result.Error == "" && strings.Contains(redactedStdout, "⚠ agent executor error:") {
 		result.Error = strings.TrimSpace(redactedStdout)
 	}
 	if logErr != nil {
-		redactedLogErr := config.RedactSecrets(strings.ReplaceAll(logErr.Error(), stageLogDir, filepath.Join(geminiDir, "antigravity-cli", "log")), secrets...)
+		redactedLogErr := config.RedactSecrets(strings.ReplaceAll(logErr.Error(), stageLogDir, filepath.Join(geminiDir, "antigravity-cli", "log")), run.Secrets...)
 		if result.Error == "" {
 			result.Error = redactedLogErr
 		} else {
@@ -172,7 +111,7 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 	}
 
 	result.Capabilities, result.Evidence = ParseCapabilities(logText, redactedStdout)
-	if output.Stdout.Truncated() && result.Capabilities.SharedSkillDedupObserved {
+	if run.Output.Stdout.Truncated() && result.Capabilities.SharedSkillDedupObserved {
 		// Uniqueness cannot be proven when a second occurrence may lie past the stdout cutoff.
 		result.Capabilities.SharedSkillDedupObserved = false
 		result.Evidence = slices.DeleteFunc(result.Evidence, func(item string) bool {
@@ -180,10 +119,10 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, outputLimit int, 
 		})
 	}
 	for i := range result.Evidence {
-		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], secrets...)
+		result.Evidence[i] = config.RedactSecrets(result.Evidence[i], run.Secrets...)
 	}
-	output.ReportOverflow(&result.Error, &result.Evidence)
-	if mcpInvoked {
+	run.Output.ReportOverflow(&result.Error, &result.Evidence)
+	if outcome.MCPInvoked {
 		result.Capabilities.MCPToolInvoked = true
 		result.Evidence = append(result.Evidence, probe.FixtureInvokedEvidence)
 	}

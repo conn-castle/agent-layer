@@ -69,7 +69,6 @@ const (
 	costKindProviderReported      = "provider-reported"
 	costKindProviderTotal         = "provider-reported-components"
 	costKindProviderUsage         = "provider-usage"
-	authCheckEnvironmentPresence  = "environment-presence"
 	authCheckJSONFilePresence     = "json-file-presence"
 	authCheckOAuthProfilePresence = "oauth-profile-presence"
 	authMethodGoogleOAuth         = "google_oauth"

@@ -109,7 +109,7 @@ func assertHeadlessPermissionDenial(t *testing.T, agyPath string, args []string)
 func TestProbeReportsObservedCapabilitiesFromRealArtifacts(t *testing.T) {
 	installFakeAgy(t, healthyFakeAgyBody)
 
-	result, err := Probe(context.Background(), t.TempDir())
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), probe.Auth{})
 	if err != nil {
 		t.Fatalf("probe of a healthy client failed: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestProbeHeadlessRunRequiresAutoApprovalAndSandbox(t *testing.T) {
 	})
 
 	tmpRoot := t.TempDir()
-	result, err := Probe(context.Background(), tmpRoot)
+	result, err := ProbeWithOptions(context.Background(), tmpRoot, probe.Auth{})
 	if err != nil {
 		t.Fatalf("probe of a healthy client failed: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestProbeReportsFailedRunsWithoutClaimingCapabilities(t *testing.T) {
 exit 3
 `)
 
-	result, err := Probe(context.Background(), t.TempDir())
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), probe.Auth{})
 	if err != nil {
 		t.Fatalf("probe surfaced a client failure as a probe failure: %v", err)
 	}
@@ -251,12 +251,12 @@ exit 3
 
 func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
 	installFakeAgy(t, "exit 0\n")
-	if _, err := Probe(context.Background(), ""); err == nil {
+	if _, err := ProbeWithOptions(context.Background(), "", probe.Auth{}); err == nil {
 		t.Fatal("probe accepted an empty temporary root")
 	}
 
 	t.Setenv("PATH", t.TempDir())
-	if _, err := Probe(context.Background(), t.TempDir()); err == nil ||
+	if _, err := ProbeWithOptions(context.Background(), t.TempDir(), probe.Auth{}); err == nil ||
 		!strings.Contains(err.Error(), "requires agy on PATH") {
 		t.Fatalf("probe without an installed client = %v", err)
 	}
@@ -292,7 +292,7 @@ printf 'stderr=%s\n' "$GEMINI_API_KEY" >&2
 		require.NotContains(t, files[path], otherKey)
 	}
 	t.Setenv("GEMINI_API_KEY", nativeKey)
-	def, err := Probe(t.Context(), root)
+	def, err := ProbeWithOptions(t.Context(), root, probe.Auth{})
 	require.NoError(t, err)
 	log := testutil.SnapshotEvidence(t, def.LogPath)[def.LogPath]
 	require.Contains(t, log, "key=[REDACTED] escaped=fixture%2Bagy%3D123 other=\n")

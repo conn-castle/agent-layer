@@ -94,7 +94,7 @@ func TestEffectiveServersKeepUserServersIntact(t *testing.T) {
 		{ID: "alpha", Enabled: &on, Transport: config.TransportStdio, Command: "alpha-server"},
 		{ID: "disabled", Enabled: new(bool), Transport: config.TransportStdio, Command: "nope"},
 	}
-	resolved, err := EffectiveMCPServers(cfg, map[string]string{}, ClientClaude, nil, DispatchLauncherOptions{})
+	resolved, err := EffectiveMCPServersForRoots(cfg, map[string]string{}, ClientClaude, "", nil, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatalf("resolve effective servers: %v", err)
 	}
@@ -127,9 +127,9 @@ func TestEffectiveDispatchServerCarriesRepoRoot(t *testing.T) {
 	t.Setenv("PATH", installedDir)
 	cfg := dispatchCallerConfig(ClientClaude)
 	root := "/workspace/older-pinned-repo"
-	resolved, err := EffectiveMCPServers(cfg, map[string]string{
+	resolved, err := EffectiveMCPServersForRoots(cfg, map[string]string{
 		config.BuiltinRepoRootEnvVar: root,
-	}, ClientClaude, nil, DispatchLauncherOptions{})
+	}, ClientClaude, root, nil, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatalf("resolve effective servers: %v", err)
 	}
@@ -172,9 +172,9 @@ func TestEffectiveDispatchInvocationSelectsRepoBeforeAl(t *testing.T) {
 	if err := os.Chmod(fakeAL, 0o700); err != nil { // #nosec G302 -- test-owned executable fixture.
 		t.Fatal(err)
 	}
-	resolved, err := EffectiveMCPServers(cfg, map[string]string{
+	resolved, err := EffectiveMCPServersForRoots(cfg, map[string]string{
 		config.BuiltinRepoRootEnvVar: root,
-	}, ClientClaude, nil, DispatchLauncherOptions{})
+	}, ClientClaude, root, nil, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestEffectiveServersDoNotDuplicateReservedID(t *testing.T) {
 		Command:   "configured-server",
 	}}
 
-	resolved, err := EffectiveMCPServers(cfg, map[string]string{}, ClientCodex, nil, DispatchLauncherOptions{})
+	resolved, err := EffectiveMCPServersForRoots(cfg, map[string]string{}, ClientCodex, "", nil, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatalf("resolve effective servers: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestDispatchLauncherDevelopmentExecutableSelection(t *testing.T) {
 			t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", tc.bypass)
 			t.Setenv("AL_DEV_EXECUTABLE", tc.executable)
 			t.Setenv("AL_DEV_SOURCE_ROOT", root)
-			server, _, projectionErr := RootedBuiltInDispatchServer(dispatchCallerConfig(ClientClaude), ClientClaude, root, DispatchLauncherOptions{})
+			server, _, projectionErr := RootedBuiltInDispatchServerForRoots(dispatchCallerConfig(ClientClaude), ClientClaude, root, root, DispatchLauncherOptions{})
 			if tc.want == "" {
 				if projectionErr == nil {
 					t.Fatal("missing development executable must fail before projection")
@@ -733,7 +733,7 @@ func TestInstalledExecutableFromImageCache(t *testing.T) {
 
 func mustRootedDispatchServer(t *testing.T, cfg config.Config, client, root string) (ResolvedMCPServer, bool) {
 	t.Helper()
-	server, ok, err := RootedBuiltInDispatchServer(cfg, client, root, DispatchLauncherOptions{})
+	server, ok, err := RootedBuiltInDispatchServerForRoots(cfg, client, root, root, DispatchLauncherOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

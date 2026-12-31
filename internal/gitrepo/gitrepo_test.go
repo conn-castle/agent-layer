@@ -437,9 +437,6 @@ func TestFetchRejectsAnUnknownCommit(t *testing.T) {
 	if err := source.Fetch(context.Background(), "0000000000000000000000000000000000000000"); err == nil {
 		t.Fatal("expected an unknown commit to fail")
 	}
-	if source.Repository() != repo.dir {
-		t.Fatalf("Repository() = %q", source.Repository())
-	}
 }
 
 // TestMergeTextMergesCompatibleChangesAndReportsConflicts proves the production

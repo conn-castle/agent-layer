@@ -15,7 +15,6 @@ const (
 	CodeWarningNoiseModeInvalid             = "WARNING_NOISE_MODE_INVALID"
 	CodePolicySecretInURL                   = "POLICY_SECRET_IN_URL"
 	CodePolicyCodexHeaderForm               = "POLICY_CODEX_HEADER_FORM_UNSUPPORTED"
-	CodePolicyCapabilityMismatch            = "POLICY_CLIENT_CAPABILITY_MISMATCH"
 	CodePolicyAgentSpecificOverrides        = "POLICY_AGENT_SPECIFIC_OVERRIDES"
 	CodePolicyClaudeReasoningUnknown        = "POLICY_CLAUDE_REASONING_EFFORT_UNKNOWN"
 	CodeCodexHerdRTitleDisabled             = "CODEX_HERDR_TITLE_RECOVERY_UNAVAILABLE"

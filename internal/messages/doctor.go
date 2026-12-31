@@ -60,7 +60,7 @@ const (
 	DoctorAntigravityInstallRecommend = "Install Antigravity (https://antigravity.google) and ensure `agy` (>= 1.0.0) is on PATH; run `al probe agy` to verify."
 	DoctorAntigravityVersionFailedFmt = "Failed to read Antigravity version: %v"
 	DoctorAntigravityVersionUnknown   = "Could not parse Antigravity version from agy --version output"
-	DoctorAntigravityVersionTooOldFmt = "Antigravity version %s is below required 1.0.0"
+	DoctorAntigravityVersionTooOldFmt = "Antigravity version %s is below required %s"
 	DoctorAntigravityVersionOKFmt     = "Antigravity version OK: %s"
 	DoctorGrokNotFound                = "Grok binary not found: grok"
 	DoctorGrokInstallRecommendFmt     = "Install Grok Build CLI and ensure `grok` (>= %s) is on PATH; run `al probe grok` to verify."

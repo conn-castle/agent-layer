@@ -36,7 +36,7 @@ enabled = false
 
 // newImportedSkillsTestRoot creates a repository root with valid Agent Layer
 // scaffolding. When lenient is true the config omits a required agent so
-// CheckConfig takes its lenient fallback path.
+// CheckConfigForWorkspace takes its lenient fallback path.
 func newImportedSkillsTestRoot(t *testing.T, lenient bool) string {
 	t.Helper()
 	root := t.TempDir()
@@ -206,7 +206,8 @@ func TestCheckSkills_ImportedSkillWarningsUseImportedGuidance(t *testing.T) {
 	}
 	writeImportedSkillsLock(t, root, "remote")
 
-	_, cfg := CheckConfig(root)
+	_, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected a config")
 	}

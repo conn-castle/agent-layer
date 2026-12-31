@@ -17,12 +17,12 @@ import (
 )
 
 func TestProbeRequiresATemporaryRootAndAnInstalledClient(t *testing.T) {
-	if _, err := Probe(context.Background(), "", ""); err == nil || !strings.Contains(err.Error(), "temporary root") {
+	if _, err := ProbeWithOptions(context.Background(), "", "", probe.Auth{}); err == nil || !strings.Contains(err.Error(), "temporary root") {
 		t.Fatalf("expected tmp root error, got %v", err)
 	}
 
 	t.Setenv("PATH", t.TempDir())
-	if _, err := Probe(context.Background(), t.TempDir(), ""); err == nil || !strings.Contains(err.Error(), "grok on PATH") {
+	if _, err := ProbeWithOptions(context.Background(), t.TempDir(), "", probe.Auth{}); err == nil || !strings.Contains(err.Error(), "grok on PATH") {
 		t.Fatalf("expected missing grok error, got %v", err)
 	}
 }
@@ -50,7 +50,7 @@ func TestProbeReportsObservedCapabilitiesFromMockClient(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	tmpRoot := t.TempDir()
-	result, err := Probe(context.Background(), tmpRoot, authHome)
+	result, err := ProbeWithOptions(context.Background(), tmpRoot, authHome, probe.Auth{})
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestProbeReportsInvalidSuccessfulStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	result, err := Probe(context.Background(), t.TempDir(), "")
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), "", probe.Auth{})
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestProbeCancellation(t *testing.T) {
 	timer := time.AfterFunc(300*time.Millisecond, cancel)
 	defer timer.Stop()
 	defer cancel()
-	result, err := Probe(ctx, t.TempDir(), "")
+	result, err := ProbeWithOptions(ctx, t.TempDir(), "", probe.Auth{})
 	if err != nil || result == nil || result.TimedOut || result.ExitCode != 124 || result.GrokVersion != "" || !strings.Contains(result.Error, "context canceled") {
 		t.Fatalf("cancellation result: %+v, %v", result, err)
 	}
@@ -292,7 +292,7 @@ func TestProbeReportsProviderExitWithValidStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	result, err := Probe(context.Background(), t.TempDir(), "")
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), "", probe.Auth{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestProbeBoundsProviderOutputWhileProcessRuns(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "grok"), []byte(script), 0o700)) // #nosec G306 -- test stub.
 		t.Setenv("PATH", bin)
 		t.Setenv("AL_CLAUDE_API_KEY", "%20end%20")
-		result, err := Probe(t.Context(), t.TempDir(), "")
+		result, err := ProbeWithOptions(t.Context(), t.TempDir(), "", probe.Auth{})
 		require.NoError(t, err)
 		require.Empty(t, result.Error)
 		require.True(t, result.Capabilities.StreamingJSONUsed)

@@ -88,21 +88,16 @@ type DispatchLauncherOptions struct {
 	SharedHome bool
 }
 
-// RootedBuiltInDispatchServer returns the built-in server with a launcher that
-// enters repoRoot before invoking al. This lets version dispatch find the repo
-// pin even when an MCP client chooses a different server working directory.
+// RootedBuiltInDispatchServerForRoots returns the built-in server with a
+// launcher that enters targetRoot before invoking al. This lets version dispatch
+// find the repo pin even when an MCP client chooses a different server working
+// directory. Development executables are validated against both targetRoot and
+// configRoot (supporting main-rooted and worktree-rooted dev builds).
 // The release launcher also records the al entry that sync resolved (see
 // InstalledExecutable) and appends its directory to PATH, so GUI and background
 // clients without the terminal PATH can start it. It falls back to al on PATH
 // when nothing was recorded or the recorded entry is no longer executable.
 // Options can omit the installed entry when generating portable projections.
-func RootedBuiltInDispatchServer(cfg config.Config, client string, repoRoot string, options DispatchLauncherOptions) (ResolvedMCPServer, bool, error) {
-	return RootedBuiltInDispatchServerForRoots(cfg, client, repoRoot, repoRoot, options)
-}
-
-// RootedBuiltInDispatchServerForRoots returns the built-in server rooted at
-// targetRoot while validating/resolving development executables against both
-// targetRoot and configRoot (supporting main-rooted and worktree-rooted dev builds).
 func RootedBuiltInDispatchServerForRoots(cfg config.Config, client string, targetRoot string, configRoot string, options DispatchLauncherOptions) (ResolvedMCPServer, bool, error) {
 	builtIn, ok := BuiltInDispatchServer(cfg, client)
 	if !ok {
@@ -291,16 +286,10 @@ func clientAgentEnabled(cfg config.Config, client string) bool {
 	}
 }
 
-// EffectiveMCPServers returns every MCP server a client actually receives: the
-// user's enabled servers plus the derived built-in Agent Dispatch server. A nil
-// resolver keeps resolved env values.
-func EffectiveMCPServers(cfg config.Config, env map[string]string, client string, resolver EnvVarResolver, options DispatchLauncherOptions) ([]ResolvedMCPServer, error) {
-	return EffectiveMCPServersForRoots(cfg, env, client, env[config.BuiltinRepoRootEnvVar], resolver, options)
-}
-
-// EffectiveMCPServersForRoots is EffectiveMCPServers with an explicit
-// configRoot so worktree-rooted development executables are honored alongside
-// main-rooted ones.
+// EffectiveMCPServersForRoots returns every MCP server a client actually
+// receives: the user's enabled servers plus the derived built-in Agent Dispatch
+// server. A nil resolver keeps resolved env values. configRoot lets
+// worktree-rooted development executables be honored alongside main-rooted ones.
 func EffectiveMCPServersForRoots(cfg config.Config, env map[string]string, client string, configRoot string, resolver EnvVarResolver, options DispatchLauncherOptions) ([]ResolvedMCPServer, error) {
 	resolved, err := resolveServers(clientServers(cfg.MCP.Servers, client), env, resolver)
 	if err != nil {

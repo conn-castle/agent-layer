@@ -24,9 +24,6 @@ type Repository struct {
 // String returns the configured text, with any `${AL_*}` placeholder intact.
 func (r Repository) String() string { return r.display }
 
-// IsZero reports whether the repository was never resolved.
-func (r Repository) IsZero() bool { return r.display == "" && r.git == "" }
-
 // Secrets is the single boundary at which a configured repository reference
 // becomes a value a Git command can use, and the single place that keeps the
 // resolved value from coming back out.

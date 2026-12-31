@@ -119,7 +119,8 @@ enabled = true
 ` + fallbackCopilot
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -170,7 +171,8 @@ model = "legacy-key-not-supported"
 `
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -192,7 +194,8 @@ enabled = true
 `
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -218,7 +221,8 @@ enabled = true
 `
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -276,7 +280,8 @@ description: test
 Body.
 `)
 
-	_, cfg := CheckConfig(root)
+	_, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -296,7 +301,8 @@ Body.
 func TestCheckConfig_LenientFallback_MissingSkillsDir_DoesNotAddSkillsFailure(t *testing.T) {
 	root := newFallbackConfigRoot(t, missingClaudeVSCode)
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -320,7 +326,8 @@ func TestCheckConfig_LenientFallback_SkillsPathIsFile_ReportsLoadFailure(t *test
 	root := newFallbackConfigRoot(t, missingClaudeVSCode)
 	writeFallbackFile(t, root, "skills", "not-a-directory")
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}
@@ -348,7 +355,8 @@ func TestCheckConfig_LenientFallback_InvalidSkillFile_ReportsLoadFailure(t *test
 	// Malformed YAML frontmatter should make LoadSkills fail.
 	writeFallbackFile(t, root, "skills/broken/SKILL.md", "---\nname: [\n---\nBody.\n")
 
-	results, cfg := CheckConfig(root)
+	results, load := CheckConfigForWorkspace(root, root)
+	cfg := load.Config
 	if cfg == nil {
 		t.Fatal("expected non-nil config from lenient fallback")
 	}

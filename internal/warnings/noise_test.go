@@ -16,15 +16,16 @@ func TestApplyNoiseControl_Default(t *testing.T) {
 }
 
 func TestApplyNoiseControl_Reduce(t *testing.T) {
+	const unsuppressibleCode = "UNSUPPRESSIBLE_FIXTURE"
 	items := []Warning{
 		{Code: CodeMCPTooManyToolsTotal, NoiseSuppressible: true, Severity: SeverityWarning},
 		{Code: CodeMCPServerUnreachable, NoiseSuppressible: true, Severity: SeverityCritical},
-		{Code: CodePolicyCapabilityMismatch, Severity: SeverityWarning},
+		{Code: unsuppressibleCode, Severity: SeverityWarning},
 	}
 	filtered := ApplyNoiseControl(items, NoiseModeReduce)
 	require.Len(t, filtered, 2)
 	require.Equal(t, CodeMCPServerUnreachable, filtered[0].Code)
-	require.Equal(t, CodePolicyCapabilityMismatch, filtered[1].Code)
+	require.Equal(t, unsuppressibleCode, filtered[1].Code)
 }
 
 func TestApplyNoiseControl_Quiet(t *testing.T) {

@@ -128,7 +128,7 @@ func TestCachedAuthenticationPreflightAcceptsOnlyKnownProviderEvidence(t *testin
 		{adapterCodex, AuthenticationPreflight{Provider: adapterCodex, Check: codexLoginStatusCheck, AuthenticationMethod: codexAuthMethodChatGPT, VerifiedAt: now}, true},
 		{adapterAntigravity, AuthenticationPreflight{Provider: adapterAntigravity, Check: authCheckOAuthProfilePresence, AuthenticationMethod: authMethodGoogleOAuth, VerifiedAt: now}, true},
 		{adapterGrok, AuthenticationPreflight{Provider: adapterGrok, Check: authCheckJSONFilePresence, AuthenticationMethod: authMethodJSONFile, VerifiedAt: now}, true},
-		{adapterGrok, AuthenticationPreflight{Provider: adapterGrok, Check: authCheckEnvironmentPresence, AuthenticationMethod: authMethodJSONFile, VerifiedAt: now}, false},
+		{adapterGrok, AuthenticationPreflight{Provider: adapterGrok, Check: "environment-presence", AuthenticationMethod: authMethodJSONFile, VerifiedAt: now}, false},
 		{adapterAntigravity, AuthenticationPreflight{Provider: adapterGrok, Check: authCheckOAuthProfilePresence, AuthenticationMethod: authMethodGoogleOAuth, VerifiedAt: now}, false},
 		{"unknown", AuthenticationPreflight{Provider: "unknown", Check: "presence", AuthenticationMethod: "unknown", VerifiedAt: now}, false},
 	} {
@@ -146,7 +146,7 @@ func TestAuthenticationPreflightEqualityIncludesEveryRecordedField(t *testing.T)
 	}
 	for _, changed := range []AuthenticationPreflight{
 		{Provider: adapterAntigravity, Check: base.Check, AuthenticationMethod: base.AuthenticationMethod, VerifiedAt: base.VerifiedAt},
-		{Provider: base.Provider, Check: authCheckEnvironmentPresence, AuthenticationMethod: base.AuthenticationMethod, VerifiedAt: base.VerifiedAt},
+		{Provider: base.Provider, Check: "environment-presence", AuthenticationMethod: base.AuthenticationMethod, VerifiedAt: base.VerifiedAt},
 		{Provider: base.Provider, Check: base.Check, AuthenticationMethod: authMethodGoogleOAuth, VerifiedAt: base.VerifiedAt},
 		{Provider: base.Provider, Check: base.Check, AuthenticationMethod: base.AuthenticationMethod, VerifiedAt: base.VerifiedAt.Add(time.Second)},
 	} {
@@ -472,7 +472,7 @@ func TestStreamCostReconcilesOneCoordinatorAndEachCompletedChildExactlyOnce(t *t
 			t.Fatal(err)
 		}
 	}
-	cost, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+	cost, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestStreamCostReconcilesOneCoordinatorAndEachCompletedChildExactlyOnce(t *t
 	if err := os.WriteFile(filepath.Join(stage, "jobs", "task", "agent-layer-dispatch", "duplicate.json"), []byte(`{"provider_session_id":"child","state":"completed"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45); err == nil || !strings.Contains(err.Error(), "expected exactly one") {
+	if _, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false); err == nil || !strings.Contains(err.Error(), "expected exactly one") {
 		t.Fatalf("duplicated child dispatch record was accepted: %v", err)
 	}
 }
@@ -497,13 +497,13 @@ func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *t
 	if err := os.WriteFile(path, []byte(usage+`{"type":"end","sessionId":"coordinator","stopReason":"end_turn","total_cost_usd":-1}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45); err == nil || !strings.Contains(err.Error(), "invalid reported cost") {
+	if _, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false); err == nil || !strings.Contains(err.Error(), "invalid reported cost") {
 		t.Fatalf("invalid Grok reported total accepted: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(usage+`{"type":"end","sessionId":"coordinator","stopReason":"end_turn"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cost, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+	cost, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestGrokStreamCostRejectsInvalidReportedTotalAndSupportsLegacyFallback(t *t
 		stream := `{"jsonrpc":"2.0","result":{"sessionId":"coordinator","stopReason":"end_turn","usage":` + tc.direct +
 			`,"_meta":{"usage":{"inputTokens":120,"outputTokens":30,"cachedReadTokens":80,"cacheCreationTokens":0,"reasoningTokens":10` + tc.extra + `}}}}`
 		require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
-		cost, err := streamProviderAttemptCost(stage, adapterGrok, modelGrok45)
+		cost, err := streamProviderAttemptCostForMode(stage, adapterGrok, modelGrok45, false)
 		require.NoError(t, err)
 		require.Equal(t, tc.wantReported, cost.providerReported)
 		require.InDelta(t, tc.want, cost.total.Minimum, 1e-12)
@@ -554,18 +554,18 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 			if err := os.WriteFile(path, []byte(test.stream), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := parseStreamProviderUsage(path, test.provider); err == nil || !strings.Contains(err.Error(), test.want) {
+			if _, _, _, _, err := parseStreamProviderUsageWithFallback(path, test.provider, ""); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("provider stream error = %v, want %q", err, test.want)
 			}
 		})
 	}
-	if _, _, _, err := parseStreamProviderUsage(filepath.Join(t.TempDir(), "missing"), adapterGrok); err == nil {
+	if _, _, _, _, err := parseStreamProviderUsageWithFallback(filepath.Join(t.TempDir(), "missing"), adapterGrok, ""); err == nil {
 		t.Fatal("missing provider stream was accepted")
 	}
 	if err := os.WriteFile(path, []byte(strings.Repeat("x", 16*1024*1024+1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := parseStreamProviderUsage(path, adapterGrok); err == nil {
+	if _, _, _, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, ""); err == nil {
 		t.Fatal("oversized provider stream line was accepted")
 	}
 
@@ -575,7 +575,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err := os.WriteFile(path, []byte(grokACP), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gid, gUsage, gCost, err := parseStreamProviderUsage(path, adapterGrok)
+	gid, gUsage, gCost, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, "")
 	if err != nil || gid != "11111111-1111-4111-8111-111111111111" || len(gUsage) != 1 || *gUsage[0].InputTokens != 120 || *gUsage[0].OutputTokens != 30 || gCost == nil || *gCost != 0.05 {
 		t.Fatalf("grok ACP usage = id=%q usage=%#v cost=%v err=%v", gid, gUsage, gCost, err)
 	}
@@ -585,7 +585,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err := os.WriteFile(path, []byte(agyACP), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	aid, aUsage, _, err := parseStreamProviderUsage(path, adapterAntigravity)
+	aid, aUsage, _, _, err := parseStreamProviderUsageWithFallback(path, adapterAntigravity, "")
 	if err != nil || aid != "22222222-2222-4222-8222-222222222222" || len(aUsage) != 1 || *aUsage[0].InputTokens != 100 || *aUsage[0].OutputTokens != 30 || *aUsage[0].CacheReadInputTokens != 800 || *aUsage[0].ReasoningTokens != 10 || aUsage[0].InputIncludesCacheRead {
 		t.Fatalf("antigravity ACP usage = id=%q usage=%#v err=%v", aid, aUsage, err)
 	}
@@ -611,7 +611,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err := os.WriteFile(path, []byte(grokResultUsage), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if id, u, _, err := parseStreamProviderUsage(path, adapterGrok); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 {
+	if id, u, _, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, ""); err != nil || id != "44444444-4444-4444-8444-444444444444" || len(u) != 1 || *u[0].InputTokens != 90 {
 		t.Fatalf("grok ACP result.usage = id=%q usage=%#v err=%v", id, u, err)
 	}
 
@@ -643,9 +643,9 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	multiCost, err := streamProviderAttemptCost(acpStage, adapterAntigravity, modelGeminiFlashLow)
+	multiCost, err := streamProviderAttemptCostForMode(acpStage, adapterAntigravity, modelGeminiFlashLow, false)
 	if err != nil {
-		t.Fatalf("streamProviderAttemptCost multi-turn ACP: %v", err)
+		t.Fatalf("streamProviderAttemptCostForMode multi-turn ACP: %v", err)
 	}
 	require.Equal(t, 3, multiCost.invocations)
 	// ACP charges ordinary input and cache reads separately in both response layouts.
@@ -704,7 +704,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err := os.WriteFile(strayOut, []byte(childTurn1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamProviderAttemptCost(acpStage, adapterAntigravity, modelGeminiFlashLow); err == nil || !strings.Contains(err.Error(), "no matching dispatch run record") {
+	if _, err := streamProviderAttemptCostForMode(acpStage, adapterAntigravity, modelGeminiFlashLow, false); err == nil || !strings.Contains(err.Error(), "no matching dispatch run record") {
 		t.Fatalf("expected unmatched ACP dispatch stream error, got %v", err)
 	}
 	_ = os.Remove(strayOut)
@@ -717,7 +717,7 @@ func TestStreamUsageParsingRejectsMalformedProviderEvidence(t *testing.T) {
 	if err := os.WriteFile(dupRun1, []byte(childTurn2), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamProviderAttemptCost(acpStage, adapterAntigravity, modelGeminiFlashLow); err == nil || !strings.Contains(err.Error(), "duplicated with different usage") {
+	if _, err := streamProviderAttemptCostForMode(acpStage, adapterAntigravity, modelGeminiFlashLow, false); err == nil || !strings.Contains(err.Error(), "duplicated with different usage") {
 		t.Fatalf("expected differing duplicate ACP run error, got %v", err)
 	}
 }
@@ -754,7 +754,7 @@ func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testin
 	if err := os.WriteFile(path, []byte(stream), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cost, err := streamProviderAttemptCost(stage, adapterAntigravity, modelGeminiFlashLow)
+	cost, err := streamProviderAttemptCostForMode(stage, adapterAntigravity, modelGeminiFlashLow, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,7 +765,7 @@ func TestAntigravityStreamCostRequiresOneSuccessfulCoordinatorTerminal(t *testin
 	if err := os.WriteFile(path, []byte(stream+stream), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := streamProviderAttemptCost(stage, adapterAntigravity, modelGeminiFlashLow); err == nil || !strings.Contains(err.Error(), "no single successful terminal") {
+	if _, err := streamProviderAttemptCostForMode(stage, adapterAntigravity, modelGeminiFlashLow, false); err == nil || !strings.Contains(err.Error(), "no single successful terminal") {
 		t.Fatalf("duplicated Antigravity terminal accepted: %v", err)
 	}
 }
@@ -893,7 +893,7 @@ func TestGrokACPAggregateUsageBoundsContextTier(t *testing.T) {
 	} {
 		stream := `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"test","stopReason":"end_turn","_meta":{"usage":{"inputTokens":300000,"cachedReadTokens":80,"cacheCreationTokens":0,"outputTokens":30,"modelCalls":` + calls + `}}}}` + "\n"
 		require.NoError(t, os.WriteFile(path, []byte(stream), 0o600))
-		_, usage, _, err := parseStreamProviderUsage(path, adapterGrok)
+		_, usage, _, _, err := parseStreamProviderUsageWithFallback(path, adapterGrok, "")
 		require.NoError(t, err)
 		require.Len(t, usage, 1)
 		cost, err := table.PriceStream("fixture", adapterGrok, modelGrok45, usage[0])

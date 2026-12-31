@@ -51,7 +51,7 @@ func TestLegacyOrderPreviewPreservesBytesAndRefusesLinks(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(paths.InstructionsDir, "notes.txt"), []byte("ignored"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(paths.InstructionsDir, "archive.md"), 0o750))
 	raw := "# untouched comment\n"
-	_, err := MigrateInstructionOrder(raw, []string{"rules.md", "Rules.md"})
+	_, err := migrateInstructionOrder(raw, []string{"rules.md", "Rules.md"}, InstructionsConfig{})
 	require.ErrorContains(t, err, "duplicate instruction filename")
 	invalid, err := MigrateInstructionOrderFS(os.DirFS(root), root, "[instructions]\nlocal = []\n")
 	require.ErrorContains(t, err, "local")

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/probe"
 )
 
 func TestProbeTimedOutDistinguishesDeadlineFromCancellation(t *testing.T) {
@@ -18,14 +20,14 @@ func TestProbeTimedOutDistinguishesDeadlineFromCancellation(t *testing.T) {
 	t.Setenv("PATH", bin)
 	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer stop()
-	result, err := Probe(ctx, t.TempDir())
+	result, err := ProbeWithOptions(ctx, t.TempDir(), probe.Auth{})
 	if err != nil || result == nil || !result.TimedOut || result.ExitCode != 124 || result.AgyVersion != "" {
 		t.Fatalf("deadline result: %+v, %v", result, err)
 	}
 
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result, err = Probe(cancelledCtx, t.TempDir())
+	result, err = ProbeWithOptions(cancelledCtx, t.TempDir(), probe.Auth{})
 	if err != nil || result == nil || result.TimedOut || result.ExitCode != 124 || !strings.Contains(result.Error, "context canceled") {
 		t.Fatalf("cancellation result: %+v, %v", result, err)
 	}

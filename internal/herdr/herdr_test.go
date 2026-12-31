@@ -288,7 +288,7 @@ func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *t
 		EnvDevBypass + "=1",
 		EnvDevExecutable + "=" + developmentExecutable,
 	}
-	if err := CaptureLaunch(root, runDir, env, providerMuse); err != nil {
+	if err := CaptureLaunchForWorkspace(root, root, runDir, env, providerMuse); err != nil {
 		t.Fatal(err)
 	}
 	_, start, err := processLineage(os.Getpid())
@@ -369,7 +369,7 @@ func TestMuseCurrentLaunchDoesNotTrustIdenticalResumeFromEarlierLaunch(t *testin
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := CaptureLaunch(root, runDir, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}, providerMuse); err != nil {
+	if err := CaptureLaunchForWorkspace(root, root, runDir, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}, providerMuse); err != nil {
 		t.Fatal(err)
 	}
 	_, start, err := processLineage(os.Getpid())
@@ -420,7 +420,7 @@ func TestMuseCurrentLaunchRejectsMalformedPersistenceBeforeReporting(t *testing.
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := CaptureLaunch(root, runDir, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}, providerMuse); err != nil {
+	if err := CaptureLaunchForWorkspace(root, root, runDir, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}, providerMuse); err != nil {
 		t.Fatal(err)
 	}
 	path, err := sessionPath(socket)
@@ -820,7 +820,7 @@ func TestReleaseLaunchRecordIgnoresAmbientDevelopmentHookEnvironment(t *testing.
 		t.Fatal(err)
 	}
 	env := []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}
-	if err := CaptureLaunch(root, runDir, env, providerMuse); err != nil {
+	if err := CaptureLaunchForWorkspace(root, root, runDir, env, providerMuse); err != nil {
 		t.Fatal(err)
 	}
 	_, start, err := processLineage(os.Getpid())
@@ -923,7 +923,7 @@ func TestHandleForRootStoresAndExecutesLaunchIdentity(t *testing.T) {
 				if dev {
 					env = append(env, EnvDevBypass+"=1", EnvDevExecutable+"="+devExecutable)
 				}
-				if err := CaptureLaunch(root, runDir, env, tc.provider); err != nil {
+				if err := CaptureLaunchForWorkspace(root, root, runDir, env, tc.provider); err != nil {
 					t.Fatal(err)
 				}
 				hookEnv := env
@@ -997,7 +997,7 @@ func TestHandleForRootRejectsDifferentProviderAncestor(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := []string{EnvEnabled + "=1", EnvSocketPath + "=/nonexistent-herdr.sock", EnvPaneID + "=w1:p1"}
-	if err := CaptureLaunch(root, runDir, env, providerClaude); err != nil {
+	if err := CaptureLaunchForWorkspace(root, root, runDir, env, providerClaude); err != nil {
 		t.Fatal(err)
 	}
 	if err := HandleForRoot(providerMuse, root, strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"child-id"}`), io.Discard, io.Discard, nil); err != nil {
