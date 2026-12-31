@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -271,7 +272,7 @@ func TestDispatchLauncherDevelopmentExecutableSelection(t *testing.T) {
 		{"missing explicit executable fails", "1", filepath.Join(bin, "missing"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(versiondispatch.EnvInstalledExecutable, "")
+			t.Setenv(alenv.EnvInstalledExecutable, "")
 			t.Setenv("PATH", bin)
 			t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", tc.bypass)
 			t.Setenv("AL_DEV_EXECUTABLE", tc.executable)
@@ -510,8 +511,8 @@ func TestEveryProjectedDevelopmentLauncherWorksWithoutParentSelection(t *testing
 func clearLauncherEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		versiondispatch.EnvInstalledExecutable, versiondispatch.EnvShimActive,
-		versiondispatch.EnvDevelopmentExecutable, versiondispatch.EnvDevelopmentBypassVersionDispatch, versiondispatch.EnvDevelopmentSourceRoot,
+		alenv.EnvInstalledExecutable, alenv.EnvShimActive,
+		alenv.EnvDevelopmentExecutable, alenv.EnvDevelopmentBypassVersionDispatch, alenv.EnvDevelopmentSourceRoot,
 	} {
 		t.Setenv(name, "")
 	}
@@ -663,9 +664,9 @@ func TestInstalledExecutableSelection(t *testing.T) {
 			}
 			clearLauncherEnv(t)
 			t.Chdir(base)
-			t.Setenv(versiondispatch.EnvInstalledExecutable, tc.exported)
-			t.Setenv(versiondispatch.EnvDevelopmentExecutable, tc.dev)
-			t.Setenv(versiondispatch.EnvShimActive, tc.shim)
+			t.Setenv(alenv.EnvInstalledExecutable, tc.exported)
+			t.Setenv(alenv.EnvDevelopmentExecutable, tc.dev)
+			t.Setenv(alenv.EnvShimActive, tc.shim)
 			t.Setenv("PATH", tc.path)
 			args := os.Args
 			t.Cleanup(func() { os.Args = args })
@@ -714,7 +715,7 @@ func TestInstalledExecutableFromImageCache(t *testing.T) {
 	// Explicit environment: no AL_INSTALLED_EXECUTABLE, AL_SHIM_ACTIVE, dev
 	// selection or al on PATH; all user state remains inside the fixture.
 	cmd.Env = []string{
-		helper + "=1", versiondispatch.EnvCacheDir + "=" + cache,
+		helper + "=1", alenv.EnvCacheDir + "=" + cache,
 		"HOME=" + base, "PATH=" + filepath.Join(base, "empty-bin"),
 		"XDG_CACHE_HOME=" + filepath.Join(base, "xdg-cache"),
 		"XDG_CONFIG_HOME=" + filepath.Join(base, "xdg-config"),

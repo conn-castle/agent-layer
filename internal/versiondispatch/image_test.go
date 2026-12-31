@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
@@ -50,7 +51,7 @@ func newImageHandoffFixture(t *testing.T, pin string) *imageHandoffFixture {
 		t.Fatal(err)
 	}
 	f.running = f.source
-	f.env[EnvCacheDir] = f.cache
+	f.env[alenv.EnvCacheDir] = f.cache
 	return f
 }
 
@@ -122,10 +123,10 @@ func TestImageHandoffForPinAndOverride(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newImageHandoffFixture(t, tc.pin)
-			f.env[EnvVersionOverride] = tc.override
+			f.env[alenv.EnvVersionOverride] = tc.override
 			f.execCheck = func(path string, env []string) {
-				require.Contains(t, env, EnvShimActive+"=1")
-				require.Contains(t, env, EnvInstalledExecutable+"=/install/bin/al")
+				require.Contains(t, env, alenv.EnvShimActive+"=1")
+				require.Contains(t, env, alenv.EnvInstalledExecutable+"=/install/bin/al")
 				assertHandoffLease(t, path, env)
 			}
 			if err := f.run(t, "v1.2.3"); !errors.Is(err, ErrDispatched) {
@@ -135,7 +136,7 @@ func TestImageHandoffForPinAndOverride(t *testing.T) {
 			if f.execPath != want || !slices.Equal(f.execArgs, []string{want, "dispatch", "mcp-server"}) {
 				t.Fatalf("exec %s %v, want %s", f.execPath, f.execArgs, want)
 			}
-			if !slices.Contains(f.execEnv, EnvShimActive+"=1") || !slices.Contains(f.execEnv, EnvInstalledExecutable+"=/install/bin/al") || !slices.Contains(f.execEnv, "KEEP=1") {
+			if !slices.Contains(f.execEnv, alenv.EnvShimActive+"=1") || !slices.Contains(f.execEnv, alenv.EnvInstalledExecutable+"=/install/bin/al") || !slices.Contains(f.execEnv, "KEEP=1") {
 				t.Fatalf("handoff env: %v", f.execEnv)
 			}
 			if data, err := os.ReadFile(want); err != nil || string(data) != "running image" { // #nosec G304 -- test cache path.
@@ -161,7 +162,7 @@ func TestImageHandoffSkipped(t *testing.T) {
 		plain              bool
 	}{
 		{name: "unpinned current selection", current: "1.2.3"},
-		{name: "shim active", pin: "1.2.3", current: "1.2.3", setup: func(f *imageHandoffFixture) { f.env[EnvShimActive] = "1" }},
+		{name: "shim active", pin: "1.2.3", current: "1.2.3", setup: func(f *imageHandoffFixture) { f.env[alenv.EnvShimActive] = "1" }},
 		{name: "already in image cache", pin: "1.2.3", current: "1.2.3", setup: func(f *imageHandoffFixture) {
 			f.running = filepath.Join(f.cache, imagesDirName, "abc", imageName)
 		}},
@@ -236,7 +237,7 @@ func TestImageHandoffFailureRunsInPlace(t *testing.T) {
 		}},
 		{name: "exec fails", setup: func(f *imageHandoffFixture, _ *testSystem) { f.execErr = errors.New("exec format error") }},
 		{name: "cache root unresolved", setup: func(f *imageHandoffFixture, sys *testSystem) {
-			delete(f.env, EnvCacheDir)
+			delete(f.env, alenv.EnvCacheDir)
 			sys.UserCacheDirFunc = func() (string, error) { return "", errors.New("no home") }
 		}},
 	} {
@@ -289,11 +290,11 @@ func TestDevelopmentImageHandoff(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newImageHandoffFixture(t, "0.22.0")
 			f.execCheck = func(path string, env []string) { assertHandoffLease(t, path, env) }
-			f.env[EnvDevelopmentBypassVersionDispatch] = "1"
-			f.env[EnvDevelopmentSourceRoot] = f.root
-			f.env[EnvDevelopmentExecutable] = f.source
-			f.env[EnvVersionOverride] = "1.2.3"
-			env := []string{"KEEP=1", "PATH=/dev/bin:/usr/bin", EnvDevelopmentBypassVersionDispatch + "=1", EnvDevelopmentSourceRoot + "=" + f.root, EnvDevelopmentExecutable + "=" + f.source, EnvShimActive + "=inherited", EnvInstalledExecutable + "=/inherited/al"}
+			f.env[alenv.EnvDevelopmentBypassVersionDispatch] = "1"
+			f.env[alenv.EnvDevelopmentSourceRoot] = f.root
+			f.env[alenv.EnvDevelopmentExecutable] = f.source
+			f.env[alenv.EnvVersionOverride] = "1.2.3"
+			env := []string{"KEEP=1", "PATH=/dev/bin:/usr/bin", alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentSourceRoot + "=" + f.root, alenv.EnvDevelopmentExecutable + "=" + f.source, alenv.EnvShimActive + "=inherited", alenv.EnvInstalledExecutable + "=/inherited/al"}
 			sys := f.system()
 			sys.EnvironFunc = func() []string { return env }
 			opts := execOptions{
@@ -314,7 +315,7 @@ func TestDevelopmentImageHandoff(t *testing.T) {
 			case "already snapshot":
 				f.running = f.imagePath(t)
 			case "different root":
-				f.env[EnvDevelopmentSourceRoot] = t.TempDir()
+				f.env[alenv.EnvDevelopmentSourceRoot] = t.TempDir()
 			case "other command":
 				opts = execOptions{}
 			case "copy fails":
@@ -353,7 +354,7 @@ func TestDevelopmentImageHandoff(t *testing.T) {
 				if !errors.Is(err, ErrDispatched) || f.execPath != f.imagePath(t) {
 					t.Fatalf("release handoff: %q %v", f.execPath, err)
 				}
-				if !slices.Contains(f.execEnv, EnvShimActive+"=1") {
+				if !slices.Contains(f.execEnv, alenv.EnvShimActive+"=1") {
 					t.Fatalf("not release handoff: %v", f.execEnv)
 				}
 			case "copy fails", "exec fails":

@@ -1,6 +1,10 @@
 package versiondispatch
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
+)
 
 // SourceCurrent labels a selection that neither a pin nor AL_VERSION made.
 const SourceCurrent = sourceCurrent
@@ -14,8 +18,8 @@ func ReleaseSelectionForRoots(configRoot, workspaceRoot, currentVersion string) 
 		return "", "", false, err
 	}
 	sys := RealSystem{}
-	if strings.TrimSpace(sys.Getenv(EnvDevelopmentBypassVersionDispatch)) != "" &&
-		(sys.Getenv(EnvDevelopmentSourceRoot) == "" || sameDevelopmentRootAny(sys.Getenv(EnvDevelopmentSourceRoot), configRoot, workspaceRoot)) {
+	if strings.TrimSpace(sys.Getenv(alenv.EnvDevelopmentBypassVersionDispatch)) != "" &&
+		(sys.Getenv(alenv.EnvDevelopmentSourceRoot) == "" || sameDevelopmentRootAny(sys.Getenv(alenv.EnvDevelopmentSourceRoot), configRoot, workspaceRoot)) {
 		return current, sourceCurrent, true, nil
 	}
 	requested, source, _, _, _, err = resolveRequestedVersion(sys, configRoot, true, current) //nolint:dogsled // CLI diagnostics are not needed for a freshness check.

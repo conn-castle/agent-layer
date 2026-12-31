@@ -15,24 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
-// EnvCacheDir, EnvNoNetwork, EnvVersionOverride, EnvShimActive, and
-// EnvDevelopmentBypassVersionDispatch define dispatch environment keys.
 const (
-	EnvCacheDir                         = alenv.EnvCacheDir
-	EnvNoNetwork                        = alenv.EnvNoNetwork
-	EnvVersionOverride                  = alenv.EnvVersionOverride
-	EnvShimActive                       = alenv.EnvShimActive
-	EnvDevelopmentBypassVersionDispatch = alenv.EnvDevelopmentBypassVersionDispatch
-	// EnvDevelopmentExecutable carries the invoking binary through native MCP
-	// clients whose server launcher otherwise resolves a different al on PATH.
-	EnvDevelopmentExecutable = alenv.EnvDevelopmentExecutable
-	// EnvDevelopmentSourceRoot scopes persistent source selection to one configuration root.
-	EnvDevelopmentSourceRoot = alenv.EnvDevelopmentSourceRoot
-	// EnvInstalledExecutable carries the installed al entry a generated release
-	// MCP launcher executed, or the entry a pinned re-exec was invoked through,
-	// so regeneration in that process records it again.
-	EnvInstalledExecutable = "AL_INSTALLED_EXECUTABLE"
-
 	// sourceCurrent and sourcePin label the origin of the resolved version.
 	sourceCurrent = "current"
 	sourcePin     = "pin"
@@ -75,8 +58,8 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 	// cached release instead of the source snapshot.
 	// Preserve the explicit legacy go-run bypass, but rooted Make sessions
 	// may bypass only their own project.
-	development := strings.TrimSpace(sys.Getenv(EnvDevelopmentBypassVersionDispatch)) != ""
-	if development && sys.Getenv(EnvDevelopmentSourceRoot) == "" {
+	development := strings.TrimSpace(sys.Getenv(alenv.EnvDevelopmentBypassVersionDispatch)) != ""
+	if development && sys.Getenv(alenv.EnvDevelopmentSourceRoot) == "" {
 		return nil
 	}
 
@@ -86,8 +69,8 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 	}
 	rootDir := roots.ConfigRoot
 
-	if development && sameDevelopmentRootAny(sys.Getenv(EnvDevelopmentSourceRoot), roots.ConfigRoot, roots.WorkspaceRoot) {
-		devExe := sys.Getenv(EnvDevelopmentExecutable)
+	if development && sameDevelopmentRootAny(sys.Getenv(alenv.EnvDevelopmentSourceRoot), roots.ConfigRoot, roots.WorkspaceRoot) {
+		devExe := sys.Getenv(alenv.EnvDevelopmentExecutable)
 		if devExe != "" && opts.runningImage != nil && opts.sameAs != nil && opts.sameAs(devExe) == nil {
 			return handOffToImage(ctx, sys, opts, args, current, true)
 		}
@@ -117,16 +100,16 @@ func maybeExecWithOptions(ctx context.Context, sys System, args []string, curren
 		if source != sourceCurrent {
 			_, _ = fmt.Fprintf(sys.Stderr(), messages.DispatchVersionSourceFmt, requested, source)
 		}
-		if source == EnvVersionOverride && found && hasOverridePinned {
-			_, _ = fmt.Fprintf(sys.Stderr(), messages.DispatchVersionOverrideWarningFmt, EnvVersionOverride, overridePinned)
+		if source == alenv.EnvVersionOverride && found && hasOverridePinned {
+			_, _ = fmt.Fprintf(sys.Stderr(), messages.DispatchVersionOverrideWarningFmt, alenv.EnvVersionOverride, overridePinned)
 		}
 		return nil
 	}
-	if sys.Getenv(EnvShimActive) != "" {
+	if sys.Getenv(alenv.EnvShimActive) != "" {
 		return fmt.Errorf(messages.DispatchAlreadyActiveFmt, current, requested)
 	}
 	if version.IsDev(requested) {
-		return fmt.Errorf(messages.DispatchDevVersionNotAllowedFmt, EnvVersionOverride)
+		return fmt.Errorf(messages.DispatchDevVersionNotAllowedFmt, alenv.EnvVersionOverride)
 	}
 
 	if found {
@@ -170,13 +153,13 @@ func handoffInvocation(sys System, path string, args []string, current string, c
 	if development {
 		return execArgs, env
 	}
-	env = append(env, fmt.Sprintf("%s=1", EnvShimActive))
+	env = append(env, fmt.Sprintf("%s=1", alenv.EnvShimActive))
 	// The cached binary's argv[0] is its cache path, so pass the stable entry
 	// that generated MCP launchers record (overriding an inherited one). Source
 	// builds such as go run and cached binaries are not installations.
 	if current != "dev" {
 		if entry := invokingEntry(sys, args[0], cacheRoot); entry != "" {
-			env = append(withoutEnv(env, EnvInstalledExecutable), EnvInstalledExecutable+"="+entry)
+			env = append(withoutEnv(env, alenv.EnvInstalledExecutable), alenv.EnvInstalledExecutable+"="+entry)
 		}
 	}
 	return execArgs, env
@@ -278,20 +261,20 @@ func normalizeCurrentVersion(raw string) (string, error) {
 // resolveRequestedVersion determines the target version and its source (env override, pin, or current).
 // The warning return value is non-empty when a pin file exists but is empty or corrupt.
 func resolveRequestedVersion(sys System, rootDir string, hasRoot bool, current string) (string, string, string, string, bool, error) {
-	override := strings.TrimSpace(sys.Getenv(EnvVersionOverride))
+	override := strings.TrimSpace(sys.Getenv(alenv.EnvVersionOverride))
 	if override != "" {
 		normalized, err := version.Normalize(override)
 		if err != nil {
-			return "", "", "", "", false, fmt.Errorf(messages.DispatchInvalidEnvVersionFmt, EnvVersionOverride, err)
+			return "", "", "", "", false, fmt.Errorf(messages.DispatchInvalidEnvVersionFmt, alenv.EnvVersionOverride, err)
 		}
 		if !hasRoot {
-			return normalized, EnvVersionOverride, "", "", false, nil
+			return normalized, alenv.EnvVersionOverride, "", "", false, nil
 		}
 		pinned, ok, warning, err := readPinnedVersion(sys, rootDir)
 		if err != nil {
 			return "", "", "", "", false, err
 		}
-		return normalized, EnvVersionOverride, warning, pinned, ok, nil
+		return normalized, alenv.EnvVersionOverride, warning, pinned, ok, nil
 	}
 
 	if hasRoot {

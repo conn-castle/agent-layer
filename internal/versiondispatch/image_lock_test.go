@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 func TestImageLockOpenFailureUsesDirectoryState(t *testing.T) {
@@ -115,7 +117,7 @@ func TestImageLockExistingOnlyDoesNotRecreateMissingEntry(t *testing.T) {
 func TestImageLockExistingOnlyStopsAfterReplacement(t *testing.T) {
 	cache := t.TempDir()
 	path := copyTestImage(t, cache)
-	helper, input := startImageHelper(t, path, "existing-lock-replaced", nil, nil, EnvCacheDir+"="+cache, "HOME="+t.TempDir())
+	helper, input := startImageHelper(t, path, "existing-lock-replaced", nil, nil, alenv.EnvCacheDir+"="+cache, "HOME="+t.TempDir())
 	require.NoFileExists(t, path+".lock")
 	require.NoFileExists(t, path+".lease")
 	require.NoError(t, input.Close())
@@ -125,7 +127,7 @@ func TestImageLockExistingOnlyStopsAfterReplacement(t *testing.T) {
 func TestImageLockExistingOnlyDoesNotCreateMissingLock(t *testing.T) {
 	cache := t.TempDir()
 	path := copyTestImage(t, cache)
-	helper, input := startImageHelper(t, path, "existing-lockless", nil, nil, EnvCacheDir+"="+cache, "HOME="+t.TempDir())
+	helper, input := startImageHelper(t, path, "existing-lockless", nil, nil, alenv.EnvCacheDir+"="+cache, "HOME="+t.TempDir())
 	require.NoFileExists(t, path+".lock")
 	require.NoFileExists(t, path+".lease")
 	require.NoError(t, input.Close())

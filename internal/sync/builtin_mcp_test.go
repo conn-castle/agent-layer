@@ -11,6 +11,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
@@ -259,7 +260,7 @@ func TestUserServersNeverReceiveTheDispatchToolTimeout(t *testing.T) {
 // TestSyncDispatchLauncherInstalledEntry exercises the actual sync boundary and
 // discovers every generated launcher file across the enabled clients.
 func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
-	t.Setenv(versiondispatch.EnvInstalledExecutable, "")
+	t.Setenv(alenv.EnvInstalledExecutable, "")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -295,15 +296,15 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 					writeTemplateToFixtureSource(t, root, "codex-statusline.toml", ".agent-layer/codex-statusline.toml", 0o644)
 
 					wantDevelopment := ""
-					t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, "")
-					t.Setenv(versiondispatch.EnvDevelopmentExecutable, development)
-					t.Setenv(versiondispatch.EnvDevelopmentSourceRoot, root)
+					t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "")
+					t.Setenv(alenv.EnvDevelopmentExecutable, development)
+					t.Setenv(alenv.EnvDevelopmentSourceRoot, root)
 					if provenance != "release" {
-						t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, "1")
+						t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
 						if provenance == "development" {
 							wantDevelopment = development
 						} else {
-							t.Setenv(versiondispatch.EnvDevelopmentSourceRoot, t.TempDir())
+							t.Setenv(alenv.EnvDevelopmentSourceRoot, t.TempDir())
 						}
 					}
 
@@ -313,7 +314,7 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 						wantEntryDir = t.TempDir()
 						wantEntry = filepath.Join(wantEntryDir, "al")
 						require.NoError(t, os.WriteFile(wantEntry, []byte("#!/bin/sh\n"), 0o700)) // #nosec G306 -- test-owned executable fixture.
-						t.Setenv(versiondispatch.EnvInstalledExecutable, wantEntry)
+						t.Setenv(alenv.EnvInstalledExecutable, wantEntry)
 					}
 
 					var ordinary map[string][]string

@@ -4,196 +4,82 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/update"
 )
 
-// TestMain keeps warning tests independent of a dispatched child's
-// AL_SUPPRESS_UPDATE_WARNING inheritance. Tests that exercise suppression
-// set the variable themselves.
-func TestMain(m *testing.M) {
-	if err := os.Unsetenv(EnvSuppress); err != nil {
-		fmt.Fprintf(os.Stderr, "clear %s: %v\n", EnvSuppress, err)
-		os.Exit(1)
+func TestWarnIfOutdated(t *testing.T) {
+	suppressors := []string{EnvSuppress, alenv.EnvNoNetwork, alenv.EnvVersionOverride}
+	for _, env := range suppressors {
+		t.Setenv(env, "")
 	}
-	os.Exit(m.Run())
-}
+	var out bytes.Buffer
+	// Invalid versions fail before any network I/O.
+	WarnIfOutdated(t.Context(), "invalid", &out)
+	require.Contains(t, out.String(), "failed to check for updates")
 
-func TestWarnIfOutdated_SkipsWhenVersionOverrideSet(t *testing.T) {
-	t.Setenv(alenv.EnvVersionOverride, "1")
-	orig := CheckForUpdate
-	called := 0
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		called++
-		return update.CheckResult{}, nil
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	var stderr bytes.Buffer
-	WarnIfOutdated(context.Background(), "v1.0.0", &stderr)
-	if called != 0 {
-		t.Fatalf("expected update check to be skipped, got %d calls", called)
-	}
-	if stderr.Len() != 0 {
-		t.Fatalf("expected no output, got %q", stderr.String())
-	}
-}
-
-func TestWarnIfOutdated_SkipsWhenSuppressed(t *testing.T) {
-	t.Setenv(EnvSuppress, "1")
-	orig := CheckForUpdate
-	called := 0
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		called++
-		return update.CheckResult{}, nil
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	var stderr bytes.Buffer
-	WarnIfOutdated(context.Background(), "v1.0.0", &stderr)
-	if called != 0 {
-		t.Fatalf("expected update check to be skipped, got %d calls", called)
-	}
-	if stderr.Len() != 0 {
-		t.Fatalf("expected no output, got %q", stderr.String())
-	}
-}
-
-func TestWarnIfOutdated_SkipsWhenNoNetworkSet(t *testing.T) {
-	t.Setenv(alenv.EnvNoNetwork, "1")
-	orig := CheckForUpdate
-	called := 0
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		called++
-		return update.CheckResult{}, nil
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	WarnIfOutdated(context.Background(), "v1.0.0", nil)
-	if called != 0 {
-		t.Fatalf("expected update check to be skipped, got %d calls", called)
-	}
-}
-
-func TestWarnIfOutdated_ErrorDevAndOutdated(t *testing.T) {
 	cases := []struct {
 		name   string
 		result update.CheckResult
 		err    error
 		want   string
 	}{
-		{name: "error", err: errors.New("boom"), want: "failed to check for updates"},
+		{name: "error", result: update.CheckResult{Outdated: true}, err: errors.New("boom"), want: "failed to check for updates"},
 		{name: "dev", result: update.CheckResult{CurrentIsDev: true, Latest: "2.0.0"}, want: "running dev build"},
 		{name: "outdated", result: update.CheckResult{Outdated: true, Latest: "2.0.0", Current: "1.0.0"}, want: "update available"},
+		{name: "rate limit", err: &update.RateLimitError{StatusCode: 429}},
+		{name: "current", result: update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			orig := CheckForUpdate
-			CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
+			check := func(context.Context, string) (update.CheckResult, error) {
 				return tc.result, tc.err
 			}
-			t.Cleanup(func() { CheckForUpdate = orig })
 
-			var stderr bytes.Buffer
-			WarnIfOutdated(context.Background(), "v1.0.0", &stderr)
-			if !strings.Contains(stderr.String(), tc.want) {
-				t.Fatalf("expected %q in output, got %q", tc.want, stderr.String())
+			var stderr, cached bytes.Buffer
+			WarnIfOutdatedWithOptions(t.Context(), "1.0.0", &stderr, Options{Check: check})
+			refreshed := false
+			warnCached(t.Context(), "1.0.0", &cached, check, func() { refreshed = true })
+			require.True(t, refreshed)
+			if tc.err != nil {
+				require.Empty(t, cached.String())
+			} else {
+				require.Equal(t, stderr.String(), cached.String())
+			}
+			if tc.want == "" {
+				require.Empty(t, stderr.String())
+			} else {
+				require.Contains(t, stderr.String(), tc.want)
+			}
+			if tc.result.Outdated && tc.err == nil {
+				require.Contains(t, stderr.String(), "version_update_on_sync = false")
+				WarnIfOutdatedWithOptions(t.Context(), "1.0.0", nil, Options{Check: check})
 			}
 		})
 	}
-}
 
-func TestWarnIfOutdated_OutdatedTellsUserHowToSilence(t *testing.T) {
-	orig := CheckForUpdate
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Outdated: true, Current: "1.0.0", Latest: "2.0.0"}, nil
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	var stderr bytes.Buffer
-	WarnIfOutdated(context.Background(), "v1.0.0", &stderr)
-	out := stderr.String()
-	if !strings.Contains(out, "version_update_on_sync = false") {
-		t.Fatalf("expected the warning to tell the user how to silence it, got %q", out)
-	}
-}
-
-func TestWarnIfOutdated_RateLimitProducesNoOutput(t *testing.T) {
-	orig := CheckForUpdate
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{}, &update.RateLimitError{StatusCode: 429, Status: "429 Too Many Requests"}
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	var stderr bytes.Buffer
-	WarnIfOutdated(context.Background(), "v1.0.0", &stderr)
-	if stderr.Len() != 0 {
-		t.Fatalf("expected no output, got %q", stderr.String())
-	}
-}
-
-func TestWarnIfOutdated_NoOutputWhenUpToDate(t *testing.T) {
-	orig := CheckForUpdate
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Outdated: false, Current: "1.0.0", Latest: "1.0.0"}, nil
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	var stderr bytes.Buffer
-	WarnIfOutdated(context.Background(), "v1.0.0", &stderr)
-	if stderr.Len() != 0 {
-		t.Fatalf("expected no output, got %q", stderr.String())
-	}
-}
-
-func TestWarnIfOutdated_NilWriterDoesNotPanic(t *testing.T) {
-	orig := CheckForUpdate
-	CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Outdated: true, Current: "1.0.0", Latest: "2.0.0"}, nil
-	}
-	t.Cleanup(func() { CheckForUpdate = orig })
-
-	WarnIfOutdated(context.Background(), "v1.0.0", nil)
-}
-
-func TestCachedWarningNeverCallsLiveCheck(t *testing.T) {
-	for _, cacheErr := range []error{nil, errors.New("missing or corrupt cache")} {
-		origLive, origCached, origRefresh := CheckForUpdate, CachedCheckForUpdate, RefreshUpdateCache
-		CheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-			t.Fatal("live check in launch path")
-			return update.CheckResult{}, nil
-		}
-		CachedCheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-			return update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, cacheErr
-		}
-		refreshed := false
-		RefreshUpdateCache = func() { refreshed = true }
-		var out bytes.Buffer
-		WarnCachedIfOutdated(context.Background(), "1.0.0", &out)
-		CheckForUpdate, CachedCheckForUpdate, RefreshUpdateCache = origLive, origCached, origRefresh
-		if !refreshed || (strings.Contains(out.String(), "update available") != (cacheErr == nil)) {
-			t.Fatalf("refresh=%v output=%q", refreshed, out.String())
-		}
-	}
-}
-
-func TestCachedWarningSuppressionSkipsRefresh(t *testing.T) {
-	for _, env := range []string{EnvSuppress, alenv.EnvNoNetwork, alenv.EnvVersionOverride} {
+	for _, env := range suppressors {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv(env, "1")
-			origCached, origRefresh := CachedCheckForUpdate, RefreshUpdateCache
-			CachedCheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-				t.Fatal("suppressed cache check")
+			check := func(context.Context, string) (update.CheckResult, error) {
+				t.Fatal("suppressed update check")
 				return update.CheckResult{}, nil
 			}
-			RefreshUpdateCache = func() { t.Fatal("suppressed refresh") }
-			t.Cleanup(func() { CachedCheckForUpdate, RefreshUpdateCache = origCached, origRefresh })
-			WarnCachedIfOutdated(context.Background(), "1.0.0", nil)
+			var stderr bytes.Buffer
+			WarnIfOutdatedWithOptions(t.Context(), "1.0.0", &stderr, Options{Check: check})
+			warnCached(t.Context(), "1.0.0", &stderr, check, func() { t.Fatal("suppressed refresh") })
+			require.Empty(t, stderr.String())
+
+			checked := false
+			WarnIfOutdatedWithOptions(t.Context(), "1.0.0", &stderr, Options{IgnoreSuppress: true, Check: func(context.Context, string) (update.CheckResult, error) {
+				checked = true
+				return update.CheckResult{}, nil
+			}})
+			require.Equal(t, env == EnvSuppress, checked)
 		})
 	}
 }

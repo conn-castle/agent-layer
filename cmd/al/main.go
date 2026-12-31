@@ -265,32 +265,69 @@ func firstCommandArg(args []string) string {
 	return ""
 }
 
-func hasQuietFlag(deps cliDeps, args []string) bool {
+// cobraCommandArg returns the command Cobra selects from root arguments. Before
+// the command, any flag the root does not define consumes the next argument.
+func cobraCommandArg(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return ""
+		case arg == "" || arg == "--quiet" || arg == "-q" || arg == "--version" || strings.Contains(arg, "=") && arg[0] == '-':
+		case strings.HasPrefix(arg, "--") || len(arg) == 2 && arg[0] == '-':
+			i++
+		case arg[0] != '-':
+			return arg
+		}
+	}
+	return ""
+}
+
+// hasQuietFlag reads startup flags without constructing the Cobra tree.
+func hasQuietFlag(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
 	args = args[1:]
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if _, valid, _ := quietflag.Parse(arg); !valid {
-			continue
-		}
-
-		// Let Cobra consume values such as --prompt "--quiet=false".
-		// Only inspect flags here. The selected binary reports parse errors.
-		cmd, rest, err := newRootCmd(deps).Find(args)
-		if err == nil && !cmd.DisableFlagParsing {
-			_ = cmd.ParseFlags(rest)
-			quiet, _ := cmd.Flags().GetBool("quiet")
-			return quiet
-		}
-		// Launchers parse their own arguments, including flags after the command.
+	command := cobraCommandArg(args)
+	switch command {
+	case messages.ClaudeUse, messages.CodexUse, messages.VSCodeUse, messages.AntigravityUse,
+		messages.CopilotUse, messages.GrokUse, agentMuse, "benchmark":
 		_, quiet, _, _ := splitLaunchArgs(args, false)
 		return quiet
 	}
-	return false
+	quiet := false
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "--", "--help", "-h":
+			return quiet
+		case "--version":
+			if command != "" { // Only the root's --version is boolean.
+				i++
+			}
+		// Skip separate values even when they look like flags, e.g. --prompt "-q".
+		case "--agent", "--allow-skill", "--answers", "--artifact", "--client", "--condition",
+			"--continue", "--diff-lines", "--digest", "--expect-account", "--format", "--from",
+			"--from-invocation", "--keep", "--lease-fd", "--max-depth", "--mcp-config", "--min-group",
+			"--model", "--offset", "--order", "--profile", "--prompt", "--prompt-file", "--push-branch",
+			"--push-repository", "--reasoning-effort", "--ref", "--reservation", "--retries", "--role",
+			"--root", "--run", "--run-dir", "--sandbox", "--server", "--skill", "--spec", "--timeout",
+			"--to", "--tracking", "--write":
+			i++
+		default:
+			for strings.HasPrefix(arg, "-qq") { // Cobra reads -qq as -q -q.
+				arg = "-" + arg[2:]
+			}
+			enabled, valid, err := quietflag.Parse(arg)
+			if err != nil {
+				return false
+			}
+			if valid {
+				quiet = enabled
+			}
+		}
+	}
+	return quiet
 }
 
 // startupSystem shares discovery only for the invocation's working directory.
@@ -321,7 +358,7 @@ func (s *startupSystem) FindProjectRoots(start string) (root.ProjectRoots, bool,
 
 func (s *startupSystem) Stderr() io.Writer {
 	s.diagnostics.Do(func() {
-		if hasQuietFlag(s.deps, s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
+		if hasQuietFlag(s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
 			s.stderr = io.Discard
 		}
 	})

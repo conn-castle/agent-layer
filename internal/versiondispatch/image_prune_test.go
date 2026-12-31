@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 )
 
@@ -52,13 +53,13 @@ func imageHelper() {
 			os.Exit(0)
 			return nil
 		}}
-		_, _, err := ensureLeasedImage(context.Background(), sys, filepath.Join(os.Getenv(EnvCacheDir), imagesDirName), os.Getenv("AL_TEST_IMAGE_SOURCE"))
+		_, _, err := ensureLeasedImage(context.Background(), sys, filepath.Join(os.Getenv(alenv.EnvCacheDir), imagesDirName), os.Getenv("AL_TEST_IMAGE_SOURCE"))
 		fail(err)
 		fail(fmt.Errorf("image writer did not pause after publication"))
 	case "exec":
 		self, err := os.Executable()
 		fail(err)
-		path, lease, err := ensureLeasedImage(context.Background(), RealSystem{}, filepath.Join(os.Getenv(EnvCacheDir), "images"), self)
+		path, lease, err := ensureLeasedImage(context.Background(), RealSystem{}, filepath.Join(os.Getenv(alenv.EnvCacheDir), "images"), self)
 		fail(err)
 		env, _, err := imagelease.ExecEnv(lease, append(withoutEnv(os.Environ(), "AL_TEST_IMAGE_HELPER"), "AL_TEST_IMAGE_HELPER=server"))
 		fail(err)
@@ -72,14 +73,14 @@ func imageHelper() {
 		}
 		// Use the real MCP entry point, including selections that do not enter
 		// handOffToImage (dev/current and already-active shim markers).
-		fail(MaybeExecMCPServer(context.Background(), RealSystem{}, []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(EnvCacheDir)))
+		fail(MaybeExecMCPServer(context.Background(), RealSystem{}, []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(alenv.EnvCacheDir)))
 		LeaseRunningImage() // Repeated startup calls must not repeat diagnostics.
 		if (imagelease.Current() != nil) != (mode == "direct") {
 			fail(fmt.Errorf("direct startup lease = %v", imagelease.Current()))
 		}
 	case "startup-wait", "startup-timeout":
 		fmt.Println("STARTING")
-		fail(MaybeExecMCPServer(context.Background(), RealSystem{}, []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(EnvCacheDir)))
+		fail(MaybeExecMCPServer(context.Background(), RealSystem{}, []string{os.Args[0], "dispatch", "mcp-server"}, "dev", os.Getenv(alenv.EnvCacheDir)))
 		RetryRunningImageLease()
 		RetryRunningImageLease()
 		if (imagelease.Current() != nil) != (mode == "startup-wait") {
@@ -214,7 +215,7 @@ func TestDirectImageStartupLeasesExistingEntry(t *testing.T) {
 			dir := filepath.Dir(path)
 			require.NoFileExists(t, path+".lease")
 			var files []*os.File
-			env := []string{EnvCacheDir + "=" + cache, "HOME=" + t.TempDir(), EnvShimActive + "=1"}
+			env := []string{alenv.EnvCacheDir + "=" + cache, "HOME=" + t.TempDir(), alenv.EnvShimActive + "=1"}
 			if mode == "rejected inherited lease" {
 				foreign, err := os.CreateTemp(t.TempDir(), "foreign")
 				require.NoError(t, err)
@@ -241,7 +242,7 @@ func TestDirectImageStartupNeverRecreatesPrunedEntry(t *testing.T) {
 			path := copyTestImage(t, cache)
 			dir := filepath.Dir(path)
 			cmd := exec.Command(path)
-			cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER=direct-wait", EnvCacheDir+"="+cache, "HOME="+t.TempDir())
+			cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER=direct-wait", alenv.EnvCacheDir+"="+cache, "HOME="+t.TempDir())
 			input, err := cmd.StdinPipe()
 			require.NoError(t, err)
 			output, err := cmd.StdoutPipe()
@@ -532,7 +533,7 @@ func TestImageLeaseAcrossExecAndWorkerInheritance(t *testing.T) {
 	cache := t.TempDir()
 	self, err := os.Executable()
 	require.NoError(t, err)
-	server, _ := startImageHelper(t, self, "exec", nil, nil, EnvCacheDir+"="+cache)
+	server, _ := startImageHelper(t, self, "exec", nil, nil, alenv.EnvCacheDir+"="+cache)
 	sum, err := fileSHA256(self)
 	require.NoError(t, err)
 	images := filepath.Join(cache, "images")

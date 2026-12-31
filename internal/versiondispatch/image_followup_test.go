@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 func TestImagePruneSamplesBeyondRetainedPrefix(t *testing.T) {
@@ -91,7 +93,7 @@ func TestImageWriterKilledAfterPublicationRemainsPrunable(t *testing.T) {
 	dir := filepath.Join(cache, imagesDirName, sum)
 	self, err := os.Executable()
 	require.NoError(t, err)
-	helper, _ := startImageHelper(t, self, "crash-write", nil, nil, EnvCacheDir+"="+cache, "HOME="+t.TempDir(), "AL_TEST_IMAGE_SOURCE="+source)
+	helper, _ := startImageHelper(t, self, "crash-write", nil, nil, alenv.EnvCacheDir+"="+cache, "HOME="+t.TempDir(), "AL_TEST_IMAGE_SOURCE="+source)
 	require.NoError(t, verifyChecksum(filepath.Join(dir, imageName), sum))
 	require.FileExists(t, filepath.Join(dir, "al.lease"), "publication must never precede the lease marker")
 	oldImage(t, dir)
@@ -134,7 +136,7 @@ func TestRunningImageRootSpellings(t *testing.T) {
 				executable, configured = path, cache
 			}
 			helper, _ := startImageHelperInDir(t, executable, helperMode, nil, nil, base,
-				EnvCacheDir+"="+configured, "HOME="+t.TempDir())
+				alenv.EnvCacheDir+"="+configured, "HOME="+t.TempDir())
 			oldImage(t, filepath.Dir(path))
 			pruneImages(filepath.Join(cache, imagesDirName), "")
 			require.FileExists(t, path, "a legitimate root spelling must retain its image")
@@ -228,7 +230,7 @@ func TestRunningImageUnrelatedRootStaysQuiet(t *testing.T) {
 	path := copyTestImage(t, t.TempDir())
 	for _, configured := range []string{t.TempDir(), filepath.Join(t.TempDir(), "missing")} {
 		cmd := exec.Command(path)
-		cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER=direct-unrelated", EnvCacheDir+"="+configured, "HOME="+t.TempDir())
+		cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER=direct-unrelated", alenv.EnvCacheDir+"="+configured, "HOME="+t.TempDir())
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 		require.Equal(t, "READY\n", string(out), "unrelated shaped executables must not warn")
@@ -253,7 +255,7 @@ func TestRunningImageRejectsSymlinkedLayout(t *testing.T) {
 			}
 			invoked := filepath.Join(images, filepath.Base(filepath.Dir(path)), imageName)
 			cmd := exec.Command(invoked)
-			cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER=direct-unsafe", EnvCacheDir+"="+cache, "HOME="+t.TempDir())
+			cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER=direct-unsafe", alenv.EnvCacheDir+"="+cache, "HOME="+t.TempDir())
 			out, err := cmd.CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			require.NoFileExists(t, path+".lease")

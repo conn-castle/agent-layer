@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -29,13 +30,13 @@ type releaseSelection struct {
 func selectReleaseForRoots(configRoot, workspaceRoot, version string) releaseSelection {
 	selection := releaseSelection{}
 	selection.version, selection.source, selection.matches, selection.err = versiondispatch.ReleaseSelectionForRoots(configRoot, workspaceRoot, version)
-	if selection.err == nil && selection.source == versiondispatch.SourceCurrent && os.Getenv(versiondispatch.EnvShimActive) != "" {
+	if selection.err == nil && selection.source == versiondispatch.SourceCurrent && os.Getenv(alenv.EnvShimActive) != "" {
 		// Version dispatch started this unpinned server from a cached path that
 		// never changes, so only the installed entry reveals a global update.
 		// Without it freshness cannot be verified.
-		installed := os.Getenv(versiondispatch.EnvInstalledExecutable)
+		installed := os.Getenv(alenv.EnvInstalledExecutable)
 		if installed == "" {
-			selection.err = fmt.Errorf("an unpinned server started by version dispatch cannot verify the installed al: %s is unset", versiondispatch.EnvInstalledExecutable)
+			selection.err = fmt.Errorf("an unpinned server started by version dispatch cannot verify the installed al: %s is unset", alenv.EnvInstalledExecutable)
 			return selection
 		}
 		selection.installed = installed

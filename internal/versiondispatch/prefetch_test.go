@@ -7,11 +7,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 func TestPrefetchVersion_DownloadsToConfiguredCache(t *testing.T) {
 	cacheRoot := t.TempDir()
-	t.Setenv(EnvCacheDir, cacheRoot)
+	t.Setenv(alenv.EnvCacheDir, cacheRoot)
 
 	version := "1.2.3"
 	content := "prefetch-binary-content"
@@ -36,7 +38,7 @@ func TestPrefetchVersion_DownloadsToConfiguredCache(t *testing.T) {
 
 func TestPrefetchVersion_CanceledWithCachedBinary(t *testing.T) {
 	cacheRoot := t.TempDir()
-	t.Setenv(EnvCacheDir, cacheRoot)
+	t.Setenv(alenv.EnvCacheDir, cacheRoot)
 
 	version := "1.2.3"
 	writeCachedBinary(t, cacheRoot, version)

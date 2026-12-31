@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
@@ -13,7 +14,7 @@ import (
 // makes nested al invocations select the same source path. Bypass alone never
 // creates provenance from os.Executable (in particular, from go run).
 func ConfigureDevelopmentEnvironment(sys System) error {
-	if os.Getenv(EnvDevelopmentBypassVersionDispatch) == "" || os.Getenv(EnvDevelopmentSourceRoot) == "" {
+	if os.Getenv(alenv.EnvDevelopmentBypassVersionDispatch) == "" || os.Getenv(alenv.EnvDevelopmentSourceRoot) == "" {
 		return nil
 	}
 	cwd, err := os.Getwd()
@@ -44,14 +45,14 @@ func ConfigureDevelopmentEnvironment(sys System) error {
 // main checkout ConfigRoot or the linked worktree WorkspaceRoot).
 // Resolve symlinks so alternate spellings of the same root retain provenance.
 func DevelopmentExecutableForRoots(roots ...string) string {
-	if strings.TrimSpace(os.Getenv(EnvDevelopmentBypassVersionDispatch)) == "" {
+	if strings.TrimSpace(os.Getenv(alenv.EnvDevelopmentBypassVersionDispatch)) == "" {
 		return ""
 	}
-	selectedRoot := os.Getenv(EnvDevelopmentSourceRoot)
+	selectedRoot := os.Getenv(alenv.EnvDevelopmentSourceRoot)
 	if !sameDevelopmentRootAny(selectedRoot, roots...) {
 		return ""
 	}
-	return os.Getenv(EnvDevelopmentExecutable)
+	return os.Getenv(alenv.EnvDevelopmentExecutable)
 }
 
 func sameDevelopmentRootAny(selected string, roots ...string) bool {

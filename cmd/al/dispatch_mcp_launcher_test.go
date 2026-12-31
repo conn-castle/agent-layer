@@ -19,9 +19,9 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/templates"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const (
@@ -74,7 +74,7 @@ func TestDispatchMCPLauncherStartsWithoutTerminalPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	cacheDir := filepath.Join(base, "cache")
-	baseEnv := []string{"HOME=" + home, versiondispatch.EnvNoNetwork + "=1", versiondispatch.EnvCacheDir + "=" + cacheDir}
+	baseEnv := []string{"HOME=" + home, alenv.EnvNoNetwork + "=1", alenv.EnvCacheDir + "=" + cacheDir}
 	withPath := func(path string) []string { return append(slices.Clone(baseEnv), "PATH="+path) }
 
 	// A terminal sync resolves al from PATH and records it in the launcher.
@@ -91,8 +91,8 @@ func TestDispatchMCPLauncherStartsWithoutTerminalPath(t *testing.T) {
 	if got := envValue(serverEnv, "PATH"); got != launcherGUIPath+":"+installDir {
 		t.Fatalf("server PATH = %q, want client PATH with %s appended", got, installDir)
 	}
-	if got := envValue(serverEnv, versiondispatch.EnvInstalledExecutable); got != installed {
-		t.Fatalf("server %s = %q, want %q", versiondispatch.EnvInstalledExecutable, got, installed)
+	if got := envValue(serverEnv, alenv.EnvInstalledExecutable); got != installed {
+		t.Fatalf("server %s = %q, want %q", alenv.EnvInstalledExecutable, got, installed)
 	}
 
 	// Dispatch regenerates inside that server; its real environment must
@@ -145,7 +145,7 @@ func TestDispatchMCPLauncherStartsWithoutTerminalPath(t *testing.T) {
 	}
 	requireDispatchTools(t, command, args, withPath(launcherGUIPath))
 	serverEnv = readLauncherServerEnv(t, record)
-	if envValue(serverEnv, versiondispatch.EnvShimActive) != "1" || envValue(serverEnv, versiondispatch.EnvInstalledExecutable) != installed {
+	if envValue(serverEnv, alenv.EnvShimActive) != "1" || envValue(serverEnv, alenv.EnvInstalledExecutable) != installed {
 		t.Fatalf("pinned server env lacks re-exec marker or installed entry %s: %q", installed, serverEnv)
 	}
 }

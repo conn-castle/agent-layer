@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/testutil"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 func TestInitAndSyncCommands(t *testing.T) {
@@ -30,7 +30,7 @@ func TestInitAndSyncCommands(t *testing.T) {
 		binDir := t.TempDir()
 		testutil.WriteStub(t, binDir, "al")
 		t.Setenv("PATH", binDir)
-		t.Setenv(versiondispatch.EnvNoNetwork, "1")
+		t.Setenv(alenv.EnvNoNetwork, "1")
 
 		syncCmd := newSyncCmd(deps)
 		err := syncCmd.RunE(syncCmd, nil)
