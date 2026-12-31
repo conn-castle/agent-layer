@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -30,12 +31,6 @@ const (
 	installedBinDir           = "bin"
 	unknownCLIVersion         = "unknown"
 	updateInstallerMaxBytes   = 1 << 20
-
-	// Keep these consistent with versiondispatch's environment contract. That
-	// package imports update, so importing it here would create a cycle.
-	envShimActive                       = "AL_SHIM_ACTIVE"
-	envDevelopmentSourceRoot            = "AL_DEV_SOURCE_ROOT"
-	envDevelopmentBypassVersionDispatch = "AL_DEV_BYPASS_VERSION_DISPATCH" //nolint:gosec // Environment key, not a credential.
 )
 
 // SelfUpdater updates the installed CLI. The zero value uses the running
@@ -82,7 +77,7 @@ func (u SelfUpdater) Run(ctx context.Context, currentVersion string, stdin io.Re
 		}
 	} else {
 		if filepath.Base(resolvedExecutable) != "al" || filepath.Base(filepath.Dir(resolvedExecutable)) != installedBinDir {
-			if strings.TrimSpace(os.Getenv(envShimActive)) != "" {
+			if strings.TrimSpace(os.Getenv(alenv.EnvShimActive)) != "" {
 				return errors.New(messages.UpdateDispatchedCLIUnsupported)
 			}
 			return fmt.Errorf(messages.UpdateScriptLayoutErrFmt, resolvedExecutable)
@@ -266,8 +261,8 @@ func readInstalledCLIVersion(ctx context.Context, executable string) (string, er
 	// `al --version` inside a repository can dispatch to its pinned CLI.
 	// Clear inherited source-root scoping so this probe bypasses every repo pin.
 	command.Env = append(os.Environ(),
-		envDevelopmentSourceRoot+"=",
-		envDevelopmentBypassVersionDispatch+"=1",
+		alenv.EnvDevelopmentSourceRoot+"=",
+		alenv.EnvDevelopmentBypassVersionDispatch+"=1",
 	)
 	output, err := command.Output()
 	if err != nil {
@@ -334,7 +329,7 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 		}
 		return nil, nil
 	}
-	if pathWithin(executable, resolved) {
+	if alenv.PathWithin(resolved, filepath.Dir(executable)) {
 		return &homebrewInstallation{brew: brew, formulaPrefix: prefix}, nil
 	}
 	if managed {
@@ -380,7 +375,7 @@ func homebrewExecutableFor(executable string) (brew string, managed bool) {
 
 	cellar := strings.TrimSpace(os.Getenv("HOMEBREW_CELLAR"))
 	prefix := strings.TrimSpace(os.Getenv("HOMEBREW_PREFIX"))
-	if cellar != "" && pathWithin(executable, filepath.Join(cellar, agentLayerFormulaName)) {
+	if cellar != "" && alenv.PathWithin(filepath.Join(cellar, agentLayerFormulaName), filepath.Dir(executable)) {
 		if prefix == "" {
 			return "", true
 		}
@@ -395,14 +390,6 @@ func commandOutputError(err error, output []byte) error {
 		return err
 	}
 	return fmt.Errorf("%w: %s", err, detail)
-}
-
-func pathWithin(path, root string) bool {
-	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
-	if err != nil {
-		return false
-	}
-	return relative != ".." && relative != "." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func (u SelfUpdater) downloadUpdateInstaller(ctx context.Context) (string, error) {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
@@ -377,7 +378,7 @@ func validateRollbackTargetAncestors(root string, sys System, targets []string) 
 		for {
 			resolvedAncestor, resolveErr := sys.EvalSymlinks(ancestor)
 			if resolveErr == nil {
-				if !pathWithinRoot(resolvedRoot, resolvedAncestor) {
+				if !alenv.PathWithin(resolvedRoot, resolvedAncestor) {
 					return fmt.Errorf("rollback target %s has an ancestor that resolves outside repo root", rollbackDisplayPath(root, target))
 				}
 				break
@@ -389,12 +390,6 @@ func validateRollbackTargetAncestors(root string, sys System, targets []string) 
 		}
 	}
 	return nil
-}
-
-// pathWithinRoot reports whether path is root or one of its descendants.
-func pathWithinRoot(root string, path string) bool {
-	rel, err := filepath.Rel(root, filepath.Clean(path))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 // rollbackDisplayPath returns a repository-relative path when possible.
@@ -506,7 +501,7 @@ func restoreUpgradeSnapshotEntriesAtRoot(root string, sys System, entries []upgr
 					if err != nil {
 						return err
 					}
-					if pathWithinRoot(linkPath, absPath) {
+					if alenv.PathWithin(linkPath, absPath) {
 						continue findDirectory
 					}
 				}
@@ -609,7 +604,7 @@ func restoreUpgradeSnapshotEntriesAtRoot(root string, sys System, entries []upgr
 // restored first. Lstat follows ancestors, so the deepest existing directory
 // also proves that all links above it currently resolve.
 func rollbackRestoreAncestorsReady(root string, sys System, target string) (bool, error) {
-	for ancestor := filepath.Dir(target); filepath.Clean(ancestor) != filepath.Clean(root) && pathWithinRoot(root, ancestor); ancestor = filepath.Dir(ancestor) {
+	for ancestor := filepath.Dir(target); filepath.Clean(ancestor) != filepath.Clean(root) && alenv.PathWithin(root, ancestor); ancestor = filepath.Dir(ancestor) {
 		info, err := sys.Lstat(ancestor)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
@@ -39,11 +40,6 @@ const refreshAttemptCooldown = 5 * time.Minute
 // startup time while the refresh itself runs independently.
 const forkWaitTimeout = 500 * time.Millisecond
 
-// Keep these consistent with versiondispatch's environment contract. That
-// package imports update, so importing it here would create a cycle.
-const envCacheDir = "AL_CACHE_DIR"
-const envNoNetwork = "AL_NO_NETWORK"
-
 var errNoCachedRelease = errors.New("no cached release information")
 
 type releaseCache struct {
@@ -51,21 +47,8 @@ type releaseCache struct {
 	CheckedAt time.Time `json:"checked_at"`
 }
 
-func releaseCacheDir() (string, error) {
-	base := strings.TrimSpace(os.Getenv(envCacheDir))
-	if base == "" {
-		var err error
-		base, err = os.UserCacheDir()
-		if err != nil {
-			return "", err
-		}
-		base = filepath.Join(base, "agent-layer")
-	}
-	return base, nil
-}
-
 func releaseCachePath() (string, error) {
-	base, err := releaseCacheDir()
+	base, err := alenv.CacheDir()
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +58,7 @@ func releaseCachePath() (string, error) {
 // refreshAttemptPath locates the best-effort marker recording the last helper
 // spawn. It lives beside the release cache so cache-isolated tests stay hermetic.
 func refreshAttemptPath() (string, error) {
-	base, err := releaseCacheDir()
+	base, err := alenv.CacheDir()
 	if err != nil {
 		return "", err
 	}
@@ -254,7 +237,7 @@ func SpawnDetachedRefresh() {
 // RefreshCache has one short deadline shared by all requests and retry waits.
 // Launch callers gate update suppression and version overrides before spawning.
 func RefreshCache(ctx context.Context) {
-	if strings.TrimSpace(os.Getenv(envNoNetwork)) != "" || cacheIsFresh() {
+	if alenv.NoNetwork() || cacheIsFresh() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)

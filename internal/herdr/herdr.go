@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
@@ -27,9 +28,9 @@ const (
 	EnvEnabled            = "HERDR_ENV"
 	EnvSocketPath         = "HERDR_SOCKET_PATH"
 	EnvPaneID             = "HERDR_PANE_ID"
-	EnvDispatch           = "AL_DISPATCH_ACTIVE"
-	EnvDevExecutable      = "AL_DEV_EXECUTABLE"
-	EnvDevBypass          = "AL_DEV_BYPASS_VERSION_DISPATCH" // #nosec G101 -- environment switch, not a credential.
+	EnvDispatch           = alenv.EnvDispatchActive
+	EnvDevExecutable      = alenv.EnvDevelopmentExecutable
+	EnvDevBypass          = alenv.EnvDevelopmentBypassVersionDispatch
 	envRecoveryGeneration = "AL_HERDR_RECOVERY_GENERATION"
 
 	providerClaude  = "claude"
@@ -45,7 +46,6 @@ const (
 	eventSessionStart        = "SessionStart"
 	eventUserPromptSubmit    = "UserPromptSubmit"
 	resumeVerb               = "resume"
-	flagDangerouslySkipPerms = "--dangerously-skip-permissions"
 	commandEnv               = "env"
 	requestResumeArgvKey     = "resume_argv"
 	requestMethodKey         = "method"
@@ -474,14 +474,6 @@ func withRecoveryGeneration(argv []string, generation string) []string {
 		return append(withMarker, argv[1:]...)
 	}
 	return append([]string{commandEnv, marker}, argv...)
-}
-
-func pathWithin(root, value string) bool {
-	if !filepath.IsAbs(value) {
-		return false
-	}
-	clean := filepath.Clean(value)
-	return clean == root || strings.HasPrefix(clean, root+string(os.PathSeparator))
 }
 
 // reportAndVerify invokes revalidate immediately before every sequence-bearing

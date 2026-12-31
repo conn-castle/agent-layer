@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -359,9 +360,9 @@ func classifyGitFile(dir, candidate, physical string) (worktreeBoundary, error) 
 		return worktreeBoundary{bare: true, worktreeRoot: worktreeRoot}, nil
 	}
 	cur := worktreeRoot
-	if pathWithinBoundary(worktreeRoot, physical) {
+	if alenv.PathWithin(worktreeRoot, physical) {
 		cur = physical
-	} else if resolved, rerr := filepath.EvalSymlinks(candidate); rerr == nil && pathWithinBoundary(worktreeRoot, resolved) {
+	} else if resolved, rerr := filepath.EvalSymlinks(candidate); rerr == nil && alenv.PathWithin(worktreeRoot, resolved) {
 		cur = resolved
 	}
 	return worktreeBoundary{linked: true, worktreeRoot: worktreeRoot, mainRoot: canonicalPath(dir, entries[0].path), cur: cur}, nil
@@ -369,7 +370,7 @@ func classifyGitFile(dir, candidate, physical string) (worktreeBoundary, error) 
 
 func resolveLinkedProjectRoots(b worktreeBoundary) (ProjectRoots, bool, error) {
 	cur := b.cur
-	if !pathWithinBoundary(b.worktreeRoot, cur) {
+	if !alenv.PathWithin(b.worktreeRoot, cur) {
 		cur = b.worktreeRoot
 	}
 	result := func(cfgRoot, wsRoot string) ProjectRoots {
@@ -504,12 +505,4 @@ func canonicalPath(base, path string) string {
 		return filepath.Clean(resolved)
 	}
 	return cleaned
-}
-
-func pathWithinBoundary(boundary, path string) bool {
-	if boundary == "" || path == "" {
-		return false
-	}
-	rel, err := filepath.Rel(boundary, path)
-	return err == nil && (rel == "." || (!filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
 }

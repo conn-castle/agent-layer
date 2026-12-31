@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/quietflag"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
@@ -17,16 +18,16 @@ import (
 // EnvCacheDir, EnvNoNetwork, EnvVersionOverride, EnvShimActive, and
 // EnvDevelopmentBypassVersionDispatch define dispatch environment keys.
 const (
-	EnvCacheDir                         = "AL_CACHE_DIR"
-	EnvNoNetwork                        = "AL_NO_NETWORK"
-	EnvVersionOverride                  = "AL_VERSION"
-	EnvShimActive                       = "AL_SHIM_ACTIVE"
-	EnvDevelopmentBypassVersionDispatch = "AL_DEV_BYPASS_VERSION_DISPATCH" //nolint:gosec // Environment key, not a credential.
+	EnvCacheDir                         = alenv.EnvCacheDir
+	EnvNoNetwork                        = alenv.EnvNoNetwork
+	EnvVersionOverride                  = alenv.EnvVersionOverride
+	EnvShimActive                       = alenv.EnvShimActive
+	EnvDevelopmentBypassVersionDispatch = alenv.EnvDevelopmentBypassVersionDispatch
 	// EnvDevelopmentExecutable carries the invoking binary through native MCP
 	// clients whose server launcher otherwise resolves a different al on PATH.
-	EnvDevelopmentExecutable = "AL_DEV_EXECUTABLE"
+	EnvDevelopmentExecutable = alenv.EnvDevelopmentExecutable
 	// EnvDevelopmentSourceRoot scopes persistent source selection to one configuration root.
-	EnvDevelopmentSourceRoot = "AL_DEV_SOURCE_ROOT"
+	EnvDevelopmentSourceRoot = alenv.EnvDevelopmentSourceRoot
 	// EnvInstalledExecutable carries the installed al entry a generated release
 	// MCP launcher executed, or the entry a pinned re-exec was invoked through,
 	// so regeneration in that process records it again.
@@ -216,7 +217,7 @@ func withinDir(dir string, path string) bool {
 	if err != nil {
 		return false
 	}
-	if pathWithin(absDir, path) {
+	if alenv.PathWithin(absDir, path) {
 		return true
 	}
 	resolvedDir, err := filepath.EvalSymlinks(absDir)
@@ -227,13 +228,7 @@ func withinDir(dir string, path string) bool {
 	if err != nil {
 		return false
 	}
-	return pathWithin(resolvedDir, filepath.Join(resolvedParent, filepath.Base(path)))
-}
-
-// pathWithin reports whether the absolute path lies inside the absolute dir.
-func pathWithin(dir string, path string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return alenv.PathWithin(resolvedDir, filepath.Join(resolvedParent, filepath.Base(path)))
 }
 
 // withoutEnv removes every key=value entry for key, reusing env's backing array.
@@ -322,12 +317,9 @@ func CacheRoot() (string, error) {
 
 // cacheRootDir resolves the cache root directory, honoring AL_CACHE_DIR when set.
 func cacheRootDir(sys System) (string, error) {
-	if override := strings.TrimSpace(sys.Getenv(EnvCacheDir)); override != "" {
-		return override, nil
-	}
-	base, err := sys.UserCacheDir()
+	dir, err := alenv.CacheDirWith(sys.Getenv, sys.UserCacheDir)
 	if err != nil {
 		return "", fmt.Errorf(messages.DispatchResolveUserCacheDirFmt, err)
 	}
-	return filepath.Join(base, "agent-layer"), nil
+	return dir, nil
 }
