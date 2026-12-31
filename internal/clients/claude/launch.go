@@ -10,6 +10,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
@@ -113,13 +114,12 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 // relative shorthand and stale home guards against workspaceRoot.
 // Conflicting overrides are reported to warning.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
-	local := cfg.LocalConfigDir != nil && *cfg.LocalConfigDir
-	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName, local, messages.ClientsClaudeConfigDirWarningFmt, warning)
+	env, _ = providerhome.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName, config.ClaudeLocalConfigDirEnabled(cfg), messages.ClientsClaudeConfigDirWarningFmt, warning)
 	return env
 }
 
 // ClearStaleConfigDirForWorkspace removes inherited CLAUDE_CONFIG_DIR matching
 // either configRoot or workspaceRoot.
 func ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot string, env []string) []string {
-	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName)
+	return providerhome.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName)
 }

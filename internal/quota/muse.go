@@ -47,7 +47,7 @@ func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, 
 	var data museUsage
 	at, fail := h.fetch(ctx, auth, http.MethodPost, museBase+"/muse-code/key", `{"onboard":false}`, headers, &data)
 	r.ObservedAt = at
-	if fail.status != "" {
+	if fail.Status != "" {
 		return fail
 	}
 	if data.Email != "" {

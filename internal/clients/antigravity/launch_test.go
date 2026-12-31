@@ -28,7 +28,7 @@ func TestLaunchAntigravity(t *testing.T) {
 		Root:   root,
 	}
 
-	env := []string{"PATH=" + filepath.Dir(agyPath), disableAutoUpdateEnv + "=0"}
+	env := []string{"PATH=" + filepath.Dir(agyPath), providerhome.AntigravityNoUpdateEnv + "=0"}
 	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--debug"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
@@ -41,9 +41,9 @@ func TestLaunchAntigravity(t *testing.T) {
 	}
 
 	call.AssertCalled(t, agyPath, []string{"agy", "--gemini_dir=" + expectedGeminiDir, "--debug"})
-	value, ok := clients.GetEnv(call.Env, disableAutoUpdateEnv)
+	value, ok := clients.GetEnv(call.Env, providerhome.AntigravityNoUpdateEnv)
 	if !ok || value != "1" {
-		t.Fatalf("expected %s=1 in exec env, got %#v", disableAutoUpdateEnv, call.Env)
+		t.Fatalf("expected %s=1 in exec env, got %#v", providerhome.AntigravityNoUpdateEnv, call.Env)
 	}
 }
 

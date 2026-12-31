@@ -52,7 +52,7 @@ func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning i
 	workspaceRoot := project.EffectiveWorkspaceRoot()
 	enabled := project.Config.Agents.Muse.LocalConfigDir
 	local := enabled != nil && *enabled
-	env, selection := clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName, local, messages.ClientsMuseSessionsDirWarningFmt, warning)
+	env, selection := providerhome.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName, local, messages.ClientsMuseSessionsDirWarningFmt, warning)
 	if !local || selection.Foreign {
 		return env, nil
 	}

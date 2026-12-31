@@ -1,6 +1,7 @@
 package vscode
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,8 +44,14 @@ func TestLaunchVSCodeError(t *testing.T) {
 
 	t.Setenv("PATH", binDir)
 	env := os.Environ()
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil); err == nil {
-		t.Fatalf("expected error")
+	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil)
+	if err == nil || err.Error() != "vscode exited with error: exit status 1" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// The CLI prints an exec.ExitError but exits silently on an ExitCodeError.
+	var silent *clients.ExitCodeError
+	if errors.As(err, &silent) {
+		t.Fatalf("error %v would hide the VS Code failure message", err)
 	}
 }
 

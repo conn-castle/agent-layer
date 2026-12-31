@@ -26,6 +26,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
@@ -292,7 +293,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentGrok:
 		args = []string{"--no-auto-update", modelsCommand}
 		if apiKey != "" {
-			env = grok.ApplyAPIKeyEnv(env, grok.EffectiveHomeDir(env, ""), apiKey)
+			env = grok.ApplyAPIKeyEnv(env, providerhome.EffectiveGrokHome(env, ""), apiKey)
 		}
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}

@@ -16,6 +16,22 @@ const (
 	MuseSessionsEnv = "MUSE_SESSIONS_DIR" // Selects muse/sessions under the data root.
 )
 
+// Environment switches and login overrides shared by the client launchers and
+// credential checks.
+const (
+	AntigravityNoUpdateEnv = "AGY_CLI_DISABLE_AUTO_UPDATE"
+
+	GrokAuthEnv       = "GROK_AUTH"
+	GrokAuthPathEnv   = "GROK_AUTH_PATH"
+	GrokAPIKeyEnv     = "XAI_API_KEY"           // #nosec G101 -- environment variable name, not a credential.
+	GrokCodeAPIKeyEnv = "GROK_CODE_XAI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+	// GrokClaudeAgentsEnv disables Grok discovery of Claude-named instruction
+	// files under ~/.claude/ and <dir>/.claude/CLAUDE*.md.
+	GrokClaudeAgentsEnv = "GROK_CLAUDE_AGENTS_ENABLED"
+	// GrokMemoryEnv is Grok's experimental memory switch.
+	GrokMemoryEnv = "GROK_MEMORY"
+)
+
 // Selection is the provider home Agent Layer hands to a native client for
 // one launch. Launchers apply it to the child environment; read-only checks use
 // it to inspect the same home the launcher will select.

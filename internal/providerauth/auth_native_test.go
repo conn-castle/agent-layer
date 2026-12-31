@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -185,7 +185,7 @@ func TestMuseKeychainRunNative(t *testing.T) {
 	host := testCredentialHost(t, missingKeyring)
 	const usage = `{"schemaVersion":1,"allowance":{"tier":"power"}}`
 	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", museMetadata, "")
-	req.Env = clients.SetUniqueEnv(req.Env, "HOME", filepath.Join(req.WorkDir, "missing"))
+	req.Env = alenv.SetUniqueEnv(req.Env, "HOME", filepath.Join(req.WorkDir, "missing"))
 	req.Env = append(req.Env, "HTTPS_PROXY=fixture", "MUSE_NO_AUTO_UPDATE=0", "MUSE_LOGIN=1")
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = usage
 	auth, fail := host.load(t.Context(), req)
@@ -940,5 +940,19 @@ func TestCredentialFormatRedactsToken(t *testing.T) {
 	} {
 		assert.NotContains(t, serialized, cred.token)
 		assert.NotContains(t, serialized, cred.Account)
+	}
+}
+
+func TestCheckFreshLoginMuseEndpointTransport(t *testing.T) {
+	for settings, want := range map[string]string{
+		`{}`:                           reasonMissingCredential,
+		`{"endpoint_transport":null}`:  "",
+		`{"endpoint_transport":{}}`:    "",
+		`{"endpoint_transport":broken`: "",
+	} {
+		dir := t.TempDir()
+		writeFixture(t, filepath.Join(dir, "muse", "settings.json"), settings)
+		fail := CheckFreshLogin(agentMuse, "", &config.ProjectConfig{Root: dir}, dir, []string{"XDG_CONFIG_HOME=" + dir, "TBH_CREDENTIAL_BACKEND=file"})
+		assert.Equal(t, want, fail.Reason, settings)
 	}
 }

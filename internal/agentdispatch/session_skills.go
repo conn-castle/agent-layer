@@ -437,7 +437,7 @@ func replaceGeminiDirArg(args []string, overlayDir string) []string {
 // .grok-config home is created or prepared; external/user homes (~/.grok) are
 // read-only.
 func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg config.GrokConfig, scope resolvedSessionSkillScope) ([]string, error) {
-	canonicalHome := grok.EffectiveHomeDir(env, "")
+	canonicalHome := providerhome.EffectiveGrokHome(env, "")
 	if canonicalHome == "" {
 		return nil, exitError(ExitConfig, "resolve default Grok home: no home directory is set")
 	}

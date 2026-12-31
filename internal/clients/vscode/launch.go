@@ -3,7 +3,6 @@ package vscode
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -18,6 +17,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
+const executableName = "code"
+
 // Launch starts VS Code, optionally setting CODEX_HOME, GROK_HOME, and/or
 // CLAUDE_CONFIG_DIR based on the enabled agent extensions.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
@@ -26,7 +27,8 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 
 func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	workspaceRoot := cfg.EffectiveWorkspaceRoot()
-	if err := runPreflight(workspaceRoot, deps); err != nil {
+	codePath, err := runPreflight(workspaceRoot, deps)
+	if err != nil {
 		return err
 	}
 
@@ -55,26 +57,18 @@ func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passAr
 		env = grok.ClearStaleHomeForWorkspace(cfg.Root, workspaceRoot, env)
 	}
 
-	localConfigDir := cfg.Config.Agents.Claude.LocalConfigDir != nil && *cfg.Config.Agents.Claude.LocalConfigDir
-	if config.IsAgentEnabled(cfg.Config.Agents.ClaudeVSCode.Enabled) && localConfigDir {
+	if config.IsAgentEnabled(cfg.Config.Agents.ClaudeVSCode.Enabled) && config.ClaudeLocalConfigDirEnabled(cfg.Config.Agents.Claude) {
 		claudeConfigDir := filepath.Join(cfg.Root, claude.HomeDirName)
 		env = clients.SetUniqueEnv(env, claude.EnvConfigDir, claudeConfigDir)
 	} else {
 		env = claude.ClearStaleConfigDirForWorkspace(cfg.Root, workspaceRoot, env)
 	}
 
-	args := append([]string{}, passArgs...)
+	argv := append([]string{executableName}, passArgs...)
 	if !hasPositionalArg(passArgs) {
-		args = append(args, ".")
+		argv = append(argv, ".")
 	}
-	cmd := exec.Command("code", args...)
-	cmd.Dir = workspaceRoot
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Env = env
-
-	if err := cmd.Run(); err != nil {
+	if err := clients.RunChild(workspaceRoot, codePath, argv, env); err != nil {
 		return fmt.Errorf(messages.ClientsVSCodeExitErrorFmt, err)
 	}
 
@@ -107,14 +101,13 @@ func hasPositionalArg(args []string) bool {
 	return false
 }
 
-func runPreflight(root string, deps clients.HandoffDeps) error {
-	if _, err := deps.LookupExecutable("code"); err != nil {
-		return fmt.Errorf(messages.ClientsVSCodeCodeNotFoundFmt, err)
+// runPreflight returns the resolved VS Code executable path.
+func runPreflight(root string, deps clients.HandoffDeps) (string, error) {
+	path, err := deps.LookupExecutable(executableName)
+	if err != nil {
+		return "", fmt.Errorf(messages.ClientsVSCodeCodeNotFoundFmt, err)
 	}
-	if err := checkManagedSettingsConflict(root); err != nil {
-		return err
-	}
-	return nil
+	return path, checkManagedSettingsConflict(root)
 }
 
 func checkManagedSettingsConflict(root string) error {

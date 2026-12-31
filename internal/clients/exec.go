@@ -64,17 +64,32 @@ type ExitCodeError struct {
 func (e *ExitCodeError) Error() string { return e.Err.Error() }
 func (e *ExitCodeError) Unwrap() error { return e.Err }
 
-// RunHandoff runs the target binary as a child process inheriting stdio and
-// waits for exit so callers can clean up private temporary files afterward.
-func RunHandoff(path string, argv []string, env []string) error {
+// childCommand prepares path to run as a child process inheriting stdio.
+func childCommand(path string, argv, env []string) *exec.Cmd {
 	// #nosec G204 -- launchers resolve the target path with LookPath before handoff.
-	//nolint:noctx // interactive child handoff inherits terminal lifecycle and signal handling.
+	//nolint:noctx // interactive children inherit terminal lifecycle and signal handling.
 	cmd := exec.Command(path)
 	cmd.Args = argv
 	cmd.Env = env
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	return cmd
+}
+
+// RunChild runs path in dir as a child process inheriting stdio and waits for
+// it. Unlike RunHandoff, it neither forwards signals nor translates the exit
+// error, so callers can report the failure themselves.
+func RunChild(dir, path string, argv, env []string) error {
+	cmd := childCommand(path, argv, env)
+	cmd.Dir = dir
+	return cmd.Run()
+}
+
+// RunHandoff runs the target binary as a child process inheriting stdio and
+// waits for exit so callers can clean up private temporary files afterward.
+func RunHandoff(path string, argv []string, env []string) error {
+	cmd := childCommand(path, argv, env)
 
 	sigCh := make(chan os.Signal, 8)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)

@@ -246,7 +246,7 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 	var fail failure
 	switch {
 	case read == nil:
-		fail = failure{status: statusUnsupported, reason: "provider_not_supported"}
+		fail = failure{Failure: providerauth.Failure{Status: statusUnsupported, Reason: "provider_not_supported"}}
 	case source.Disabled:
 		fail = unsupportedAuth("agent_disabled")
 	case source.File == "" && req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, source.Agent):
@@ -258,7 +258,7 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 	default:
 		fail = readWithCredential(ctx, req, source, read, &sourceHTTP, &result)
 	}
-	result.Status, result.Reason, result.Reauth = fail.status, fail.reason, fail.reauth
+	result.Status, result.Reason, result.Reauth = fail.Status, fail.Reason, fail.Reauth
 	if result.Status == "" {
 		result.Status = statusOK
 		result.Reauth = ptr(false)
@@ -272,7 +272,7 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 	if result.Status != statusOK {
 		result.Missing = nil
 	}
-	result.Retryable, result.RetryAt = fail.retryable, publishRetryAt(fail.retryAt, http.now())
+	result.Retryable, result.RetryAt = fail.Retryable, publishRetryAt(fail.retryAt, http.now())
 	result.Retries = int(retries.Load())
 	models := append([]string(nil), source.Models...)
 	if source.ConfiguredModel != "" {
@@ -319,13 +319,13 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 		return fromAuthFailure(reload)
 	}
 	if !rotated {
-		if wasExpired || !auth.CanRenewNative(http.now()) || fail.reauth != nil && *fail.reauth {
+		if wasExpired || !auth.CanRenewNative(http.now()) || fail.Reauth != nil && *fail.Reauth {
 			return fail
 		}
 		auth, reload = providerauth.Renew(ctx, authReq, auth, http.now)
 		if reload.Status != "" {
-			if reload.Reason == providerauth.ReasonAccessTokenExpired && fail.reason != providerauth.ReasonAccessTokenExpired {
-				fail.retryable = reload.Retryable
+			if reload.Reason == providerauth.ReasonAccessTokenExpired && fail.Reason != providerauth.ReasonAccessTokenExpired {
+				fail.Retryable = reload.Retryable
 				return fail
 			}
 			return fromAuthFailure(reload)
@@ -335,35 +335,35 @@ func readWithCredential(ctx context.Context, req Request, source Source, read re
 	return attempt()
 }
 
+// failure adds quota request details to the shared credential failure.
 type failure struct {
-	status    string
-	reason    string
-	reauth    *bool
-	retryable bool
-	retryAt   *time.Time
-	remote    bool
+	providerauth.Failure
+	retryAt *time.Time
+	remote  bool // The provider rejected the request.
 }
 
 func fromAuthFailure(f providerauth.Failure) failure {
-	return failure{status: f.Status, reason: f.Reason, reauth: f.Reauth, retryable: f.Retryable}
+	return failure{Failure: f}
 }
 
 func nonSubscription(reason string) failure {
-	return failure{status: statusNonSubscription, reason: reason, reauth: ptr(false)}
+	return failure{Failure: providerauth.Failure{Status: statusNonSubscription, Reason: reason, Reauth: ptr(false)}}
 }
 
 func unsupportedAuth(reason string) failure {
-	return failure{status: statusUnsupported, reason: reason}
+	return failure{Failure: providerauth.Failure{Status: statusUnsupported, Reason: reason}}
 }
 
-func unavailable(reason string) failure { return failure{status: statusUnavailable, reason: reason} }
+func unavailable(reason string) failure {
+	return failure{Failure: providerauth.Failure{Status: statusUnavailable, Reason: reason}}
+}
 
 func transientFailure(reason string) failure {
-	return failure{status: statusUnavailable, reason: reason, retryable: true}
+	return failure{Failure: providerauth.Failure{Status: statusUnavailable, Reason: reason, Retryable: true}}
 }
 
 func (f failure) isAuth() bool {
-	return f.status == statusCredentials || f.status == statusLoginExpired
+	return f.Status == statusCredentials || f.Status == statusLoginExpired
 }
 
 func (r *Result) hasUsage() bool {
@@ -399,7 +399,7 @@ func (r *Result) checkAccount(want string, now time.Time) {
 		r.AccountCheck = "unverified"
 		if r.Status == statusOK {
 			r.Status, r.Reason = statusMismatch, "account_unverified"
-			r.Retryable = r.identityFailure.retryable
+			r.Retryable = r.identityFailure.Retryable
 			r.RetryAt = publishRetryAt(r.identityFailure.retryAt, now)
 		}
 		return

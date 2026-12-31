@@ -1,5 +1,6 @@
 // Package alenv defines shared Agent Layer environment variable names,
-// cache-directory resolution, and path-containment helpers.
+// environment-slice and path-containment helpers, and cache-directory
+// resolution.
 package alenv
 
 import (

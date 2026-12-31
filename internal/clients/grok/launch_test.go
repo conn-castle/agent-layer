@@ -11,6 +11,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
@@ -42,8 +43,8 @@ func TestLaunchGrokExecHandoff(t *testing.T) {
 	if !ok || val != HomeDir(root) {
 		t.Fatalf("expected GROK_HOME=%s, got %s (ok=%v)", HomeDir(root), val, ok)
 	}
-	if val, ok := clients.GetEnv(call.Env, EnvClaudeAgents); !ok || val != "false" {
-		t.Fatalf("expected %s=false, got %s (ok=%v)", EnvClaudeAgents, val, ok)
+	if val, ok := clients.GetEnv(call.Env, providerhome.GrokClaudeAgentsEnv); !ok || val != "false" {
+		t.Fatalf("expected %s=false, got %s (ok=%v)", providerhome.GrokClaudeAgentsEnv, val, ok)
 	}
 	homeInfo, err := os.Lstat(HomeDir(root))
 	if err != nil {
@@ -116,7 +117,7 @@ func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 	}
 
 	call.AssertCalled(t, grokPath, []string{"grok", "--no-auto-update", "--no-memory"})
-	if val, ok := clients.GetEnv(call.Env, EnvMemory); !ok || val != "0" {
+	if val, ok := clients.GetEnv(call.Env, providerhome.GrokMemoryEnv); !ok || val != "0" {
 		t.Fatalf("expected GROK_MEMORY=0, got %s (ok=%v)", val, ok)
 	}
 }
@@ -186,8 +187,8 @@ func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 		if _, ok := clients.GetEnv(env, EnvHome); ok {
 			t.Fatal("expected stale repo-local GROK_HOME to be cleared when local_config_dir is false")
 		}
-		if val, ok := clients.GetEnv(env, EnvClaudeAgents); !ok || val != "false" {
-			t.Fatalf("expected %s=false, got %s (ok=%v)", EnvClaudeAgents, val, ok)
+		if val, ok := clients.GetEnv(env, providerhome.GrokClaudeAgentsEnv); !ok || val != "false" {
+			t.Fatalf("expected %s=false, got %s (ok=%v)", providerhome.GrokClaudeAgentsEnv, val, ok)
 		}
 		if _, err := os.Lstat(expected); !os.IsNotExist(err) {
 			t.Fatalf("shared default unexpectedly created %s", expected)

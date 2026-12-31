@@ -347,7 +347,7 @@ func TestQuotaCredentialRetryDiscardsFirstAttemptMetadata(t *testing.T) {
 		retainRead(result, &observed, failure{}, "quota_summary")
 		return failure{}
 	}
-	assert.Empty(t, readWithCredential(t.Context(), Request{}, source, read, h, &r).status)
+	assert.Empty(t, readWithCredential(t.Context(), Request{}, source, read, h, &r).Status)
 	assert.Empty(t, r.Missing)
 	assert.Equal(t, &observed, r.ObservedAt)
 }

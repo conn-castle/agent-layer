@@ -75,13 +75,13 @@ func (h *httpReader) fetch(ctx context.Context, auth providerauth.Credential, me
 		}
 		when, fail := h.fetchAttempt(request, auth, output)
 		cancel()
-		if fail.status == "" {
+		if fail.Status == "" {
 			return when, fail
 		}
 		if ctx.Err() != nil {
 			return nil, contextFailure(ctx)
 		}
-		if !fail.retryable || attempt >= h.maxRetries {
+		if !fail.Retryable || attempt >= h.maxRetries {
 			return nil, fail
 		}
 		delay := quotaRetryDelay(attempt, fail.retryAt, h.now())
@@ -240,7 +240,7 @@ func contextFailure(ctx context.Context) failure {
 }
 
 func retainRead(r *Result, observed *time.Time, failed failure, component string) {
-	if failed.status != "" {
+	if failed.Status != "" {
 		r.Missing = append(r.Missing, component)
 		return
 	}
@@ -271,11 +271,11 @@ func httpAuthFailure(response *http.Response, host string, auth providerauth.Cre
 		}
 		if response.StatusCode == http.StatusForbidden && host == "api.anthropic.com" &&
 			(strings.Contains(nested.Message, "OAuth token has been revoked") || strings.Contains(body.Message, "OAuth token has been revoked")) {
-			return failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
+			return failure{Failure: providerauth.Failure{Status: statusLoginExpired, Reason: credentialRevoked, Reauth: ptr(true)}}
 		}
 		switch cmp.Or(nested.Code, nested.Type, code, body.Code, body.Type) {
 		case "session_revoked", "refresh_token_revoked":
-			return failure{status: statusLoginExpired, reason: credentialRevoked, reauth: ptr(true)}
+			return failure{Failure: providerauth.Failure{Status: statusLoginExpired, Reason: credentialRevoked, Reauth: ptr(true)}}
 		case "token_revoked", "revoked_token":
 			return fromAuthFailure(auth.AuthenticationFailure(credentialRevoked, now))
 		case "token_expired", "expired_token":

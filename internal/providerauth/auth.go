@@ -23,10 +23,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/clients"
-	"github.com/conn-castle/agent-layer/internal/clients/claude"
-	"github.com/conn-castle/agent-layer/internal/clients/codex"
-	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
@@ -283,13 +281,14 @@ func (h credentialHost) launchCredentialSource(project *config.ProjectConfig, wo
 	}
 	switch agent {
 	case agentCodex:
-		s.env = codex.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, project.Config.Agents.Codex, nil)
+		s.env, _ = providerhome.ConfigureHomeForWorkspace(s.root, s.workspaceRoot, s.env, providerhome.CodexEnv, providerhome.CodexDirName, config.CodexLocalConfigDirEnabled(project.Config.Agents.Codex), "", nil)
 		s.config = project.Config.Agents.Codex.AgentSpecific
 	case agentClaude:
-		s.env = claude.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, project.Config.Agents.Claude, nil)
+		s.env, _ = providerhome.ConfigureHomeForWorkspace(s.root, s.workspaceRoot, s.env, providerhome.ClaudeEnv, providerhome.ClaudeDirName, config.ClaudeLocalConfigDirEnabled(project.Config.Agents.Claude), "", nil)
 		s.config = project.Config.Agents.Claude.AgentSpecific
 	case agentGrok:
-		s.env = grok.ConfigureEnvironmentForWorkspace(s.root, s.workspaceRoot, s.env, project.Config.Agents.Grok, nil)
+		grok := project.Config.Agents.Grok
+		s.env = providerhome.ConfigureGrokForWorkspace(s.root, s.workspaceRoot, s.env, config.GrokLocalConfigDirEnabled(grok), config.GrokDisableMemory(grok), nil)
 	case agentAntigravity:
 		s.config = project.Config.Agents.Antigravity.AgentSpecific
 	}
@@ -336,7 +335,7 @@ func (h credentialHost) load(ctx context.Context, req Request) (Credential, Fail
 }
 
 func (s credentialSource) value(key string) string {
-	value, _ := clients.GetEnv(s.env, key)
+	value, _ := alenv.GetEnv(s.env, key)
 	return value
 }
 
@@ -780,7 +779,7 @@ func (h credentialHost) loginFileMissing(agent string, project *config.ProjectCo
 		if token, fail := claudeValidateSettings(s, home, s.value(claudeConfigEnv), launch, settings); token != "" || fail.Status != "" {
 			return false
 		}
-		if dir, ok := clients.GetEnv(launch, claudeSecureStorageEnv); ok {
+		if dir, ok := alenv.GetEnv(launch, claudeSecureStorageEnv); ok {
 			home = claudeSecureStorageDir(s, dir)
 		}
 		if home == "" {
@@ -795,11 +794,8 @@ func (h credentialHost) loginFileMissing(agent string, project *config.ProjectCo
 		if keychain || fail.Status != "" {
 			return false
 		}
-		// A custom transport can authenticate independently of Muse's login file.
-		var settings struct {
-			EndpointTransport json.RawMessage `json:"endpoint_transport"`
-		}
-		if fail := settingsFile(filepath.Join(filepath.Dir(file), "settings.json"), &settings); fail.Status != "" || settings.EndpointTransport != nil {
+		// Any transport entry, even null, leaves the decision to the provider.
+		if transport, fail := museEndpointTransport(file); fail.Status != "" || transport != nil {
 			return false
 		}
 		path = file
@@ -811,7 +807,7 @@ func (h credentialHost) loginFileMissing(agent string, project *config.ProjectCo
 }
 
 func codexLaunchSettings(s credentialSource) (codexSettings, Failure) {
-	home := s.home(codexHomeEnv, codex.HomeDirName)
+	home := s.home(codexHomeEnv, providerhome.CodexDirName)
 	if home == "" {
 		return codexSettings{}, unsupportedAuth(reasonCredentialPath)
 	}
@@ -826,7 +822,7 @@ func codexLaunchSettings(s credentialSource) (codexSettings, Failure) {
 	}
 	// The managed project file serves as user config only when it is also
 	// CODEX_HOME. Otherwise Codex loads it as a project layer if trusted.
-	if providerhome.SamePath(home, filepath.Join(s.root, codex.HomeDirName)) {
+	if providerhome.SamePath(home, filepath.Join(s.root, providerhome.CodexDirName)) {
 		native = mergeSettings(native, s.config)
 	}
 	native = mergeSettings(system, native)
@@ -959,7 +955,7 @@ func codexProjectSettings(s credentialSource, home string, native map[string]any
 		if explicit := codexTrustLevel(projects, dir); explicit != "" {
 			trust = explicit
 		}
-		folder := filepath.Join(dir, codex.HomeDirName)
+		folder := filepath.Join(dir, providerhome.CodexDirName)
 		if trust != "trusted" || providerhome.SamePath(home, folder) {
 			continue
 		}

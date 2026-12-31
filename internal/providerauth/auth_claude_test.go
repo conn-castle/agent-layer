@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
@@ -121,9 +121,9 @@ func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 			assert.Equal(t, fmt.Sprintf("Claude Code-credentials-%x", digest[:4]), keychainService)
 			require.NotNil(t, auth.native)
 			assert.Equal(t, store, auth.native.lockDir)
-			_, hasSelector := clients.GetEnv(auth.native.env, claudeSecureStorageEnv)
+			_, hasSelector := alenv.GetEnv(auth.native.env, claudeSecureStorageEnv)
 			assert.Equal(t, tc.userSelector, hasSelector)
-			launchHome, _ := clients.GetEnv(auth.native.env, "HOME")
+			launchHome, _ := alenv.GetEnv(auth.native.env, "HOME")
 			assert.Equal(t, home, launchHome)
 		})
 	}
@@ -142,7 +142,7 @@ func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
 	assert.Equal(t, store, auth.native.lockDir)
-	launchHome, _ := clients.GetEnv(auth.native.env, "HOME")
+	launchHome, _ := alenv.GetEnv(auth.native.env, "HOME")
 	assert.Equal(t, home, launchHome)
 }
 

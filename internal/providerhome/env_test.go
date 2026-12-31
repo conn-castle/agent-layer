@@ -1,4 +1,4 @@
-package clients
+package providerhome
 
 import (
 	"os"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -30,7 +31,7 @@ func TestClearStaleHomeShorthandAndDuplicates(t *testing.T) {
 			home.name, home.name + "/", "./" + home.name + "/", ".//" + home.name, home.name + "/.",
 		} {
 			env := ClearStaleHomeForWorkspace(root, wt, []string{home.key + "=" + value, home.key + "=" + t.TempDir()}, home.key, home.name)
-			if value, present := GetEnv(env, home.key); present {
+			if value, present := alenv.GetEnv(env, home.key); present {
 				t.Fatalf("%s stale shorthand retained as %q", home.key, value)
 			}
 		}
@@ -42,7 +43,7 @@ func TestClearStaleHomeShorthandAndDuplicates(t *testing.T) {
 					count++
 				}
 			}
-			got, _ := GetEnv(env, home.key)
+			got, _ := alenv.GetEnv(env, home.key)
 			want := value
 			if value == "other-home" {
 				want = filepath.Join(physicalCaller, value)

@@ -6,15 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 // IsolatedCredentialRequest identifies the native subscription client login to
@@ -262,7 +261,7 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	if _, fail := check.expiry(nil, auth.token); fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	return isolatedJSON(path.Join(codex.HomeDirName, authFilename), struct {
+	return isolatedJSON(path.Join(providerhome.CodexDirName, authFilename), struct {
 		Mode        string      `json:"auth_mode"`
 		LastRefresh string      `json:"last_refresh"`
 		Tokens      codexTokens `json:"tokens"`
@@ -334,14 +333,11 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	// A custom transport can authenticate independently of Muse's login file.
-	var settings struct {
-		EndpointTransport json.RawMessage `json:"endpoint_transport"`
-	}
-	if fail := settingsFile(filepath.Join(filepath.Dir(file), "settings.json"), &settings); fail.Status != "" {
+	transport, fail := museEndpointTransport(file)
+	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if !rawJSONAbsent(settings.EndpointTransport) {
+	if !rawJSONAbsent(transport) {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
 	meta, fail := readMuseLogin(file, true)

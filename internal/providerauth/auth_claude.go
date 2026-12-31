@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
@@ -66,7 +66,7 @@ func claudeStoredCredential(ctx context.Context, s credentialSource) (Credential
 	canRenew := claudeDiskSettingsAllowRenewal(s, home, nativeConfigDir, env)
 	launch := s
 	launch.env = env
-	secureDir, override := clients.GetEnv(env, claudeSecureStorageEnv)
+	secureDir, override := alenv.GetEnv(env, claudeSecureStorageEnv)
 	var keychainFailure Failure
 	if read := s.host.claudeKeyring; read != nil {
 		service := "Claude Code-credentials"
@@ -109,7 +109,7 @@ func claudeStoredCredential(ctx context.Context, s credentialSource) (Credential
 	if canRenew && (keychainFailure.Status == "" || keychainFailure.Reason == reasonMissingCredential) {
 		if override && secureDir == "" {
 			// Claude takes its default credential home from HOME at startup.
-			launch.env = clients.SetUniqueEnv(launch.env, "HOME", filepath.Dir(credentialDir))
+			launch.env = alenv.SetUniqueEnv(launch.env, "HOME", filepath.Dir(credentialDir))
 		}
 		auth.native = launch.native(credentialDir, "", "")
 	}
@@ -165,8 +165,8 @@ func claudeDiskSettingsAllowRenewal(s credentialSource, home, nativeConfigDir st
 	if failed.Status != "" || diskToken != "" {
 		return false
 	}
-	projSecure, projHas := clients.GetEnv(projectedEnv, claudeSecureStorageEnv)
-	diskSecure, diskHas := clients.GetEnv(diskEnv, claudeSecureStorageEnv)
+	projSecure, projHas := alenv.GetEnv(projectedEnv, claudeSecureStorageEnv)
+	diskSecure, diskHas := alenv.GetEnv(diskEnv, claudeSecureStorageEnv)
 	return projHas == diskHas && projSecure == diskSecure
 }
 
@@ -219,11 +219,11 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	env := s.env
 	for key, raw := range table(settings, "env") {
 		if value, ok := raw.(string); ok && key != claudeSecureStorageEnv {
-			env = clients.SetUniqueEnv(env, key, value)
+			env = alenv.SetUniqueEnv(env, key, value)
 		}
 	}
 	if hasSecureDir {
-		env = clients.SetUniqueEnv(env, claudeSecureStorageEnv, secureDir)
+		env = alenv.SetUniqueEnv(env, claudeSecureStorageEnv, secureDir)
 	}
 	return env, settings, Failure{}
 }

@@ -97,7 +97,7 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 // bare shorthand and redirecting worktree CODEX_HOME overrides away from
 // workspaceRoot/.codex.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.CodexLocalConfigDirEnabled(cfg), messages.ClientsCodexHomeWarningFmt, warning)
+	env, _ = providerhome.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.CodexLocalConfigDirEnabled(cfg), messages.ClientsCodexHomeWarningFmt, warning)
 	return env
 }
 

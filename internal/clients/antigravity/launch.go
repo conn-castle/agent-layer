@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	disableAutoUpdateEnv = "AGY_CLI_DISABLE_AUTO_UPDATE"
 	// EnvAPIKey is Antigravity's native Gemini Developer API key variable.
 	EnvAPIKey = "GEMINI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 )
@@ -95,5 +94,5 @@ func BaseArgs(root string, cfg config.Config) ([]string, error) {
 
 // ConfigureEnvironment applies Antigravity's documented auto-update guard.
 func ConfigureEnvironment(env []string) []string {
-	return clients.SetEnv(env, disableAutoUpdateEnv, "1")
+	return clients.SetEnv(env, providerhome.AntigravityNoUpdateEnv, "1")
 }
