@@ -258,7 +258,7 @@ func newPulledAlphaWithNotes(t *testing.T, body, notes string, extra ...string) 
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, extra...))
-	proj.MustPull()
+	proj.MustPullOutcome("alpha", OutcomeImported)
 	return source, proj
 }
 
