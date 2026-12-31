@@ -126,6 +126,17 @@ func removeWorktrees(t *testing.T, mainDir string, worktrees ...string) {
 	}
 }
 
+func findWarning(t *testing.T, list []warnings.Warning, code string) *warnings.Warning {
+	t.Helper()
+	for i, warning := range list {
+		if warning.Code == code {
+			require.Equal(t, warnings.SeverityWarning, warning.Severity, code)
+			return &list[i]
+		}
+	}
+	return nil
+}
+
 func TestSyncLinkedWorktreeLayoutsAndSharedStorage(t *testing.T) {
 	for _, layout := range []string{"tracked", "gitignored", "partly-tracked"} {
 		t.Run(layout, func(t *testing.T) {
@@ -168,8 +179,8 @@ func TestSyncLinkedWorktreeSharedStorageConflictAndWarnings(t *testing.T) {
 	for _, w := range inspected {
 		require.Equal(t, warnings.SeverityWarning, w.Severity)
 	}
-	require.True(t, hasWarning(inspected, warnings.CodeLinkedWorktreeSharedStorageConflict))
-	require.False(t, hasWarning(inspected, warnings.CodeLinkedWorktreeGitignoreOutdated), "Git ignores the paths")
+	require.NotNil(t, findWarning(t, inspected, warnings.CodeLinkedWorktreeSharedStorageConflict))
+	require.Nil(t, findWarning(t, inspected, warnings.CodeLinkedWorktreeGitignoreOutdated), "Git ignores the paths")
 	require.NoError(t, os.Remove(filepath.Join(extWT, ".gitignore")))
 	require.NotNil(t, linkedworktree.GitignoreWarning(mainDir, extWT))
 }
@@ -251,7 +262,7 @@ func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	mainCodexCfg := readTestFile(t, filepath.Join(mainDir, ".codex", "config.toml"))
+	mainCodexCfg := readCodexConfig(t, mainDir)
 	for _, expected := range []string{mainDir, nestedWT, extWT} {
 		require.Contains(t, mainCodexCfg, expected)
 	}
@@ -272,10 +283,10 @@ func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {
 	extCodexHome := t.TempDir()
 	t.Setenv("CODEX_HOME", extCodexHome)
 	res := syncWorktree(t, mainDir, extWT)
-	require.True(t, hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired))
-	require.True(t, hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
 	writeTestFile(t, filepath.Join(extCodexHome, "config.toml"), "[projects.\""+extWT+"\"]\ntrust_level = \"trusted\"\n")
-	require.False(t, hasWarning(syncWorktree(t, mainDir, extWT).AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired))
+	require.Nil(t, findWarning(t, syncWorktree(t, mainDir, extWT).AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired))
 
 	// A caller environment selects the home to check instead of the process one.
 	policy := PolicyForEnv([]string{"CODEX_HOME=" + t.TempDir()})
@@ -284,7 +295,7 @@ func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {
 		res, err = policy.EnsureLockedProjectForWorkspace(t.Context(), mainDir, extWT, project)
 		return err
 	}))
-	require.True(t, hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeCodexTrustRequired))
 
 	removeWorktrees(t, mainDir, nestedWT, extWT)
 	syncWorktree(t, mainDir, mainDir)
@@ -417,11 +428,10 @@ func TestSyncCodexWorktreeTrustWithGitDiscoveryUnavailable(t *testing.T) {
 	syncWorktree(t, mainDir, worktree)
 	configPath := filepath.Join(mainDir, ".codex", "config.toml")
 	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[worktree]["trust_level"])
-	assertPruningWarning := func(t *testing.T, result *Result) warnings.Warning {
+	assertPruningWarning := func(t *testing.T, result *Result) *warnings.Warning {
 		t.Helper()
-		i := slices.IndexFunc(result.Warnings, func(w warnings.Warning) bool { return w.Code == warnings.CodeCodexWorktreeTrustPruneFailed })
-		require.GreaterOrEqual(t, i, 0, "worktree discovery failure must be visible in sync warnings")
-		warning := result.Warnings[i]
+		warning := findWarning(t, result.Warnings, warnings.CodeCodexWorktreeTrustPruneFailed)
+		require.NotNil(t, warning, "worktree discovery failure must be visible in sync warnings")
 		require.Equal(t, configPath, warning.Subject)
 		require.Len(t, warning.Details, 1)
 		require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[worktree]["trust_level"])
@@ -489,7 +499,7 @@ exec "$AL_TEST_REAL_GIT" "$@"
 		require.NoError(t, os.Rename(filepath.Join(mainDir, ".git"), filepath.Join(filepath.Dir(mainDir), "old-git")))
 		result := syncWorktree(t, mainDir, mainDir)
 		require.NotContains(t, readCodexTestProjects(t, configPath), worktree)
-		require.False(t, hasWarning(result.AllWarnings, warnings.CodeCodexWorktreeTrustPruneFailed))
+		require.Nil(t, findWarning(t, result.AllWarnings, warnings.CodeCodexWorktreeTrustPruneFailed))
 	})
 }
 
@@ -519,7 +529,6 @@ func TestWriteCodexConfigKeepsWorktreeTrustOutsideMainCheckout(t *testing.T) {
 	mainDir := testutil.InitGitRepo(t, filepath.Join(base, "main"))
 	worktree := testutil.AddWorktree(t, mainDir, filepath.Join(base, "wt"), "feat-wt")
 	configPath := filepath.Join(worktree, ".codex", "config.toml")
-	require.NoError(t, os.Mkdir(filepath.Dir(configPath), 0o750))
 	storedPath := filepath.Join(base, "another-wt")
 	content := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\" # Agent Layer managed linked worktree trust\n", storedPath)
 	writeTestFile(t, configPath, content)
@@ -640,9 +649,11 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 		require.Contains(t, content, `"status"`)
 	}
 	requireNoEntry(t, agyMCP)
-	if hooks, err := os.ReadFile(filepath.Join(mainDir, ".agy", "config", "hooks.json")); err == nil { // #nosec G304 -- test-owned fixture path.
-		require.NotContains(t, string(hooks), "herdr")
+	hooks, err := os.ReadFile(filepath.Join(mainDir, ".agy", "config", "hooks.json")) // #nosec G304 -- test-owned fixture path.
+	if err != nil {
+		require.ErrorIs(t, err, os.ErrNotExist)
 	}
+	require.NotContains(t, string(hooks), "herdr")
 
 	// Disabling Codex CLI (even with local_config_dir turned off) while VS Code
 	// remains enabled must clear generated rules in both the worktree and main
@@ -659,23 +670,21 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 
 	// cleanCodexRules must follow in-root symlinked .codex directories without
 	// deleting generated rules outside the repository root.
-	symRoot := t.TempDir()
-	inRootCodex := filepath.Join(symRoot, "codex-target")
-	outRootCodex := filepath.Join(t.TempDir(), "codex-outside")
-	for _, tc := range []struct {
-		name, target string
-		wantRemoved  bool
-	}{
-		{"in-root symlink", inRootCodex, true},
-		{"out-of-root symlink", outRootCodex, false},
-	} {
-		rules := filepath.Join(tc.target, "rules", "default.rules")
+	for _, outside := range []bool{false, true} {
+		root := t.TempDir()
+		target := filepath.Join(root, "codex-target")
+		if outside {
+			target = t.TempDir()
+		}
+		rules := filepath.Join(target, "rules", "default.rules")
 		writeTestFile(t, rules, projection.CodexRulesGeneratedPrefix+"prefix_rule(pattern=[\"echo\"], decision=\"allow\")\n")
-		_ = os.Remove(filepath.Join(symRoot, ".codex"))
-		require.NoError(t, os.Symlink(tc.target, filepath.Join(symRoot, ".codex")))
-		require.NoError(t, cleanCodexRules(RealSystem{}, symRoot), "cleanCodexRules (%s)", tc.name)
-		_, err := os.Lstat(rules)
-		require.Equal(t, tc.wantRemoved, os.IsNotExist(err), "%s: %v", tc.name, err)
+		require.NoError(t, os.Symlink(target, filepath.Join(root, ".codex")))
+		require.NoError(t, cleanCodexRules(RealSystem{}, root))
+		if outside {
+			require.FileExists(t, rules)
+		} else {
+			requireNoEntry(t, rules)
+		}
 	}
 
 	// Disabling both Codex CLI and VS Code (with local_config_dir = true) from a
@@ -714,7 +723,7 @@ func TestSyncLinkedWorktreeCodexDevelopmentExecutableRoots(t *testing.T) {
 				Args []string `toml:"args"`
 			} `toml:"mcp_servers"`
 		}
-		require.NoError(t, toml.Unmarshal([]byte(readTestFile(t, filepath.Join(root, ".codex", "config.toml"))), &doc))
+		require.NoError(t, toml.Unmarshal([]byte(readCodexConfig(t, root)), &doc))
 		server, ok := doc.MCPServers[projection.BuiltInDispatchServerID]
 		require.True(t, ok, "%s Codex config has no built-in dispatch server", root)
 		return slices.Contains(server.Args, source)
@@ -741,8 +750,9 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
 	mainCache, wsAgentLayer := filepath.Join(mainDir, ".agent-layer", "cache"), filepath.Join(extWT, ".agent-layer")
 	cache := filepath.Join(wsAgentLayer, "cache")
-	conflict := func() bool {
-		return hasWarning(linkedworktree.InspectWarnings(mainDir, extWT), warnings.CodeLinkedWorktreeSharedStorageConflict)
+	conflict := func(t *testing.T) bool {
+		t.Helper()
+		return findWarning(t, linkedworktree.InspectWarnings(mainDir, extWT), warnings.CodeLinkedWorktreeSharedStorageConflict) != nil
 	}
 	link := func(target, path string) func() error {
 		return func() error { return os.Symlink(target, path) }
@@ -754,7 +764,7 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 		t.Helper()
 		_, err := RunForWorkspaceContext(t.Context(), mainDir, extWT)
 		require.Error(t, err, "sync must refuse the conflicting entry")
-		require.True(t, conflict(), "al doctor inspection missed a conflict al sync refuses")
+		require.True(t, conflict(t), "al doctor inspection missed a conflict al sync refuses")
 	}
 
 	// Before the first sync creates main's directories, and after it links
@@ -774,10 +784,10 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 	} {
 		require.NoError(t, os.RemoveAll(cache))
 		require.NoError(t, os.Symlink(tc.target, cache))
-		require.Equal(t, tc.wantConflict, conflict(), tc.name)
+		require.Equal(t, tc.wantConflict, conflict(t), tc.name)
 	}
 	syncWorktree(t, mainDir, extWT)
-	require.False(t, conflict(), "managed shared-storage links reported as a conflict")
+	require.False(t, conflict(t), "managed shared-storage links reported as a conflict")
 
 	elsewhere := t.TempDir()
 	missing := filepath.Join(elsewhere, "missing")
@@ -880,7 +890,8 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 			require.NoError(t, install.EnsureGitignore(RealSystem{}, gitignore, worktreeBlock))
 			testutil.RunGit(t, wt, "add", ".gitignore")
 			testutil.RunGit(t, wt, "commit", "-qm", "use worktree ignore rules")
-			require.Equal(t, tc.directoryOnly, hasWarning(linkedworktree.InspectWarnings(mainDir, wt), warnings.CodeLinkedWorktreeGitignoreOutdated))
+			warning := findWarning(t, linkedworktree.InspectWarnings(mainDir, wt), warnings.CodeLinkedWorktreeGitignoreOutdated)
+			require.Equal(t, tc.directoryOnly, warning != nil)
 			require.DirExists(t, cache)
 			require.Empty(t, testutil.RunGit(t, wt, "status", "--porcelain"))
 			if !tc.copilotEnabled {
@@ -903,7 +914,7 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.False(t, hasWarning(res.AllWarnings, warnings.CodeLinkedWorktreeGitignoreOutdated))
+			require.Nil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeGitignoreOutdated))
 			require.FileExists(t, filepath.Join(wt, "AGENTS.md"))
 			_, err = os.Readlink(cache)
 			require.NoError(t, err)
@@ -995,18 +1006,9 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	require.NoError(t, os.Rename(moved, mainCache))
 	writeTestFile(t, instructions, original)
 
-	hasWarn := func(res *Result, code string) bool {
-		for _, w := range res.AllWarnings {
-			if w.Code == code {
-				require.Equal(t, warnings.SeverityWarning, w.Severity, code)
-			}
-		}
-		return hasWarning(res.AllWarnings, code)
-	}
-
 	// Unchanged main inputs emit no staleness warning and write no state inside the worktree.
 	res := ensureWorktree(t, mainDir, extWT)
-	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.Nil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 	requireNoEntry(t, filepath.Join(extWT, ".agent-layer", "state"))
 
 	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
@@ -1016,8 +1018,8 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	require.Equal(t, original, readTestFile(t, instructions))
 	require.NotContains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
 	require.Empty(t, testutil.RunGit(t, extWT, "status", "--porcelain"))
-	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
-	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeAntigravityHTTPMCP))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 	t.Setenv("AL_DEV_SOURCE_ROOT", mainDir)
@@ -1032,21 +1034,21 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
 	require.Contains(t, readTestFile(t, instructions), "# Updated rules")
 	res = ensureWorktree(t, mainDir, extWT)
-	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.Nil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 
 	// Legacy statusline.sh and outdated gitignore warnings work on skip; stamp-write failure is non-fatal.
 	writeTestFile(t, filepath.Join(mainDir, ".agent-layer", "statusline.sh"), "#!/bin/sh\n")
 	res = ensureWorktree(t, mainDir, extWT)
-	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 	res, err = runForWorkspace(t.Context(), failWriteSystem{suffix: ".sha256"}, mainDir, extWT, false)
 	require.NoError(t, err)
-	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 	writeTestFile(t, blockPath, "/.agent-layer/working/\n/.agent-layer/cache/\n")
 	res = ensureWorktree(t, mainDir, extWT)
-	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
+	require.Nil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeGitignoreOutdated))
 	writeTestFile(t, filepath.Join(extWT, ".gitignore"), "/.agent-layer/working\n/.agent-layer/cache/\n")
 	res = ensureWorktree(t, mainDir, extWT)
-	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
+	require.NotNil(t, findWarning(t, res.AllWarnings, warnings.CodeLinkedWorktreeGitignoreOutdated))
 }
 
 func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFiles(t *testing.T) {
@@ -1061,7 +1063,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 		t.Helper()
 		writeTestFile(t, filepath.Join(userDir, "instructions", "user-rule.md"), "USER_WT_"+version+"\n")
 		writeTestFile(t, filepath.Join(userDir, "skills", "user-wt-skill", "SKILL.md"), "---\nname: user-wt-skill\ndescription: d.\n---\nSKILL_"+version+"\n")
-		require.False(t, hasWarning(ensureWorktree(t, mainDir, extWT).AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
+		require.Nil(t, findWarning(t, ensureWorktree(t, mainDir, extWT).AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 		require.Contains(t, readTestFile(t, agentsPath), "USER_WT_"+version)
 		require.Contains(t, readTestFile(t, sharedSkill), "SKILL_"+version)
 	}
@@ -1097,7 +1099,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 			require.NoError(t, os.MkdirAll(stampPath, 0o700))
 		}
 		t.Setenv(config.EnvNoUserConfig, "1")
-		require.True(t, hasWarning(ensureWorktree(t, mainDir, extWT).AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
+		require.NotNil(t, findWarning(t, ensureWorktree(t, mainDir, extWT).AllWarnings, warnings.CodeLinkedWorktreeSyncStale))
 		require.NotContains(t, readTestFile(t, agentsPath), "USER_WT_V2")
 		require.NoFileExists(t, sharedSkill)
 	}

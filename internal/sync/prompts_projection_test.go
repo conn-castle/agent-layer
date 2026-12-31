@@ -36,20 +36,16 @@ func requireProjectedManifest(t *testing.T, live, name string) {
 	require.Equal(t, projectionManifest(name), readTestFile(t, filepath.Join(live, name, "SKILL.md")))
 }
 
-func requireExecutable(t *testing.T, path string) {
+func statTestFile(t *testing.T, path string) os.FileInfo {
 	t.Helper()
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	require.NotZero(t, info.Mode().Perm()&0o100, "%s mode = %v", path, info.Mode())
+	return info
 }
 
 func requireSameFile(t *testing.T, first, second string) {
 	t.Helper()
-	firstInfo, err := os.Stat(first)
-	require.NoError(t, err)
-	secondInfo, err := os.Stat(second)
-	require.NoError(t, err)
-	require.True(t, os.SameFile(firstInfo, secondInfo), "%s and %s differ", first, second)
+	require.True(t, os.SameFile(statTestFile(t, first), statTestFile(t, second)), "%s and %s differ", first, second)
 }
 
 // skillSyncProject returns a syncable project with only the named clients enabled.
@@ -79,7 +75,7 @@ func TestSkillRootsProjectTheSameCanonicalTreeByteForByte(t *testing.T) {
 		require.Equal(t, "\x00\x01\x02", readTestFile(t, filepath.Join(live, "alpha", ".hidden")))
 		script := filepath.Join(live, "alpha", "scripts", "run.sh")
 		require.Equal(t, "#!/bin/sh\n", readTestFile(t, script))
-		requireExecutable(t, script)
+		require.NotZero(t, statTestFile(t, script).Mode()&0o100, script)
 	}
 }
 
@@ -195,69 +191,53 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 	t.Parallel()
 	skills := []config.Skill{projectionSkill(t, "alpha")}
 	failure := errors.New("injected boundary failure")
-	for name, tc := range map[string]struct {
-		failing    string // Appended to the live root.
-		liveExists bool
-		inject     func(sys *MockSystem, live, failing string)
+	failCleanup := func(suffix string) MockSystem {
+		return MockSystem{RemoveAllFunc: func(path string) error {
+			if strings.HasSuffix(path, suffix) {
+				return failure
+			}
+			return os.RemoveAll(path)
+		}}
+	}
+	for _, tc := range []struct {
+		name, suffix string
+		liveExists   bool
+		sys          MockSystem
 	}{
-		"staging cleanup": {failing: projectionStageSuffix, inject: func(sys *MockSystem, _, failing string) {
-			sys.RemoveAllFunc = func(path string) error {
-				if path == failing {
-					return failure
+		{"staging cleanup", projectionStageSuffix, false, failCleanup(projectionStageSuffix)},
+		{"initial discard cleanup", projectionDiscardSuffix, true, failCleanup(projectionDiscardSuffix)},
+		{"staging creation", projectionStageSuffix, false, MockSystem{
+			MkdirAllFunc: func(string, os.FileMode) error { return failure },
+		}},
+		{"skill file write", filepath.Join(projectionStageSuffix, "alpha", "SKILL.md"), false, MockSystem{
+			WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return failure },
+		}},
+		{"live root inspection", "", false, MockSystem{
+			LstatFunc: func(string) (os.FileInfo, error) { return nil, failure },
+		}},
+		{"live root move", "", true, MockSystem{
+			RenameFunc: func(string, string) error { return failure },
+		}},
+		{"discard cleanup after publish", projectionDiscardSuffix, true, MockSystem{
+			RemoveAllFunc: func(path string) error {
+				// Fail only after the previous live tree has moved to discard.
+				if strings.HasSuffix(path, projectionDiscardSuffix) {
+					if _, err := os.Lstat(path); err == nil {
+						return failure
+					}
 				}
 				return os.RemoveAll(path)
-			}
-		}},
-		"staging creation": {failing: projectionStageSuffix, inject: func(sys *MockSystem, _, failing string) {
-			sys.MkdirAllFunc = func(path string, perm os.FileMode) error {
-				if path == failing {
-					return failure
-				}
-				return os.MkdirAll(path, perm)
-			}
-		}},
-		"skill file write": {failing: filepath.Join(projectionStageSuffix, "alpha", "SKILL.md"), inject: func(sys *MockSystem, _, failing string) {
-			sys.WriteFileAtomicFunc = func(path string, data []byte, perm os.FileMode) error {
-				if path == failing {
-					return failure
-				}
-				return RealSystem{}.WriteFileAtomic(path, data, perm)
-			}
-		}},
-		"live root inspection": {inject: func(sys *MockSystem, live, _ string) {
-			sys.LstatFunc = func(path string) (os.FileInfo, error) {
-				if path == live {
-					return nil, failure
-				}
-				return os.Lstat(path)
-			}
-		}},
-		"live root move": {liveExists: true, inject: func(sys *MockSystem, live, _ string) {
-			sys.RenameFunc = func(oldPath, newPath string) error {
-				if oldPath == live {
-					return failure
-				}
-				return os.Rename(oldPath, newPath)
-			}
-		}},
-		"discard cleanup": {failing: projectionDiscardSuffix, liveExists: true, inject: func(sys *MockSystem, live, failing string) {
-			sys.RemoveAllFunc = func(path string) error {
-				if _, err := os.Lstat(live); path == failing && err == nil {
-					return failure
-				}
-				return os.RemoveAll(path)
-			}
+			},
 		}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			live := agentSkillsRoot(t.TempDir())
 			if tc.liveExists {
 				require.NoError(t, os.MkdirAll(live, 0o750))
 			}
-			sys := &MockSystem{}
-			tc.inject(sys, live, live+tc.failing)
-			// Inject faults into the publisher at the same boundary as the rooted filesystem.
-			require.ErrorContains(t, writeSkillRoot(sys, live, skills, "", false), live+tc.failing)
+			err := writeSkillRoot(&tc.sys, live, skills, "", false)
+			require.ErrorIs(t, err, failure)
+			require.ErrorContains(t, err, live+tc.suffix)
 		})
 	}
 }
@@ -271,7 +251,7 @@ func TestClaudeSharedSkillTransitions(t *testing.T) {
 			for _, enabled := range [][]string{{client}, {client, "muse"}, {client, "muse"}, {client}, {client, "muse"}, {"muse"}, {client, "muse"}, {}} {
 				project.Config.Agents = agentsForSkillsTest(enabled...)
 				syncSkillProject(t, project)
-				sharedEnabled := config.SharedAgentSkillsEnabled(project.Config.Agents)
+				sharedEnabled := slices.Contains(enabled, "muse")
 				if !sharedEnabled {
 					requireNoEntry(t, shared)
 				}
@@ -283,7 +263,7 @@ func TestClaudeSharedSkillTransitions(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, sharedEnabled, info.Mode()&os.ModeSymlink != 0, "Claude layout for %v", enabled)
 				requireProjectedManifest(t, claudeSkillsRoot(root), "alpha")
-				requireExecutable(t, filepath.Join(claude, "scripts", "run.sh"))
+				require.NotZero(t, statTestFile(t, filepath.Join(claude, "scripts", "run.sh")).Mode()&0o100)
 				if sharedEnabled {
 					requireSameFile(t, filepath.Join(shared, "SKILL.md"), filepath.Join(claude, "SKILL.md"))
 				}
@@ -322,11 +302,10 @@ func TestClaudeLinksRemainReadableAfterSyncFailure(t *testing.T) {
 						return os.Symlink(target, path)
 					}
 				} else {
-					parent := ".claude"
+					live := claudeSkillsRoot(root)
 					if failure == "shared publish" {
-						parent = ".agents"
+						live = agentSkillsRoot(root)
 					}
-					live := filepath.Join(root, parent, "skills")
 					sys.RenameFunc = func(oldpath, newpath string) error {
 						if oldpath == live+projectionStageSuffix {
 							return injected
@@ -339,7 +318,7 @@ func TestClaudeLinksRemainReadableAfterSyncFailure(t *testing.T) {
 				}
 				var err error
 				if failure == "shared publish" {
-					err = publishLinkedSkillRoots(sys, root, sys, filepath.Join(root, ".agents", "skills"), project.Skills)
+					err = publishLinkedSkillRoots(sys, root, sys, agentSkillsRoot(root), project.Skills)
 				} else {
 					_, err = RunWithProject(sys, root, project)
 				}
@@ -421,14 +400,11 @@ func TestUnchangedSkillProjectionsSkipPublication(t *testing.T) {
 	for _, write := range []func(system, string, []config.Skill) error{writeClaudeSkills, writeLinkedSkillRoots} {
 		require.NoError(t, write(RealSystem{}, root, skills))
 		manifest := filepath.Join(claudeSkillsRoot(root), "alpha", "SKILL.md")
-		before, err := os.Stat(manifest)
-		require.NoError(t, err)
+		before, data := snapshotFile(t, manifest)
 		sys := &MockSystem{}
 		rejectMutations(t, sys)
 		require.NoError(t, write(sys, root, skills))
-		after, err := os.Stat(manifest)
-		require.NoError(t, err)
-		require.True(t, os.SameFile(before, after), "unchanged file replaced")
+		assertSameFileAndData(t, manifest, before, data)
 	}
 }
 
@@ -454,19 +430,16 @@ func TestSkillProjectionRepairsSnapshotDrift(t *testing.T) {
 			case "extra directory":
 				err = os.Mkdir(filepath.Join(live, "alpha", "extra"), 0o755) // #nosec G301 -- projection drift fixture.
 			case "resource symlink":
-				if err = os.Remove(script); err == nil {
-					err = os.Symlink("../SKILL.md", script)
-				}
+				require.NoError(t, os.Remove(script))
+				err = os.Symlink("../SKILL.md", script)
 			case "root symlink":
 				moved := filepath.Join(root, "moved")
-				if err = os.Rename(live, moved); err == nil {
-					err = os.Symlink(moved, live)
-				}
+				require.NoError(t, os.Rename(live, moved))
+				err = os.Symlink(moved, live)
 			case "link target":
-				link := filepath.Join(root, ".claude", "skills", "alpha")
-				if err = os.Remove(link); err == nil {
-					err = os.Symlink("wrong-target", link)
-				}
+				link := filepath.Join(claudeSkillsRoot(root), "alpha")
+				require.NoError(t, os.Remove(link))
+				err = os.Symlink("wrong-target", link)
 			}
 			require.NoError(t, err)
 			require.NoError(t, writeLinkedSkillRoots(RealSystem{}, root, skills))
@@ -521,12 +494,9 @@ func TestSkillDirectoryPermissionFailurePreservesLiveProjection(t *testing.T) {
 	skills := []config.Skill{projectionSkill(t, "alpha")}
 	require.NoError(t, WriteAgentSkills(root, skills))
 	manifest := filepath.Join(agentSkillsRoot(root), "alpha", "SKILL.md")
-	before, err := os.Stat(manifest)
-	require.NoError(t, err)
+	before, data := snapshotFile(t, manifest)
 	injected := errors.New("injected permission failure")
 	sys := &MockSystem{ChmodFunc: func(string, os.FileMode) error { return injected }}
 	require.ErrorIs(t, writeSkillRoot(sys, agentSkillsRoot(root), append(skills, projectionSkill(t, "beta")), "", false), injected)
-	after, err := os.Stat(manifest)
-	require.NoError(t, err)
-	require.True(t, os.SameFile(before, after), "live root replaced on staging failure")
+	assertSameFileAndData(t, manifest, before, data)
 }

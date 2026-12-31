@@ -4,13 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 // RunWithProject locks the project for tests with a prebuilt snapshot.
@@ -103,10 +101,6 @@ func requireNoEntry(t *testing.T, path string) {
 	t.Helper()
 	_, err := os.Lstat(path)
 	require.ErrorIs(t, err, os.ErrNotExist, path)
-}
-
-func hasWarning(list []warnings.Warning, code string) bool {
-	return slices.ContainsFunc(list, func(w warnings.Warning) bool { return w.Code == code })
 }
 
 func chimeProject(enabled bool) *config.ProjectConfig {

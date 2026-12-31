@@ -33,40 +33,37 @@ func requireGrokHomeMode(t *testing.T, root string) {
 
 func TestWriteGrokTrustedFolders(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		existing string // <root> stands for the canonical root as a TOML key.
-		want     []string
-		exact    bool
-	}{
-		"seeds missing entry":     {want: []string{"[folders.<root>]", "trusted = true"}},
-		"preserves existing root": {existing: "[folders.<root>]\ntrusted = false\ndecided_at = 1\n", exact: true},
-		"appends to other folders": {
-			existing: "[folders.\"/other/repo\"]\ntrusted = true\ndecided_at = 9\n",
-			want:     []string{`[folders."/other/repo"]`, "trusted = true", "[folders.<root>]"},
-		},
+	for name, existing := range map[string]string{
+		"seeds missing entry":      "",
+		"appends to other folders": "[folders.\"/other/repo\"]\ntrusted = true\ndecided_at = 9\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			absRoot, err := grokTrustedFolderRoot(RealSystem{}, root)
-			require.NoError(t, err)
-			expand := func(text string) string {
-				return strings.ReplaceAll(text, "<root>", tomlpatch.FormatKey(absRoot))
-			}
-			if tc.existing != "" {
-				writeTestFile(t, grokTrustPath(root), expand(tc.existing))
+			path := grokTrustPath(root)
+			if existing != "" {
+				writeTestFile(t, path, existing)
 			}
 			require.NoError(t, writeGrokTrustedFolders(RealSystem{}, root))
-			got := readTestFile(t, grokTrustPath(root))
-			if tc.exact {
-				require.Equal(t, expand(tc.existing), got)
-			}
-			for _, want := range tc.want {
-				require.Contains(t, got, expand(want))
+			got := readTestFile(t, path)
+			header := "[folders." + tomlpatch.FormatKey(testutil.PhysicalPath(t, root)) + "]"
+			require.Contains(t, got, header+"\ntrusted = true")
+			if existing != "" {
+				require.Contains(t, got, existing)
 			}
 			requireGrokHomeMode(t, root)
 		})
 	}
+}
+
+func TestWriteGrokTrustedFoldersPreservesExistingEntry(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	existing := "[folders." + tomlpatch.FormatKey(testutil.PhysicalPath(t, root)) + "]\ntrusted = false\ndecided_at = 1\n"
+	writeTestFile(t, grokTrustPath(root), existing)
+	require.NoError(t, writeGrokTrustedFolders(RealSystem{}, root))
+	require.Equal(t, existing, readTestFile(t, grokTrustPath(root)))
+	requireGrokHomeMode(t, root)
 }
 
 func TestGrokTrustedFolderRootResolvesSymlinks(t *testing.T) {
@@ -147,32 +144,32 @@ func TestWriteGrokHomeClaudeCompatRewritesAgentsLine(t *testing.T) {
 
 func TestWriteGrokHomeClaudeCompatDisablesAgents(t *testing.T) {
 	t.Parallel()
-	const header, ui = "[compat.claude]", "\n[ui]\ncompact_mode = true\n"
-	uiKept := []string{"# keep me", "compact_mode = true"}
 	for name, tc := range map[string]struct {
-		existing   string
-		want       []string
-		wantHeader bool // A table header must not be appended to an existing compat.claude path.
+		existing, want string
+		wantHeader     bool
 	}{
-		"missing file":  {want: []string{"agents = false"}, wantHeader: true},
-		"path missing":  {existing: "# keep me" + ui, want: append([]string{"agents = false"}, uiKept...), wantHeader: true},
-		"inline table":  {existing: "# keep me\ncompat = { claude = { agents = true, skills = true } }\n" + ui, want: append([]string{"skills = true"}, uiKept...)},
-		"dotted keys":   {existing: "# keep me\ncompat.claude.agents = true\ncompat.claude.skills = true\n" + ui, want: append([]string{"skills = true"}, uiKept...)},
-		"dotted no key": {existing: "# keep me\ncompat.claude.skills = true\n" + ui, want: append([]string{"skills = true"}, uiKept...)},
-		"inline other":  {existing: "# keep me\ncompat = { other = true }\n" + ui, want: append([]string{"other = true"}, uiKept...)},
+		"missing file":  {"", "agents = false", true},
+		"path missing":  {"# keep me", "agents = false", true},
+		"inline table":  {"# keep me\ncompat = { claude = { agents = true, skills = true } }\n", "skills = true", false},
+		"dotted keys":   {"# keep me\ncompat.claude.agents = true\ncompat.claude.skills = true\n", "skills = true", false},
+		"dotted no key": {"# keep me\ncompat.claude.skills = true\n", "skills = true", false},
+		"inline other":  {"# keep me\ncompat = { other = true }\n", "other = true", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
+			path := grokHomeConfigPath(root)
 			if tc.existing != "" {
-				writeTestFile(t, grokHomeConfigPath(root), tc.existing)
+				writeTestFile(t, path, tc.existing+"\n[ui]\ncompact_mode = true\n")
 			}
 			require.NoError(t, writeGrokHomeClaudeCompat(RealSystem{}, root))
-			got := readTestFile(t, grokHomeConfigPath(root))
-			for _, want := range tc.want {
-				require.Contains(t, got, want)
+			got := readTestFile(t, path)
+			if tc.existing != "" {
+				require.Contains(t, got, "# keep me")
+				require.Contains(t, got, "compact_mode = true")
 			}
-			require.Equal(t, tc.wantHeader, strings.Contains(got, header), got)
+			require.Contains(t, got, tc.want)
+			require.Equal(t, tc.wantHeader, strings.Contains(got, "[compat.claude]"), got)
 			require.NotContains(t, got, "agents = true")
 			disabled, err := grokClaudeAgentsDisabled([]byte(got))
 			require.NoError(t, err, got)

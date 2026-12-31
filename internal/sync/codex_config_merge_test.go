@@ -27,23 +27,11 @@ command = "echo user"
 timeout = 2
 `
 
-func TestWriteCodexConfig_MergesExistingConfig(t *testing.T) {
+func TestWriteCodexConfig_MergesSharedStateAndIsIdempotent(t *testing.T) {
 	t.Parallel()
-	chimeMarkers := []string{codexChimeBeginMarker, agentLayerChimeMarker}
-	unmanaged := codexProject(config.ApprovalModeNone, config.CodexConfig{})
-	legacyChime := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 5\n", chime.LegacyCodexHookCommand)
-	multilineNotes := codexChimeBeginMarker + "\n[[hooks.Stop]]\n" + codexChimeEndMarker + "\n"
-
-	for name, tc := range map[string]struct {
-		existing string // <root> stands for the canonical root as a TOML key.
-		project  *config.ProjectConfig
-		want     []string
-		unwanted []string
-		counts   map[string]int
-		values   map[string]any // Keyed by dotted path.
-	}{
-		"shared state": {
-			existing: `# user note
+	root := t.TempDir()
+	absRoot := testutil.PhysicalPath(t, root)
+	writeExistingCodexConfig(t, root, `# user note
 # GENERATED FILE — MAY CONTAIN SECRETS
 # This file is gitignored. Do not commit or share it.
 # Source: .agent-layer/config.toml
@@ -54,7 +42,7 @@ model = "old-model"
 features = { apps = false, plugins = false, browser_use = false, custom = true }
 tui.status_line = ["old-status"]
 
-[projects.<root>]
+[projects.`+tomlpatch.FormatKey(absRoot)+`]
 trust_level = "untrusted"
 
 [hooks.state]
@@ -65,20 +53,49 @@ read = true
 
 [mcp_servers."old"]
 command = "old-tool"
-`,
-			project: codexProject(config.ApprovalModeYOLO,
-				config.CodexConfig{Enabled: new(true), Model: "gpt-5.3-codex", ReasoningEffort: "high"},
-				config.MCPServer{ID: "new", Transport: config.TransportStdio, Command: "new-tool"}),
-			want: []string{
-				"# user note\n" + codexPartialHeader,
-				`model = "gpt-5.3-codex"`, `model_reasoning_effort = "high"`,
-				`approval_policy = "never"`, `sandbox_mode = "danger-full-access"`, `web_search = "live"`,
-				`custom = true`, `trust_level = "untrusted"`,
-				`[hooks.state]`, `last_seen = "keep"`, `[notices]`,
-				`[mcp_servers."new"]`, `command = "new-tool"`,
-			},
-			unwanted: []string{"old-model", "old-status", `[mcp_servers."old"]`, "apps = false", "plugins = false", "browser_use = false"},
-		},
+`)
+
+	project := codexProject(config.ApprovalModeYOLO,
+		config.CodexConfig{Enabled: new(true), Model: "gpt-5.3-codex", ReasoningEffort: "high"},
+		config.MCPServer{ID: "new", Transport: config.TransportStdio, Command: "new-tool"})
+	first := syncCodexConfig(t, root, project, 2)
+	require.Contains(t, first, "# user note\n"+codexPartialHeader)
+	for _, unexpected := range []string{"old-model", "old-status", `[mcp_servers."old"]`, "apps = false", "plugins = false", "browser_use = false"} {
+		require.NotContains(t, first, unexpected)
+	}
+	for _, expected := range []string{
+		`model = "gpt-5.3-codex"`,
+		`model_reasoning_effort = "high"`,
+		`approval_policy = "never"`,
+		`sandbox_mode = "danger-full-access"`,
+		`web_search = "live"`,
+		`custom = true`,
+		`trust_level = "untrusted"`,
+		`[hooks.state]`,
+		`last_seen = "keep"`,
+		`[notices]`,
+		`[mcp_servers."new"]`,
+		`command = "new-tool"`,
+	} {
+		require.Contains(t, first, expected)
+	}
+}
+
+func TestWriteCodexConfig_MergesExistingConfig(t *testing.T) {
+	t.Parallel()
+	chimeMarkers := []string{codexChimeBeginMarker, agentLayerChimeMarker}
+	unmanaged := codexProject(config.ApprovalModeNone, config.CodexConfig{})
+	legacyChime := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 5\n", chime.LegacyCodexHookCommand)
+	multilineNotes := codexChimeBeginMarker + "\n[[hooks.Stop]]\n" + codexChimeEndMarker + "\n"
+
+	for name, tc := range map[string]struct {
+		existing string
+		project  *config.ProjectConfig
+		want     []string
+		unwanted []string
+		counts   map[string]int
+		values   map[string]any // Keyed by dotted path.
+	}{
 		"table named like an unmanaged scalar": {
 			existing: codexPartialHeader + "[model]\nname = \"custom\"\n",
 			project:  unmanaged,
@@ -120,13 +137,13 @@ read = true
 			want:     append([]string{`[hooks]`, `state = { last_seen = "keep" }`, `[notices]`, `command = "echo user"`}, chimeMarkers...),
 			unwanted: []string{"Stop = ["},
 			values: map[string]any{"hooks.Stop": []any{
-				codexStopGroup("echo user", int64(2)),
+				codexHookGroup("echo user", int64(2)),
 				map[string]any{"name": "no hooks yet", "hooks": []any{}},
 				codexChimeGroup(),
 			}},
 		},
 		"chime added to agent-specific hook": {
-			project: codexStopProject("echo user", true),
+			project: codexProjectWithStop(codexHookGroup("echo user", int64(2)), true),
 			want:    append([]string{`command = 'echo user'`}, chimeMarkers...),
 		},
 		"empty agent-specific Stop replaces chime": {
@@ -176,9 +193,7 @@ timeout = 5
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			existing := strings.ReplaceAll(tc.existing, "<root>", tomlpatch.FormatKey(testutil.PhysicalPath(t, root)))
-			merged := runCodexMerge(t, root, existing, tc.project)
+			merged := runCodexMerge(t, tc.existing, tc.project)
 			for _, want := range tc.want {
 				require.Contains(t, merged, want)
 			}
@@ -198,7 +213,7 @@ func TestWriteCodexConfig_IdempotentWhenSeedingTrustFromPreAgentLayerConfig(t *t
 	// Existing config predates Agent Layer: it has NO [projects."<root>"] entry, so
 	// the first sync seeds trust. The seeded projects block must land before the
 	// re-appended mcp_servers block so a second sync produces byte-identical output.
-	merged := runCodexMerge(t, t.TempDir(), `# hand-written codex config
+	merged := runCodexMerge(t, `# hand-written codex config
 model = "old-model"
 
 [mcp_servers."old"]
@@ -224,7 +239,8 @@ func TestWriteCodexConfig_PreservesExistingProjectTrust(t *testing.T) {
 			root := filepath.Join(t.TempDir(), tc.dir)
 			require.NoError(t, os.Mkdir(root, 0o700))
 			absRoot := testutil.PhysicalPath(t, root)
-			merged := runCodexMerge(t, root, codexPartialHeader+fmt.Sprintf(tc.existing, tomlpatch.FormatKey(absRoot)), &config.ProjectConfig{})
+			writeExistingCodexConfig(t, root, codexPartialHeader+fmt.Sprintf(tc.existing, tomlpatch.FormatKey(absRoot)))
+			merged := syncCodexConfig(t, root, &config.ProjectConfig{}, 2)
 			require.Equal(t, tc.wantHeaders, strings.Count(merged, "[projects."), merged)
 			assertCodexValues(t, merged, map[string]any{"projects": map[string]any{absRoot: map[string]any{"trust_level": "on-request"}}})
 		})
@@ -235,17 +251,18 @@ func TestWriteCodexConfig_StatuslineUsesInjectedFragmentAndPreservesTUISiblings(
 	t.Parallel()
 	root := t.TempDir()
 	writeStatuslineFile(t, root, "codex-statusline.toml", "[tui]\nstatus_line = [\"new\"]\n")
-	merged := runCodexMerge(t, root, codexPartialHeader+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [tui]
 status_line = ["old"]
 notifications = true
-`, codexProject(config.ApprovalModeNone, config.CodexConfig{Statusline: new(true)}))
+`)
+	merged := syncCodexConfig(t, root, codexProject(config.ApprovalModeNone, config.CodexConfig{Statusline: new(true)}), 2)
 	assertCodexValues(t, merged, map[string]any{"tui.status_line": []any{"new"}, "tui.notifications": true})
 }
 
 func TestWriteCodexConfig_UpdatesInlineTablesAndUnknownPassthroughLeaves(t *testing.T) {
 	t.Parallel()
-	merged := runCodexMerge(t, t.TempDir(), `# user-owned comment
+	merged := runCodexMerge(t, `# user-owned comment
 features = { custom = false }
 tui = { notifications = false }
 
@@ -272,70 +289,45 @@ func TestWriteCodexConfig_FailsWithoutOverwrite(t *testing.T) {
 	agentSpecific := func(values map[string]any) *config.ProjectConfig {
 		return codexProject("", config.CodexConfig{AgentSpecific: values})
 	}
+	empty := &config.ProjectConfig{}
+	model := codexProject("", config.CodexConfig{Enabled: new(true), Model: "gpt-5.3-codex"})
+	unmanaged := codexProject(config.ApprovalModeNone, config.CodexConfig{})
+	chimeHook := codexProjectWithStop(map[string]any{"hooks": []any{chimeHandler(chime.CodexHookCommand)}}, true)
 	for name, tc := range map[string]struct {
 		existing string
 		project  *config.ProjectConfig
 		wantErr  string
 	}{
-		// Seeding a [projects."<root>"] header would break the inline table, so the
-		// error must name the path rather than surface go-toml's render error.
 		"inline projects lack root": {
-			existing: codexPartialHeader + "projects = { \"/other/repo\" = { trust_level = \"on-request\" } }\n",
-			project:  &config.ProjectConfig{},
-			wantErr:  "incompatible shape at projects",
+			codexPartialHeader + "projects = { \"/other/repo\" = { trust_level = \"on-request\" } }\n",
+			empty, "incompatible shape at projects",
 		},
-		// The managed root scalar `model = ...` collides with the [model] header.
 		"managed scalar is a table": {
-			existing: codexPartialHeader + "[model]\nname = \"custom\"\n",
-			project:  codexProject("", config.CodexConfig{Enabled: new(true), Model: "gpt-5.3-codex"}),
-			wantErr:  "incompatible shape at model",
+			codexPartialHeader + "[model]\nname = \"custom\"\n", model, "incompatible shape at model",
 		},
-		"tui is a scalar": {
-			existing: "tui = \"not-a-table\"\n",
-			project:  &config.ProjectConfig{},
-			wantErr:  "incompatible shape at tui",
-		},
+		"tui is a scalar": {"tui = \"not-a-table\"\n", empty, "incompatible shape at tui"},
 		"chime with root inline hooks": {
-			existing: codexPartialHeader + "hooks = { state = { last_seen = \"keep\" } }\n",
-			project:  chimeProject(true),
-			wantErr:  "incompatible shape at hooks",
+			codexPartialHeader + "hooks = { state = { last_seen = \"keep\" } }\n",
+			chimeProject(true), "incompatible shape at hooks",
 		},
 		"chime block with trailing assignment": {
-			existing: codexPartialHeader + codexChimeBlockForTest() + "user_key = \"would-move\"\n\n[notices]\nread = true\n",
-			project:  codexProject(config.ApprovalModeNone, config.CodexConfig{}),
-			wantErr:  "markers are incomplete or ambiguous",
+			codexPartialHeader + codexChimeBlockForTest() + "user_key = \"would-move\"\n\n[notices]\nread = true\n",
+			unmanaged, "markers are incomplete or ambiguous",
 		},
-		"augmented hook with chime off": {
-			existing: codexAugmentedChimeForTest(),
-			project:  chimeProject(false),
-			wantErr:  "augmented or ambiguous",
-		},
-		"augmented hook with chime on": {
-			existing: codexAugmentedChimeForTest(),
-			project:  chimeProject(true),
-			wantErr:  "augmented or ambiguous",
-		},
-		"invalid existing TOML": {
-			existing: "[tui\nstatus_line = []\n",
-			project:  &config.ProjectConfig{},
-			wantErr:  "invalid existing Codex config TOML",
-		},
+		"augmented hook with chime off": {codexAugmentedChimeForTest(), chimeProject(false), "augmented or ambiguous"},
+		"augmented hook with chime on":  {codexAugmentedChimeForTest(), chimeProject(true), "augmented or ambiguous"},
+		"invalid existing TOML":         {"[tui\nstatus_line = []\n", empty, "invalid existing Codex config TOML"},
 		"agent-specific table for managed scalar": {
-			existing: codexPartialHeader + "\n[unrelated]\nkeep = true\n",
-			project:  agentSpecific(map[string]any{config.CodexModelKey: map[string]any{"name": "bad"}}),
-			wantErr:  "cannot render TOML table as scalar literal",
+			codexPartialHeader + "\n[unrelated]\nkeep = true\n",
+			agentSpecific(map[string]any{config.CodexModelKey: map[string]any{"name": "bad"}}),
+			"cannot render TOML table as scalar literal",
 		},
-		"agent-specific chime hook": {
-			project: codexHookProject(true, map[string]any{"Stop": []any{map[string]any{"hooks": []any{chimeHandler(chime.CodexHookCommand)}}}}),
-			wantErr: "agents.codex.agent_specific.hooks",
-		},
+		"agent-specific chime hook": {"", chimeHook, "agents.codex.agent_specific.hooks"},
 		"agent-specific projects scalar": {
-			project: agentSpecific(map[string]any{"projects": "bad"}),
-			wantErr: "agents.codex.agent_specific.projects",
+			"", agentSpecific(map[string]any{"projects": "bad"}), "agents.codex.agent_specific.projects",
 		},
 		"agent-specific project entry scalar": {
-			project: agentSpecific(map[string]any{"projects": map[string]any{"/tmp/repo": "bad"}}),
-			wantErr: "agents.codex.agent_specific.projects",
+			"", agentSpecific(map[string]any{"projects": map[string]any{"/tmp/repo": "bad"}}), "agents.codex.agent_specific.projects",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -356,49 +348,32 @@ func TestWriteCodexConfig_FailsWithoutOverwrite(t *testing.T) {
 
 func TestWriteCodexConfig_AgentSpecificStopResync(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, existing string
-		startOff       bool
-		syncs          int
-	}{
-		{name: "off then on", startOff: true, syncs: 3},
-		{name: "unrelated existing file", existing: "[notice]\nhide = true\n", syncs: 3},
-		{name: "fresh file", syncs: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			if tc.existing != "" {
-				writeExistingCodexConfig(t, root, tc.existing)
-			}
-			if tc.startOff {
-				syncCodexConfig(t, root, codexStopProject("echo user", false), 1, func(content string) {
-					assertCodexStopEntries(t, content, "echo user", false)
-				})
-			}
-			syncCodexConfig(t, root, codexStopProject("echo user", true), tc.syncs, func(content string) {
-				assertCodexStopEntries(t, content, "echo user", true)
-				if tc.existing != "" {
-					assertCodexValues(t, content, map[string]any{"notice.hide": true})
-				}
-			})
-		})
+	syncStop := func(t *testing.T, root, command string, chime bool, count int) string {
+		t.Helper()
+		project := codexProjectWithStop(codexHookGroup(command, 2), chime)
+		output := syncCodexConfig(t, root, project, count)
+		assertCodexStopEntries(t, output, command, chime)
+		return output
 	}
-}
-
-func TestWriteCodexConfig_AgentSpecificStopEdit(t *testing.T) {
-	t.Parallel()
+	t.Run("off then on", func(t *testing.T) {
+		root := t.TempDir()
+		syncStop(t, root, "echo user", false, 1)
+		syncStop(t, root, "echo user", true, 3)
+	})
+	t.Run("unrelated existing file", func(t *testing.T) {
+		root := t.TempDir()
+		writeExistingCodexConfig(t, root, "[notice]\nhide = true\n")
+		merged := syncStop(t, root, "echo user", true, 3)
+		assertCodexValues(t, merged, map[string]any{"notice.hide": true})
+	})
+	t.Run("fresh file", func(t *testing.T) {
+		syncStop(t, t.TempDir(), "echo user", true, 2)
+	})
 	for _, chime := range []bool{false, true} {
-		t.Run(fmt.Sprintf("chime %t", chime), func(t *testing.T) {
-			t.Parallel()
+		t.Run(fmt.Sprintf("edit with chime %t", chime), func(t *testing.T) {
 			root := t.TempDir()
-			syncCodexConfig(t, root, codexStopProject("echo one", chime), 1, func(content string) {
-				assertCodexStopEntries(t, content, "echo one", chime)
-			})
-			syncCodexConfig(t, root, codexStopProject("echo two", chime), 2, func(content string) {
-				assertCodexStopEntries(t, content, "echo two", chime)
-				require.NotContains(t, content, "echo one")
-			})
+			syncStop(t, root, "echo one", chime, 1)
+			require.NotContains(t, syncStop(t, root, "echo two", chime, 2), "echo one")
 		})
 	}
 }
@@ -409,8 +384,8 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 	unmarkedChime := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = %q\ntimeout = 5\ntype = \"command\"\n", chime.CodexHookCommand)
 	// Shape left by earlier releases: duplicated user groups split by another table,
 	// an unmarked chime copy, and the marked chime block.
-	merged := runCodexMerge(t, t.TempDir(), codexPartialHeader+"\n[hooks]\n"+userGroup+"\n[notice]\nhide = true\n\n"+
-		userGroup+"\n"+userGroup+unmarkedChime+"\n"+codexChimeBlockForTest(), codexStopProject("echo user", true))
+	merged := runCodexMerge(t, codexPartialHeader+"\n[hooks]\n"+userGroup+"\n[notice]\nhide = true\n\n"+
+		userGroup+"\n"+userGroup+unmarkedChime+"\n"+codexChimeBlockForTest(), codexProjectWithStop(codexHookGroup("echo user", 2), true))
 	assertCodexStopEntries(t, merged, "echo user", true)
 	assertCodexValues(t, merged, map[string]any{"notice.hide": true})
 }
@@ -445,18 +420,18 @@ func TestWriteCodexConfig_AgentSpecificArrayTablesReplaceDottedSibling(t *testin
 				for _, key := range slices.Backward(context.parent) {
 					agentSpecific = map[string]any{key: agentSpecific}
 				}
-				check := func(content string) {
-					assertCodexValues(t, content, map[string]any{parent + ".items": desired, parent + ".note": "keep"})
-					require.NotContains(t, content, "# between elements")
-					require.NotContains(t, content, "\n["+parent+"]\n", "a parent header was added")
-					require.Contains(t, content, "# about other\n[other]\nk = 1")
-					if strings.Contains(context.preamble, "[before]") {
-						require.Contains(t, content, "[before]\nk = 2")
-					}
+				project := codexProject("", config.CodexConfig{AgentSpecific: agentSpecific})
+				content := syncCodexConfig(t, root, project, 2)
+				assertCodexValues(t, content, map[string]any{parent + ".items": desired, parent + ".note": "keep"})
+				require.NotContains(t, content, "# between elements")
+				require.NotContains(t, content, "\n["+parent+"]\n", "a parent header was added")
+				require.Contains(t, content, "# about other\n[other]\nk = 1")
+				if strings.Contains(context.preamble, "[before]") {
+					require.Contains(t, content, "[before]\nk = 2")
 				}
-				synced := syncCodexConfig(t, root, codexProject("", config.CodexConfig{AgentSpecific: agentSpecific}), 2, check)
 				// Removing the passthrough config leaves the file unchanged.
-				require.Equal(t, synced, syncCodexConfig(t, root, codexProject("", config.CodexConfig{}), 1, check))
+				project.Config.Agents.Codex.AgentSpecific = nil
+				require.Equal(t, content, syncCodexConfig(t, root, project, 1))
 			})
 		}
 	}
@@ -542,18 +517,15 @@ func TestWriteCodexConfig_InsertsBesideDottedKeysThatDefineTable(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			writeExistingCodexConfig(t, root, tc.existing)
-			want, _ := tomlpatch.ValueAtPath(tc.agentSpecific, tc.path)
 			project := codexProject("", config.CodexConfig{AgentSpecific: tc.agentSpecific})
-			syncCodexConfig(t, root, project, 2, func(content string) {
-				parsed := parseCodexConfig(t, content)
-				got, _ := tomlpatch.ValueAtPath(parsed, tc.path)
-				require.Equal(t, want, got, content)
-				_, kept := tomlpatch.ValueAtPath(parsed, tc.keepPath)
-				require.True(t, kept, "user value %v lost:\n%s", tc.keepPath, content)
-				require.Contains(t, content, tc.wantLine)
-			})
+			content := runCodexMerge(t, tc.existing, project)
+			parsed := parseCodexConfig(t, content)
+			want, _ := tomlpatch.ValueAtPath(tc.agentSpecific, tc.path)
+			got, _ := tomlpatch.ValueAtPath(parsed, tc.path)
+			require.Equal(t, want, got, content)
+			_, kept := tomlpatch.ValueAtPath(parsed, tc.keepPath)
+			require.True(t, kept, "user value %v lost:\n%s", tc.keepPath, content)
+			require.Contains(t, content, tc.wantLine)
 		})
 	}
 }
@@ -565,7 +537,8 @@ func TestWriteCodexConfig_ChimePreservesHookTrustStateInsideManagedMarkers(t *te
 	trustState := "\n" + trustHeader + "\ntrusted_hash = \"sha256:keep\"\n"
 	chimeBlock := strings.Replace(codexChimeBlockForTest(), "\n"+codexChimeEndMarker+"\n", trustState+codexChimeEndMarker+"\n", 1)
 	require.Contains(t, chimeBlock, trustState, "fixture must hold trust state inside the managed block")
-	merged := runCodexMerge(t, root, codexPartialHeader+"\n"+chimeBlock, chimeProject(true))
+	writeExistingCodexConfig(t, root, codexPartialHeader+"\n"+chimeBlock)
+	merged := syncCodexConfig(t, root, chimeProject(true), 2)
 	require.Contains(t, merged, trustHeader)
 	require.Contains(t, merged, agentLayerChimeMarker)
 	require.Equal(t, 1, strings.Count(merged, `trusted_hash = "sha256:keep"`), merged)
@@ -613,7 +586,7 @@ func TestCleanCodexChimeHookRemovesManagedBlockWhenCodexDisabled(t *testing.T) {
 
 	require.NoError(t, cleanCodexChimeHook(RealSystem{}, root))
 	merged := readCodexConfig(t, root)
-	assertValidTOML(t, merged)
+	parseCodexConfig(t, merged)
 	require.NotContains(t, merged, codexChimeBeginMarker)
 	require.NotContains(t, merged, agentLayerChimeMarker)
 	require.Contains(t, merged, `command = "echo user"`)
@@ -687,30 +660,24 @@ func readCodexConfig(t *testing.T, root string) string {
 
 // runCodexMerge syncs project over an existing config, if any, and requires a
 // second sync to leave the valid result byte-identical.
-func runCodexMerge(t *testing.T, root, existing string, project *config.ProjectConfig) string {
+func runCodexMerge(t *testing.T, existing string, project *config.ProjectConfig) string {
 	t.Helper()
+	root := t.TempDir()
 	if existing != "" {
 		writeExistingCodexConfig(t, root, existing)
 	}
-	return syncCodexConfig(t, root, project, 2, nil)
+	return syncCodexConfig(t, root, project, 2)
 }
 
-// syncCodexConfig syncs count times, runs any check on each result, and requires
-// every result to be valid TOML and byte-identical to the first.
-func syncCodexConfig(t *testing.T, root string, project *config.ProjectConfig, count int, check func(content string)) string {
+// syncCodexConfig checks that any further syncs reproduce the first result byte for byte.
+func syncCodexConfig(t *testing.T, root string, project *config.ProjectConfig, count int) string {
 	t.Helper()
-	var first string
-	for i := range count {
+	require.NoError(t, writeCodexConfig(RealSystem{}, root, project))
+	first := readCodexConfig(t, root)
+	parseCodexConfig(t, first)
+	for i := 2; i <= count; i++ {
 		require.NoError(t, writeCodexConfig(RealSystem{}, root, project), "sync %d", i)
-		content := readCodexConfig(t, root)
-		assertValidTOML(t, content)
-		if check != nil {
-			check(content)
-		}
-		if i == 0 {
-			first = content
-		}
-		require.Equal(t, first, content, "sync %d changed converged content", i)
+		require.Equal(t, first, readCodexConfig(t, root), "sync %d changed converged content", i)
 	}
 	return first
 }
@@ -720,11 +687,6 @@ func parseCodexConfig(t *testing.T, content string) map[string]any {
 	var parsed map[string]any
 	require.NoError(t, toml.Unmarshal([]byte(content), &parsed), content)
 	return parsed
-}
-
-func assertValidTOML(t *testing.T, content string) {
-	t.Helper()
-	_ = parseCodexConfig(t, content)
 }
 
 // assertCodexValues compares parsed values keyed by dotted path.
@@ -737,24 +699,23 @@ func assertCodexValues(t *testing.T, content string, want map[string]any) {
 	}
 }
 
-func codexStopGroup(command string, timeout any) map[string]any {
+func codexHookGroup(command string, timeout any) map[string]any {
 	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": timeout}}}
 }
 
 func codexChimeGroup() map[string]any {
-	return codexStopGroup(chime.CodexHookCommand, int64(chime.HookTimeoutSeconds))
+	return codexHookGroup(chime.CodexHookCommand, int64(chime.HookTimeoutSeconds))
 }
 
-// codexStopProject configures command as the only agent-specific Stop hook.
-func codexStopProject(command string, chimeEnabled bool) *config.ProjectConfig {
+func codexProjectWithStop(group map[string]any, chimeEnabled bool) *config.ProjectConfig {
 	project := chimeProject(chimeEnabled)
-	project.Config.Agents.Codex.AgentSpecific = map[string]any{"hooks": map[string]any{"Stop": []any{codexStopGroup(command, 2)}}}
+	project.Config.Agents.Codex.AgentSpecific = map[string]any{"hooks": map[string]any{"Stop": []any{group}}}
 	return project
 }
 
 func assertCodexStopEntries(t *testing.T, content string, command string, chimeEnabled bool) {
 	t.Helper()
-	want, wantMarkers := []any{codexStopGroup(command, int64(2))}, 0
+	want, wantMarkers := []any{codexHookGroup(command, int64(2))}, 0
 	if chimeEnabled {
 		want, wantMarkers = append(want, codexChimeGroup()), 1
 	}

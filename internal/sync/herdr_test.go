@@ -24,8 +24,8 @@ const agentLayerHerdRMarker = "agent-layer-herdr"
 func linkDevelopmentExecutable(t *testing.T, root string) (candidate, live string) {
 	t.Helper()
 	candidate, live = filepath.Join(root, "candidate", "al"), filepath.Join(root, "live", "bin", "al")
-	writeTestFile(t, candidate, "fixture")
-	require.NoError(t, os.Chmod(candidate, 0o700)) // #nosec G302 -- executable development fixture.
+	require.NoError(t, os.MkdirAll(filepath.Dir(candidate), 0o700))
+	require.NoError(t, os.WriteFile(candidate, []byte("fixture"), 0o700)) // #nosec G306 -- executable development fixture.
 	require.NoError(t, os.MkdirAll(filepath.Dir(live), 0o700))
 	require.NoError(t, os.Symlink(candidate, live))
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
@@ -50,7 +50,7 @@ func TestHerdRCommandKeepsCanonicalCandidateWhenLiveSymlinkChanges(t *testing.T)
 	t.Setenv("AL_DEV_SOURCE_ROOT", root)
 	command := mustHerdRCommand(t, "codex", root)
 	corrected := filepath.Join(root, "candidate", "al-corrected")
-	writeTestFile(t, corrected, "fixture")
+	require.NoError(t, os.WriteFile(corrected, []byte("fixture"), 0o700)) // #nosec G306 -- executable development fixture.
 	require.NoError(t, os.Remove(live))
 	require.NoError(t, os.Symlink(corrected, live))
 	require.Contains(t, command, "'"+candidate+"'")
@@ -269,7 +269,6 @@ func TestHerdRJSONCleanup(t *testing.T) {
 func TestHerdRHooksTolerateFileRemovedBeforeRead(t *testing.T) {
 	root := t.TempDir()
 	path := providerHerdRHookPath(root, herdrGrokProvider)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	for name, run := range map[string]func(system) error{
 		"clean": func(sys system) error { return cleanProviderHerdRHook(sys, root, herdrGrokProvider) },
 		"write": func(sys system) error { return writeProviderHerdRHook(sys, root, herdrGrokProvider, "true") },
@@ -288,24 +287,25 @@ func TestHerdRHooksTolerateFileRemovedBeforeRead(t *testing.T) {
 func codexHookProject(chimeEnabled bool, hooks map[string]any) *config.ProjectConfig {
 	project := chimeProject(chimeEnabled)
 	project.Config.Agents.Codex.Enabled = new(true)
-	if hooks != nil {
-		project.Config.Agents.Codex.AgentSpecific = map[string]any{hooksKey: hooks}
-	}
+	project.Config.Agents.Codex.AgentSpecific = map[string]any{hooksKey: hooks}
 	return project
 }
 
 func TestCodexHerdRExpandsExistingUserAssignments(t *testing.T) {
-	for event, chimeEnabled := range map[string]bool{codexSessionStartKey: true, codexUserPromptKey: false} {
+	for event, assignment := range map[string]string{
+		codexSessionStartKey: `SessionStart = [{ matcher = "startup", hooks = [{ type = "command", command = "echo user-start", timeout = 3 }] }]`,
+		codexUserPromptKey:   `UserPromptSubmit = [{ matcher = "prompt", hooks = [{ type = "command", command = "echo user-prompt" }] }]`,
+	} {
 		t.Run(event, func(t *testing.T) {
-			merged := runCodexMerge(t, t.TempDir(), codexPartialHeader+`
-[hooks]
-`+event+` = [{ matcher = "user", hooks = [{ type = "command", command = "echo user", timeout = 3 }] }]
-`, codexHookProject(chimeEnabled, nil))
-			groups, _ := parseCodexConfig(t, merged)[hooksKey].(map[string]any)[event].([]any)
+			existing := codexPartialHeader + "\n[hooks]\n" + assignment + "\n"
+			project := codexProject("", config.CodexConfig{Enabled: new(true)})
+			if event == codexSessionStartKey {
+				project.Config.Notifications.Chime = new(true)
+			}
+			merged := runCodexMerge(t, existing, project)
+			groups := parseCodexConfig(t, merged)[hooksKey].(map[string]any)[event].([]any)
 			require.Len(t, groups, 2, merged)
-			user := codexStopGroup("echo user", int64(3))
-			user["matcher"] = "user"
-			require.Equal(t, user, groups[0])
+			require.Equal(t, parseCodexConfig(t, existing)[hooksKey].(map[string]any)[event], groups[:1])
 			require.True(t, nativehook.IsHerdRHandler(groups[1].(map[string]any)[hooksKey].([]any)[0]), merged)
 		})
 	}
@@ -382,15 +382,15 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
 			project := codexProject("", config.CodexConfig{Enabled: new(true), AgentSpecific: tc.agentSpecific})
 			if tc.wantError != "" {
+				root := t.TempDir()
 				writeExistingCodexConfig(t, root, tc.existing)
 				require.ErrorContains(t, writeCodexConfig(RealSystem{}, root, project), tc.wantError)
 				require.Equal(t, tc.existing, readCodexConfig(t, root))
 				return
 			}
-			merged := runCodexMerge(t, root, tc.existing, project)
+			merged := runCodexMerge(t, tc.existing, project)
 			assertCodexValues(t, merged, map[string]any{codexmerge.TUIKey + "." + herdr.CodexTitleKey: tc.wantTitle})
 			if tc.agentSpecific != nil {
 				require.Equal(t, 1, strings.Count(merged, "[tui]"), merged)
@@ -403,24 +403,19 @@ func TestCodexHerdRPreservesAgentSpecificSessionStartAcrossResyncs(t *testing.T)
 	for _, chime := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chime %t", chime), func(t *testing.T) {
 			root := t.TempDir()
-			for _, step := range []struct {
-				command, stale string
-				syncs          int
-			}{
-				{command: "echo user-start", syncs: 3},
-				{command: "echo user-edited", stale: "echo user-start", syncs: 2},
-			} {
-				group := codexStopGroup(step.command, int64(3))
+			syncStart := func(command string, count int) string {
+				t.Helper()
+				group := codexHookGroup(command, int64(3))
 				group["matcher"] = "startup"
 				user := []any{group}
-				syncCodexConfig(t, root, codexHookProject(chime, map[string]any{codexSessionStartKey: user}), step.syncs, func(content string) {
-					assertCodexManagedHookEvents(t, content, true, chime, map[string][]any{codexSessionStartKey: user})
-					require.Equal(t, 1, strings.Count(content, codexHerdREndMarker), content)
-					if step.stale != "" {
-						require.NotContains(t, content, step.stale)
-					}
-				})
+				project := codexHookProject(chime, map[string]any{codexSessionStartKey: user})
+				content := syncCodexConfig(t, root, project, count)
+				assertCodexManagedHookEvents(t, content, true, chime, map[string][]any{codexSessionStartKey: user})
+				require.Equal(t, 1, strings.Count(content, codexHerdREndMarker), content)
+				return content
 			}
+			syncStart("echo user-start", 3)
+			require.NotContains(t, syncStart("echo user-edited", 2), "echo user-start")
 		})
 	}
 }
@@ -498,7 +493,7 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 
 				require.NoError(t, cleanCodexChimeHook(RealSystem{}, root))
 				content := readCodexConfig(t, root)
-				assertValidTOML(t, content)
+				parseCodexConfig(t, content)
 				require.NotContains(t, content, codexHerdRBeginMarker)
 				require.NotContains(t, content, codexChimeBeginMarker)
 				syncUntilStable("codex re-enabled after cleanup", true, chime)
@@ -530,13 +525,10 @@ Stop = [{ hooks = [{ type = "command", command = "echo old-stop" }] }]
 	for name, content := range existing {
 		for _, chime := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s chime %t", name, chime), func(t *testing.T) {
-				root := t.TempDir()
-				writeExistingCodexConfig(t, root, content)
 				project := codexHookProject(chime, map[string]any{codexSessionStartKey: []any{}, codexUserPromptKey: []any{}, codexStopKey: []any{}})
-				syncCodexConfig(t, root, project, 2, func(output string) {
-					assertCodexManagedHookEvents(t, output, true, chime, nil)
-					require.NotContains(t, output, "echo old-")
-				})
+				output := runCodexMerge(t, content, project)
+				assertCodexManagedHookEvents(t, output, true, chime, nil)
+				require.NotContains(t, output, "echo old-")
 			})
 		}
 	}
