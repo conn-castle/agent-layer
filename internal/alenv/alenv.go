@@ -32,6 +32,8 @@ const (
 	EnvDispatchActive = "AL_DISPATCH_ACTIVE"
 	// EnvDispatchMaxDepth forwards the effective per-conversation maximum dispatch depth cap to dispatched children.
 	EnvDispatchMaxDepth = "AL_DISPATCH_MAX_DEPTH"
+	// EnvMCPSharedHome marks MCP servers launched from a shared main-home configuration.
+	EnvMCPSharedHome = "AL_MCP_SHARED_HOME"
 	// EnvRunID identifies the current Agent Layer run.
 	EnvRunID = "AL_RUN_ID"
 	// EnvRunDir is the current Agent Layer run's directory.

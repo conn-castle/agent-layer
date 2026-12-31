@@ -75,7 +75,7 @@ func readGrok(ctx context.Context, h *httpReader, auth providerauth.Credential, 
 	}
 	var user grokAccount
 	_, accountFail := h.fetch(ctx, auth, http.MethodGet, grokBase+"/user?include=subscription", "", headers, &user)
-	accountRead := accountFail.status == ""
+	accountRead := accountFail.Status == ""
 	var accountAdmission Admission
 	if accountRead {
 		accountAdmission = grokAccountAdmission(user)
@@ -91,11 +91,11 @@ func readGrok(ctx context.Context, h *httpReader, auth providerauth.Credential, 
 		r.identityFailure = accountFail
 		r.Missing = append(r.Missing, "account_identity")
 	}
-	if fail.status != "" || billing.Config == nil {
+	if fail.Status != "" || billing.Config == nil {
 		if accountAdmission.Blocked != nil && *accountAdmission.Blocked {
 			r.Admission = accountAdmission
 		}
-		if fail.status == "" {
+		if fail.Status == "" {
 			fail = unavailable(reasonNoUsage)
 		}
 		return fail
@@ -215,7 +215,7 @@ func grokPrepaid(ctx context.Context, h *httpReader, auth providerauth.Credentia
 	}
 	var rule *grokTopUp
 	_, fail := h.fetch(ctx, auth, http.MethodGet, grokBase+"/auto-topup-rule", "", headers, &rule)
-	if fail.status != "" {
+	if fail.Status != "" {
 		r.Missing = append(r.Missing, "extra_usage")
 		return nil
 	}

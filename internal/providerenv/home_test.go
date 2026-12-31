@@ -1,4 +1,4 @@
-package clients
+package providerenv
 
 import (
 	"os"

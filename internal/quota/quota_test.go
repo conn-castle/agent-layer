@@ -327,7 +327,7 @@ func TestQuotaTransportDoesNotRedirect(t *testing.T) {
 	h.client.Transport = server.Client().Transport
 	var payload any
 	_, failed := h.fetch(t.Context(), auth, http.MethodGet, server.URL, "", nil, &payload)
-	assert.Equal(t, "provider_http_error", failed.reason)
+	assert.Equal(t, "provider_http_error", failed.Reason)
 	assert.False(t, forwarded.Load())
 }
 
@@ -529,7 +529,7 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 	const fullUsage = `{"schemaVersion":1,"allowance":{"tier":"power","observedAtMs":1795694400123,"window":{"usedPercent":100,"resetsAtMs":1795700000456},"weekly":{"usedPercent":14.5,"windowDurationMins":9000}}}`
 	r := Result{Agent: agentMuse, Subscription: subscription(agentMuse, "local@example.test", "", false)}
 	fail := parseMuseUsage(fixtureHTTP(nil), []byte(fullUsage), false, &r)
-	require.Empty(t, fail.status)
+	require.Empty(t, fail.Status)
 	assert.Equal(t, subscription(agentMuse, "local@example.test", "power", false), r.Subscription)
 	assert.Equal(t, ptr(time.UnixMilli(1795694400123).UTC()), r.ObservedAt)
 	assert.Equal(t, ptr(true), r.Blocked)
@@ -563,8 +563,8 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := Result{Subscription: &Subscription{}}
 			got := parseMuseUsage(fixtureHTTP(nil), []byte(tc.stdout), tc.exitedNonZero, &res)
-			assert.Equal(t, tc.status, got.status)
-			assert.Equal(t, tc.reason, got.reason)
+			assert.Equal(t, tc.status, got.Status)
+			assert.Equal(t, tc.reason, got.Reason)
 			if tc.status == "" {
 				assert.Equal(t, ptr(fixedTime()), res.ObservedAt)
 				assert.Equal(t, ptr(int64(604800)), res.Pools[0].Windows[1].DurationSeconds)
@@ -599,8 +599,8 @@ func TestQuotaMuseCLIFailures(t *testing.T) {
 			defer cancel()
 		}
 		fail := readMuseCLI(ctx, fixtureHTTP(nil), auth, &Result{})
-		assert.Equal(t, tc.status, fail.status, tc.script)
-		assert.Equal(t, tc.reason, fail.reason, tc.script)
+		assert.Equal(t, tc.status, fail.Status, tc.script)
+		assert.Equal(t, tc.reason, fail.Reason, tc.script)
 	}
 }
 

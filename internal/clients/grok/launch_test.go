@@ -16,6 +16,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
 
+const (
+	EnvClaudeAgents = "GROK_CLAUDE_AGENTS_ENABLED"
+	EnvMemory       = "GROK_MEMORY"
+)
+
 func TestLaunchGrokExecHandoff(t *testing.T) {
 	root := t.TempDir()
 	grokPath := clienttest.InstallStub(t, "grok")

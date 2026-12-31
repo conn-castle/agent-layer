@@ -14,6 +14,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
@@ -97,8 +98,7 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 // bare shorthand and redirecting worktree CODEX_HOME overrides away from
 // workspaceRoot/.codex.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.CodexLocalConfigDirEnabled(cfg), messages.ClientsCodexHomeWarningFmt, warning)
-	return env
+	return providerenv.ConfigureCodex(configRoot, workspaceRoot, env, cfg, warning)
 }
 
 // EnsureSelectedHome creates the repo-local CODEX_HOME when local config is

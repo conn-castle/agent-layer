@@ -121,7 +121,7 @@ func readAntigravity(ctx context.Context, h *httpReader, auth providerauth.Crede
 		}
 		retainRead(r, read.at, read.fail, component)
 	}
-	if account.ID != "" && reads[3].fail.status == "" {
+	if account.ID != "" && reads[3].fail.Status == "" {
 		aliases := []string{account.ID}
 		if account.Verified {
 			aliases = append(aliases, account.Email)
@@ -129,7 +129,7 @@ func readAntigravity(ctx context.Context, h *httpReader, auth providerauth.Crede
 		r.Subscription = subscription(r.Agent, account.ID, cmp.Or(credits.PaidTier.ID, credits.Tier.ID), true, aliases...)
 	}
 	r.identityFailure = reads[3].fail
-	if reads[0].fail.status != "" && reads[1].fail.status != "" {
+	if reads[0].fail.Status != "" && reads[1].fail.Status != "" {
 		return antigravityQuotaFailure(reads[0].fail, reads[1].fail)
 	}
 	normalizeAntigravity(summary, perModel, catalog, credits, auth, r)
@@ -144,7 +144,7 @@ func antigravityQuotaFailure(summary, perModel failure) failure {
 		return perModel
 	}
 	// Report the primary summary error while respecting the later server hint.
-	if summary.retryable && perModel.retryAt != nil &&
+	if summary.Retryable && perModel.retryAt != nil &&
 		(summary.retryAt == nil || perModel.retryAt.After(*summary.retryAt)) {
 		summary.retryAt = perModel.retryAt
 	}

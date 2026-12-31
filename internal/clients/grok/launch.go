@@ -9,9 +9,9 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
@@ -32,18 +32,13 @@ const (
 	// EnvHome is the Grok home directory override.
 	EnvHome = providerhome.GrokEnv
 	// EnvAuth supplies an inline Grok session.
-	EnvAuth = "GROK_AUTH"
+	EnvAuth = providerenv.GrokAuthEnv
 	// EnvAuthPath selects Grok's stored login file path.
-	EnvAuthPath = "GROK_AUTH_PATH"
+	EnvAuthPath = providerenv.GrokAuthPathEnv
 	// EnvAPIKey selects Grok's API-key mode, including when empty.
-	EnvAPIKey = "XAI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
+	EnvAPIKey = providerenv.GrokAPIKeyEnv
 	// EnvCodeAPIKey is Grok's alternative API-key environment variable.
-	EnvCodeAPIKey = "GROK_CODE_XAI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
-	// EnvClaudeAgents disables Grok discovery of Claude-named instruction files
-	// under ~/.claude/ and <dir>/.claude/CLAUDE*.md.
-	EnvClaudeAgents = "GROK_CLAUDE_AGENTS_ENABLED"
-	// EnvMemory is Grok's experimental memory switch.
-	EnvMemory = "GROK_MEMORY"
+	EnvCodeAPIKey = providerenv.GrokCodeAPIKeyEnv
 	// SandboxWorkspace allows writes in the project directory.
 	SandboxWorkspace = "workspace"
 	// SandboxReadOnly allows reads everywhere and writes only to Grok home/temp.
@@ -66,11 +61,7 @@ func HomeDir(root string) string {
 // EnsureHome creates or tightens the repo-local GROK_HOME to owner-only
 // permissions so the Grok CLI cannot mkdir it with group/other access.
 func EnsureHome(root string) error {
-	home := HomeDir(root)
-	if err := fsutil.EnsurePrivateDir(home); err != nil {
-		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)
-	}
-	return nil
+	return providerenv.EnsureGrokHome(root)
 }
 
 // EnsureSelectedHome creates or tightens the repo-local GROK_HOME only when
@@ -82,32 +73,6 @@ func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error 
 		return nil
 	}
 	return EnsureHome(root)
-}
-
-// EffectiveHomeDir returns the active Grok home for a process started in workDir
-// with env: an explicit GROK_HOME when set, otherwise .grok under HOME or the
-// current user's home. An empty workDir means the current directory. Symlink/..
-// pairs are resolved rather than cleaned. A .. that cannot be resolved is kept:
-// append file names to the result, because filepath.Join would clean it away.
-func EffectiveHomeDir(env []string, workDir string) string {
-	home, _ := clients.GetEnv(env, EnvHome)
-	if strings.TrimSpace(home) == "" {
-		userHome, _ := clients.GetEnv(env, "HOME")
-		if strings.TrimSpace(userHome) == "" {
-			userHome, _ = os.UserHomeDir()
-		}
-		if strings.TrimSpace(userHome) == "" {
-			return ""
-		}
-		home = userHome + string(os.PathSeparator) + ".grok"
-	}
-	if filepath.IsAbs(home) && filepath.Clean(home) == home {
-		return home
-	}
-	if workDir != "" && !filepath.IsAbs(home) {
-		home = workDir + string(os.PathSeparator) + home
-	}
-	return providerhome.ResolvePath(home)
 }
 
 // ApplyAPIKeyEnv configures env for Grok API-key launches, clears inline and
@@ -167,7 +132,7 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 		return err
 	}
 	if apiKey != "" {
-		env = ApplyAPIKeyEnv(env, EffectiveHomeDir(env, ""), apiKey)
+		env = ApplyAPIKeyEnv(env, providerenv.EffectiveGrokHome(env, ""), apiKey)
 	}
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "grok"); err != nil {
@@ -185,16 +150,11 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 // Callers should follow with EnsureSelectedHome so .grok-config is created or
 // tightened to 0700 only when selected.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
-	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.GrokLocalConfigDirEnabled(cfg), messages.ClientsGrokHomeWarningFmt, warning)
-	env = clients.SetEnv(env, EnvClaudeAgents, "false")
-	if config.GrokDisableMemory(cfg) {
-		env = clients.SetEnv(env, EnvMemory, "0")
-	}
-	return env
+	return providerenv.ConfigureGrok(configRoot, workspaceRoot, env, cfg, warning)
 }
 
 // ClearStaleHomeForWorkspace removes inherited GROK_HOME matching either
 // configRoot or workspaceRoot and makes other relative overrides absolute.
 func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string) []string {
-	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName)
+	return providerenv.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName)
 }

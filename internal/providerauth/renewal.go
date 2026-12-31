@@ -13,11 +13,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
-	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
-	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
@@ -43,7 +41,7 @@ func (s credentialSource) native(lockDir, envKey, envValue string) *nativeCreden
 	}
 	env := s.env
 	if envKey != "" {
-		env = clients.SetUniqueEnv(env, envKey, envValue)
+		env = providerenv.SetUniqueEnv(env, envKey, envValue)
 	}
 	return &nativeCredential{lockDir: lockDir, dir: s.nativeWorkDir(), env: env}
 }
@@ -230,7 +228,7 @@ func (n *nativeCredential) cleanNetworkEnv() {
 	// Keep the native call on the selected store and first-party network path.
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
 		"CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_LOGIN_BASE_URL"} {
-		n.env = clients.UnsetEnv(n.env, key)
+		n.env = providerenv.UnsetEnv(n.env, key)
 	}
 }
 
@@ -248,8 +246,9 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 	case agentCodex:
 		return refreshCodex(ctx, &n)
 	case agentGrok:
-		if current, ok := clients.GetEnv(n.env, grok.EnvHome); ok && providerhome.SamePath(current, grok.HomeDir(root)) {
-			if err := grok.EnsureHome(root); err != nil {
+		home := filepath.Join(root, providerhome.GrokDirName)
+		if current, ok := providerenv.GetEnv(n.env, providerhome.GrokEnv); ok && providerhome.SamePath(current, home) {
+			if err := providerenv.EnsureGrokHome(root); err != nil {
 				return err
 			}
 		}
@@ -364,9 +363,9 @@ var (
 // verdict agy prints when it exits normally without one.
 func (n nativeCredential) antigravity(ctx context.Context, root string, args ...string) error {
 	n.cleanNetworkEnv()
-	n.env = antigravity.ConfigureEnvironment(n.env)
+	n.env = providerenv.ConfigureAntigravity(n.env)
 	var stderr cappedWriter
-	err := n.run(ctx, "agy", append([]string{"--gemini_dir=" + filepath.Join(root, ".agy")}, args...), nil, &stderr)
+	err := n.run(ctx, "agy", append([]string{"--gemini_dir=" + filepath.Join(root, providerhome.AntigravityDirName)}, args...), nil, &stderr)
 	if ctx.Err() != nil || err == nil || !isCompletedProcess(err) {
 		return err
 	}

@@ -1,4 +1,5 @@
-package clients
+// Package providerenv prepares the environment shared by native launchers and credential checks.
+package providerenv
 
 import (
 	"fmt"
@@ -7,19 +8,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
-	"github.com/conn-castle/agent-layer/internal/projection"
-	"github.com/conn-castle/agent-layer/internal/run"
 )
 
-// Launch-side names for the dispatch context defined by internal/alenv.
-const (
-	EnvDispatchActive   = alenv.EnvDispatchActive
-	EnvDispatchMaxDepth = alenv.EnvDispatchMaxDepth
-	EnvRunID            = alenv.EnvRunID
-	EnvRunDir           = alenv.EnvRunDir
-)
-
-// BuildEnv merges base env with project env and run metadata.
+// BuildEnv merges base env with project env.
 // A non-empty base value wins; a non-empty project value fills a key that is
 // missing or empty in base, matching config.PlaceholderEnv.
 // It strips AL_SHIM_ACTIVE because child processes are new execution
@@ -30,7 +21,7 @@ const (
 // strips AL_DISPATCH_ACTIVE and AL_DISPATCH_MAX_DEPTH so leaked markers from
 // the parent shell do not poison normal (non-dispatch) launches; the dispatch
 // flow re-sets both markers explicitly on the dispatched child.
-func BuildEnv(base []string, projectEnv map[string]string, runInfo *run.Info) []string {
+func BuildEnv(base []string, projectEnv map[string]string) []string {
 	env := gitenv.FilterDiscovery(base)
 	env = UnsetEnv(env, alenv.EnvShimActive)
 	env = UnsetEnv(env, alenv.EnvInstalledExecutable)
@@ -39,16 +30,10 @@ func BuildEnv(base []string, projectEnv map[string]string, runInfo *run.Info) []
 		env = SetUniqueEnv(env, config.BuiltinRepoRootEnvVar, repoRoot)
 		env = SetUniqueEnv(env, config.EnvWorkspaceRoot, repoRoot)
 	}
-	env = UnsetEnv(env, EnvDispatchActive)
-	env = UnsetEnv(env, EnvDispatchMaxDepth)
-	env = UnsetEnv(env, projection.EnvMCPSharedHome)
+	env = UnsetEnv(env, alenv.EnvDispatchActive)
+	env = UnsetEnv(env, alenv.EnvDispatchMaxDepth)
+	env = UnsetEnv(env, alenv.EnvMCPSharedHome)
 	env = UnsetEnv(env, "AL_MCP_WORKING_DIR")
-	if runInfo != nil {
-		env = mergeEnv(env, map[string]string{
-			EnvRunDir: runInfo.Dir,
-			EnvRunID:  runInfo.ID,
-		})
-	}
 	return env
 }
 
@@ -95,16 +80,6 @@ func UnsetEnv(env []string, key string) []string {
 		}
 	}
 	return result
-}
-
-func mergeEnv(base []string, overrides map[string]string) []string {
-	if len(overrides) == 0 {
-		return base
-	}
-	for key, value := range overrides {
-		base = SetEnv(base, key, value)
-	}
-	return base
 }
 
 func mergeEnvFillMissing(base []string, additions map[string]string) []string {

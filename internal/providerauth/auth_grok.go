@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
@@ -30,9 +30,9 @@ type grokSession struct {
 // GrokAuthPaths returns the settings home and login entry selected by Grok.
 // Leave the final entry unresolved so discovery can observe symlinks.
 func GrokAuthPaths(env []string, workDir string) (home, file string) {
-	home = grok.EffectiveHomeDir(env, workDir)
+	home = providerenv.EffectiveGrokHome(env, workDir)
 	s := credentialSource{env: env, workDir: workDir}
-	file = s.value(grok.EnvAuthPath)
+	file = s.value(providerenv.GrokAuthPathEnv)
 	switch {
 	case file == "" && home != "":
 		file = home + string(os.PathSeparator) + authFilename
@@ -86,7 +86,7 @@ func grokCredential(s credentialSource, strict bool) (Credential, *grokSession, 
 	client := textFrom(s.value("GROK_OIDC_CLIENT_ID"), setting(oidc, "client_id"))
 	var auth Credential
 	var stored *grokSession
-	if inline := s.value(grok.EnvAuth); inline != "" {
+	if inline := s.value(providerenv.GrokAuthEnv); inline != "" {
 		var data grokSession
 		if json.Unmarshal([]byte(inline), &data) != nil || client != "" && data.Client != client {
 			return Credential{}, nil, unsupportedAuth(reasonCustomAuth)
@@ -96,10 +96,10 @@ func grokCredential(s credentialSource, strict bool) (Credential, *grokSession, 
 		// Renew the real store under its directory lock even through a symlink.
 		path = providerhome.ResolvePath(path)
 		auth, stored, fail = grokFileCredential(path, client, strict)
-		auth.native = s.native(filepath.Dir(path), grok.EnvAuthPath, path)
+		auth.native = s.native(filepath.Dir(path), providerenv.GrokAuthPathEnv, path)
 	}
 	// The installed CLI uses an active session ahead of an API-key fallback.
-	if fail.Reason == reasonMissingCredential && s.has(grok.EnvAPIKey, grok.EnvCodeAPIKey) {
+	if fail.Reason == reasonMissingCredential && s.has(providerenv.GrokAPIKeyEnv, providerenv.GrokCodeAPIKeyEnv) {
 		return Credential{}, nil, nonSubscription(ReasonAPIKey)
 	}
 	auth.ModelAuth = modelAuth

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
@@ -36,16 +38,11 @@ func TestLaunchVSCodeError(t *testing.T) {
 	binDir := t.TempDir()
 	testutil.WriteStubWithExit(t, binDir, "code", 1)
 
-	cfg := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-
 	t.Setenv("PATH", binDir)
-	env := os.Environ()
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil); err == nil {
-		t.Fatalf("expected error")
-	}
+	err := Launch(&config.ProjectConfig{Root: root}, nil, os.Environ(), nil)
+	require.EqualError(t, err, "vscode exited with error: exit status 1")
+	var silent *clients.ExitCodeError
+	require.NotErrorAs(t, err, &silent, "the CLI suppresses ExitCodeError")
 }
 
 func TestLaunchVSCodePreflight_CodeMissing(t *testing.T) {

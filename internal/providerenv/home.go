@@ -1,10 +1,11 @@
-package clients
+package providerenv
 
 import (
 	"fmt"
 	"io"
 	"path/filepath"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
@@ -39,5 +40,23 @@ func ConfigureHomeForWorkspace(configRoot, workspaceRoot string, env []string, k
 // unrelated overrides.
 func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string, key, name string) []string {
 	env, _ = ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, key, name, false, "", nil)
+	return env
+}
+
+// ConfigureAntigravity disables auto-updates for agy.
+func ConfigureAntigravity(env []string) []string {
+	return SetEnv(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+}
+
+// ConfigureClaude selects Claude's configuration directory.
+func ConfigureClaude(root, workspace string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
+	local := cfg.LocalConfigDir != nil && *cfg.LocalConfigDir
+	env, _ = ConfigureHomeForWorkspace(root, workspace, env, providerhome.ClaudeEnv, providerhome.ClaudeDirName, local, messages.ClientsClaudeConfigDirWarningFmt, warning)
+	return env
+}
+
+// ConfigureCodex selects Codex's home directory.
+func ConfigureCodex(root, workspace string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
+	env, _ = ConfigureHomeForWorkspace(root, workspace, env, providerhome.CodexEnv, providerhome.CodexDirName, config.CodexLocalConfigDirEnabled(cfg), messages.ClientsCodexHomeWarningFmt, warning)
 	return env
 }

@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 )
 
 const (
@@ -178,6 +178,16 @@ func museCredentialPath(s credentialSource) (string, bool, Failure) {
 	return path, allowKeychain, Failure{}
 }
 
+// museEndpointTransport returns the custom transport configured beside
+// loginFile. A transport can authenticate independently of Muse's login file.
+func museEndpointTransport(loginFile string) (json.RawMessage, Failure) {
+	var settings struct {
+		EndpointTransport json.RawMessage `json:"endpoint_transport"`
+	}
+	fail := settingsFile(filepath.Join(filepath.Dir(loginFile), "settings.json"), &settings)
+	return settings.EndpointTransport, fail
+}
+
 // museAccess holds the login fields that an isolated container may receive.
 type museAccess struct {
 	Access    string          `json:"access_token"`
@@ -258,8 +268,8 @@ func museCredential(s credentialSource) (Credential, Failure) {
 	auth := Credential{Identity: localIdentity(agentMuse, meta.Email, "")}
 	xdg := filepath.Dir(filepath.Dir(path))
 	// Native Muse calls must neither update the client nor start a sign-in.
-	s.env = clients.SetUniqueEnv(s.env, "MUSE_NO_AUTO_UPDATE", "1")
-	s.env = clients.SetUniqueEnv(s.env, "MUSE_LOGIN", "0")
+	s.env = providerenv.SetUniqueEnv(s.env, "MUSE_NO_AUTO_UPDATE", "1")
+	s.env = providerenv.SetUniqueEnv(s.env, "MUSE_LOGIN", "0")
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
 		auth.native = s.native(s.host.osUserLockDir(), "XDG_CONFIG_HOME", xdg)

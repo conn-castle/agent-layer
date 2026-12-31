@@ -19,6 +19,7 @@ import (
 )
 
 func TestLaunchAntigravity(t *testing.T) {
+	const disableAutoUpdateEnv = "AGY_CLI_DISABLE_AUTO_UPDATE"
 	root := t.TempDir()
 	agyPath := clienttest.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)

@@ -71,7 +71,7 @@ func readClaude(ctx context.Context, h *httpReader, auth providerauth.Credential
 	var data claudeUsageResponse
 	at, fail := h.fetch(ctx, auth, http.MethodGet, claudeOAuth+"usage", "", headers, &data)
 	r.ObservedAt = at
-	if fail.status != "" {
+	if fail.Status != "" {
 		return fail
 	}
 	normalizeClaude(data, r)
@@ -86,7 +86,7 @@ func readClaude(ctx context.Context, h *httpReader, auth providerauth.Credential
 		} `json:"organization"`
 	}
 	_, fail = h.fetch(ctx, auth, http.MethodGet, claudeOAuth+"profile", "", headers, &profile)
-	if fail.status != "" || profile.Account.ID == "" || profile.Organization.ID == "" {
+	if fail.Status != "" || profile.Account.ID == "" || profile.Organization.ID == "" {
 		r.identityFailure = fail
 		r.Missing = append(r.Missing, "account_identity")
 	} else {
