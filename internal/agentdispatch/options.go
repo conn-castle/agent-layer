@@ -141,8 +141,8 @@ type FieldOption struct {
 	DiscoveryError    string   `json:"discovery_error,omitempty"`
 }
 
-// buildOptions loads strict project config and reports valid start selections.
-func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
+// BuildOptions loads strict project config and reports valid start selections.
+func BuildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	root := req.Root
 	if root == "" {
 		return nil, exitError(ExitConfig, "repository root is required")
@@ -170,7 +170,7 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 	}
 	options := &OptionsResponse{ApprovalsMode: project.Config.Approvals.Mode}
 	var sandboxProbe sync.WaitGroup
-	if !req.fromMCP {
+	if !req.OmitCLIOnly {
 		options.Reservations = &ReservationOptions{Start: true, Continue: true}
 		options.Sandboxes = &SandboxOptions{Host: CapabilityOption{Supported: true}}
 		sandboxProbe.Go(func() { options.Sandboxes.Isolated = probeIsolatedSandbox(ctx, env) })
@@ -199,7 +199,7 @@ func buildOptions(req OptionsRequest) (*OptionsResponse, error) {
 // WriteOptions renders the discovery contract as one JSON object.
 func WriteOptions(req OptionsRequest) error {
 	stdout := writerOrDiscard(req.Stdout)
-	options, err := buildOptions(req)
+	options, err := BuildOptions(req)
 	if err != nil {
 		return err
 	}

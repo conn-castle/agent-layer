@@ -91,8 +91,8 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 }
 
 func TestStateHelpersDescribeSafeNameFacts(t *testing.T) {
-	if id, err := newUUID(); err != nil {
-		t.Fatalf("newUUID: %v", err)
+	if id, err := dispatchcontract.NewUUID(); err != nil {
+		t.Fatalf("NewUUID: %v", err)
 	} else if err := dispatchcontract.ValidateUUID(id); err != nil {
 		t.Fatalf("generated UUID invalid: %v", err)
 	}

@@ -1,6 +1,7 @@
 package dispatchcontract
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -58,4 +59,16 @@ func (e *ExitError) Unwrap() error {
 		return nil
 	}
 	return e.Err
+}
+
+// ExitCode returns the process exit code for a non-nil dispatch error.
+func ExitCode(err error) int {
+	var dispatchErr *ExitError
+	if errors.As(err, &dispatchErr) && dispatchErr.Code > 0 {
+		return dispatchErr.Code
+	}
+	// runMain exits 1 for uncategorized errors. Retain that exact behavior
+	// rather than reclassifying an unexpected internal failure as a provider
+	// failure when another process replays it through wait.
+	return 1
 }

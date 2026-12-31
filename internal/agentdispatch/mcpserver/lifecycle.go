@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 const (
@@ -64,12 +65,12 @@ type mcpLifecycle struct {
 	observed          map[string]bool
 }
 
-func newMCPLifecycle(opts MCPServerOptions, stderr io.Writer) *mcpLifecycle {
+func newMCPLifecycle(opts Options, stderr io.Writer) *mcpLifecycle {
 	l := &mcpLifecycle{stderr: stderr, observed: make(map[string]bool)}
 	if opts.Root == "" {
 		return l
 	}
-	id, err := newUUID()
+	id, err := dispatchcontract.NewUUID()
 	if err != nil {
 		l.warn()
 		return l
@@ -331,7 +332,7 @@ func (c *mcpObservedConnection) Close() error {
 	return c.Connection.Close()
 }
 
-func runMCPServer(ctx context.Context, opts MCPServerOptions, stdin io.ReadCloser, stdout, stderr io.Writer) (err error) {
+func runMCPServer(ctx context.Context, opts Options, stdin io.ReadCloser, stdout, stderr io.Writer) (err error) {
 	var cleanup agentoptions.DiscoveryCleanup
 	opts.discoveryCleanup = &cleanup
 	defer func() { err = errors.Join(err, cleanup.Close()) }()

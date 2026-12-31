@@ -166,7 +166,7 @@ func filepathForRun(root string, id string) string {
 
 // Cancel terminates only the exact Agent Layer-owned process group.
 func Cancel(request CancelRequest) error {
-	result, err := cancelInvocation(request)
+	result, err := CancelInvocation(request)
 	if err != nil {
 		if result != nil {
 			_ = writeJSONResult(request.Stdout, result)
@@ -176,7 +176,9 @@ func Cancel(request CancelRequest) error {
 	return writeJSONResult(request.Stdout, result)
 }
 
-func cancelInvocation(request CancelRequest) (*Result, error) {
+// CancelInvocation is Cancel returning its result. A non-nil result can
+// accompany an error when termination could not be confirmed.
+func CancelInvocation(request CancelRequest) (*Result, error) {
 	depthState, err := checkDispatchOperationAllowed(request.Root, request.Env)
 	if err != nil {
 		return nil, err

@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,7 +214,7 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 			return nil, err
 		}
 	}
-	id, err := newUUID()
+	id, err := dispatchcontract.NewUUID()
 	if err != nil {
 		return nil, wrapExitError(ExitTargetFailure, "allocate dispatch run ID", err)
 	}
@@ -276,17 +275,6 @@ func providerLineageSupported(agent string, version string) (bool, error) {
 		return false, wrapExitError(ExitConfig, "evaluate Claude lineage capability", err)
 	}
 	return supported, nil
-}
-
-func newUUID() (string, error) {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	buf[6] = (buf[6] & 0x0f) | 0x40
-	buf[8] = (buf[8] & 0x3f) | 0x80
-	encoded := hex.EncodeToString(buf)
-	return fmt.Sprintf("%s-%s-%s-%s-%s", encoded[:8], encoded[8:12], encoded[12:16], encoded[16:20], encoded[20:]), nil
 }
 
 type dispatchNamePool struct {
@@ -592,7 +580,7 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 			}
 		}
 		if session.SessionMCPID == "" {
-			session.SessionMCPID, err = newUUID()
+			session.SessionMCPID, err = dispatchcontract.NewUUID()
 			if err != nil {
 				return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", err)
 			}

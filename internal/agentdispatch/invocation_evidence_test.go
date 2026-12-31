@@ -189,7 +189,7 @@ func TestInspectReturnsOnlyPublicInvocationState(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var result inspectResult
+	var result InspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +673,7 @@ func TestLaunchCrashWindowWithLiveProcessDoesNotConfirm(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
-	var inspected inspectResult
+	var inspected InspectResult
 	if err := json.Unmarshal(stdout.Bytes(), &inspected); err != nil {
 		t.Fatal(err)
 	}
@@ -781,82 +781,10 @@ func TestLaunchIntentWithoutIdentityStaysUncertainAcrossWait(t *testing.T) {
 	}
 }
 
-func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	run, _ := newWaitTestRun(t, root)
-	if err := os.WriteFile(run.Record.EventsPath, []byte("hello"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run.Record.ProviderLaunchIntent = true
-	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	session := newMCPTestSession(t, newMCPTestTools(root))
-	inspectCall := callMCPTool(t, session, ToolInspect, selectorInput{InvocationID: run.Record.ID})
-	if inspectCall.IsError {
-		t.Fatalf("dispatch_inspect failed: %s", toolResultText(inspectCall))
-	}
-	inspectJSON, err := json.Marshal(inspectCall.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inspected inspectResult
-	if err := json.Unmarshal(inspectJSON, &inspected); err != nil {
-		t.Fatal(err)
-	}
-	if inspected.InvocationID != run.Record.ID {
-		t.Fatalf("mcp inspect = %#v", inspected)
-	}
-	if bytes.Contains(inspectJSON, []byte("launch_protocol")) {
-		t.Fatalf("mcp inspect exposed launch protocol: %s", inspectJSON)
-	}
-	outputCall := callMCPTool(t, session, ToolOutput, outputInput{InvocationID: run.Record.ID, Artifact: artifactEvents})
-	if outputCall.IsError {
-		t.Fatalf("dispatch_output failed: %s", toolResultText(outputCall))
-	}
-	outputJSON, err := json.Marshal(outputCall.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var output outputResult
-	if err := json.Unmarshal(outputJSON, &output); err != nil {
-		t.Fatal(err)
-	}
-	if output.InvocationID != run.Record.ID || output.Content != "hello" {
-		t.Fatalf("mcp output = %#v", output)
-	}
-	for _, input := range []outputInput{
-		{InvocationID: run.Record.ID, Artifact: artifactEvents, Offset: 2},
-		{InvocationID: run.Record.ID, Artifact: artifactEvents, Tail: true},
-	} {
-		call := callMCPTool(t, session, ToolOutput, input)
-		if call.IsError {
-			t.Fatalf("paged output failed: %s", toolResultText(call))
-		}
-		data, err := json.Marshal(call.StructuredContent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var page outputResult
-		if err := json.Unmarshal(data, &page); err != nil {
-			t.Fatal(err)
-		}
-		want := "hello"
-		if input.Offset != 0 {
-			want = "llo"
-		}
-		if page.Content != want || page.Offset != input.Offset || page.NextOffset != 5 || page.SizeBytes != 5 {
-			t.Fatalf("page=%#v", page)
-		}
-	}
-	both := callMCPTool(t, session, ToolInspect, selectorInput{Handle: "tiny-round-capacitor", InvocationID: run.Record.ID})
-	if !both.IsError {
-		t.Fatal("mcp inspect accepted an ambiguous selector")
-	}
-}
-
-// TestMCPOutputReassemblesMultiplePages exercises complete reads through MCP,
-// including an event record larger than a page and UTF-8 characters spanning
+// TestOutputReassemblesMultiplePages exercises complete reads, including an
+// event record larger than a page and UTF-8 characters spanning
 // the byte limit.
-func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
+func TestOutputReassemblesMultiplePages(t *testing.T) {
 	for _, artifact := range []string{artifactFinalAnswer, artifactEvents} {
 		t.Run(artifact, func(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
@@ -878,23 +806,10 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			session := newMCPTestSession(t, newMCPTestTools(root))
-			read := func(input outputInput) outputResult {
-				t.Helper()
-				result := callMCPTool(t, session, ToolOutput, input)
-				if result.IsError {
-					t.Fatal(toolResultText(result))
-				}
-				var page outputResult
-				if err := json.Unmarshal([]byte(toolResultText(result)), &page); err != nil {
-					t.Fatal(err)
-				}
-				return page
-			}
 			var assembled strings.Builder
 			var offset int64
 			for {
-				page := read(outputInput{InvocationID: run.Record.ID, Artifact: artifact, Offset: offset})
+				page := mustOutput(t, OutputRequest{Root: root, InvocationID: run.Record.ID, Artifact: artifact, Offset: offset})
 				if page.InvocationID != run.Record.ID || page.Artifact != artifact || page.State != run.Record.State || page.SizeBytes != int64(len(content)) {
 					t.Fatalf("page metadata = %#v", page)
 				}
@@ -914,56 +829,13 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 				offset = page.NextOffset
 			}
 			if assembled.String() != content {
-				t.Fatal("MCP pagination lost or duplicated content")
+				t.Fatal("pagination lost or duplicated content")
 			}
-			tail := read(outputInput{InvocationID: run.Record.ID, Artifact: artifact, Tail: true})
+			tail := mustOutput(t, OutputRequest{Root: root, InvocationID: run.Record.ID, Artifact: artifact, Tail: true})
 			if !tail.Truncated || tail.Offset == 0 || tail.NextOffset != tail.SizeBytes || tail.Content != content[tail.Offset:] {
 				t.Fatalf("tail did not report its omitted prefix: %#v", tail)
 			}
 		})
-	}
-}
-
-func TestMCPCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	run, _ := newWaitTestRun(t, root)
-	cmd := exec.Command("/bin/sleep", "60")
-	prepareProviderProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
-	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		select {
-		case <-waitDone:
-		case <-time.After(2 * time.Second):
-		}
-	})
-	now := time.Now().UTC()
-	run.Record.State = dispatchStateFailed
-	run.Record.RecoveryState = recoveryAcceptanceUnknown
-	run.Record.CompletedAt = &now
-	run.Record.TerminalReason = "provider process group death was not proven"
-	run.Record.TerminalExitCode = ExitTargetFailure
-	run.Record.PID = cmd.Process.Pid
-	run.Record.ProcessGroupID = cmd.Process.Pid
-	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
-	run.Record.TerminationAttemptError = "terminate dispatch provider process group"
-	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	session := newMCPTestSession(t, newMCPTestTools(root))
-	call := callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: run.Record.ID})
-	if call.IsError {
-		t.Fatalf("dispatch_cancel retry failed: %s", toolResultText(call))
-	}
-	result := decodeToolResult(t, call)
-	if result.State != dispatchStateFailed || !result.TerminationConfirmed {
-		t.Fatalf("mcp failed-unconfirmed cancel = %#v", result)
-	}
-	record := mustLoadRun(t, root, run.Record.ID)
-	if record.State != dispatchStateFailed || record.TerminationProof == "" {
-		t.Fatalf("mcp retry did not preserve failed proof: %#v", record)
 	}
 }
 

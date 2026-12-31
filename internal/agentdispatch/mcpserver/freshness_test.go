@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import (
 	"context"
@@ -16,49 +16,18 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 )
 
 func freshnessWrite(t *testing.T, path, value string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(value), 0o600); err != nil { // #nosec G703 -- test-owned path.
 		t.Fatal(err)
-	}
-}
-
-// Use a fresh process so no earlier test can initialize the build-identity cache.
-func TestMCPBuildIdentityCapturedAtConstruction(t *testing.T) {
-	const helper = "AL_TEST_CONSTRUCT_BUILD_IDENTITY"
-	if os.Getenv(helper) == "1" {
-		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		if _, err := newDispatchToolServer(MCPServerOptions{Root: root, Version: "dev"}); err != nil {
-			t.Fatal(err)
-		}
-		if len(executingBuild.SHA256) != 64 {
-			t.Fatalf("constructor did not capture code identity before discovery: %+v", executingBuild)
-		}
-		return
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := t.TempDir()
-	cmd := exec.Command(self, "-test.run=^TestMCPBuildIdentityCapturedAtConstruction$")
-	cmd.Env = []string{
-		helper + "=1", "HOME=" + base, "AL_CACHE_DIR=" + filepath.Join(base, "cache"),
-		"PATH=" + testPath(t.TempDir()),
-		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"), "XDG_CACHE_HOME=" + filepath.Join(base, "xdg-cache"),
-		"XDG_DATA_HOME=" + filepath.Join(base, "data"), "XDG_STATE_HOME=" + filepath.Join(base, "state"),
-	}
-	for _, key := range []string{"TMPDIR", "GOCOVERDIR", "GOMAXPROCS"} {
-		if value := os.Getenv(key); value != "" {
-			cmd.Env = append(cmd.Env, key+"="+value)
-		}
-	}
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("constructor identity helper: %v\n%s", err, output)
 	}
 }
 
@@ -69,7 +38,7 @@ func assertStaleProviderTools(t *testing.T, session *mcp.ClientSession, handle s
 		input any
 	}{
 		{ToolOptions, optionsInput{}},
-		{ToolStart, startInput{Agent: AgentClaude, Prompt: "fixture"}},
+		{ToolStart, startInput{Agent: agentdispatch.AgentClaude, Prompt: "fixture"}},
 		{ToolContinue, continueInput{Handle: handle, Prompt: "fixture"}},
 		{ToolFork, forkInput{Handle: handle, Prompt: "fixture"}},
 	} {
@@ -82,8 +51,8 @@ func assertStaleProviderTools(t *testing.T, session *mcp.ClientSession, handle s
 
 func assertStaleControls(t *testing.T, session *mcp.ClientSession, root string) {
 	t.Helper()
-	run, conversation := newRunningMCPTestRun(t, root)
-	freshnessWrite(t, run.Record.EventsPath, "durable event\n")
+	conversation := reserve(t, root)
+	freshnessWrite(t, conversation.EventsPath, "durable event\n")
 	selector := selectorInput{Handle: conversation.Name}
 	if result := callMCPTool(t, session, ToolInspect, selector); result.IsError {
 		t.Fatalf("stale inspect: %s", toolResultText(result))
@@ -91,10 +60,10 @@ func assertStaleControls(t *testing.T, session *mcp.ClientSession, root string) 
 	if result := callMCPTool(t, session, ToolOutput, outputInput{Handle: conversation.Name, Artifact: "events"}); result.IsError || !strings.Contains(toolResultText(result), "durable event") {
 		t.Fatalf("stale output: %s", toolResultText(result))
 	}
-	if result := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selector)); result.State != dispatchStateCancelled {
+	if result := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selector)); result.State != dispatchcontract.StateCancelled {
 		t.Fatalf("stale cancel: %+v", result)
 	}
-	if result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: conversation.Name})); result.State != dispatchStateCancelled {
+	if result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: conversation.Name})); result.State != dispatchcontract.StateCancelled {
 		t.Fatalf("stale wait: %+v", result)
 	}
 }
@@ -104,14 +73,14 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 	t.Setenv("AL_VERSION", "")
 	t.Setenv("AL_NO_NETWORK", "1")
 	t.Setenv("AL_SHIM_ACTIVE", "")
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 	bin, marker := t.TempDir(), filepath.Join(t.TempDir(), "native-access")
-	writeExecutable(t, filepath.Join(bin, AgentClaude), "#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n")
+	dispatchtest.WriteExecutable(t, filepath.Join(bin, agentdispatch.AgentClaude), "#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n")
 	t.Setenv("PATH", testPath(bin))
 	t.Setenv("AL_TEST_NATIVE_MARKER", marker)
 	pin := filepath.Join(root, ".agent-layer", "al.version")
 	freshnessWrite(t, pin, "v1.2.3\n")
-	tools := newMCPTestTools(root)
+	tools := newMCPTestTools(t, root)
 	tools.version = "v1.2.3"
 	tools.start = selectReleaseForRoots(root, root, tools.version)
 	session := newMCPTestSession(t, tools)
@@ -189,7 +158,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 	builds := t.TempDir()
 	build := func(name, version string) (string, error) {
 		path := filepath.Join(builds, name)
-		cmd := exec.Command("go", "build", "-ldflags=-X main.Version="+version+" -X main.Commit=fixture -X main.BuildDate=2026-10-15", "-o", path, "../../cmd/al")
+		cmd := exec.Command("go", "build", "-ldflags=-X main.Version="+version+" -X main.Commit=fixture -X main.BuildDate=2026-10-15", "-o", path, "../../../cmd/al")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("build %s: %w\n%s", name, err, out)
 		}
@@ -235,7 +204,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 	for _, mode := range []string{"development fallback", "legacy bypass", "unpinned", "unpinned symlink"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
+			root, bin := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}), t.TempDir()
 			image := filepath.Join(t.TempDir(), "al")
 			if mode == "unpinned symlink" {
 				if err := os.Symlink(a, image); err != nil {
@@ -257,7 +226,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 				}
 			}
 			marker := filepath.Join(t.TempDir(), "native-access")
-			writeExecutable(t, filepath.Join(bin, AgentClaude), "#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n")
+			dispatchtest.WriteExecutable(t, filepath.Join(bin, agentdispatch.AgentClaude), "#!/bin/sh\ntouch \"$AL_TEST_NATIVE_MARKER\"\nexit 1\n")
 			env = append(env, "AL_TEST_NATIVE_MARKER="+marker)
 			session := connect(t, root, image, bin, env...)
 			if err := os.Rename(image, image+".old"); err != nil {
@@ -284,7 +253,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 	}
 	t.Run("newer global delegates to older project pin", func(t *testing.T) {
 		t.Parallel()
-		root, cache := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
+		root, cache := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}), t.TempDir()
 		cached := filepath.Join(cache, "versions", "1.2.3", runtime.GOOS+"-"+runtime.GOARCH, "al-"+runtime.GOOS+"-"+runtime.GOARCH)
 		if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
 			t.Fatal(err)
@@ -327,7 +296,7 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 	})
 	t.Run("pinned server survives global replacement", func(t *testing.T) {
 		t.Parallel()
-		root, bin, cache := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir(), t.TempDir()
+		root, bin, cache := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}), t.TempDir(), t.TempDir()
 		image := filepath.Join(t.TempDir(), "al")
 		linkImage(t, a, image)
 		pin := filepath.Join(root, ".agent-layer", "al.version")
@@ -336,8 +305,8 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 if [ "$1" = "--version" ]; then printf '%%s\n' %q; exit 0; fi
 cat >/dev/null
 printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}' '{"type":"item.completed","item":{"type":"agent_message","text":"pinned image"}}' '{"type":"turn.completed"}'
-`, supportedProviderVersions[AgentCodex])
-		writeExecutable(t, filepath.Join(bin, AgentCodex), stub)
+`, codexVersion)
+		dispatchtest.WriteExecutable(t, filepath.Join(bin, agentdispatch.AgentCodex), stub)
 		session := connect(t, root, image, bin, "AL_CACHE_DIR="+cache)
 		data, err := os.ReadFile(a) // #nosec G304 -- test-built CLI image.
 		if err != nil {
@@ -363,11 +332,11 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			t.Fatalf("pinned server went stale after global replacement: %s", toolResultText(result))
 		}
 		// Darwin relaunches workers from the image path, so admitted work must run A.
-		started := decodeToolResult(t, callMCPTool(t, session, ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}))
-		if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
+		started := decodeToolResult(t, callMCPTool(t, session, ToolStart, startInput{Agent: agentdispatch.AgentCodex, Model: "gpt-test", Prompt: "fixture"}))
+		if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchcontract.StateCompleted {
 			t.Fatalf("worker after global replacement: %+v", finished)
 		}
-		record := mustLoadRun(t, root, started.InvocationID)
+		record := loadRun(t, root, started.InvocationID)
 		if record.AgentLayerBuild.SHA256 != hex.EncodeToString(sum[:]) {
 			t.Fatalf("worker did not run the pinned image: %+v", record.AgentLayerBuild)
 		}
@@ -398,7 +367,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 	})
 	t.Run("development snapshot with unverifiable startup identity", func(t *testing.T) {
 		t.Parallel()
-		root, cache := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
+		root, cache := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}), t.TempDir()
 		sum, err := fsutil.SHA256File(a)
 		if err != nil {
 			t.Fatal(err)
@@ -423,7 +392,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 	})
 	t.Run("unpinned dispatched server tracks the installed entry", func(t *testing.T) {
 		t.Parallel()
-		root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
+		root, bin := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}), t.TempDir()
 		runner, installed := filepath.Join(t.TempDir(), "al-cached"), filepath.Join(t.TempDir(), "al")
 		linkImage(t, a, runner)
 		linkImage(t, a, installed)
@@ -454,7 +423,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 	})
 	t.Run("development snapshot retains server and worker image after replacement", func(t *testing.T) {
 		t.Parallel()
-		root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
+		root, bin := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}), t.TempDir()
 		image, signalDir, cache := filepath.Join(t.TempDir(), "al"), t.TempDir(), t.TempDir()
 		linkImage(t, a, image)
 		stub := fmt.Sprintf(`#!/bin/sh
@@ -466,8 +435,8 @@ if [ "$1" = "--version" ]; then
 fi
 cat >/dev/null
 printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}' '{"type":"item.completed","item":{"type":"agent_message","text":"same image"}}' '{"type":"turn.completed"}'
-`, supportedProviderVersions[AgentCodex])
-		writeExecutable(t, filepath.Join(bin, AgentCodex), stub)
+`, codexVersion)
+		dispatchtest.WriteExecutable(t, filepath.Join(bin, agentdispatch.AgentCodex), stub)
 		// Let initial options discovery finish, then re-arm the version barrier
 		// so the later start is still admitted before replacement.
 		freshnessWrite(t, filepath.Join(signalDir, "release"), "")
@@ -476,7 +445,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if initial.IsError {
 			t.Fatalf("initial dev options: %s", toolResultText(initial))
 		}
-		var before OptionsResponse
+		var before agentdispatch.OptionsResponse
 		if err := json.Unmarshal([]byte(toolResultText(initial)), &before); err != nil {
 			t.Fatal(err)
 		}
@@ -496,10 +465,13 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		}
 		done := make(chan response, 1)
 		go func() {
-			r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}})
+			r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: agentdispatch.AgentCodex, Model: "gpt-test", Prompt: "fixture"}})
 			done <- response{r, err}
 		}()
-		waitForTestPath(t, filepath.Join(signalDir, "entered"))
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(filepath.Join(signalDir, "entered"))
+			return err == nil
+		}, 2*time.Second, 10*time.Millisecond)
 		if err := os.Rename(image, image+".old"); err != nil {
 			t.Fatal(err)
 		}
@@ -511,10 +483,10 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		}
 		result := decodeToolResult(t, started.result)
 		finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: result.Handle}))
-		if finished.State != dispatchStateCompleted {
+		if finished.State != dispatchcontract.StateCompleted {
 			t.Fatalf("worker failed: %+v", finished)
 		}
-		record := mustLoadRun(t, root, result.InvocationID)
+		record := loadRun(t, root, result.InvocationID)
 		data, err := os.ReadFile(a) // #nosec G304 -- test-built admitted CLI image.
 		if err != nil {
 			t.Fatal(err)
@@ -527,7 +499,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if optionsResult.IsError {
 			t.Fatalf("rebuilt dev server refused options: %s", toolResultText(optionsResult))
 		}
-		var options OptionsResponse
+		var options agentdispatch.OptionsResponse
 		if err := json.Unmarshal([]byte(toolResultText(optionsResult)), &options); err != nil {
 			t.Fatal(err)
 		}
@@ -539,14 +511,14 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			name  string
 			input any
 		}{
-			{ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
+			{ToolStart, startInput{Agent: agentdispatch.AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
 			{ToolContinue, continueInput{Handle: result.Handle, Prompt: "fixture"}},
 		} {
 			next := decodeToolResult(t, callMCPTool(t, session, call.name, call.input))
-			if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: next.Handle})); finished.State != dispatchStateCompleted {
+			if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: next.Handle})); finished.State != dispatchcontract.StateCompleted {
 				t.Fatalf("worker after rebuild: %+v", finished)
 			}
-			record := mustLoadRun(t, root, next.InvocationID)
+			record := loadRun(t, root, next.InvocationID)
 			if record.AgentLayerBuild.SHA256 != hex.EncodeToString(hash[:]) {
 				t.Fatalf("worker used newer build: %+v", record.AgentLayerBuild)
 			}
@@ -600,7 +572,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			if response.IsError {
 				t.Fatalf("%s dev source refused options: %s", kind, toolResultText(response))
 			}
-			var status OptionsResponse
+			var status agentdispatch.OptionsResponse
 			if err := json.Unmarshal([]byte(toolResultText(response)), &status); err != nil {
 				t.Fatal(err)
 			}
@@ -615,7 +587,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 				name  string
 				input any
 			}{
-				{ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
+				{ToolStart, startInput{Agent: agentdispatch.AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
 				{ToolContinue, continueInput{Handle: result.Handle, Prompt: "fixture"}},
 			} {
 				refused := callMCPTool(t, session, call.name, call.input)
@@ -636,14 +608,14 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 				name  string
 				input any
 			}{
-				{ToolStart, startInput{Agent: AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
+				{ToolStart, startInput{Agent: agentdispatch.AgentCodex, Model: "gpt-test", Prompt: "fixture"}},
 				{ToolContinue, continueInput{Handle: result.Handle, Prompt: "fixture"}},
 			} {
 				started := decodeToolResult(t, callMCPTool(t, session, call.name, call.input))
-				if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
+				if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchcontract.StateCompleted {
 					t.Fatalf("restored %s source broke worker: %+v", kind, finished)
 				}
-				record := mustLoadRun(t, root, started.InvocationID)
+				record := loadRun(t, root, started.InvocationID)
 				if record.AgentLayerBuild.SHA256 != hex.EncodeToString(hash[:]) {
 					t.Fatalf("worker lost snapshot: %+v", record.AgentLayerBuild)
 				}

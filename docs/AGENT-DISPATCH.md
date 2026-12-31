@@ -35,7 +35,7 @@ session that ran `al sync`. Muse uses depth zero when `AL_DISPATCH_ACTIVE` is
 unset and no inherited cap when `AL_DISPATCH_MAX_DEPTH` is unset.
 
 Agent-facing tool and parameter descriptions are maintained in
-`internal/agentdispatch/mcp_tool_descriptions.toml` and embedded at build time.
+`internal/agentdispatch/mcpserver/tool_descriptions.toml` and embedded at build time.
 
 | Tool | Purpose |
 | --- | --- |

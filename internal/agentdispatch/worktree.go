@@ -146,6 +146,30 @@ func verifyLiveLinkedWorktree(configRoot, workspaceRoot string) (projectroot.Pro
 	return roots, nil
 }
 
+// LoadServerProject validates the workspace, configuration and benchmark policy
+// before the server accepts any requests.
+func LoadServerProject(root, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
+	if root == "" {
+		return nil, exitError(ExitConfig, "repository root is required")
+	}
+	workspaceRoot = effectiveWorkspaceRoot(root, workspaceRoot)
+	if isLinkedWorkspace(root, workspaceRoot) {
+		roots, err := verifyLiveLinkedWorktree(root, workspaceRoot)
+		if err != nil {
+			return nil, err
+		}
+		workspaceRoot = roots.WorkspaceRoot
+	}
+	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
+	if err != nil {
+		return nil, exitError(ExitConfig, err.Error())
+	}
+	if _, err := loadBenchmarkPolicy(env); err != nil {
+		return nil, err
+	}
+	return project, nil
+}
+
 func checkProviderTrust(project *config.ProjectConfig, agent string, env []string) error {
 	if project == nil {
 		return nil

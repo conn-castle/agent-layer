@@ -1,4 +1,6 @@
-package agentdispatch
+// Package mcpserver serves Agent Dispatch as MCP tools over stdio. It sits above
+// agentdispatch, which owns dispatch state, workers and provider runners.
+package mcpserver
 
 import (
 	"context"
@@ -11,8 +13,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -37,8 +41,12 @@ const mcpServerName = "agent-layer"
 // to clients that supplied a progress token.
 const mcpProgressInterval = 30 * time.Second
 
-// MCPServerOptions configures one Agent Dispatch MCP stdio server.
-type MCPServerOptions struct {
+// mcpWaitPollInterval is coarser than the CLI default because an MCP wait can
+// last many minutes.
+const mcpWaitPollInterval = time.Second
+
+// Options configures one Agent Dispatch MCP stdio server.
+type Options struct {
 	// Root is the Agent Layer configuration root.
 	Root string
 	// WorkspaceRoot is the active workspace root (linked worktree root when
@@ -62,6 +70,7 @@ type dispatchToolServer struct {
 	root             string
 	workspaceRoot    string
 	version          string
+	sha256           string
 	workDir          string
 	env              []string
 	waitTimeout      time.Duration
@@ -74,8 +83,6 @@ type dispatchToolServer struct {
 	start       releaseSelection
 	development developmentSelection
 	snapshot    bool
-	// launchWorker replaces the worker launch in tests.
-	launchWorker workerLauncher
 }
 
 // optionsInput is the (empty) input of dispatch_options.
@@ -132,15 +139,15 @@ type outputInput struct {
 	Tail         bool   `json:"tail,omitempty"`
 }
 
-// RunMCPServer serves the Agent Dispatch tools over stdio until the client
+// Run serves the Agent Dispatch tools over stdio until the client
 // disconnects or ctx is cancelled. Only the SDK writes to stdout.
-func RunMCPServer(ctx context.Context, opts MCPServerOptions) error {
+func Run(ctx context.Context, opts Options) error {
 	stop := suppressMCPSIGPIPE()
 	defer stop()
 	return runMCPServer(ctx, opts, os.Stdin, os.Stdout, os.Stderr)
 }
 
-func newDispatchMCPServer(opts MCPServerOptions) (*mcp.Server, error) {
+func newDispatchMCPServer(opts Options) (*mcp.Server, error) {
 	tools, err := newDispatchToolServer(opts)
 	if err != nil {
 		return nil, err
@@ -155,35 +162,24 @@ func newDispatchMCPServer(opts MCPServerOptions) (*mcp.Server, error) {
 // newDispatchToolServer resolves the configuration every tool handler shares.
 // It fails before any tool is served when the project config, benchmark policy,
 // or root cannot be resolved.
-func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
-	root := opts.Root
-	if root == "" {
-		return nil, exitError(ExitConfig, "repository root is required")
-	}
+func newDispatchToolServer(opts Options) (*dispatchToolServer, error) {
 	env := opts.Env
 	if env == nil {
 		env = os.Environ()
 	}
-	workspaceRoot := effectiveWorkspaceRoot(root, opts.WorkspaceRoot)
-	if isLinkedWorkspace(root, workspaceRoot) {
-		roots, wtErr := verifyLiveLinkedWorktree(root, workspaceRoot)
-		if wtErr != nil {
-			return nil, wtErr
-		}
-		workspaceRoot = roots.WorkspaceRoot
-	}
-	project, err := config.LoadProjectConfigForWorkspace(root, workspaceRoot)
+	project, err := agentdispatch.LoadServerProject(opts.Root, opts.WorkspaceRoot, env)
 	if err != nil {
-		return nil, exitError(ExitConfig, err.Error())
-	}
-	if _, err := loadBenchmarkPolicy(env); err != nil {
 		return nil, err
 	}
+	root, workspaceRoot := opts.Root, project.EffectiveWorkspaceRoot()
+	// Capture before discovery can overlap image replacement on platforms without procfs.
+	executable, sha256 := agentdispatch.ExecutableIdentity()
 	tools := &dispatchToolServer{
 		root:          root,
 		workspaceRoot: workspaceRoot,
 		// MCP initialization includes display metadata; CLI selection uses the version alone.
 		version:          strings.SplitN(opts.Version, " ", 2)[0],
+		sha256:           sha256,
 		workDir:          opts.WorkDir,
 		env:              env,
 		waitTimeout:      config.DispatchMCPWaitTimeout(project.Config),
@@ -195,11 +191,8 @@ func newDispatchToolServer(opts MCPServerOptions) (*dispatchToolServer, error) {
 	if tools.workDir == "" {
 		tools.workDir = workspaceRoot
 	}
-	// Capture while the executing path is still available on platforms without
-	// procfs, before provider discovery can overlap an executable replacement.
-	currentBuildIdentity()
 	tools.start = selectReleaseForRoots(root, workspaceRoot, tools.version)
-	tools.development = selectDevelopmentForRoots(root, workspaceRoot, tools.snapshot)
+	tools.development = tools.selectDevelopment(executable)
 	return tools, nil
 }
 
@@ -271,7 +264,7 @@ func withoutPublishedOutputSchema[In, Out any](handler mcp.ToolHandlerFor[In, Ou
 			return &mcp.CallToolResult{
 				IsError: true,
 				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
-			}, map[string]int{"exit_code": terminalExitCode(err)}, nil
+			}, map[string]int{"exit_code": dispatchcontract.ExitCode(err)}, nil
 		}
 		return result, output, nil
 	}
@@ -308,7 +301,7 @@ func guard[In, Out any](timeout time.Duration, handler mcp.ToolHandlerFor[In, Ou
 	}
 }
 
-func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolRequest, _ optionsInput) (*mcp.CallToolResult, *OptionsResponse, error) {
+func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolRequest, _ optionsInput) (*mcp.CallToolResult, *agentdispatch.OptionsResponse, error) {
 	if err := s.checkFreshness(); err != nil {
 		return nil, nil, err
 	}
@@ -317,9 +310,9 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 		return nil, nil, err
 	}
 	defer release()
-	options, err := buildOptions(OptionsRequest{
-		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
-		Env: s.env, Cleanup: s.discoveryCleanup, fromMCP: true,
+	options, err := agentdispatch.BuildOptions(agentdispatch.OptionsRequest{
+		Context: ctx, Root: s.root, WorkspaceRoot: s.workspaceRoot,
+		Env: s.env, Cleanup: s.discoveryCleanup, OmitCLIOnly: true,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -328,85 +321,61 @@ func (s *dispatchToolServer) handleOptions(ctx context.Context, _ *mcp.CallToolR
 	return nil, options, nil
 }
 
-// Capture the acknowledgement in memory. The handler returns it only after
-// the worker has been authorized.
-func (r *Result) capture(result Result) error {
-	*r = result
-	return nil
-}
-
-func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolRequest, input startInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleStart(ctx context.Context, _ *mcp.CallToolRequest, input startInput) (*mcp.CallToolResult, *agentdispatch.Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	var result Result
-	err := startConversation(StartOptions{
-		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
+	result, err := agentdispatch.StartConversation(agentdispatch.StartOptions{
+		Context: ctx, Root: s.root, WorkspaceRoot: s.workspaceRoot,
 		WorkDir: s.workDir, Agent: strings.TrimSpace(input.Agent),
 		Model: strings.TrimSpace(input.Model), ReasoningEffort: strings.TrimSpace(input.ReasoningEffort),
 		Role: strings.TrimSpace(input.Role), Skill: strings.TrimSpace(input.Skill),
 		AllowedSkills: input.AllowedSkills, MaxDepth: input.MaxDepth, Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stderr: io.Discard, Env: s.env,
-		beforeProvider: s.acquireProvider,
-		launchWorker:   s.launchWorker,
-	}, nil, result.capture)
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &result, nil
+		BeforeProvider: s.acquireProvider,
+	})
+	return nil, result, err
 }
 
-func (s *dispatchToolServer) handleWait(ctx context.Context, request *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleWait(ctx context.Context, request *mcp.CallToolRequest, input waitInput) (*mcp.CallToolResult, *agentdispatch.Result, error) {
 	stop := relayProgress(ctx, request, s.progressInterval)
 	defer stop()
-	outcome, err := waitInvocation(WaitRequest{
+	result, err := agentdispatch.WaitInvocation(agentdispatch.WaitRequest{
 		Context: ctx, Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID), Condition: strings.TrimSpace(input.Condition),
 		Timeout: s.waitTimeout, PollInterval: mcpWaitPollInterval,
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &outcome.result, nil
+	return nil, result, err
 }
 
-func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequest, input forkInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleFork(ctx context.Context, _ *mcp.CallToolRequest, input forkInput) (*mcp.CallToolResult, *agentdispatch.Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	var result Result
-	err := forkConversation(ForkOptions{
+	result, err := agentdispatch.ForkConversation(agentdispatch.ForkOptions{
 		Context: ctx, Root: s.root, Handle: input.Handle, FromInvocationID: input.FromInvocationID,
 		Prompt: input.Prompt, PromptFile: input.PromptFile, Stderr: io.Discard, Env: s.env,
-		beforeProvider: s.acquireProvider, launchWorker: s.launchWorker,
-	}, result.capture)
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &result, nil
+		BeforeProvider: s.acquireProvider,
+	})
+	return nil, result, err
 }
 
-func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallToolRequest, input continueInput) (*mcp.CallToolResult, *Result, error) {
+func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallToolRequest, input continueInput) (*mcp.CallToolResult, *agentdispatch.Result, error) {
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	var result Result
-	err := continueConversation(ContinueOptions{
-		Context: ctx, Root: s.root, WorkspaceRoot: effectiveWorkspaceRoot(s.root, s.workspaceRoot),
+	result, err := agentdispatch.ContinueConversation(agentdispatch.ContinueOptions{
+		Context: ctx, Root: s.root, WorkspaceRoot: s.workspaceRoot,
 		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
 		Prompt: input.Prompt, PromptFile: input.PromptFile,
 		Stderr: io.Discard, Env: s.env,
-		beforeProvider: s.acquireProvider,
-		launchWorker:   s.launchWorker,
-	}, result.capture)
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &result, nil
+		BeforeProvider: s.acquireProvider,
+	})
+	return nil, result, err
 }
 
 func (s *dispatchToolServer) acquireProvider(ctx context.Context, agent string) (func(), error) {
-	if agent != AgentClaude {
+	if agent != agentdispatch.AgentClaude {
 		return func() {}, ctx.Err()
 	}
 	return s.acquireDiscovery(ctx)
@@ -437,29 +406,24 @@ func (s *dispatchToolServer) acquireDiscovery(ctx context.Context) (func(), erro
 	return release, nil
 }
 
-func (s *dispatchToolServer) handleCancel(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *Result, error) {
-	result, err := cancelInvocation(CancelRequest{
+func (s *dispatchToolServer) handleCancel(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *agentdispatch.Result, error) {
+	result, err := agentdispatch.CancelInvocation(agentdispatch.CancelRequest{
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID), Env: s.env,
 	})
-	if err != nil {
-		// Unlike wait, a cancellation error is an operation failure even when
-		// its durable outcome is already cancelled or failed.
-		return nil, nil, err
-	}
-	return nil, result, nil
+	return nil, result, err
 }
 
-func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *inspectResult, error) {
-	result, err := inspectInvocation(InspectRequest{
+func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *agentdispatch.InspectResult, error) {
+	result, err := agentdispatch.InspectInvocation(agentdispatch.InspectRequest{
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID),
 	})
 	return nil, result, err
 }
 
-func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input outputInput) (*mcp.CallToolResult, *outputResult, error) {
-	result, err := outputInvocation(OutputRequest{
+func (s *dispatchToolServer) handleOutput(_ context.Context, _ *mcp.CallToolRequest, input outputInput) (*mcp.CallToolResult, *agentdispatch.OutputResult, error) {
+	result, err := agentdispatch.OutputInvocation(agentdispatch.OutputRequest{
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID), Artifact: strings.TrimSpace(input.Artifact),
 		Offset: input.Offset, Tail: input.Tail,

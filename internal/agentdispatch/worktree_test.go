@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -133,7 +134,7 @@ func trackWorktreeDispatchWorkers(t *testing.T) (workerLauncher, func()) {
 		t.Helper()
 		// Terminal state and provider shutdown can precede the worker's final state writes.
 		for _, pid := range pids {
-			waitForDetachedWorker(t, pid)
+			dispatchtest.ReapWorker(t, pid)
 		}
 		pids = nil
 	}
@@ -449,7 +450,7 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 	// wantFix "" expects ready; "absent" expects no Codex trust field.
 	check := func(root, workspace, wantFix string) {
 		t.Helper()
-		options, err := buildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
+		options, err := BuildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
 		mustNoErr(t, err)
 		var trust *ReadinessOption
 		for _, agent := range options.Agents {

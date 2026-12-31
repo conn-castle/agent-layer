@@ -31,7 +31,7 @@ type ForkOptions struct {
 	Prompt, PromptFile string
 	Stdout, Stderr     io.Writer
 	Env                []string
-	beforeProvider     func(context.Context, string) (func(), error)
+	BeforeProvider     func(context.Context, string) (func(), error)
 	launchWorker       workerLauncher
 }
 
@@ -61,6 +61,11 @@ type forkCheckpoint struct {
 // resolved native boundary, even if the source advances or expires.
 func Fork(opts ForkOptions) error {
 	return forkConversation(opts, cliPublisher(opts.Stdout))
+}
+
+// ForkConversation is Fork for long-lived servers; see StartConversation.
+func ForkConversation(opts ForkOptions) (*Result, error) {
+	return captureResult(func(publish publishResult) error { return forkConversation(opts, publish) })
 }
 
 func forkConversation(opts ForkOptions, publish publishResult) error {
@@ -120,7 +125,7 @@ func forkConversation(opts ForkOptions, publish publishResult) error {
 		Agent: parent.Agent, Sandbox: parent.Sandbox, Model: record.Model, ReasoningEffort: record.ReasoningEffort,
 		AllowedSkills: parent.SessionSkills, SessionMCPServers: parent.SessionMCPServers,
 		Prompt: opts.Prompt, PromptFile: opts.PromptFile, Stderr: opts.Stderr, Env: env,
-		beforeProvider: opts.beforeProvider, launchWorker: opts.launchWorker,
+		BeforeProvider: opts.BeforeProvider, launchWorker: opts.launchWorker,
 	}
 	if parent.MaxDepth > 0 {
 		start.MaxDepth = &parent.MaxDepth

@@ -6,16 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 func TestOptionsCancellationStopsVersionProbes(t *testing.T) {
@@ -25,7 +31,7 @@ func TestOptionsCancellationStopsVersionProbes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root: root, Context: ctx, Env: []string{},
 		LookPath: func(string) (string, error) { return binary, nil },
 	})
@@ -39,7 +45,7 @@ func TestOptionsCancellationStopsVersionProbes(t *testing.T) {
 
 func TestOptionsExposeSelectionFactsAndQuotaCapability(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},
 		LookPath: func(name string) (string, error) {
@@ -79,7 +85,7 @@ func TestOptionsReportExactUnsupportedInstalledVersion(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binary := filepath.Join(t.TempDir(), "claude")
 	writeExecutable(t, binary, "#!/bin/sh\necho 1.0.0\n")
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},
 		LookPath: func(name string) (string, error) {
@@ -153,7 +159,7 @@ func TestNewerProviderVersionsRemainDispatchable(t *testing.T) {
 		}
 		return supportedProviderVersions[agent], nil
 	}
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root:          root,
 		Env:           []string{},
 		LookPath:      alwaysFound,
@@ -222,7 +228,7 @@ func TestBuildOptionsResolvesEachProviderBinaryOnce(t *testing.T) {
 	replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
 	lookups := map[string]int{}
 	var mu sync.Mutex
-	_, err := buildOptions(OptionsRequest{
+	_, err := BuildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{},
 		LookPath: func(binary string) (string, error) {
@@ -255,7 +261,7 @@ func TestOptionsVersionQueriesRunConcurrently(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, err := buildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
+		_, err := BuildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
 			VersionLookup: func(_ string, agent string) (string, error) {
 				started <- agent
 				<-release
@@ -338,6 +344,67 @@ func TestFieldOptionsRejectUnknownTarget(t *testing.T) {
 	if option.OverrideSupported || option.AllowCustom || len(option.Suggestions) != 0 {
 		t.Fatalf("unknown target option = %#v", option)
 	}
-	_, err := buildOptions(OptionsRequest{Root: ""})
+	_, err := BuildOptions(OptionsRequest{Root: ""})
 	requireDispatchExitCode(t, err, ExitConfig)
+}
+
+func checkOptionsPricing(t *testing.T, agents []AgentOption) {
+	t.Helper()
+	table, err := pricing.Load()
+	require.NoError(t, err)
+	want := map[string]CostKind{
+		AgentClaude: CostProviderReported, AgentMuse: CostEstimatedAPIEquivalent,
+		AgentCodex: CostEstimatedAPIEquivalent, AgentAntigravity: CostEstimatedAPIEquivalent,
+		AgentGrok: CostEstimatedAPIEquivalent,
+	}
+	for _, agent := range agents {
+		name, got := agent.Agent, agent.Pricing
+		require.Contains(t, want, name)
+		require.Equal(t, want[name], got.Kind, name)
+		delete(want, name)
+		require.Empty(t, got.Reason, name)
+		require.Equal(t, name == AgentClaude || name == AgentGrok, got.ProviderReported, name)
+		require.NotNil(t, got.Models, name)
+		require.True(t, slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[name]))), "%s pricing models: %v", name, got.Models)
+		switch name {
+		case AgentMuse:
+			require.Equal(t, []string{"muse-ember-1.0", "muse-ember-1.1", "muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3", "muse-wonder-1.0"}, got.Models)
+		case AgentCodex:
+			require.Contains(t, got.Models, "gpt-6.3-astra")
+		}
+	}
+	require.Empty(t, want)
+}
+
+func TestBenchmarkPolicyEnforcedInStart(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	singleTargetEnv := []string{
+		config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-locked","reasoning_effort":"high"}]`,
+	}
+	reserved := mustReserve(t, ReserveOptions{Root: root, Env: []string{}})
+	// Disallowed target under benchmark policy fails immediately before opening PromptFile.
+	err := Start(StartOptions{
+		Root: root, WorkDir: root, Agent: "claude", PromptFile: filepath.Join(root, "does-not-exist.txt"),
+		Env: singleTargetEnv, LookPath: alwaysFound,
+	})
+	requireDispatchExitCode(t, err, ExitUsage)
+	if !strings.Contains(err.Error(), "benchmark dispatch constraint") {
+		t.Fatalf("disallowed target with missing prompt file returned %v, want benchmark dispatch constraint", err)
+	}
+
+	// Off-target model on a reservation is rejected before launching.
+	opts := StartOptions{
+		Root: root, WorkDir: root, Agent: "CODEX", Model: "other", Prompt: "hi",
+		Reservation: &reserved.Handle, Env: singleTargetEnv, LookPath: alwaysFound,
+		VersionLookup: supportedVersionsLookup, launchWorker: fakeWorkerLauncher(nil),
+	}
+	requireDispatchExitCode(t, Start(opts), ExitUsage)
+
+	// Omitted model and effort inherit the locked defaults.
+	opts.Model = ""
+	mustStart(t, opts)
+	session := mustLoadSession(t, root, reserved.Handle)
+	if session.Model != "gpt-locked" || session.ReasoningEffort != "high" {
+		t.Fatalf("injected reservation defaults = %q/%q, want gpt-locked/high", session.Model, session.ReasoningEffort)
+	}
 }

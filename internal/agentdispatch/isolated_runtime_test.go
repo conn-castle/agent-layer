@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
@@ -424,7 +423,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	writeSkillFixture(t, skills, "other-skill")
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
-	homeID, err := newUUID()
+	homeID, err := dispatchcontract.NewUUID()
 	mustNoErr(t, err)
 	run, err := newDispatchRun(root, AgentClaude, isolatedimage.PinnedVersion(AgentClaude), dispatchModeFresh)
 	mustNoErr(t, err)
@@ -546,7 +545,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
 	project.Config.Agents.Antigravity.Model = "gemini-4-neon-high"
-	sessionID, err := newUUID()
+	sessionID, err := dispatchcontract.NewUUID()
 	mustNoErr(t, err)
 	attached := sessionOverrides{MCP: []SessionMCPServer{{Name: "demo", Command: "/bin/echo"}}, Skills: skillListPtr("allowed-skill")}
 	build := func(agent, mode string, overrides sessionOverrides) (providerCommand, string, error) {
@@ -740,7 +739,7 @@ esac
 	fork := func() (*dispatchRun, func() (string, error)) {
 		run, rerr := newDispatchRun(root, AgentMuse, "1.5.1", dispatchModeFork)
 		mustNoErr(t, rerr)
-		homeID, uerr := newUUID()
+		homeID, uerr := dispatchcontract.NewUUID()
 		mustNoErr(t, uerr)
 		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, homeID
 		run.Record.Fork = &forkSource{ForkOrigin: ForkOrigin{Handle: "parent", InvocationID: launch.RunID}, SessionID: "parent-sess", Checkpoint: "turn-1"}
@@ -868,16 +867,6 @@ esac
 }
 
 func TestCodexIsolatedAppServerProtocol(t *testing.T) {
-	// Dynamic tool aliases stay within Codex's alphabet and off its reserved mcp__ prefix.
-	used := map[string]codexHostMCPTool{}
-	for _, pair := range [][2]string{{"wf", "search.docs"}, {"wf", "search_docs"}, {"mcp", "ping"}, {strings.Repeat("s", 64), strings.Repeat("t", 80)}} {
-		alias := codexIsolatedDynamicToolName(pair[0], pair[1], used)
-		if _, dup := used[alias]; dup || alias == "" || len(alias) > 128 || strings.HasPrefix(alias, "mcp__") || strings.ContainsAny(alias, ". ") {
-			t.Fatalf("invalid or duplicate dynamic tool alias %q for %v", alias, pair)
-		}
-		used[alias] = codexHostMCPTool{name: pair[1]}
-	}
-
 	root := t.TempDir()
 	run, err := newDispatchRun(root, AgentCodex, "1", dispatchModeFresh)
 	mustNoErr(t, err)
@@ -923,7 +912,7 @@ done
 		var answer string
 		var usage *Usage
 		input := strings.NewReader(fmt.Sprintf(frames, tc.thread))
-		err := runCodexIsolatedDispatch(mcpNopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+		err := runCodexIsolatedDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 			if event.Kind == eventAnswer {
 				answer = event.Answer
 			}
@@ -962,7 +951,7 @@ done
 	now := time.Now().UTC()
 	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateCancelled, &now, terminalReasonCancelledByCaller
 	time.AfterFunc(500*time.Millisecond, func() { _ = writeRunRecord(run.Dir, &run.Record) })
-	err = runCodexIsolatedDispatch(mcpNopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
+	err = runCodexIsolatedDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
 	require.ErrorContains(t, err, "dispatch was cancelled")
 	require.Less(t, time.Since(now), 2*time.Second)
 
@@ -971,7 +960,7 @@ done
 	mustNoErr(t, err)
 	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
 	var failure string
-	err = runCodexIsolatedDispatch(mcpNopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+	err = runCodexIsolatedDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 		failure += event.Reason
 		return nil
 	}, &atomic.Bool{})
@@ -1161,7 +1150,7 @@ func TestIsolatedForkRejectsExpiredSource(t *testing.T) {
 
 	// Retention removes the marker first. Even a successful copy must then fail.
 	root := t.TempDir()
-	id, err := newUUID()
+	id, err := dispatchcontract.NewUUID()
 	mustNoErr(t, err)
 	err = seedIsolatedSessionDir(t.Context(), root, id, run)
 	requireDispatchExitCode(t, err, ExitUnavailable)
@@ -1320,7 +1309,7 @@ esac
 		cmd.Isolated.Handshake.ProviderPath = fakeClaude
 		return run, cmd
 	}
-	sess.ProviderSessionID, err = newUUID()
+	sess.ProviderSessionID, err = dispatchcontract.NewUUID()
 	mustNoErr(t, err)
 	run, cmd := prepare(t, rec, dispatchModeFresh, sess.ProviderSessionID)
 	require.Contains(t, cmd.Isolated.CreateArgs, "sha256:fakeimage0000")
@@ -1415,11 +1404,8 @@ esac
 		return string(marker) == "HANG-marker\n"
 	}, 3*time.Second, 10*time.Millisecond)
 
-	// Concurrent CLI and MCP forks of turn 1 get distinct handles and their own isolated homes.
+	// Concurrent forks of turn 1, pinned and by default, get distinct handles and their own isolated homes.
 	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: rec.Name, Sandbox: SandboxHost, Prompt: "bad", Env: env}), ExitUsage)
-	tools := newMCPTestTools(root, env...)
-	tools.launchWorker = fakeWorkerLauncher(nil)
-	mcpClient := newMCPTestSession(t, tools)
 	var out bytes.Buffer
 	forkDone := make(chan error, 1)
 	go func() {
@@ -1428,12 +1414,11 @@ esac
 			Prompt: "cli", Stdout: &out, Env: env, launchWorker: fakeWorkerLauncher(nil),
 		})
 	}()
-	reply, err := mcpClient.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolFork, Arguments: forkInput{Handle: rec.Name, Prompt: "mcp"}})
+	defaultFork, err := ForkConversation(ForkOptions{Root: root, Handle: rec.Name, Prompt: "default", Env: env, launchWorker: fakeWorkerLauncher(nil)})
 	mustNoErr(t, <-forkDone)
 	mustNoErr(t, err)
-	cliFork := decodeResultJSON(t, out.Bytes())
-	mcpFork := decodeToolResult(t, reply)
-	require.NotEqual(t, cliFork.Handle, mcpFork.Handle)
+	pinnedFork := decodeResultJSON(t, out.Bytes())
+	require.NotEqual(t, pinnedFork.Handle, defaultFork.Handle)
 	// finish runs a published invocation to completion; its prompt names the marker it leaves behind.
 	finish := func(id, mode, prompt string) string {
 		t.Helper()
@@ -1443,7 +1428,7 @@ esac
 		mustNoErr(t, lerr)
 		sid := s.ProviderSessionID
 		if mode == dispatchModeFork {
-			sid, lerr = newUUID()
+			sid, lerr = dispatchcontract.NewUUID()
 			mustNoErr(t, lerr)
 		}
 		turnRun, turnCmd := prepare(t, turn, mode, sid)
@@ -1456,7 +1441,7 @@ esac
 		mustNoErr(t, completeDispatchSuccess(dispatchExecution{Root: root, Run: turnRun, Stdout: io.Discard, Stderr: io.Discard}, turnRes, s))
 		return turnRes.Answer
 	}
-	for _, child := range []Result{cliFork, mcpFork} {
+	for _, child := range []Result{pinnedFork, *defaultFork} {
 		childSess, lerr := loadSession(root, child.Handle)
 		mustNoErr(t, lerr)
 		if child.ForkedFrom == nil || *child.ForkedFrom != (ForkOrigin{Handle: rec.Name, InvocationID: rec.ID}) ||
@@ -1466,22 +1451,22 @@ esac
 		// Each child starts from turn 1, without the parent's turn 2 or its sibling.
 		require.Equal(t, "resume-ok:turn1-marker", finish(child.InvocationID, dispatchModeFork, child.Handle))
 	}
-	// MCP dispatch_continue keeps the child's sandbox, provenance and own history.
-	mcpCont := decodeToolResult(t, callMCPTool(t, mcpClient, ToolContinue, continueInput{Handle: mcpFork.Handle, Prompt: "next"}))
-	require.Equal(t, mcpFork.ForkedFrom, mcpCont.ForkedFrom)
-	require.Equal(t, "resume-ok:"+mcpFork.Handle+"-marker", finish(mcpCont.InvocationID, dispatchModeResume, "next"))
+	// Continuation keeps the child's sandbox, provenance and own history.
+	continued := mustContinue(t, ContinueOptions{Root: root, WorkDir: root, Handle: defaultFork.Handle, Prompt: "next", Env: env, launchWorker: fakeWorkerLauncher(nil)})
+	require.Equal(t, defaultFork.ForkedFrom, continued.ForkedFrom)
+	require.Equal(t, "resume-ok:"+defaultFork.Handle+"-marker", finish(continued.InvocationID, dispatchModeResume, "next"))
 
 	// Retention that removes an expired source mid-fork fails the fork without leaving a child home.
 	now := time.Now().UTC()
 	expiredAt := now.Add(-48 * time.Hour)
-	expiredRunDir := filepathForRun(root, mcpFork.InvocationID)
+	expiredRunDir := filepathForRun(root, defaultFork.InvocationID)
 	_, err = updateRunEvidence(expiredRunDir, func(r *RunRecord) error { r.CompletedAt = &expiredAt; return nil })
 	mustNoErr(t, err)
 	homes, err := os.ReadDir(filepath.Dir(cmd.Isolated.SessionDir))
 	mustNoErr(t, err)
 	requireDispatchExitCode(t, Fork(ForkOptions{
-		Root: root, Handle: mcpFork.Handle, FromInvocationID: &mcpFork.InvocationID, Prompt: "expired", Env: env,
-		beforeProvider: func(context.Context, string) (func(), error) {
+		Root: root, Handle: defaultFork.Handle, FromInvocationID: &defaultFork.InvocationID, Prompt: "expired", Env: env,
+		BeforeProvider: func(context.Context, string) (func(), error) {
 			return func() {}, pruneDispatchEvidence(root, now, 24*time.Hour)
 		},
 	}), ExitUnavailable)
@@ -1490,10 +1475,10 @@ esac
 	cancelledCtx, cancelSeed := context.WithCancel(t.Context())
 	cancelSeed()
 	requireDispatchExitCode(t, Fork(ForkOptions{
-		Context: cancelledCtx, Root: root, Handle: cliFork.Handle, Prompt: "aborted", Env: env, launchWorker: fakeWorkerLauncher(nil),
+		Context: cancelledCtx, Root: root, Handle: pinnedFork.Handle, Prompt: "aborted", Env: env, launchWorker: fakeWorkerLauncher(nil),
 	}), ExitUnavailable)
 	require.Error(t, Fork(ForkOptions{
-		Root: root, Handle: cliFork.Handle, Prompt: "launch-fail", Env: env,
+		Root: root, Handle: pinnedFork.Handle, Prompt: "launch-fail", Env: env,
 		launchWorker: func(string, string, string) (launchedWorker, error) { return launchedWorker{}, errors.New("boom") },
 	}))
 	homesAfter, err := os.ReadDir(filepath.Dir(cmd.Isolated.SessionDir))
@@ -1508,7 +1493,7 @@ esac
 		mustNoErr(t, writeRunRecord(r.Dir, &r.Record))
 		s, rerr := reserveSession(root, r, testDispatchSessionRetention)
 		mustNoErr(t, rerr)
-		s.IsolatedHomeID, rerr = newUUID()
+		s.IsolatedHomeID, rerr = dispatchcontract.NewUUID()
 		mustNoErr(t, rerr)
 		s.Sandbox, s.LastUsedAt = SandboxIsolated, expiredAt
 		mustNoErr(t, persistSession(root, s))
@@ -1537,7 +1522,7 @@ esac
 		return res
 	}
 	// Cancelling a child leaves the running parent alone.
-	child := mustContinue(t, ContinueOptions{Root: root, Handle: cliFork.Handle, Prompt: "x", Env: env, launchWorker: fakeWorkerLauncher(nil)})
+	child := mustContinue(t, ContinueOptions{Root: root, Handle: pinnedFork.Handle, Prompt: "x", Env: env, launchWorker: fakeWorkerLauncher(nil)})
 	cancel(t, child.InvocationID)
 	require.FileExists(t, filepath.Join(stateDir, "cid-"+rec2.ID+".run"))
 	cancelRes := cancel(t, rec2.ID)
@@ -1555,7 +1540,7 @@ esac
 	mustNoErr(t, persistSession(root, sess))
 	mustNoErr(t, pruneExpiredSessions(root, now, 24*time.Hour, ""))
 	require.NoDirExists(t, cmd.Isolated.SessionDir)
-	cliHome, err := loadSession(root, cliFork.Handle)
+	cliHome, err := loadSession(root, pinnedFork.Handle)
 	mustNoErr(t, err)
 	require.FileExists(t, filepath.Join(filepath.Dir(cmd.Isolated.SessionDir), cliHome.IsolatedHomeID, "marker.txt"))
 
@@ -1768,9 +1753,9 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 `)
 	mcpServer := SessionMCPServer{Name: "demo", Command: mcpScript, Env: map[string]string{"HOST_ONLY_MARKER": "host-mcp-ok"}}
 
-	homeID, err := newUUID()
+	homeID, err := dispatchcontract.NewUUID()
 	mustNoErr(t, err)
-	sid, err := newUUID()
+	sid, err := dispatchcontract.NewUUID()
 	mustNoErr(t, err)
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
@@ -1823,9 +1808,9 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	// A fork of turn 1 runs in its own home under the same sandbox guarantees
 	// and never sees the marker turn 2 left in the parent's home.
 	forkSrc = &forkSource{ForkOrigin: ForkOrigin{Handle: "live", InvocationID: rec1.ID}, SessionID: sid, Checkpoint: "turn1-cut"}
-	homeID, err = newUUID()
+	homeID, err = dispatchcontract.NewUUID()
 	mustNoErr(t, err)
-	sid, err = newUUID()
+	sid, err = dispatchcontract.NewUUID()
 	mustNoErr(t, err)
 	mustNoErr(t, seedIsolatedSessionDir(t.Context(), root, homeID, filepathForRun(root, rec1.ID)))
 	runTurn(dispatchModeFork, "fork1", "fork1-verified:persisted-across-turns")
@@ -1900,7 +1885,7 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(isolatedRun.Dir) })
 			isolatedRun.Record.Sandbox = SandboxIsolated
-			isolatedRun.Record.IsolatedHomeID, err = newUUID()
+			isolatedRun.Record.IsolatedHomeID, err = dispatchcontract.NewUUID()
 			require.NoError(t, err)
 
 			_, err = buildIsolatedProviderCommand(target, project, root, nil, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{})

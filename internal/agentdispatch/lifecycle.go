@@ -23,6 +23,12 @@ type agentLayerBuildIdentity struct {
 var buildIdentityOnce sync.Once
 var executingBuild agentLayerBuildIdentity
 
+// ExecutableIdentity returns the process image path and SHA-256 captured for dispatch.
+func ExecutableIdentity() (path, sha256 string) {
+	build := currentBuildIdentity()
+	return build.Executable, build.SHA256
+}
+
 // currentBuildIdentity captures executable provenance once for this process.
 func currentBuildIdentity() agentLayerBuildIdentity {
 	buildIdentityOnce.Do(func() {

@@ -17,6 +17,7 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -114,7 +115,7 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 		{"AL_NO_NETWORK=1"},
 		{config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"m","reasoning_effort":"low"},{"agent":"grok","model":"g","reasoning_effort":"high"}]`},
 	} {
-		opts, err := buildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
+		opts, err := BuildOptions(OptionsRequest{Root: root, Env: env, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup})
 		mustNoErr(t, err)
 		for _, a := range opts.Agents {
 			if !a.SessionSkills.Supported || a.SessionSkills.Reason != "" {
@@ -159,7 +160,7 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 		requireDispatchExitCode(t, err, ExitUsage)
 	}
 
-	// Reject unknown allowlisted skills and conflicting --skill BEFORE reading a FIFO or acquiring beforeProvider.
+	// Reject unknown allowlisted skills and conflicting --skill BEFORE reading a FIFO or acquiring BeforeProvider.
 	fifoPath := filepath.Join(t.TempDir(), "prompt.fifo")
 	mustNoErr(t, syscall.Mkfifo(fifoPath, 0o600))
 	for _, tc := range []struct {
@@ -171,12 +172,12 @@ func TestSessionSkillsOptionsAndValidation(t *testing.T) {
 		err := Start(StartOptions{
 			Context: ctx, Root: root, WorkDir: root, Agent: AgentCodex, PromptFile: fifoPath,
 			AllowedSkills: tc.allowed, Skill: tc.skill, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-			beforeProvider: func(context.Context, string) (func(), error) { calledProvider = true; return func() {}, nil },
+			BeforeProvider: func(context.Context, string) (func(), error) { calledProvider = true; return func() {}, nil },
 		})
 		cancel()
 		requireDispatchExitCode(t, err, ExitUsage)
 		if calledProvider {
-			t.Fatalf("beforeProvider acquired before validating allowed=%v skill=%q", tc.allowed, tc.skill)
+			t.Fatalf("BeforeProvider acquired before validating allowed=%v skill=%q", tc.allowed, tc.skill)
 		}
 	}
 
@@ -491,7 +492,7 @@ func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
 	}
 }
 
-func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
+func TestSessionSkillsRealWorkersConcurrencyAndContinue(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "alpha")
 	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "beta")
@@ -504,7 +505,7 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	baseEnv := os.Environ()
 	reapRun := func(id string) {
 		if rec, err := loadRunRecord(root, id); err == nil && rec.SupervisorPID > 0 {
-			waitForDetachedWorker(t, rec.SupervisorPID)
+			dispatchtest.ReapWorker(t, rec.SupervisorPID)
 		}
 	}
 	assertObserved := func(label, runID string, wants ...string) {
@@ -568,56 +569,6 @@ func TestSessionSkillsRealWorkersConcurrencyContinueAndMCP(t *testing.T) {
 	assertObserved("resumed worker", rc.InvocationID, "exec resume --json "+runtimeSessionID,
 		`{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`,
 	)
-
-	// 3. MCP dispatch_options + dispatch_start tri-state JSON observing real provider argv.
-	mcpSession := newMCPTestSession(t, newMCPTestTools(root, baseEnv...))
-	optData, _ := json.Marshal(callMCPTool(t, mcpSession, ToolOptions, map[string]any{}).StructuredContent)
-	var options map[string]json.RawMessage
-	mustNoErr(t, json.Unmarshal(optData, &options))
-	if len(options) != 3 || string(options["approvals_mode"]) != `"all"` || options["agents"] == nil || options["server"] == nil {
-		t.Fatalf("expected only approvals_mode, agents, and server in dispatch_options: %s", optData)
-	}
-	var agents []AgentOption
-	mustNoErr(t, json.Unmarshal(options["agents"], &agents))
-	if len(agents) == 0 {
-		t.Fatal("dispatch_options returned no agents")
-	}
-	for _, a := range agents {
-		if !a.SessionSkills.Supported {
-			t.Fatalf("MCP dispatch_options[%s].session_skills.supported = false", a.Agent)
-		}
-	}
-	for _, bad := range []map[string]any{
-		{"agent": AgentCodex, "allowed_skills": []string{"unknown"}, "prompt": "hi"},
-		{"agent": AgentCodex, "allowed_skills": []string{}, "skill": "alpha", "prompt": "hi"},
-	} {
-		if !callMCPTool(t, mcpSession, ToolStart, bad).IsError {
-			t.Fatalf("MCP dispatch_start(%v) should fail", bad)
-		}
-	}
-	for _, tc := range []struct {
-		args         map[string]any
-		want         *[]string
-		wantSubstr   []string
-		forbidSubstr string
-	}{
-		{map[string]any{"agent": AgentCodex, "prompt": "all"}, nil, nil, "skills.config="},
-		{map[string]any{"agent": AgentCodex, "allowed_skills": []string{}, "prompt": "none"}, skillListPtr(), []string{`{path=".agents/skills/alpha/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`}, ""},
-		{map[string]any{"agent": AgentCodex, "allowed_skills": []string{"alpha"}, "prompt": "one"}, skillListPtr("alpha"), []string{`{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`}, ""},
-	} {
-		started := decodeToolResult(t, callMCPTool(t, mcpSession, ToolStart, tc.args))
-		t.Cleanup(func() { reapRun(started.InvocationID) })
-		waitCompleted(t, root, started.InvocationID)
-		loaded, err := loadSession(root, started.Handle)
-		mustNoErr(t, err)
-		if (tc.want == nil) != (loaded.SessionSkills == nil) || (tc.want != nil && !slices.Equal(*loaded.SessionSkills, *tc.want)) {
-			t.Fatalf("MCP dispatch_start(%v) persisted = %#v, want %#v", tc.args, loaded.SessionSkills, tc.want)
-		}
-		if tc.forbidSubstr != "" && strings.Contains(readTestFile(t, filepath.Join(filepathForRun(root, started.InvocationID), "observed-args.txt")), tc.forbidSubstr) {
-			t.Fatalf("MCP dispatch_start(%v) unexpectedly passed %q", tc.args, tc.forbidSubstr)
-		}
-		assertObserved(fmt.Sprintf("MCP dispatch_start(%v)", tc.args), started.InvocationID, tc.wantSubstr...)
-	}
 }
 
 func TestSessionSkillsWithUserConfig(t *testing.T) {

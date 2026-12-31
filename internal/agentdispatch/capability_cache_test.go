@@ -4,9 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 )
 
 // TestCapabilityCacheReprobesDelegatedBinaryAfterMaxAge verifies that an unchanged
@@ -59,15 +60,7 @@ func TestCapabilityCacheReprobesDelegatedBinaryAfterMaxAge(t *testing.T) {
 	}
 }
 
-// writeExecutable creates or replaces an executable test fixture.
 func writeExecutable[T string | []byte](t *testing.T, path string, content T) {
 	t.Helper()
-	// A concurrent fork can inherit the writable descriptor until exec,
-	// causing an immediate exec of the fixture to fail with ETXTBSY.
-	syscall.ForkLock.RLock()
-	err := os.WriteFile(path, []byte(content), 0o700) // #nosec G306,G703 -- test-owned executable fixture.
-	syscall.ForkLock.RUnlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatchtest.WriteExecutable(t, path, content)
 }

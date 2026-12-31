@@ -147,11 +147,11 @@ The Agent Dispatch MCP server wraps the SDK's stdio `Connection` to record
 lifecycle diagnostics. The SDK passes the negotiated protocol version to its
 connection through a package-private hook that a wrapper cannot forward. Without
 that version, the SDK would accept JSON-RPC batches for every protocol version.
-`internal/agentdispatch/mcp_framing.go` therefore duplicates the SDK's batch
+`internal/agentdispatch/mcpserver/framing.go` therefore duplicates the SDK's batch
 restriction and version negotiation. When you bump
 `github.com/modelcontextprotocol/go-sdk`:
 
-- Run `go test ./internal/agentdispatch -run 'TestMCPLifecycle' -race`.
+- Run `go test ./internal/agentdispatch/mcpserver -run 'TestMCPLifecycle' -race`.
   `TestMCPLifecyclePreservesSDKBatches` sends each handshake to both the
   undecorated SDK and the decorated server and fails if batch outcomes differ.
 - If the SDK adds protocol versions or changes negotiation, update

@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import "sync"
 

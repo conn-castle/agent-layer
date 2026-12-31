@@ -11,12 +11,10 @@ import (
 const (
 	dispatchWaitInterval = 100 * time.Millisecond
 	dispatchWaitTimeout  = 8 * time.Minute
-	// mcpWaitPollInterval is the coarser cadence used by the long MCP wait.
-	mcpWaitPollInterval = time.Second
 )
 
 // waitOutcome separates a structured wait observation from a CLI-only exit
-// status for a terminal failed invocation. MCP callers return Result as data;
+// status for a terminal failed invocation. WaitInvocation returns Result as data;
 // CLI callers render Result and then exit with terminalErr when non-nil.
 type waitOutcome struct {
 	result      Result
@@ -36,6 +34,16 @@ func Wait(request WaitRequest) error {
 		return err
 	}
 	return outcome.terminalErr
+}
+
+// WaitInvocation is Wait returning its observation. Unlike Wait, a failed
+// invocation is a Result rather than an error.
+func WaitInvocation(request WaitRequest) (*Result, error) {
+	outcome, err := waitInvocation(request)
+	if err != nil {
+		return nil, err
+	}
+	return &outcome.result, nil
 }
 
 func waitInvocation(request WaitRequest) (waitOutcome, error) {

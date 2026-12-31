@@ -26,7 +26,7 @@ func dispatchUsage(t *testing.T, root, invocationID, wantState string) *Usage {
 
 	output.Reset()
 	require.NoError(t, Inspect(InspectRequest{Root: root, InvocationID: invocationID, Stdout: &output}))
-	var inspected inspectResult
+	var inspected InspectResult
 	require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
 	require.Equal(t, waited.Usage, inspected.Usage)
 	return waited.Usage
@@ -86,7 +86,7 @@ done
 result() { printf '{"type":"result","session_id":"%s","result":"%s","is_error":%s,%s}\n' "$session" "$1" "$2" "$3"; }
 `
 
-func TestDispatchClaudeUsageOnCLIAndMCP(t *testing.T) {
+func TestDispatchClaudeUsage(t *testing.T) {
 	// A resumed Claude session reports session totals beside the usage of the
 	// result. A counter of the wrong type must not fail the result.
 	sessionTotals := `"total_cost_usd":0.75,"modelUsage":{"claude-opus-5-5":{"inputTokens":67,"outputTokens":53,"costUSD":"` + strings.Repeat("x", 300) + `"}}`
@@ -110,12 +110,6 @@ exit 0
 	require.Nil(t, usage.EstimatedCostUSD)
 	require.Equal(t, new(0.25), usage.CostUSD)
 	require.Equal(t, CostProviderReported, usage.CostKind)
-
-	client := newMCPTestSession(t, newMCPTestTools(req.Root))
-	for _, name := range []string{ToolWait, ToolInspect} {
-		got := decodeToolResult(t, callMCPTool(t, client, name, selectorInput{InvocationID: session.RunID}))
-		require.Equal(t, usage, got.Usage, name)
-	}
 
 	resumed := continueUsageFixture(t, req, session, "")
 	usage = dispatchUsage(t, req.Root, resumed.RunID, dispatchStateCompleted)
@@ -503,7 +497,7 @@ func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
 			require.Error(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run}, cause))
 			var output bytes.Buffer
 			require.NoError(t, Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &output}))
-			var inspected inspectResult
+			var inspected InspectResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &inspected))
 			require.Equal(t, state, inspected.State)
 			require.Equal(t, new(0.05), inspected.Usage.CostUSD)

@@ -1,5 +1,5 @@
 //go:build !unix
 
-package agentdispatch
+package mcpserver
 
 func suppressMCPSIGPIPE() func() { return func() {} }

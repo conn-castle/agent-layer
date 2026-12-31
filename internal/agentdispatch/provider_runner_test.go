@@ -1334,7 +1334,7 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 		t.Fatalf("reservation was consumed on missing key: rec=%+v err=%v", rec, err)
 	}
 
-	opts, err := buildOptions(OptionsRequest{
+	opts, err := BuildOptions(OptionsRequest{
 		Root: repo, Env: []string{"AL_CODEX_API_KEY=" + testKey, "AL_NO_NETWORK=1"},
 		LookPath:      alwaysFound,
 		VersionLookup: supportedVersionsLookup,

@@ -527,8 +527,7 @@ echo 'Not logged in' >&2; exit 1`
 				t.Fatalf("active invocation = %+v", first)
 			}
 			wait()
-			client := newMCPTestSession(t, newMCPTestTools(root))
-			got := decodeToolResult(t, callMCPTool(t, client, ToolInspect, selectorInput{InvocationID: first.InvocationID}))
+			got := mustInspect(t, InspectRequest{Root: root, InvocationID: first.InvocationID})
 			resume := tc.delivery == "delivered"
 			if got.State != "failed" || !got.TerminationConfirmed || got.ResumableSessionConfirmed != resume || got.PromptDelivery != tc.delivery || got.FailureKind != tc.wantFailureKind {
 				t.Fatalf("first invocation = %+v, want failure_kind=%q", got, tc.wantFailureKind)
@@ -544,11 +543,9 @@ echo 'Not logged in' >&2; exit 1`
 				mapping, err := loadSession(root, first.Handle)
 				mustNoErr(t, err)
 				require.Equal(t, tc.agent == AgentClaude, mapping.ProviderSessionID != "", "provisional identity")
-				refused := callMCPTool(t, client, ToolContinue, continueInput{Handle: first.Handle, Prompt: "again"})
-				code, _ := refused.StructuredContent.(map[string]any)
-				if !refused.IsError || code["exit_code"] != float64(87) || !strings.Contains(toolResultText(refused), "no provider session") {
-					t.Fatalf("unsafe retry = %+v, %+v", got, refused)
-				}
+				_, refused := ContinueConversation(ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "again"})
+				requireDispatchExitCode(t, refused, 87)
+				require.ErrorContains(t, refused, "no provider session")
 				requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &first.Handle}), 87)
 				return
 			}
@@ -564,9 +561,9 @@ echo 'Not logged in' >&2; exit 1`
 			writeDispatchProviderStub(t, bin, target.Binary, tc.retry)
 			mustNoErr(t, Continue(opts))
 			wait()
-			got = decodeToolResult(t, callMCPTool(t, client, ToolWait, waitInput{Handle: first.Handle}))
-			if got.State != "completed" || got.InvocationID == first.InvocationID || got.PromptDelivery != "delivered" || !got.ResumableSessionConfirmed {
-				t.Fatalf("retry = %+v", got)
+			retried := mustWait(t, WaitRequest{Root: root, Handle: first.Handle})
+			if retried.State != "completed" || retried.InvocationID == first.InvocationID || retried.PromptDelivery != "delivered" || !retried.ResumableSessionConfirmed {
+				t.Fatalf("retry = %+v", retried)
 			}
 			if resume {
 				assertFileContains(t, log, "--resume")
@@ -731,7 +728,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 
 			out.Reset()
 			mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: first.InvocationID, Stdout: &out}))
-			var got inspectResult
+			var got InspectResult
 			mustNoErr(t, json.Unmarshal(out.Bytes(), &got))
 			require.Equal(t, dispatchStateFailed, got.State)
 			require.True(t, got.TerminationConfirmed)
@@ -790,7 +787,7 @@ func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
 
 	out.Reset()
 	mustNoErr(t, Inspect(InspectRequest{Root: root, InvocationID: second.InvocationID, Stdout: &out}))
-	var failed inspectResult
+	var failed InspectResult
 	mustNoErr(t, json.Unmarshal(out.Bytes(), &failed))
 	require.Equal(t, dispatchStateFailed, failed.State)
 	require.Equal(t, FailureKindAuthRequired, failed.FailureKind)
