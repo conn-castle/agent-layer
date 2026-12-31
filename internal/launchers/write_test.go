@@ -2,6 +2,7 @@ package launchers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -430,23 +431,19 @@ func parseDesktopExec(value string, desktopFile string) ([]string, error) {
 	return argv, nil
 }
 
-func TestWriteVSCodeAppBundle(t *testing.T) {
+func TestVSCodeLauncherWriterReportsUnreadableTemplate(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	paths := VSCodePaths(root)
-	if err := os.MkdirAll(paths.AgentLayerDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	if err := writeVSCodeAppBundle(testSystem{}, paths); err != nil {
-		t.Fatalf("writeVSCodeAppBundle error: %v", err)
-	}
-
-	// Verify structure
-	if _, err := os.Stat(paths.AppInfoPlist); err != nil {
-		t.Fatalf("missing Info.plist: %v", err)
-	}
-	if _, err := os.Stat(paths.AppExec); err != nil {
-		t.Fatalf("missing executable: %v", err)
+	for _, file := range VSCodeTemplateFiles("") {
+		readErr := errors.New("unreadable template")
+		writer := vscodeLauncherWriter{sys: testSystem{}, readTemplate: func(path string) ([]byte, error) {
+			if path == file.TemplatePath {
+				return nil, readErr
+			}
+			return []byte("content"), nil
+		}}
+		err := writer.write(VSCodePaths(t.TempDir()))
+		if !errors.Is(err, readErr) || !strings.Contains(err.Error(), file.TemplatePath) {
+			t.Fatalf("%s: error = %v, want the failing template named", file.TemplatePath, err)
+		}
 	}
 }

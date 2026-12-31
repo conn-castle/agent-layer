@@ -43,37 +43,44 @@ func VSCodeTemplateFiles(root string) []VSCodeLauncherFile {
 	}
 }
 
-var readTemplate = templates.Read
+// vscodeLauncherWriter renders embedded templates to launcher files.
+type vscodeLauncherWriter struct {
+	sys          System
+	readTemplate func(path string) ([]byte, error)
+}
 
 // WriteVSCodeLaunchers generates VS Code launchers for macOS and Linux:
 // - .agent-layer/open-vscode.command (macOS Terminal script)
 // - .agent-layer/open-vscode.app (macOS app bundle - no Terminal window)
 // - .agent-layer/open-vscode.desktop (Linux desktop entry)
 func WriteVSCodeLaunchers(sys System, root string) error {
-	paths := VSCodePaths(root)
-	if err := sys.MkdirAll(paths.AgentLayerDir, 0o755); err != nil {
+	return vscodeLauncherWriter{sys: sys, readTemplate: templates.Read}.write(VSCodePaths(root))
+}
+
+func (w vscodeLauncherWriter) write(paths VSCodeLauncherPaths) error {
+	if err := w.sys.MkdirAll(paths.AgentLayerDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, paths.AgentLayerDir, err)
 	}
 
-	if err := writeTemplateFile(sys, paths.Command, openVSCodeCommandTemplatePath, 0o755); err != nil {
+	if err := w.writeTemplateFile(paths.Command, openVSCodeCommandTemplatePath, 0o755); err != nil {
 		return err
 	}
 
-	if err := writeVSCodeAppBundle(sys, paths); err != nil {
+	if err := w.writeAppBundle(paths); err != nil {
 		return err
 	}
 
-	if err := writeTemplateFile(sys, paths.Shell, openVSCodeShellTemplatePath, 0o755); err != nil {
+	if err := w.writeTemplateFile(paths.Shell, openVSCodeShellTemplatePath, 0o755); err != nil {
 		return err
 	}
 
-	return writeVSCodeDesktopEntry(sys, paths)
+	return w.writeDesktopEntry(paths)
 }
 
-// writeVSCodeDesktopEntry embeds a fallback for launchers that cannot expand %k.
+// writeDesktopEntry embeds a fallback for launchers that cannot expand %k.
 // Keep the path in a separate argument so it is never interpreted as shell code.
-func writeVSCodeDesktopEntry(sys System, paths VSCodeLauncherPaths) error {
-	data, err := readTemplate(openVSCodeDesktopTemplatePath)
+func (w vscodeLauncherWriter) writeDesktopEntry(paths VSCodeLauncherPaths) error {
+	data, err := w.readTemplate(openVSCodeDesktopTemplatePath)
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadTemplateFailedFmt, openVSCodeDesktopTemplatePath, err)
 	}
@@ -88,15 +95,15 @@ func writeVSCodeDesktopEntry(sys System, paths VSCodeLauncherPaths) error {
 		"\n", `\n`, "\r", `\r`, "\t", `\t`,
 	).Replace(shellPath)
 	data = []byte(strings.ReplaceAll(string(data), "__OPEN_VSCODE_SHELL__", escapedPath))
-	if err := sys.WriteFileAtomic(paths.Desktop, data, 0o755); err != nil {
+	if err := w.sys.WriteFileAtomic(paths.Desktop, data, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, paths.Desktop, err)
 	}
 	return nil
 }
 
-// writeVSCodeAppBundle creates a macOS .app bundle that launches VS Code without opening Terminal.
-func writeVSCodeAppBundle(sys System, paths VSCodeLauncherPaths) error {
-	if err := sys.MkdirAll(paths.AppMacOS, 0o755); err != nil {
+// writeAppBundle creates a macOS .app bundle that launches VS Code without opening Terminal.
+func (w vscodeLauncherWriter) writeAppBundle(paths VSCodeLauncherPaths) error {
+	if err := w.sys.MkdirAll(paths.AppMacOS, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, paths.AppMacOS, err)
 	}
 
@@ -109,8 +116,8 @@ func writeVSCodeAppBundle(sys System, paths VSCodeLauncherPaths) error {
 		{paths.AppExec, openVSCodeAppExecTemplatePath, 0o755},
 	}
 
-	for _, w := range writes {
-		if err := writeTemplateFile(sys, w.destPath, w.templatePath, w.perm); err != nil {
+	for _, file := range writes {
+		if err := w.writeTemplateFile(file.destPath, file.templatePath, file.perm); err != nil {
 			return err
 		}
 	}
@@ -118,12 +125,12 @@ func writeVSCodeAppBundle(sys System, paths VSCodeLauncherPaths) error {
 	return nil
 }
 
-func writeTemplateFile(sys System, destinationPath string, templatePath string, perm os.FileMode) error {
-	data, err := readTemplate(templatePath)
+func (w vscodeLauncherWriter) writeTemplateFile(destinationPath string, templatePath string, perm os.FileMode) error {
+	data, err := w.readTemplate(templatePath)
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadTemplateFailedFmt, templatePath, err)
 	}
-	if err := sys.WriteFileAtomic(destinationPath, data, perm); err != nil {
+	if err := w.sys.WriteFileAtomic(destinationPath, data, perm); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, destinationPath, err)
 	}
 	return nil
