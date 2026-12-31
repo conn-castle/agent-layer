@@ -114,15 +114,25 @@ func TestWriteVSCodeSettings(t *testing.T) {
 
 func TestWriteVSCodeSettingsFileMode(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]os.FileMode{"new": 0o644, "direct": 0o600, "linked": 0o600} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		linked           bool
+		existing, synced os.FileMode
+	}{
+		{name: "new", synced: 0o644},
+		{name: "private", existing: 0o600, synced: 0o600},
+		{name: "private link", linked: true, existing: 0o600, synced: 0o600},
+		{name: "read-only link", linked: true, existing: 0o444, synced: 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			path := filepath.Join(root, ".vscode", "settings.json")
-			if name != "new" {
+			if tc.existing != 0 {
 				seedSettings(t, root, ".vscode", "{}\n")
+				require.NoError(t, os.Chmod(path, tc.existing))
 			}
-			if name == "linked" {
+			if tc.linked {
 				require.NoError(t, os.Rename(path, path+".target"))
 				require.NoError(t, os.Symlink(path+".target", path))
 			}
@@ -130,7 +140,7 @@ func TestWriteVSCodeSettingsFileMode(t *testing.T) {
 				writeVSCodeSettingsForTest(t, root, vscodeProject(config.ApprovalModeCommands, "git status"))
 				info, err := os.Lstat(path)
 				require.NoError(t, err)
-				require.Equal(t, want, info.Mode(), sync)
+				require.Equal(t, tc.synced, info.Mode(), sync)
 			}
 		})
 	}

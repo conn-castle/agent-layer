@@ -13,7 +13,7 @@ All notable changes to this project will be documented in this file.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.
 - `al wizard` now preserves user-authored `dispatch-agent` and `benchmark` skills on deselection. It still recognizes unmodified catalog installs from earlier releases.
 - `al upgrade` readiness checks now recognize generated files by the same ownership rules as `al sync`, so user files that only mention an Agent Layer marker are no longer reported as stale.
-- `al sync` now keeps the permissions of an existing `.vscode/settings.json`, or of the file it links to, instead of resetting them to `0644`. A file that an earlier sync widened stays that way until you run `chmod 600 .vscode/settings.json`.
+- `al sync` no longer makes a private `.vscode/settings.json` readable by other accounts. It keeps the group and other permissions of the existing file, or of the file it links to, instead of resetting the mode to `0644`. A file that an earlier sync widened stays that way until you run `chmod 600 .vscode/settings.json`.
 
 ### Documentation
 - `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.

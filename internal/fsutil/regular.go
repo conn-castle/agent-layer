@@ -46,12 +46,24 @@ func checkedRegularFile(file *os.File, err error) (*os.File, error) {
 
 // ReadRegularFile reads a regular file without blocking on a FIFO's open.
 func ReadRegularFile(path string) ([]byte, error) {
+	data, _, err := ReadRegularFileWithMode(path)
+	return data, err
+}
+
+// ReadRegularFileWithMode also returns the mode of the file it read, so a
+// concurrent replacement cannot pair one file's bytes with another's mode.
+func ReadRegularFileWithMode(path string) ([]byte, os.FileMode, error) {
 	file, err := OpenRegularFile(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = file.Close() }()
-	return io.ReadAll(file)
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	data, err := io.ReadAll(file)
+	return data, info.Mode(), err
 }
 
 // SHA256File streams a regular file into its hex SHA-256 identity.
