@@ -21,6 +21,9 @@ var claudeSyncedPluginKeys = []string{"syncClaudeAiPlugins", "syncClaudeAiSkills
 // value the user set.
 func disableClaudeSyncedPlugins(sys system, workspaceRoot string) error {
 	path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
+	if err := requireRealParents(sys, workspaceRoot, path, messages.SyncClaudeLocalSettingsDirConflictFmt); err != nil {
+		return err
+	}
 	settings, err := readJSONObjectFile(sys, path, "Claude local settings")
 	if err != nil {
 		return err
@@ -49,12 +52,10 @@ func disableClaudeSyncedPlugins(sys system, workspaceRoot string) error {
 
 // enableClaudeSyncedPlugins removes the keys disableClaudeSyncedPlugins added,
 // and the file once nothing else remains. A file without Agent Layer's
-// ownership marker is left untouched.
+// ownership marker, or reached through a link, is left untouched.
 func enableClaudeSyncedPlugins(sys system, workspaceRoot string) error {
 	path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
-	// Rooting the check at .claude matches the writer, which allows that
-	// directory to be a link but never writes through a linked settings file.
-	data, err := readCleanupFile(sys, filepath.Dir(path), path)
+	data, err := readCleanupFile(sys, workspaceRoot, path)
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}

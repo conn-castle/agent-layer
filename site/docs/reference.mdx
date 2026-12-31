@@ -367,7 +367,7 @@ HerdR captures the effective absolute provider home for Codex, Claude, and Grok 
 
 - `agents.claude.disable_synced_plugins = true` stops Claude Code loading plugins and skills synced from your claude.ai account. Leave it unset to keep Claude Code's default. Plugins you installed in Claude Code, built-in plugins, and `~/.claude/settings.json` are not affected.
 - Sync writes `syncClaudeAiPlugins` and `syncClaudeAiSkills` to `.claude/settings.local.json`, because Claude Code ignores them in the shared `.claude/settings.json` that `agent_specific` controls. This works with either `local_config_dir` value.
-- Sync keeps your other keys in that file and lists the keys it added under `agentLayerManagedSettings`. When you unset the option or disable both Claude agents, sync removes only those keys, and deletes the file if nothing else remains. If you already set either key to `false` yourself, it stays.
+- Sync keeps your other keys in that file and lists the keys it added under `agentLayerManagedSettings`. When you unset the option or disable both Claude agents, sync removes only those keys, and deletes the file if nothing else remains. If you already set either key to `false` yourself, it stays. If `.claude` is a symlink, sync refuses to enable the option and skips cleanup, so it never edits settings outside the repository.
 
 **Grok memory, permissions, and sandbox**
 

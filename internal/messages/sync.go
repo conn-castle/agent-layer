@@ -34,6 +34,7 @@ const (
 	SyncCodexExistingConfigShapeConflictFmt         = "%s: existing Codex config has incompatible shape at %s; fix that value before running al sync"
 	SyncCodexAgentSpecificProjectsTableConflict     = "agents.codex.agent_specific.projects must be a table; fix or remove that passthrough before running al sync"
 	SyncCodexAgentSpecificProjectEntryTableFmt      = "agents.codex.agent_specific.projects.%q must be a table; fix or remove that passthrough before running al sync"
+	SyncClaudeLocalSettingsDirConflictFmt           = "agents.claude.disable_synced_plugins requires %s to be a real directory, so sync never edits Claude settings outside the repository; replace the link or file, or unset the option"
 	SyncClaudeQuestionToolKeyTableConflictFmt       = "agents.claude.agent_specific.%s must be a table to merge the managed AskUserQuestion block; remove or fix that override, or set agents.claude.disable_question_tool = false"
 	SyncClaudeQuestionToolListConflictFmt           = "agents.claude.agent_specific.%s must be a list to merge the managed AskUserQuestion block; remove or fix that override, or set agents.claude.disable_question_tool = false"
 	SyncLegacyAgentSpecificChimeFmt                 = "%s contains an Agent Layer chime hook; remove that per-agent hook and set notifications.chime = true under [notifications]"

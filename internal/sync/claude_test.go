@@ -290,6 +290,26 @@ func TestSyncClaudeSyncedPlugins(t *testing.T) {
 	}
 }
 
+// Neither direction may touch settings outside the repository, even when they
+// carry the ownership marker.
+func TestClaudeSyncedPluginsUnownedDirectory(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	const owned = `{"syncClaudeAiPlugins":false,"agentLayerManagedSettings":["syncClaudeAiPlugins"]}`
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "settings.local.json"), []byte(owned), 0o600))
+	dir := filepath.Join(root, ".claude")
+	require.NoError(t, os.Symlink(outside, dir))
+	before := testutil.SnapshotEvidence(t, root, outside)
+	require.ErrorContains(t, disableClaudeSyncedPlugins(RealSystem{}, root), dir)
+	require.NoError(t, enableClaudeSyncedPlugins(RealSystem{}, root))
+	require.Equal(t, before, testutil.SnapshotEvidence(t, root, outside))
+
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	require.ErrorContains(t, disableClaudeSyncedPlugins(RealSystem{}, root), dir)
+	require.NoError(t, enableClaudeSyncedPlugins(RealSystem{}, root))
+}
+
 func TestSyncClaudeSyncedPluginsMalformedLocalSettings(t *testing.T) {
 	t.Parallel()
 	const malformed = `{"permissions":`
