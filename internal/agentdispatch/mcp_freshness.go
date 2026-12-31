@@ -24,9 +24,8 @@ type releaseSelection struct {
 	installedInfo os.FileInfo
 }
 
-// selectReleaseForRoots resolves the selection the way a fresh server launch
-// would, across a config root and an optional workspace root (for linked Git
-// worktrees).
+// selectReleaseForRoots resolves the release selection across a config root and
+// an optional workspace root (for linked Git worktrees).
 func selectReleaseForRoots(configRoot, workspaceRoot, version string) releaseSelection {
 	selection := releaseSelection{}
 	selection.version, selection.source, selection.matches, selection.err = versiondispatch.ReleaseSelectionForRoots(configRoot, workspaceRoot, version)

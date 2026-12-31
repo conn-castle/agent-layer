@@ -88,10 +88,7 @@ func TestProviderAssignedSessionPreservesResolvedSettings(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			var request workerRequest
-			if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &request); err != nil {
-				t.Fatal(err)
-			}
+			request := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 			if request.Model != tc.model || request.Effort != tc.effort || !request.TargetPinned {
 				t.Fatalf("continuation did not inherit resolved settings: %#v", request)
 			}

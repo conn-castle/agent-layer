@@ -156,11 +156,11 @@ func TestMCPStartLaunchFailureRemainsToolError(t *testing.T) {
 	writeDispatchStub(t, binDir, "codex", "exit 0")
 	t.Setenv("PATH", testPath(binDir))
 	tools := newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{}))
-	reader, gate, err := os.Pipe()
+	reader, worker, err := gatedWorker()
 	mustNoErr(t, err)
 	mustNoErr(t, reader.Close()) // worker exits before authorization
 	tools.launchWorker = func(string, string, string) (launchedWorker, error) {
-		return launchedWorker{gate: gate, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+		return worker, nil
 	}
 	call := callMCPTool(t, newMCPTestSession(t, tools), ToolStart, startInput{Agent: AgentCodex, Prompt: "hello"})
 	require.Contains(t, toolResultText(call), "authorize dispatch worker")
@@ -536,7 +536,7 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	t.Setenv("AL_TEST_PROMPT", promptPath)
 	session := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
 	t.Cleanup(func() {
-		current, err := resolveWaitRun(root, dispatchSession.Name)
+		current, err := resolveInvocationSelector(root, "", dispatchSession.Name, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,7 +565,7 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	// Publication also records running before the worker enters starting.
 	// Wait for the provider PID to distinguish the later running state.
 	waitForProviderPID(t, root, started.InvocationID)
-	current, err := resolveWaitRun(root, dispatchSession.Name)
+	current, err := resolveInvocationSelector(root, "", dispatchSession.Name, "")
 	if err != nil {
 		t.Fatal(err)
 	}

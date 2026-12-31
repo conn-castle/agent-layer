@@ -18,32 +18,17 @@ import (
 
 func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	var stdout bytes.Buffer
-	var gateRead *os.File
-	var runID string
-	launcher := func(_ string, id string, _ string) (launchedWorker, error) {
-		read, worker, err := gatedWorker()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = read.Close() })
-		gateRead, runID = read, id
-		return worker, nil
-	}
+	var worker capturedWorker
 	opts := StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Model: "gpt-test",
-		ReasoningEffort: "high", Role: "plan-reviewer", Prompt: "Review this", Stdout: &stdout,
+		ReasoningEffort: "high", Role: "plan-reviewer", Prompt: "Review this",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup, launchWorker: launcher,
+		VersionLookup: supportedVersionsLookup, launchWorker: captureWorker(t, &worker),
 	}
-	mustNoErr(t, Start(opts))
+	response := mustStart(t, opts)
 	var token [1]byte
-	if _, err := gateRead.Read(token[:]); err != nil || token[0] != 1 {
+	if _, err := worker.gate.Read(token[:]); err != nil || token[0] != 1 {
 		t.Fatalf("worker authorization = %v, %v", token, err)
-	}
-	var response Result
-	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
-		t.Fatal(err)
 	}
 	if response.Handle == "" || response.State != dispatchStateRunning {
 		t.Fatalf("start response = %#v", response)
@@ -59,13 +44,13 @@ func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 
 	opts.Stdout = failingWriter{}
 	requireDispatchExitCode(t, Start(opts), ExitTargetFailure)
-	if runID == session.RunID {
+	if worker.runID == session.RunID {
 		t.Fatal("failed publication did not reach a new worker")
 	}
-	if n, err := gateRead.Read(token[:]); n != 0 || !errors.Is(err, io.EOF) {
+	if n, err := worker.gate.Read(token[:]); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("failed CLI write authorized worker: n=%d err=%v", n, err)
 	}
-	if _, err := os.Stat(filepath.Join(filepathForRun(root, runID), workerRequestFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepathForRun(root, worker.runID), workerRequestFile)); !os.IsNotExist(err) {
 		t.Fatalf("worker request survived failed publication: %v", err)
 	}
 }
@@ -308,14 +293,7 @@ func TestContinueUsesWorkDirForWorkerRequestAndTargetProjection(t *testing.T) {
 	launched := false
 	launcher := func(workerRoot string, runID string, _ string) (launchedWorker, error) {
 		launched = true
-		data, err := os.ReadFile(filepath.Join(filepathForRun(workerRoot, runID), workerRequestFile)) // #nosec G304 -- test-owned run path.
-		if err != nil {
-			t.Fatal(err)
-		}
-		var request workerRequest
-		if err := json.Unmarshal(data, &request); err != nil {
-			t.Fatal(err)
-		}
+		request := mustLoadWorkerRequest(t, workerRoot, runID)
 		if workerRoot != root || request.Root != root || request.WorkDir != workDir || request.Mode != dispatchModeResume {
 			t.Fatalf("continuation worker request = %#v at %s", request, workerRoot)
 		}

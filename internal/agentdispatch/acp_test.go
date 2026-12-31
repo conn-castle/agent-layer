@@ -1382,15 +1382,8 @@ done`
 		if strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
 			t.Fatalf("forced pipe close mid-frame leaked a spurious decode error: %v", err)
 		}
-		eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
-		if readErr != nil {
-			t.Fatalf("read events: %v", readErr)
-		}
-		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed"} {
-			if strings.Contains(string(eventsData), forbidden) {
-				t.Fatalf("forced pipe close mid-frame recorded spurious event %q in: %s", forbidden, eventsData)
-			}
-		}
+		assertFileDoesNotContain(t, run.Record.EventsPath, "decode ACP JSON-RPC frame")
+		assertFileDoesNotContain(t, run.Record.EventsPath, "file already closed")
 	})
 
 	for _, tc := range []struct {

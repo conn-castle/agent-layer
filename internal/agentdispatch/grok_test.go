@@ -116,14 +116,12 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 			t.Setenv("AL_TEST_CLEANUP_MODE", mode)
 			t.Setenv("XDG_CONFIG_HOME", root)
 			writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
-			var gate *os.File
-			result := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: AgentMuse, Prompt: "private prompt", Env: os.Environ(), LookPath: mockLookPath(binDir), VersionLookup: supportedVersionsLookup, launchWorker: func(string, string, string) (launchedWorker, error) {
-				read, write, err := os.Pipe()
-				gate = read
-				return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, err
-			}})
-			defer func() { _ = gate.Close() }()
-			err := RunWorker(root, result.InvocationID, gate, "dev")
+			var worker capturedWorker
+			result := mustStart(t, StartOptions{
+				Root: root, WorkDir: root, Agent: AgentMuse, Prompt: "private prompt", Env: os.Environ(),
+				LookPath: mockLookPath(binDir), VersionLookup: supportedVersionsLookup, launchWorker: captureWorker(t, &worker),
+			})
+			err := RunWorker(root, result.InvocationID, worker.gate, "dev")
 			if mode == "success" && err != nil {
 				t.Fatal(err)
 			}

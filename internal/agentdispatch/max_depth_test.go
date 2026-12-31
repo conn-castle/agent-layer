@@ -16,18 +16,18 @@ import (
 
 func intPtr(v int) *int { return &v }
 
-func stubWorkerCapture(t *testing.T, root string) (workerLauncher, func(runID string) workerRequest) {
+func startDepthTest(t *testing.T, root string, opts StartOptions) Result {
 	t.Helper()
-	launcher := fakeWorkerLauncher(nil)
-	readReq := func(runID string) workerRequest {
-		t.Helper()
-		var req workerRequest
-		if err := readJSON(filepath.Join(filepathForRun(root, runID), workerRequestFile), &req); err != nil {
-			t.Fatalf("read worker request for %s: %v", runID, err)
-		}
-		return req
-	}
-	return launcher, readReq
+	opts.Root, opts.WorkDir, opts.Agent = root, root, AgentCodex
+	opts.LookPath, opts.VersionLookup, opts.launchWorker = alwaysFound, supportedVersionsLookup, fakeWorkerLauncher(nil)
+	return mustStart(t, opts)
+}
+
+func continueDepthTest(t *testing.T, root string, opts ContinueOptions) Result {
+	t.Helper()
+	opts.Root, opts.WorkDir = root, root
+	opts.LookPath, opts.VersionLookup, opts.launchWorker = alwaysFound, supportedVersionsLookup, fakeWorkerLauncher(nil)
+	return mustContinue(t, opts)
 }
 
 func markInvocationTerminalConfirmed(t *testing.T, root string, runID string, handle string, state string, providerSessionID string) {
@@ -97,17 +97,12 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 	t.Parallel()
 	t.Run("tightens below repo default and forwards env", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-		launcher, readReq := stubWorkerCapture(t, root)
-		res := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review",
-			MaxDepth: intPtr(1), Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		res := startDepthTest(t, root, StartOptions{Prompt: "Review", MaxDepth: intPtr(1), Env: []string{}})
 		session := mustLoadSession(t, root, res.Handle)
 		if session.MaxDepth != 1 {
 			t.Fatalf("session.MaxDepth = %d, want 1", session.MaxDepth)
 		}
-		req := readReq(res.InvocationID)
+		req := mustLoadWorkerRequest(t, root, res.InvocationID)
 		if req.Depth != 1 || req.MaxDepth != 1 {
 			t.Fatalf("workerRequest depth/maxDepth = %d/%d, want 1/1", req.Depth, req.MaxDepth)
 		}
@@ -115,12 +110,7 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 
 	t.Run("omitting max-depth leaves session uncapped and omits AL_DISPATCH_MAX_DEPTH", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 2})
-		launcher, readReq := stubWorkerCapture(t, root)
-		res := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		res := startDepthTest(t, root, StartOptions{Prompt: "Review", Env: []string{}})
 		session := mustLoadSession(t, root, res.Handle)
 		if session.MaxDepth != 0 {
 			t.Fatalf("uncapped session.MaxDepth = %d, want 0", session.MaxDepth)
@@ -136,7 +126,7 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 		if strings.Contains(string(raw), "max_depth") {
 			t.Fatalf("uncapped session.json unexpectedly persisted max_depth: %s", raw)
 		}
-		req := readReq(res.InvocationID)
+		req := mustLoadWorkerRequest(t, root, res.InvocationID)
 		if req.Depth != 1 || req.MaxDepth != 0 {
 			t.Fatalf("uncapped workerRequest depth/maxDepth = %d/%d, want 1/0", req.Depth, req.MaxDepth)
 		}
@@ -161,17 +151,12 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 		requireDispatchExitCode(t, err, ExitNested)
 
 		// Starting at depth 1 with --max-depth 5 launches child at depth 2, where repo max_depth=2 blocks further dispatch.
-		launcher, readReq := stubWorkerCapture(t, root)
-		res := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review",
-			MaxDepth: intPtr(5), Env: []string{clients.EnvDispatchActive + "=1"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		res := startDepthTest(t, root, StartOptions{Prompt: "Review", MaxDepth: intPtr(5), Env: []string{clients.EnvDispatchActive + "=1"}})
 		session := mustLoadSession(t, root, res.Handle)
 		if session.MaxDepth != 5 {
 			t.Fatalf("session.MaxDepth = %d, want preserved explicit cap 5", session.MaxDepth)
 		}
-		req := readReq(res.InvocationID)
+		req := mustLoadWorkerRequest(t, root, res.InvocationID)
 		if req.MaxDepth != 2 {
 			t.Fatalf("workerRequest.MaxDepth = %d, want clamped repo cap 2", req.MaxDepth)
 		}
@@ -210,18 +195,12 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 		requireDispatchExitCode(t, err, ExitNested)
 
 		// Caller at depth 1 with inherited cap 2 requesting --max-depth 5 succeeds but clamps to 2.
-		launcher, readReq := stubWorkerCapture(t, root)
-		res := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review",
-			MaxDepth: intPtr(5),
-			Env:      []string{clients.EnvDispatchActive + "=1", clients.EnvDispatchMaxDepth + "=2"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		res := startDepthTest(t, root, StartOptions{Prompt: "Review", MaxDepth: intPtr(5), Env: []string{clients.EnvDispatchActive + "=1", clients.EnvDispatchMaxDepth + "=2"}})
 		session := mustLoadSession(t, root, res.Handle)
 		if session.MaxDepth != 2 {
 			t.Fatalf("session.MaxDepth = %d, want inherited clamp 2", session.MaxDepth)
 		}
-		req := readReq(res.InvocationID)
+		req := mustLoadWorkerRequest(t, root, res.InvocationID)
 		if req.Depth != 2 || req.MaxDepth != 2 {
 			t.Fatalf("workerRequest depth/maxDepth = %d/%d, want 2/2", req.Depth, req.MaxDepth)
 		}
@@ -274,13 +253,8 @@ func TestMaxDepthPropagatesAcrossRepositories(t *testing.T) {
 	repoA := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
 	repoB := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 5})
 
-	launcherA, readReqA := stubWorkerCapture(t, repoA)
-	resA := mustStart(t, StartOptions{
-		Root: repoA, WorkDir: repoA, Agent: AgentCodex, Prompt: "From A",
-		MaxDepth: intPtr(2), Env: []string{},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcherA,
-	})
-	reqA := readReqA(resA.InvocationID)
+	resA := startDepthTest(t, repoA, StartOptions{Prompt: "From A", MaxDepth: intPtr(2), Env: []string{}})
+	reqA := mustLoadWorkerRequest(t, repoA, resA.InvocationID)
 	childEnv := []string{
 		clients.EnvDispatchActive + "=" + strconv.Itoa(reqA.Depth),
 		clients.EnvDispatchMaxDepth + "=" + strconv.Itoa(reqA.MaxDepth),
@@ -288,13 +262,8 @@ func TestMaxDepthPropagatesAcrossRepositories(t *testing.T) {
 
 	// Child from repoA (depth=1, cap=2) starts in repoB (repo max_depth=5):
 	// allowed at depth 1, but inherits cap=2 rather than repoB's 5.
-	launcherB, readReqB := stubWorkerCapture(t, repoB)
-	resB := mustStart(t, StartOptions{
-		Root: repoB, WorkDir: repoB, Agent: AgentCodex, Prompt: "From B",
-		Env:      childEnv,
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcherB,
-	})
-	reqB := readReqB(resB.InvocationID)
+	resB := startDepthTest(t, repoB, StartOptions{Prompt: "From B", Env: childEnv})
+	reqB := mustLoadWorkerRequest(t, repoB, resB.InvocationID)
 	if reqB.Depth != 2 || reqB.MaxDepth != 2 {
 		t.Fatalf("repoB grandchild depth/maxDepth = %d/%d, want 2/2", reqB.Depth, reqB.MaxDepth)
 	}
@@ -311,13 +280,8 @@ func TestMaxDepthPropagatesAcrossRepositories(t *testing.T) {
 
 	// Uncapped worker from repoLow (max_depth=1) does not leak repoLow's default into repoB (max_depth=5).
 	repoLow := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 1})
-	launcherLow, readReqLow := stubWorkerCapture(t, repoLow)
-	resLow := mustStart(t, StartOptions{
-		Root: repoLow, WorkDir: repoLow, Agent: AgentCodex, Prompt: "Uncapped in low repo",
-		Env:      []string{},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcherLow,
-	})
-	reqLow := readReqLow(resLow.InvocationID)
+	resLow := startDepthTest(t, repoLow, StartOptions{Prompt: "Uncapped in low repo", Env: []string{}})
+	reqLow := mustLoadWorkerRequest(t, repoLow, resLow.InvocationID)
 	if reqLow.MaxDepth != 0 {
 		t.Fatalf("uncapped repoLow workerRequest.MaxDepth = %d, want 0", reqLow.MaxDepth)
 	}
@@ -325,14 +289,7 @@ func TestMaxDepthPropagatesAcrossRepositories(t *testing.T) {
 	// so it can still start in repoB (max_depth=5) while repoLow (max_depth=1) blocks it.
 	uncappedChildEnv := []string{clients.EnvDispatchActive + "=" + strconv.Itoa(reqLow.Depth)}
 	requireDispatchExitCode(t, Start(StartOptions{Root: repoLow, Agent: AgentCodex, Prompt: "Blocked in repoLow", Env: uncappedChildEnv}), ExitNested)
-	var outFromLowInB bytes.Buffer
-	if err := Start(StartOptions{
-		Root: repoB, WorkDir: repoB, Agent: AgentCodex, Prompt: "Allowed in repoB",
-		Stdout: &outFromLowInB, Env: uncappedChildEnv,
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcherB,
-	}); err != nil {
-		t.Fatalf("uncapped worker from repoLow should use repoB max_depth=5: %v", err)
-	}
+	startDepthTest(t, repoB, StartOptions{Prompt: "Allowed in repoB", Env: uncappedChildEnv})
 }
 
 func TestMaxDepthRejectsMalformedInheritedEnv(t *testing.T) {
@@ -359,13 +316,8 @@ func TestMaxDepthRejectsMalformedInheritedEnv(t *testing.T) {
 	}
 
 	// Empty string matches shared .mcp.json "${AL_DISPATCH_MAX_DEPTH:-}" in top-level sessions.
-	launcher, readReq := stubWorkerCapture(t, root)
-	res := mustStart(t, StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Top level",
-		Env:      []string{clients.EnvDispatchActive + "=0", clients.EnvDispatchMaxDepth + "="},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-	})
-	if got := readReq(res.InvocationID).MaxDepth; got != 0 {
+	res := startDepthTest(t, root, StartOptions{Prompt: "Top level", Env: []string{clients.EnvDispatchActive + "=0", clients.EnvDispatchMaxDepth + "="}})
+	if got := mustLoadWorkerRequest(t, root, res.InvocationID).MaxDepth; got != 0 {
 		t.Fatalf("workerRequest.MaxDepth = %d, want 0 (uncapped)", got)
 	}
 }
@@ -374,35 +326,19 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 	t.Parallel()
 	t.Run("plain start and continue after completed, failed, and cancelled turns", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-		launcher, readReq := stubWorkerCapture(t, root)
-		startRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Turn 1",
-			MaxDepth: intPtr(1), Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(startRes.InvocationID); req.MaxDepth != 1 {
+		startRes := startDepthTest(t, root, StartOptions{Prompt: "Turn 1", MaxDepth: intPtr(1), Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, startRes.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("turn 1 MaxDepth = %d, want 1", req.MaxDepth)
 		}
 
 		// Raise repo dispatch.max_depth to 5; persisted cap=1 must still hold across continuations.
-		cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
-		cfgBytes, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned fixture.
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(string(cfgBytes), "max_depth = 3", "max_depth = 5")), 0o600); err != nil { // #nosec G703 -- test-owned fixture config.
-			t.Fatal(err)
-		}
+		replaceDispatchConfigText(t, root, "max_depth = 3", "max_depth = 5")
 
 		lastRunID := startRes.InvocationID
 		for i, state := range []string{dispatchStateCompleted, dispatchStateFailed, dispatchStateCancelled} {
 			markInvocationTerminalConfirmed(t, root, lastRunID, startRes.Handle, state, "provider-session-1")
-			contRes := mustContinue(t, ContinueOptions{
-				Root: root, WorkDir: root, Handle: startRes.Handle, Prompt: "Follow up " + strconv.Itoa(i+2),
-				Env:      []string{},
-				LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-			})
-			if req := readReq(contRes.InvocationID); req.MaxDepth != 1 {
+			contRes := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Prompt: "Follow up " + strconv.Itoa(i+2), Env: []string{}})
+			if req := mustLoadWorkerRequest(t, root, contRes.InvocationID); req.MaxDepth != 1 {
 				t.Fatalf("continue after %s MaxDepth = %d, want persisted 1", state, req.MaxDepth)
 			}
 			lastRunID = contRes.InvocationID
@@ -411,20 +347,15 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 
 	t.Run("reserve + start --reservation and reserve --continue + continue --reservation", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-		launcher, readReq := stubWorkerCapture(t, root)
 
 		reserved := mustReserve(t, ReserveOptions{Root: root, Env: []string{}})
 
-		started := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Reserved turn 1",
-			MaxDepth: intPtr(1), Reservation: &reserved.Handle, Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		started := startDepthTest(t, root, StartOptions{Prompt: "Reserved turn 1", MaxDepth: intPtr(1), Reservation: &reserved.Handle, Env: []string{}})
 		session := mustLoadSession(t, root, started.Handle)
 		if session.MaxDepth != 1 {
 			t.Fatalf("reserved session.MaxDepth = %d, want 1", session.MaxDepth)
 		}
-		if req := readReq(started.InvocationID); req.MaxDepth != 1 {
+		if req := mustLoadWorkerRequest(t, root, started.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("reserved start MaxDepth = %d, want 1", req.MaxDepth)
 		}
 
@@ -432,67 +363,35 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 
 		contReserved := mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &started.Handle, Env: []string{}})
 
-		continued := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: started.Handle, Reservation: &contReserved.InvocationID,
-			Prompt: "Reserved turn 2", Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(continued.InvocationID); req.MaxDepth != 1 {
+		continued := continueDepthTest(t, root, ContinueOptions{Handle: started.Handle, Reservation: &contReserved.InvocationID, Prompt: "Reserved turn 2", Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, continued.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("reserved continue MaxDepth = %d, want persisted 1", req.MaxDepth)
 		}
 	})
 
 	t.Run("uncapped conversation honors raised repo max_depth on continue", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 1})
-		launcher, readReq := stubWorkerCapture(t, root)
-		startRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Turn 1",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(startRes.InvocationID); req.MaxDepth != 0 {
+		startRes := startDepthTest(t, root, StartOptions{Prompt: "Turn 1", Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, startRes.InvocationID); req.MaxDepth != 0 {
 			t.Fatalf("uncapped start MaxDepth = %d, want 0", req.MaxDepth)
 		}
 		markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-uncapped")
 
 		// Raise repo dispatch.max_depth from 1 to 3; continuing from depth 1 must succeed.
-		cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
-		cfgBytes, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned fixture.
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(string(cfgBytes), "max_depth = 1", "max_depth = 3")), 0o600); err != nil { // #nosec G703 -- test-owned fixture config.
-			t.Fatal(err)
-		}
+		replaceDispatchConfigText(t, root, "max_depth = 1", "max_depth = 3")
 
-		contRes := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Prompt: "Turn 2",
-			Env:      []string{clients.EnvDispatchActive + "=1"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(contRes.InvocationID); req.Depth != 2 || req.MaxDepth != 0 {
+		contRes := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Prompt: "Turn 2", Env: []string{clients.EnvDispatchActive + "=1"}})
+		if req := mustLoadWorkerRequest(t, root, contRes.InvocationID); req.Depth != 2 || req.MaxDepth != 0 {
 			t.Fatalf("uncapped continue depth/maxDepth = %d/%d, want 2/0", req.Depth, req.MaxDepth)
 		}
 	})
 
 	t.Run("lowering repo max_depth enforces tighter repo cap on continue without mutating session cap", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-		launcher, readReq := stubWorkerCapture(t, root)
-		startRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Turn 1",
-			MaxDepth: intPtr(2), Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		startRes := startDepthTest(t, root, StartOptions{Prompt: "Turn 1", MaxDepth: intPtr(2), Env: []string{}})
 		markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-2")
 
-		cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
-		cfgBytes, err := os.ReadFile(cfgPath) // #nosec G304 -- test-owned fixture.
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(string(cfgBytes), "max_depth = 3", "max_depth = 1")), 0o600); err != nil { // #nosec G703 -- test-owned fixture config.
-			t.Fatal(err)
-		}
+		replaceDispatchConfigText(t, root, "max_depth = 3", "max_depth = 1")
 
 		// Depth 1 is now blocked by lowered repo dispatch.max_depth = 1.
 		requireDispatchExitCode(t, Continue(ContinueOptions{
@@ -502,12 +401,8 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 
 		// Depth 0 still succeeds: workerRequest.MaxDepth is clamped to lowered repo cap (1)
 		// without permanently overwriting the conversation's stored explicit cap (2).
-		contRes := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Prompt: "Turn 2",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(contRes.InvocationID); req.MaxDepth != 1 {
+		contRes := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Prompt: "Turn 2", Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, contRes.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("continue MaxDepth = %d, want clamped repo cap 1", req.MaxDepth)
 		}
 		persisted := mustLoadSession(t, root, startRes.Handle)
@@ -519,12 +414,8 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 		// to 1 without overwriting session.MaxDepth (2).
 		markInvocationTerminalConfirmed(t, root, contRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-2")
 		contReserved := mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &startRes.Handle, Env: []string{}})
-		cont3Res := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Reservation: &contReserved.InvocationID,
-			Prompt: "Turn 3 reserved", Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(cont3Res.InvocationID); req.MaxDepth != 1 {
+		cont3Res := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Reservation: &contReserved.InvocationID, Prompt: "Turn 3 reserved", Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, cont3Res.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("continue --reservation MaxDepth = %d, want clamped repo cap 1", req.MaxDepth)
 		}
 		persisted = mustLoadSession(t, root, startRes.Handle)
@@ -538,102 +429,69 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 			Root: root,
 			Env:  []string{clients.EnvDispatchMaxDepth + "=3"},
 		})
-		start3 := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Reservation: &res3.Handle,
-			Prompt:   "Reserved under lowered repo cap",
-			Env:      []string{clients.EnvDispatchMaxDepth + "=3"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(start3.InvocationID); req.MaxDepth != 1 {
+		start3 := startDepthTest(t, root, StartOptions{Reservation: &res3.Handle, Prompt: "Reserved under lowered repo cap", Env: []string{clients.EnvDispatchMaxDepth + "=3"}})
+		if req := mustLoadWorkerRequest(t, root, start3.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("start --reservation worker MaxDepth = %d, want clamped repo cap 1", req.MaxDepth)
 		}
 		persisted3 := mustLoadSession(t, root, start3.Handle)
 		if persisted3.MaxDepth != 3 {
 			t.Fatalf("session.MaxDepth under temporary repo cap 1 = %d, want unclamped explicit cap 3", persisted3.MaxDepth)
 		}
-		if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(string(cfgBytes), "max_depth = 3", "max_depth = 4")), 0o600); err != nil { // #nosec G703 -- test-owned fixture config.
-			t.Fatal(err)
-		}
+		replaceDispatchConfigText(t, root, "max_depth = 1", "max_depth = 4")
 		markInvocationTerminalConfirmed(t, root, start3.InvocationID, start3.Handle, dispatchStateCompleted, "provider-session-3")
-		contAfterRestoreRes := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: start3.Handle, Prompt: "After repo restore",
-			Env:      []string{clients.EnvDispatchActive + "=2"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(contAfterRestoreRes.InvocationID); req.MaxDepth != 3 {
+		contAfterRestoreRes := continueDepthTest(t, root, ContinueOptions{Handle: start3.Handle, Prompt: "After repo restore", Env: []string{clients.EnvDispatchActive + "=2"}})
+		if req := mustLoadWorkerRequest(t, root, contAfterRestoreRes.InvocationID); req.MaxDepth != 3 {
 			t.Fatalf("continue after repo restore MaxDepth = %d, want 3", req.MaxDepth)
 		}
 	})
 
 	t.Run("continue persists tighter inherited cap across later uncapped turns", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 4})
-		launcher, readReq := stubWorkerCapture(t, root)
-		startRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Turn 1",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		startRes := startDepthTest(t, root, StartOptions{Prompt: "Turn 1", Env: []string{}})
 		markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-inherit-cont")
 
 		// Turn 2: ordinary Continue with inherited AL_DISPATCH_MAX_DEPTH=2 tightens and persists cap=2.
-		cont2Res := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Prompt: "Turn 2",
-			Env:      []string{clients.EnvDispatchMaxDepth + "=2"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		cont2Res := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Prompt: "Turn 2", Env: []string{clients.EnvDispatchMaxDepth + "=2"}})
 		session := mustLoadSession(t, root, startRes.Handle)
 		if session.MaxDepth != 2 {
 			t.Fatalf("session.MaxDepth after turn 2 = %d, want 2", session.MaxDepth)
 		}
-		if req := readReq(cont2Res.InvocationID); req.MaxDepth != 2 {
+		if req := mustLoadWorkerRequest(t, root, cont2Res.InvocationID); req.MaxDepth != 2 {
 			t.Fatalf("turn 2 MaxDepth = %d, want 2", req.MaxDepth)
 		}
 
 		// Turn 3: uncapped Continue still preserves persisted cap=2.
 		markInvocationTerminalConfirmed(t, root, cont2Res.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-inherit-cont")
-		cont3Res := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Prompt: "Turn 3",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(cont3Res.InvocationID); req.MaxDepth != 2 {
+		cont3Res := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Prompt: "Turn 3", Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, cont3Res.InvocationID); req.MaxDepth != 2 {
 			t.Fatalf("turn 3 MaxDepth = %d, want persisted 2", req.MaxDepth)
 		}
 
 		// Turn 4: reserved continuation with tighter inherited cap=1 persists cap=1.
 		markInvocationTerminalConfirmed(t, root, cont3Res.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-inherit-cont")
 		res4 := mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &startRes.Handle, Env: []string{}})
-		cont4Res := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Reservation: &res4.InvocationID,
-			Prompt: "Turn 4", Env: []string{clients.EnvDispatchMaxDepth + "=1"},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		cont4Res := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Reservation: &res4.InvocationID, Prompt: "Turn 4", Env: []string{clients.EnvDispatchMaxDepth + "=1"}})
 		session = mustLoadSession(t, root, startRes.Handle)
 		if session.MaxDepth != 1 {
 			t.Fatalf("session.MaxDepth after turn 4 = %d, want 1", session.MaxDepth)
 		}
-		if req := readReq(cont4Res.InvocationID); req.MaxDepth != 1 {
+		if req := mustLoadWorkerRequest(t, root, cont4Res.InvocationID); req.MaxDepth != 1 {
 			t.Fatalf("turn 4 MaxDepth = %d, want 1", req.MaxDepth)
 		}
 	})
 
 	t.Run("reserve under inherited cap preserves cap on uncapped start --reservation", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 4})
-		launcher, readReq := stubWorkerCapture(t, root)
 		reserved := mustReserve(t, ReserveOptions{
 			Root: root,
 			Env:  []string{clients.EnvDispatchActive + "=1", clients.EnvDispatchMaxDepth + "=2"},
 		})
-		started := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Reservation: &reserved.Handle,
-			Prompt: "Uncapped launcher", Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		started := startDepthTest(t, root, StartOptions{Reservation: &reserved.Handle, Prompt: "Uncapped launcher", Env: []string{}})
 		session := mustLoadSession(t, root, started.Handle)
 		if session.MaxDepth != 2 {
 			t.Fatalf("session.MaxDepth = %d, want creator cap 2", session.MaxDepth)
 		}
-		if req := readReq(started.InvocationID); req.MaxDepth != 2 {
+		if req := mustLoadWorkerRequest(t, root, started.InvocationID); req.MaxDepth != 2 {
 			t.Fatalf("workerRequest.MaxDepth = %d, want creator cap 2", req.MaxDepth)
 		}
 
@@ -650,11 +508,7 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 
 		// Passing a plain (non-reservation) capped conversation handle to start --reservation
 		// must report ExitReservationNotFound (80), not ExitNested (75).
-		plainRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Plain capped conversation",
-			MaxDepth: intPtr(1), Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		plainRes := startDepthTest(t, root, StartOptions{Prompt: "Plain capped conversation", MaxDepth: intPtr(1), Env: []string{}})
 		requireDispatchExitCode(t, Start(StartOptions{
 			Root: root, WorkDir: root, Agent: AgentCodex, Reservation: &plainRes.Handle,
 			Prompt: "Not a start reservation",
@@ -664,12 +518,7 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 
 	t.Run("reserve --continue under inherited cap preserves cap on uncapped continue --reservation", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 4})
-		launcher, readReq := stubWorkerCapture(t, root)
-		startRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Uncapped start",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		startRes := startDepthTest(t, root, StartOptions{Prompt: "Uncapped start", Env: []string{}})
 		markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-cont-res-cap")
 
 		reserved := mustReserve(t, ReserveOptions{
@@ -677,28 +526,19 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 			Env: []string{clients.EnvDispatchActive + "=1", clients.EnvDispatchMaxDepth + "=2"},
 		})
 
-		continued := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Reservation: &reserved.InvocationID,
-			Prompt: "Uncapped continue launcher", Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		continued := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Reservation: &reserved.InvocationID, Prompt: "Uncapped continue launcher", Env: []string{}})
 		session := mustLoadSession(t, root, startRes.Handle)
 		if session.MaxDepth != 2 {
 			t.Fatalf("session.MaxDepth = %d, want creator cap 2", session.MaxDepth)
 		}
-		if req := readReq(continued.InvocationID); req.MaxDepth != 2 {
+		if req := mustLoadWorkerRequest(t, root, continued.InvocationID); req.MaxDepth != 2 {
 			t.Fatalf("workerRequest.MaxDepth = %d, want creator cap 2", req.MaxDepth)
 		}
 	})
 
 	t.Run("idempotent reserve --continue retry tightens pending session cap", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 4})
-		launcher, readReq := stubWorkerCapture(t, root)
-		startRes := mustStart(t, StartOptions{
-			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Uncapped start",
-			Env:      []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
+		startRes := startDepthTest(t, root, StartOptions{Prompt: "Uncapped start", Env: []string{}})
 		markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-pending-tighten")
 
 		// First reserve --continue is uncapped.
@@ -718,12 +558,8 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 		}
 
 		// Uncapped continue --reservation still inherits the tightened cap=2.
-		continued := mustContinue(t, ContinueOptions{
-			Root: root, WorkDir: root, Handle: startRes.Handle, Reservation: &retryRes.InvocationID,
-			Prompt: "Launch after pending tighten", Env: []string{},
-			LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-		})
-		if req := readReq(continued.InvocationID); req.MaxDepth != 2 {
+		continued := continueDepthTest(t, root, ContinueOptions{Handle: startRes.Handle, Reservation: &retryRes.InvocationID, Prompt: "Launch after pending tighten", Env: []string{}})
+		if req := mustLoadWorkerRequest(t, root, continued.InvocationID); req.MaxDepth != 2 {
 			t.Fatalf("workerRequest.MaxDepth = %d, want 2", req.MaxDepth)
 		}
 	})
@@ -732,12 +568,7 @@ func TestMaxDepthPersistsAcrossContinueAndReservations(t *testing.T) {
 func TestClaimChecksTightenedSessionCapUnderLock(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 4})
-	launcher, _ := stubWorkerCapture(t, root)
-	startRes := mustStart(t, StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Turn 1",
-		MaxDepth: intPtr(2), Env: []string{},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-	})
+	startRes := startDepthTest(t, root, StartOptions{Prompt: "Turn 1", MaxDepth: intPtr(2), Env: []string{}})
 	markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-lock-cap")
 
 	// Ordinary claimConversationWithMaxDepth rejects a depth-2 caller against session.MaxDepth=2 without mutating active claim.
@@ -769,12 +600,7 @@ func TestClaimChecksTightenedSessionCapUnderLock(t *testing.T) {
 func TestContinueRejectsAtSessionCapBeforeHousekeepingWrites(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-	launcher, _ := stubWorkerCapture(t, root)
-	startRes := mustStart(t, StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Turn 1",
-		MaxDepth: intPtr(1), Env: []string{},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-	})
+	startRes := startDepthTest(t, root, StartOptions{Prompt: "Turn 1", MaxDepth: intPtr(1), Env: []string{}})
 	markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-early-cap")
 
 	// Reserve a continuation and backdate its expiry so housekeeping under the session lock would retire it.
@@ -825,14 +651,9 @@ func TestContinueRejectsAtSessionCapBeforeHousekeepingWrites(t *testing.T) {
 func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-	launcher, _ := stubWorkerCapture(t, root)
 
 	// Set up a completed conversation, an unstarted start reservation, and a continuation reservation at depth 0.
-	completedRes := mustStart(t, StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Initial",
-		Env:      []string{},
-		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launcher,
-	})
+	completedRes := startDepthTest(t, root, StartOptions{Prompt: "Initial", Env: []string{}})
 	markInvocationTerminalConfirmed(t, root, completedRes.InvocationID, completedRes.Handle, dispatchStateCompleted, "provider-session-cap")
 
 	startReserved := mustReserve(t, ReserveOptions{Root: root, Env: []string{}})

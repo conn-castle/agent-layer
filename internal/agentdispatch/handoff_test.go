@@ -46,33 +46,18 @@ done`
 			writeDispatchStub(t, binDir, "agy", tc.script)
 			t.Setenv("PATH", testPath(binDir))
 			t.Setenv("AL_TEST_LOG", filepath.Join(root, "provider-args"))
-			var gate *os.File
-			launcher := func(string, string, string) (launchedWorker, error) {
-				read, worker, err := gatedWorker()
-				if err != nil {
-					return launchedWorker{}, err
-				}
-				gate = read
-				t.Cleanup(func() { _ = read.Close() })
-				return worker, nil
-			}
-			var out bytes.Buffer
-			if err := Start(StartOptions{
-				Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "handoff", Stdout: &out,
+			var worker capturedWorker
+			launcher := captureWorker(t, &worker)
+			response := mustStart(t, StartOptions{
+				Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "handoff",
 				Env: os.Environ(), LookPath: mockLookPath(binDir), launchWorker: launcher,
 				VersionLookup: supportedVersionsLookup,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			var response Result
-			if err := json.Unmarshal(out.Bytes(), &response); err != nil {
-				t.Fatal(err)
-			}
+			})
 			session := mustLoadSession(t, root, response.Handle)
-			if err := RunWorker(root, session.RunID, gate, "dev"); err == nil || !strings.Contains(err.Error(), tc.reason) {
+			if err := RunWorker(root, session.RunID, worker.gate, "dev"); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("worker failure = %v, want %q", err, tc.reason)
 			}
-			out.Reset()
+			var out bytes.Buffer
 			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}), ExitTargetFailure)
 			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateFailed || response.ResultPath != "" || response.PromptDelivery != tc.delivery {
 				t.Fatalf("failed handoff published a result or wrong delivery: %s, %v", out.String(), err)
@@ -93,20 +78,16 @@ done`
 				t.Fatal(err)
 			}
 			session = mustLoadSession(t, root, session.Name)
-			if err := RunWorker(root, session.RunID, gate, "dev"); err != nil {
+			if err := RunWorker(root, session.RunID, worker.gate, "dev"); err != nil {
 				t.Fatal(err)
 			}
 			assertFileHasACPSessionResume(t, filepath.Join(root, "provider-args"), id)
-			out.Reset()
-			if err := Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}); err != nil {
-				t.Fatal(err)
+			response = mustWait(t, WaitRequest{Root: root, ID: session.Name})
+			if response.State != dispatchStateCompleted {
+				t.Fatalf("continued handoff = %#v", response)
 			}
-			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateCompleted {
-				t.Fatalf("continued handoff = %s, %v", out.String(), err)
-			}
-			answer, err := os.ReadFile(response.ResultPath) // #nosec G304 -- test-owned dispatch result.
-			if err != nil || string(answer) != "continued" {
-				t.Fatalf("continued answer = %q, %v", answer, err)
+			if answer := readTestFile(t, response.ResultPath); answer != "continued" {
+				t.Fatalf("continued answer = %q", answer)
 			}
 		})
 	}
@@ -328,23 +309,20 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 	const terminalPrefix = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
 
 	for _, tc := range []struct {
-		name           string
-		script         string
-		wantPrimary    string
-		waitForEvent   string
-		triggerFromEnd bool
+		name         string
+		script       string
+		wantPrimary  string
+		waitForEvent string
 	}{
 		{
-			name:           "abandon unproven with open stderr",
-			script:         terminalPrefix + `exec 1>&-; printf 'provider stderr line\n' >&2; sleep 30`,
-			waitForEvent:   `"complete"`,
-			triggerFromEnd: true,
+			name:         "abandon unproven with open stderr",
+			script:       terminalPrefix + `exec 1>&-; printf 'provider stderr line\n' >&2; sleep 30`,
+			waitForEvent: `"complete"`,
 		},
 		{
-			name:           "abandon unproven with open stdout and stderr",
-			script:         terminalPrefix + `printf 'provider stderr line\n' >&2; sleep 30`,
-			waitForEvent:   `"complete"`,
-			triggerFromEnd: true,
+			name:         "abandon unproven with open stdout and stderr",
+			script:       terminalPrefix + `printf 'provider stderr line\n' >&2; sleep 30`,
+			waitForEvent: `"complete"`,
 		},
 		{
 			name:        "abandon unproven preserves prior semantic failure",
@@ -360,7 +338,7 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			var observed func(RunRecord) bool
-			if tc.triggerFromEnd {
+			if tc.waitForEvent != "" {
 				observed = func(record RunRecord) bool {
 					return fileContains(record.StderrPath, "provider stderr line") && fileContains(record.EventsPath, tc.waitForEvent)
 				}
@@ -370,11 +348,8 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 			if tc.wantPrimary != "" && !strings.Contains(err.Error(), tc.wantPrimary) {
 				t.Fatalf("expected primary failure %q in: %v", tc.wantPrimary, err)
 			}
-			if tc.triggerFromEnd {
-				stderrCaptured, readErr := os.ReadFile(run.Record.StderrPath) // #nosec G304 -- test-owned run directory.
-				if readErr != nil || !strings.Contains(string(stderrCaptured), "provider stderr line") {
-					t.Fatalf("captured stderr = %q, %v", stderrCaptured, readErr)
-				}
+			if tc.waitForEvent != "" {
+				assertFileContains(t, run.Record.StderrPath, "provider stderr line")
 			}
 		})
 	}
@@ -442,22 +417,14 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
-			if err := os.WriteFile(fixturePath, []byte(tc.payload), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, fixturePath, tc.payload, 0o600)
 			wantSize := int64(len(tc.payload))
 			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath}, Env: os.Environ(), Provider: AgentCodex}
 			_ = runUnprovenTermination(t, command, nil, run, root, func(record RunRecord) bool {
 				info, statErr := os.Stat(record.StdoutPath)
 				return statErr == nil && info.Size() >= wantSize && fileContains(record.EventsPath, runtimeSessionID)
 			})
-			eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
-			if readErr != nil {
-				t.Fatalf("read events: %v", readErr)
-			}
-			if strings.Contains(string(eventsData), invalidStructuredEvent) {
-				t.Fatalf("forced pipe close during trailing JSONL read emitted spurious %q diagnostic: %s", invalidStructuredEvent, eventsData)
-			}
+			assertFileDoesNotContain(t, run.Record.EventsPath, invalidStructuredEvent)
 		})
 	}
 

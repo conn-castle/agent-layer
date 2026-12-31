@@ -365,15 +365,9 @@ func sessionMCPWrapperArgsWithSpec(runDir string, serverName string, specPath st
 
 func codexSessionMCPConfigArg(runDir string, staged stagedSessionMCP, serverName string) string {
 	args := sessionMCPWrapperArgsWithSpec(runDir, serverName, staged.SpecPath, staged.Digest, false)
-	quotedArgs := make([]string, len(args))
-	for i, arg := range args {
-		quotedArgs[i] = tomlpatch.FormatValue(arg)
-	}
 	return fmt.Sprintf(
-		"mcp_servers.%s={command=%s,args=[%s],required=true,default_tools_approval_mode=\"approve\"}",
-		serverName,
-		tomlpatch.FormatValue(staged.Executable),
-		strings.Join(quotedArgs, ","),
+		`mcp_servers.%s={command=%s,args=%s,required=true,default_tools_approval_mode="approve"}`,
+		serverName, tomlpatch.FormatValue(staged.Executable), tomlpatch.FormatValue(args),
 	)
 }
 

@@ -9,9 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -111,7 +111,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err != nil {
 		return err
 	}
-	current, err := resolveWaitRun(req.Root, session.Name)
+	current, err := currentSessionRun(req.Root, session)
 	if err != nil {
 		return err
 	}
@@ -173,31 +173,10 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	})
 }
 
-// buildProviderCommand builds a command without per-session overrides or a
-// separate workspace root.
-func buildProviderCommand(
-	target targetMeta,
-	project *config.ProjectConfig,
-	env []string,
-	prompt []byte,
-	model string,
-	effort string,
-	targetPinned bool,
-	mode string,
-	sessionID string,
-	run *dispatchRun,
-	diagnostics io.Writer,
+func buildProviderCommand(target targetMeta, project *config.ProjectConfig, env []string, prompt []byte,
+	model, effort string, targetPinned bool, mode, sessionID string, run *dispatchRun, diagnostics io.Writer,
 ) (providerCommand, error) {
 	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, sessionOverrides{}, run, diagnostics)
-}
-
-// resolveWaitRun returns the current invocation of the conversation handle.
-func resolveWaitRun(root string, handle string) (RunRecord, error) {
-	session, err := loadSession(root, handle)
-	if err != nil {
-		return RunRecord{}, err
-	}
-	return currentSessionRun(root, session)
 }
 
 // mustDispatch runs one dispatch entry point against a private stdout and
@@ -251,19 +230,22 @@ func mustOutput(t *testing.T, req OutputRequest) outputResult {
 func mustLoadRun(t *testing.T, root, runID string) RunRecord {
 	t.Helper()
 	record, err := loadRunRecord(root, runID)
-	if err != nil {
-		t.Fatalf("load run %s: %v", runID, err)
-	}
+	mustNoErr(t, err)
 	return record
 }
 
 func mustLoadSession(t *testing.T, root, name string) Session {
 	t.Helper()
 	session, err := loadSession(root, name)
-	if err != nil {
-		t.Fatalf("load session %s: %v", name, err)
-	}
+	mustNoErr(t, err)
 	return session
+}
+
+func mustLoadWorkerRequest(t *testing.T, root, runID string) workerRequest {
+	t.Helper()
+	var req workerRequest
+	mustNoErr(t, readJSON(filepath.Join(filepathForRun(root, runID), workerRequestFile), &req))
+	return req
 }
 
 // gatedWorker stands in for a spawned worker: it reports the test process as
@@ -275,6 +257,31 @@ func gatedWorker() (*os.File, launchedWorker, error) {
 		return nil, launchedWorker{}, err
 	}
 	return read, launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+}
+
+type capturedWorker struct {
+	runID string
+	gate  *os.File
+}
+
+// captureWorker keeps the gate available for a synchronous RunWorker or a
+// publication check. Each launch gets a separate pipe, even on retries.
+func captureWorker(t *testing.T, dst *capturedWorker) workerLauncher {
+	t.Helper()
+	return func(_ string, id string, _ string) (launchedWorker, error) {
+		read, worker, err := gatedWorker()
+		if err != nil {
+			return launchedWorker{}, err
+		}
+		t.Cleanup(func() {
+			_ = read.Close()
+			_ = worker.gate.Close()
+		})
+		if dst != nil {
+			*dst = capturedWorker{runID: id, gate: read}
+		}
+		return worker, nil
+	}
 }
 
 // drainedWorker is a gatedWorker whose authorization is consumed and discarded.
@@ -299,56 +306,46 @@ func refuseWorkerLaunch(t *testing.T, reason string) workerLauncher {
 	}
 }
 
-// runUnprovenTermination runs command and, once observed reports true for its
-// run record, requests termination against a mismatched process start identity.
-// That deterministically enters abandonUnproven while the provider's pipes are
-// open. A nil observed leaves requesting termination to the runner. It requires
-// the resulting error to report the unproven group without any noise from the
-// forced pipe closure, and reaps the provider when the test ends.
-func runUnprovenTermination(t *testing.T, command providerCommand, prompt []byte, run *dispatchRun, root string, observed func(RunRecord) bool) error {
+// Force the unproven-termination path by mismatching the process identity.
+// If ready is nil the runner's own failure triggers termination.
+func runUnprovenTermination(t *testing.T, command providerCommand, prompt []byte, run *dispatchRun, root string, ready func(RunRecord) bool) error {
 	t.Helper()
-	var pid int
-	var timedOut atomic.Bool
 	var trigger sync.WaitGroup
-	stopTrigger := make(chan struct{})
-	t.Cleanup(func() {
-		close(stopTrigger)
-		trigger.Wait()
-		if pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			var status syscall.WaitStatus
-			_, _ = syscall.Wait4(pid, &status, 0, nil)
-		}
-	})
+	var observed bool
 	_, err := executeProviderWithTermination(command, prompt, run, root, nil, func(string) error { return nil },
-		func(_ *exec.Cmd, record RunRecord, _ time.Duration) (*providerTermination, error) {
-			pid = record.PID
+		func(cmd *exec.Cmd, record RunRecord, _ time.Duration) (*providerTermination, error) {
+			pid := cmd.Process.Pid
+			t.Cleanup(func() {
+				trigger.Wait()
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				var status syscall.WaitStatus
+				_, _ = syscall.Wait4(pid, &status, 0, nil)
+			})
 			group := ownedProviderProcessGroup{pid: record.PID, pgid: record.ProcessGroupID, start: record.ProcessStartIdentity + "-unproven"}
 			termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
-			if observed == nil {
-				return termination, nil
+			if ready != nil {
+				trigger.Go(func() {
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if ready(record) {
+							observed = true
+							break
+						}
+						select {
+						case <-t.Context().Done():
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+					termination.request()
+				})
 			}
-			trigger.Go(func() {
-				deadline := time.Now().Add(5 * time.Second)
-				for !observed(record) {
-					if !time.Now().Before(deadline) {
-						timedOut.Store(true)
-						break
-					}
-					select {
-					case <-stopTrigger:
-						return
-					case <-time.After(10 * time.Millisecond):
-					}
-				}
-				termination.request()
-			})
 			return termination, nil
 		},
 	)
 	trigger.Wait()
-	if timedOut.Load() {
-		t.Fatalf("timed out waiting for provider output before requesting termination: %v", err)
+	if ready != nil && !observed {
+		t.Fatalf("did not observe provider output before requesting termination: %v", err)
 	}
 	requireDispatchExitCode(t, err, ExitTargetFailure)
 	var unproven *unprovenProviderTerminationError

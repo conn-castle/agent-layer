@@ -24,7 +24,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
-	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 func writeMCPConfigFile(t *testing.T, dir string, name string, content string) string {
@@ -49,25 +48,6 @@ func isolateSessionMCPCacheDir(t *testing.T) string {
 
 func supportedVersionsLookup(_ string, agent string) (string, error) {
 	return supportedProviderVersions[agent], nil
-}
-
-func sessionMCPFakeWorkerLauncher(t *testing.T) workerLauncher {
-	t.Helper()
-	return func(string, string, string) (launchedWorker, error) {
-		readPipe, writePipe, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		t.Cleanup(func() {
-			_ = readPipe.Close()
-			_ = writePipe.Close()
-		})
-		return launchedWorker{
-			gate:          writePipe,
-			pid:           os.Getpid(),
-			startIdentity: processStartIdentity(os.Getpid()),
-		}, nil
-	}
 }
 
 func TestBuildOptionsReportsSessionMCPServerSupport(t *testing.T) {
@@ -552,7 +532,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "First turn",
 		Reservation: &reservation.Handle, MCPConfigs: []string{mcpCfg},
 		Stdout: &startOut, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: sessionMCPFakeWorkerLauncher(t),
+		launchWorker: captureWorker(t, nil),
 	})
 	if err != nil {
 		t.Fatalf("reserved Start with --mcp-config: %v", err)
@@ -593,7 +573,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	contRes := mustContinue(t, ContinueOptions{
 		Root: root, WorkDir: root, Handle: reservation.Handle, Prompt: "Retry turn",
 		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: sessionMCPFakeWorkerLauncher(t),
+		launchWorker: captureWorker(t, nil),
 	})
 	afterContinue := mustLoadSession(t, root, reservation.Handle)
 	if err := hydrateSessionMCPServers(root, &afterContinue); err != nil {
@@ -636,7 +616,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	if err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Handle: reservation.Handle, Prompt: "Should fail closed",
 		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: sessionMCPFakeWorkerLauncher(t),
+		launchWorker: captureWorker(t, nil),
 	}); err == nil {
 		t.Fatal("Continue succeeded despite missing private session MCP spec")
 	}
@@ -653,7 +633,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	otherResult := mustStart(t, StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Unrelated conversation",
 		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: sessionMCPFakeWorkerLauncher(t),
+		launchWorker: captureWorker(t, nil),
 	})
 	otherSession := mustLoadSession(t, root, otherResult.Handle)
 	if otherSession.SessionMCPID != "" || otherSession.SessionMCPDigest != "" {
@@ -1136,12 +1116,11 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 
 func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 	// 1. TOML basic string escaping must never emit Go-only \xNN escapes.
-	got := tomlpatch.FormatValue("/tmp/a\"b\\c\x01\n日本語")
-	if strings.Contains(got, `\x`) {
-		t.Fatalf("tomlpatch.FormatValue emitted invalid TOML escape: %s", got)
-	}
-	if got != `"/tmp/a\"b\\c\u0001\n日本語"` {
-		t.Fatalf("tomlpatch.FormatValue = %s", got)
+	const path = "/tmp/a\"b\\c\x01\n日本語"
+	const quoted = `"/tmp/a\"b\\c\u0001\n日本語"`
+	got := codexSessionMCPConfigArg(path, stagedSessionMCP{Executable: path}, "wf")
+	if strings.Contains(got, `\x`) || !strings.Contains(got, "command="+quoted+",") || strings.Count(got, quoted) != 2 {
+		t.Fatalf("invalid TOML escaping in Codex command or args: %s", got)
 	}
 
 	// 2. Wrapper must reject path-traversal --server before creating or writing handshake files.

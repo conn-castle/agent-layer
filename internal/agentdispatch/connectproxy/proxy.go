@@ -83,7 +83,7 @@ func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {
 	// Bound the entire request, including read-ahead on an unterminated
 	// line. Any buffered tunnel payload is forwarded before direct relay.
 	br := bufio.NewReaderSize(io.LimitReader(client, isolatedProxyMaxHeaderBytes+1), isolatedProxyMaxHeaderBytes)
-	if status := p.validateConnect(br); status != "" {
+	if status := p.ValidateConnect(br); status != "" {
 		writeConnectResponse(client, status)
 		return
 	}
@@ -112,7 +112,9 @@ func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {
 	Relay(client, upstream, isolatedProxyIdleTimeout)
 }
 
-func (p *Proxy) validateConnect(br *bufio.Reader) string {
+// ValidateConnect reads the CONNECT headers and returns an HTTP rejection
+// status, or an empty string if the requested destination is allowed.
+func (p *Proxy) ValidateConnect(br *bufio.Reader) string {
 	remaining := isolatedProxyMaxHeaderBytes
 	readLine := func() (string, string) {
 		line, err := br.ReadSlice('\n')

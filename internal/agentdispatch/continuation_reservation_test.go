@@ -269,10 +269,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 	}
 
 	// Verify the worker request preserved session metadata.
-	var req workerRequest
-	if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &req); err != nil {
-		t.Fatal(err)
-	}
+	req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 	if req.Mode != dispatchModeResume || req.Model != "test-model" || req.Effort != "high" || !req.TargetPinned {
 		t.Fatalf("worker request did not preserve session configuration: %#v", req)
 	}
@@ -758,10 +755,7 @@ func TestContinuationReservationRetrySafeFreshMode(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("continue retry-safe reservation failed: %v", err)
 	}
-	var req workerRequest
-	if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &req); err != nil {
-		t.Fatal(err)
-	}
+	req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 	if req.Mode != dispatchModeFresh || launches.Load() != 1 {
 		t.Fatalf("retry-safe continuation request = %#v, launches=%d, want fresh mode", req, launches.Load())
 	}
@@ -954,10 +948,7 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 				t.Fatalf("claude continuation reservation did not populate LineagePath: %#v", rec)
 			}
 
-			var req workerRequest
-			if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &req); err != nil {
-				t.Fatal(err)
-			}
+			req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 			if req.Mode != dispatchModeResume || req.Model != "test-model" || req.Effort != "high" || !req.TargetPinned {
 				t.Fatalf("%s worker request = %#v", tc.agent, req)
 			}
@@ -1449,10 +1440,9 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			// For ordinary continue, simulate a crash after the terminal
 			// write but before recording confirmation of the fenced run.
-			var stdout bytes.Buffer
 			opts := ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "Retry without provider ID",
-				Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
+				Env: []string{}, LookPath: alwaysFound,
 				VersionLookup: supportedVersionsLookup,
 				launchWorker:  fakeWorkerLauncher(nil),
 			}
@@ -1460,17 +1450,8 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 				reservation := reserveContinuationInTest(t, root, session.Name)
 				opts.Reservation = &reservation.InvocationID
 			}
-			if err := Continue(opts); err != nil {
-				t.Fatal(err)
-			}
-			var result Result
-			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-				t.Fatal(err)
-			}
-			var request workerRequest
-			if err := readJSON(filepath.Join(filepathForRun(root, result.InvocationID), workerRequestFile), &request); err != nil {
-				t.Fatal(err)
-			}
+			result := mustContinue(t, opts)
+			request := mustLoadWorkerRequest(t, root, result.InvocationID)
 			mapping, err := loadSession(root, session.Name)
 			if err != nil || mapping.ProviderSessionID != "" || mapping.State != sessionStatePending || request.Mode != dispatchModeFresh {
 				t.Fatalf("continued with a provisional provider ID: %#v, mode %s, err %v", mapping, request.Mode, err)

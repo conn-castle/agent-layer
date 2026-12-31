@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,22 +21,13 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 	t.Setenv("PATH", testPath(binDir))
 	t.Setenv("AL_TEST_LOG", providerLog)
 
-	var gate *os.File
-	launcher := func(string, string, string) (launchedWorker, error) {
-		read, worker, err := gatedWorker()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		gate = read
-		return worker, nil
-	}
+	var worker capturedWorker
 	response := mustStart(t, StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
 		Env: []string{"PATH=" + testPath(binDir)}, LookPath: alwaysFound,
 		VersionLookup: supportedVersionsLookup,
-		launchWorker:  launcher,
+		launchWorker:  captureWorker(t, &worker),
 	})
-	t.Cleanup(func() { _ = gate.Close() })
 
 	session := mustLoadSession(t, root, response.Handle)
 	runID := session.RunID
@@ -49,7 +39,7 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 		t.Fatalf("Start did not publish a worker request for the handle it returned: %v", err)
 	}
 
-	if err := RunWorker(root, runID, gate, "dev"); err != nil {
+	if err := RunWorker(root, runID, worker.gate, "dev"); err != nil {
 		t.Fatalf("authorized worker failed to execute its published invocation: %v", err)
 	}
 	record := mustLoadRun(t, root, runID)
@@ -72,29 +62,11 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 	}
 
 	// A second worker for the same invocation must not reach the provider again.
-	before, err := os.ReadFile(providerLog) // #nosec G304 -- test-owned path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	replayGateRead, replayGateWrite, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = replayGateRead.Close() }()
-	if _, err := replayGateWrite.Write([]byte{1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := replayGateWrite.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunWorker(root, runID, replayGateRead, "dev"); err == nil {
+	before := readTestFile(t, providerLog)
+	if err := RunWorker(root, runID, bytes.NewReader([]byte{1}), "dev"); err == nil {
 		t.Fatal("a consumed invocation was executed a second time")
 	}
-	after, err := os.ReadFile(providerLog) // #nosec G304 -- test-owned path.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
+	if readTestFile(t, providerLog) != before {
 		t.Fatal("replayed worker invoked the provider again")
 	}
 }
@@ -111,26 +83,8 @@ func TestWorkerRejectsAnInvocationItWasNotPreparedFor(t *testing.T) {
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	request := workerRequest{Root: filepath.Join(root, "other-project"), RunID: run.Record.ID, Prompt: []byte("Review this")}
-	data, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(run.Dir, workerRequestFile), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	gateRead, gateWrite, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = gateRead.Close() }()
-	if _, err := gateWrite.Write([]byte{1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := gateWrite.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunWorker(root, run.Record.ID, gateRead, "dev"); err == nil {
+	mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, workerRequestFile), request))
+	if err := RunWorker(root, run.Record.ID, bytes.NewReader([]byte{1}), "dev"); err == nil {
 		t.Fatal("worker executed a request prepared for another project")
 	}
 	record := mustLoadRun(t, root, run.Record.ID)

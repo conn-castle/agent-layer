@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
@@ -1293,21 +1293,17 @@ esac
 	// the fake provider path in place of the image's /opt/al/bin/claude.
 	start := func(prompt string) RunRecord {
 		t.Helper()
-		var out bytes.Buffer
-		mustNoErr(t, Start(StartOptions{
+		started := mustStart(t, StartOptions{
 			Root: root, Agent: AgentClaude, Sandbox: SandboxIsolated, Prompt: prompt,
-			Stdout: &out, Env: env, launchWorker: fakeWorkerLauncher(nil),
-		}))
-		rec, err := loadRunRecord(root, decodeResultJSON(t, out.Bytes()).InvocationID)
-		mustNoErr(t, err)
-		return rec
+			Env: env, launchWorker: fakeWorkerLauncher(nil),
+		})
+		return mustLoadRun(t, root, started.InvocationID)
 	}
 	rec := start("hello")
 	if rec.Sandbox != SandboxIsolated || rec.IsolatedHomeID == "" {
 		t.Fatalf("fresh isolated record missing fields: %+v", rec)
 	}
-	sess, err := loadSession(root, rec.Name)
-	mustNoErr(t, err)
+	sess := mustLoadSession(t, root, rec.Name)
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
 	img, err := provisionIsolatedImage(root, rec.ID, AgentClaude, "dev", env)
@@ -1396,14 +1392,11 @@ esac
 	requireDispatchExitCode(t, Continue(ContinueOptions{
 		Root: root, Handle: rec.Name, Sandbox: SandboxHost, Prompt: "turn2", Env: env,
 	}), ExitUsage)
-	var contOut bytes.Buffer
-	mustNoErr(t, Continue(ContinueOptions{
+	contRes := mustContinue(t, ContinueOptions{
 		Root: root, Handle: rec.Name, Sandbox: SandboxIsolated, Prompt: "HANG",
-		Stdout: &contOut, Env: env, launchWorker: fakeWorkerLauncher(nil),
-	}))
-	contRes := decodeResultJSON(t, contOut.Bytes())
-	rec2, err := loadRunRecord(root, contRes.InvocationID)
-	mustNoErr(t, err)
+		Env: env, launchWorker: fakeWorkerLauncher(nil),
+	})
+	rec2 := mustLoadRun(t, root, contRes.InvocationID)
 	if rec2.Sandbox != SandboxIsolated || rec2.IsolatedHomeID != rec.IsolatedHomeID {
 		t.Fatalf("continuation did not inherit isolated home: %+v", rec2)
 	}
@@ -1426,17 +1419,19 @@ esac
 	tools := newMCPTestTools(root, env...)
 	tools.launchWorker = fakeWorkerLauncher(nil)
 	mcpClient := newMCPTestSession(t, tools)
-	var cliFork, mcpFork Result
-	var forkWG sync.WaitGroup
-	forkWG.Go(func() {
-		cliFork = mustDispatch[Result](t, func(w io.Writer) error {
-			return Fork(ForkOptions{Root: root, Handle: rec.Name, Sandbox: SandboxIsolated, FromInvocationID: &rec.ID, Prompt: "cli", Stdout: w, Env: env, launchWorker: fakeWorkerLauncher(nil)})
+	var out bytes.Buffer
+	forkDone := make(chan error, 1)
+	go func() {
+		forkDone <- Fork(ForkOptions{
+			Root: root, Handle: rec.Name, Sandbox: SandboxIsolated, FromInvocationID: &rec.ID,
+			Prompt: "cli", Stdout: &out, Env: env, launchWorker: fakeWorkerLauncher(nil),
 		})
-	})
-	forkWG.Go(func() {
-		mcpFork = decodeToolResult(t, callMCPTool(t, mcpClient, ToolFork, forkInput{Handle: rec.Name, Prompt: "mcp"}))
-	})
-	forkWG.Wait()
+	}()
+	reply, err := mcpClient.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolFork, Arguments: forkInput{Handle: rec.Name, Prompt: "mcp"}})
+	mustNoErr(t, <-forkDone)
+	mustNoErr(t, err)
+	cliFork := decodeResultJSON(t, out.Bytes())
+	mcpFork := decodeToolResult(t, reply)
 	require.NotEqual(t, cliFork.Handle, mcpFork.Handle)
 	// finish runs a published invocation to completion; its prompt names the marker it leaves behind.
 	finish := func(id, mode, prompt string) string {
@@ -1541,9 +1536,8 @@ esac
 		return res
 	}
 	// Cancelling a child leaves the running parent alone.
-	contOut.Reset()
-	mustNoErr(t, Continue(ContinueOptions{Root: root, Handle: cliFork.Handle, Prompt: "x", Stdout: &contOut, Env: env, launchWorker: fakeWorkerLauncher(nil)}))
-	cancel(t, decodeResultJSON(t, contOut.Bytes()).InvocationID)
+	child := mustContinue(t, ContinueOptions{Root: root, Handle: cliFork.Handle, Prompt: "x", Env: env, launchWorker: fakeWorkerLauncher(nil)})
+	cancel(t, child.InvocationID)
 	require.FileExists(t, filepath.Join(stateDir, "cid-"+rec2.ID+".run"))
 	cancelRes := cancel(t, rec2.ID)
 	<-execDone
@@ -1913,7 +1907,8 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 
 			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
 			require.NoError(t, err)
-			require.Equal(t, tc.apiHost, reflect.ValueOf(cmd.Isolated.Proxy).Elem().FieldByName("allowedHost").String())
+			request := "CONNECT " + tc.apiHost + ":443 HTTP/1.1\r\n\r\n"
+			require.Empty(t, cmd.Isolated.Proxy.ValidateConnect(bufio.NewReader(strings.NewReader(request))))
 			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)
 			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, alVar))
 			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, tc.nativeVar))

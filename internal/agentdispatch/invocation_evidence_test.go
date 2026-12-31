@@ -23,14 +23,7 @@ func TestStartAndContinueExposeImmutableInvocationIDs(t *testing.T) {
 		Root: root, WorkDir: root, Handle: session.Name, Prompt: "next",
 		Env: []string{}, LookPath: alwaysFound,
 		VersionLookup: supportedVersionsLookup,
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			read, worker, err := gatedWorker()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = read.Close() })
-			return worker, nil
-		},
+		launchWorker:  captureWorker(t, nil),
 	})
 	if started.Handle != session.Name || started.InvocationID == "" || started.InvocationID == first.Record.ID {
 		t.Fatalf("continue result = %#v, first = %s", started, first.Record.ID)
@@ -223,19 +216,11 @@ func TestOutputReturnsPartialEventsOnFailedRun(t *testing.T) {
 	if err := os.WriteFile(run.Record.EventsPath, []byte(`{"kind":"answer","answer":"partial"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result outputResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents})
 	if !strings.Contains(result.Content, "partial") {
 		t.Fatalf("failed-run events = %#v", result)
 	}
-	stdout.Reset()
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &stdout}); err == nil {
+	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &bytes.Buffer{}}); err == nil {
 		t.Fatal("failed run returned a final answer")
 	}
 }
@@ -675,21 +660,14 @@ func TestLaunchCrashWindowWithLiveProcessDoesNotConfirm(t *testing.T) {
 	run.Record.LauncherPID = 1
 	run.Record.LauncherStartIdentity = "dead-launcher"
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	var stdout bytes.Buffer
-	if err := Wait(WaitRequest{
+	waited := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
-		Timeout: 80 * time.Millisecond, PollInterval: 10 * time.Millisecond, Stdout: &stdout,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var waited Result
-	if err := json.Unmarshal(stdout.Bytes(), &waited); err != nil {
-		t.Fatal(err)
-	}
+		Timeout: 80 * time.Millisecond, PollInterval: 10 * time.Millisecond,
+	})
 	if waited.TerminationConfirmed || (waited.ConditionMet != nil && *waited.ConditionMet) {
 		t.Fatalf("wait confirmed a crash-window launch: %#v", waited)
 	}
-	stdout.Reset()
+	var stdout bytes.Buffer
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
