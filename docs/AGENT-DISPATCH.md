@@ -778,8 +778,8 @@ After `termination_confirmed=true`, ordinary and reserved continuations resume
 a confirmed conversation. A first turn with proven non-delivery can retry fresh
 on the same handle, using the newly supplied prompt. This includes ACP setup
 failures before `session/prompt`, even after `session/new`, fresh Claude
-invocations that fail, exit or are cancelled before Claude has started and
-connected its required session MCP servers, and fresh Claude
+invocations that fail, exit or are cancelled before any of the prompt is
+written, such as when a required session MCP server cannot start, and fresh Claude
 invocations that fail immediately with structured `"error": "authentication_failed"`
 and a terminal error `result` (`is_error: true`, `subtype: "success"`) before
 any model turn, streaming output, tool activity, or usage. With missing default

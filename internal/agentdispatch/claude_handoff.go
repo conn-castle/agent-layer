@@ -36,13 +36,13 @@ const (
 // list account details and the credentials of every configured MCP server,
 // which must not reach the run's captures.
 type claudeHandoff struct {
-	e       *providerExecution
-	input   *acpClient
-	records *bufio.Reader
-	prompt  []byte
-	unread  []byte   // rest of the record being passed through
-	request string   // startup request awaiting its reply; empty after handoff
-	pending []string // session MCP servers that are still starting
+	e        *providerExecution
+	input    *acpClient
+	records  *bufio.Reader
+	prompt   []byte
+	unread   []byte // rest of the record being passed through
+	request  string // startup request awaiting its reply; empty after handoff
+	awaiting string // what startup is waiting for
 }
 
 type claudeControlReply struct {
@@ -61,7 +61,10 @@ func (e *providerExecution) startClaudeHandoff(prompt []byte) (*claudeHandoff, e
 	if err := e.pipes.stdout.SetReadDeadline(time.Now().Add(claudeStartupTimeout)); err != nil {
 		return nil, fmt.Errorf("bound Claude startup: %w", err)
 	}
-	h := &claudeHandoff{e: e, input: &acpClient{stdin: e.pipes.acpWrite}, records: bufio.NewReader(e.pipes.stdout), prompt: prompt}
+	h := &claudeHandoff{
+		e: e, input: &acpClient{stdin: e.pipes.acpWrite}, records: bufio.NewReader(e.pipes.stdout), prompt: prompt,
+		awaiting: "Claude to initialize",
+	}
 	return h, h.sendRequest(acpMethodInitialize)
 }
 
@@ -71,7 +74,9 @@ func (h *claudeHandoff) Read(p []byte) (int, error) {
 			return h.records.Read(p)
 		}
 		record, err := h.records.ReadBytes('\n')
-		if len(record) == 0 {
+		// Claude stalled or exited while writing an unterminated reply, so even
+		// a complete-looking one must not hand off the prompt.
+		if err != nil && (len(record) == 0 || mayBeClaudeControlReply(record)) {
 			return 0, h.startupReadError(err)
 		}
 		if err := h.handleRecord(record); err != nil {
@@ -86,14 +91,10 @@ func (h *claudeHandoff) Read(p []byte) (int, error) {
 func (h *claudeHandoff) startupReadError(err error) error {
 	switch {
 	case errors.Is(err, os.ErrDeadlineExceeded):
-		awaiting := fmt.Sprintf("a reply to its %q request", h.request)
-		if len(h.pending) > 0 {
-			awaiting = "session MCP servers " + strings.Join(h.pending, ", ")
-		}
-		return h.fail(fmt.Sprintf("Claude did not finish starting within %s while waiting for %s; the prompt was not sent", claudeStartupTimeout, awaiting))
+		return h.fail(fmt.Sprintf("Claude did not finish starting within %s while dispatch waited for %s; the prompt was not sent", claudeStartupTimeout, h.awaiting))
 	case errors.Is(err, io.EOF):
 		// Claude's exit status stays the primary error. This adds the context.
-		reason := fmt.Sprintf("Claude closed its output before replying to the startup request %q; the prompt was not sent", h.request)
+		reason := fmt.Sprintf("Claude closed its output while dispatch waited for %s; the prompt was not sent", h.awaiting)
 		if consumeErr := h.emit(providerEvent{Kind: eventProgress, Activity: "claude_startup_ended", Reason: reason}); consumeErr != nil {
 			return consumeErr
 		}
@@ -101,11 +102,16 @@ func (h *claudeHandoff) startupReadError(err error) error {
 	return err
 }
 
+// mayBeClaudeControlReply matches without decoding so that a truncated reply is
+// not passed on either.
+func mayBeClaudeControlReply(record []byte) bool {
+	return bytes.Contains(record, []byte(strconv.Quote(claudeControlResponseType)))
+}
+
 // handleRecord consumes a reply to a startup request and passes on any other
 // record, such as a startup hook or an error result.
 func (h *claudeHandoff) handleRecord(record []byte) error {
-	// Match before decoding so that a truncated reply is not passed on either.
-	if !bytes.Contains(record, []byte(strconv.Quote(claudeControlResponseType))) {
+	if !mayBeClaudeControlReply(record) {
 		h.unread = record
 		return nil
 	}
@@ -127,16 +133,18 @@ func (h *claudeHandoff) handleRecord(record []byte) error {
 	if len(required) == 0 {
 		return h.sendPrompt()
 	}
+	pending := required
 	if h.request == claudeControlMCPStatus {
 		var failure string
-		if h.pending, failure = checkClaudeSessionMCP(required, reply.Response.Response.MCPServers); failure != "" {
+		if pending, failure = checkClaudeSessionMCP(required, reply.Response.Response.MCPServers); failure != "" {
 			return h.fail(failure)
 		}
-		if len(h.pending) == 0 {
+		if len(pending) == 0 {
 			return h.sendPrompt()
 		}
 		time.Sleep(claudeMCPPollInterval)
 	}
+	h.awaiting = "session MCP servers " + strings.Join(pending, ", ")
 	return h.sendRequest(claudeControlMCPStatus)
 }
 
@@ -161,9 +169,9 @@ func checkClaudeSessionMCP(required []string, servers []claudeMCPServerStatus) (
 // request is ever outstanding.
 func (h *claudeHandoff) sendRequest(subtype string) error {
 	h.request = subtype
-	return h.send(map[string]any{
+	return claudeInputError(h.input.sendMessage(map[string]any{
 		jsonTypeKey: claudeControlRequestType, "request_id": subtype, "request": map[string]string{"subtype": subtype},
-	})
+	}))
 }
 
 // sendPrompt delivers the only user message, then closes the input so that
@@ -174,20 +182,30 @@ func (h *claudeHandoff) sendPrompt() error {
 	if err := h.emit(providerEvent{Kind: eventHandoff}); err != nil {
 		return err
 	}
+	defer h.close()
+	written, writeErr := h.input.writeMessage(map[string]any{
+		jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: string(h.prompt)},
+	})
+	if writeErr != nil && written == 0 {
+		// Nothing escaped, so this is still a startup failure. Keep the startup
+		// deadline and let Claude's remaining output and exit explain it.
+		h.awaiting = "Claude to accept the prompt"
+		if err := h.emit(providerEvent{Kind: eventHandoffUnsent}); err != nil {
+			return err
+		}
+		return claudeInputError(writeErr)
+	}
 	h.request = ""
 	if err := h.e.pipes.stdout.SetReadDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("end Claude startup: %w", err)
 	}
-	defer h.close()
-	return h.send(map[string]any{
-		jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: string(h.prompt)},
-	})
+	return claudeInputError(writeErr)
 }
 
-func (h *claudeHandoff) send(message any) error {
-	err := h.input.sendMessage(message)
+// claudeInputError ignores a closed input because an exited Claude explains
+// itself through its output and exit status.
+func claudeInputError(err error) error {
 	if err == nil || errors.Is(err, syscall.EPIPE) {
-		// An exited Claude explains itself through its output and exit status.
 		return nil
 	}
 	return fmt.Errorf("write Claude input: %w", err)

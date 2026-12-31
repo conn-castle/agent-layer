@@ -590,6 +590,8 @@ func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
 		{"server missing", thenSettle(`mcp='{"name":"other","status":"connected"}'` + "\n"), dispatchStateFailed, `"fixture" was not initialized`},
 		{"request rejected", `echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"error","error":"unsupported"}}'; continue`, dispatchStateFailed, `rejected the startup request "initialize" (unsupported)`},
 		{"process exit", "exit 3", dispatchStateFailed, "exited with code 3"},
+		{"input closed", thenSettle(server("connected") + "exec <&-\n"), dispatchStateFailed, "exited with code 3; `al dispatch` exiting 70; last provider error: Claude closed its output while dispatch waited for Claude to accept the prompt"},
+		{"reply unterminated", thenSettle(server("connected") + `printf '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[%s]}}}' "$mcp"; exec >&-` + "\n"), dispatchStateFailed, "closed its output while dispatch waited for session MCP servers fixture"},
 		// The provider outlives the cancellation, so only the handoff step stops the prompt.
 		{"cancelled", `touch "$AL_RUN_DIR/starting"; while [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done`, dispatchStateCancelled, ""},
 	} {
@@ -601,7 +603,8 @@ func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
 			t.Setenv("AL_TEST_LOG", log)
 			t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture")
 			t.Setenv("AL_TEST_CLAUDE_STARTUP", tc.startup)
-			writeDispatchProviderStub(t, bin, "claude", `printf 'PROMPT=%s\n' "$prompt" >> "$AL_TEST_LOG"
+			writeDispatchProviderStub(t, bin, "claude", `[ -n "$prompt" ] || exit 3
+printf 'PROMPT=%s\n' "$prompt" >> "$AL_TEST_LOG"
 printf '{"type":"system","subtype":"init","mcp_servers":[%s]}\n' "$mcp"
 `+stubClaudeOK)
 			launch, wait := trackWorktreeDispatchWorkers(t)
