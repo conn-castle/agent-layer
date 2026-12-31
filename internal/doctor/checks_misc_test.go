@@ -271,6 +271,12 @@ type binaryCase struct {
 
 func runBinaryCases(t *testing.T, check func(context.Context) []Result, cases []binaryCase) {
 	t.Helper()
+	// Inherited agent keys are redacted from version errors, which would alter exact messages.
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); config.IsAgentAPIKeyEnvVar(name) {
+			t.Setenv(name, "")
+		}
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.missing {
