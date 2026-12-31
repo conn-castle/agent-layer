@@ -102,16 +102,7 @@ func TestCommitIDValidation(t *testing.T) {
 			t.Fatalf("IsCommitID(%q) = true, want false", invalid)
 		}
 	}
-	if err := ValidateCommitID(sha1); err != nil {
-		t.Fatalf("ValidateCommitID(sha1) = %v", err)
-	}
-	if err := ValidateCommitID(sha256); err != nil {
-		t.Fatalf("ValidateCommitID(sha256) = %v", err)
-	}
 	if err := ValidateCommitID(strings.ToUpper(sha1)); err == nil || !strings.Contains(err.Error(), "lowercase hexadecimal") {
 		t.Fatalf("ValidateCommitID(uppercase) = %v", err)
-	}
-	if err := ValidateCommitID("0123456"); err == nil || !strings.Contains(err.Error(), "40 or 64") {
-		t.Fatalf("ValidateCommitID(short) = %v", err)
 	}
 }

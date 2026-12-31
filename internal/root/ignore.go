@@ -16,7 +16,7 @@ import (
 // IgnoredWorktreePath reports whether path is untracked and ignored in dir's
 // worktree. Git failures are returned so callers protecting secrets fail closed.
 func IgnoredWorktreePath(ctx context.Context, dir, path string) (bool, error) {
-	_, code, err := runGitCheckIgnore(ctx, dir, nil, "check-ignore", "--quiet", "--", path)
+	_, code, err := checkIgnore(ctx, dir, nil, "--quiet", "--", path)
 	return code == 0, err
 }
 
@@ -28,7 +28,7 @@ func IgnoredWorktreePaths(ctx context.Context, dir string, paths []string) (bool
 		input.WriteString("./" + filepath.ToSlash(path))
 		input.WriteByte(0)
 	}
-	out, _, err := runGitCheckIgnore(ctx, dir, input.Bytes(), "check-ignore", "--stdin", "-z")
+	out, _, err := checkIgnore(ctx, dir, input.Bytes(), "--stdin", "-z")
 	return err == nil && bytes.Equal(out, input.Bytes()), err
 }
 
@@ -36,7 +36,7 @@ func IgnoredWorktreePaths(ctx context.Context, dir string, paths []string) (bool
 // ignore rules alone. The caller must separately check index membership.
 func WorktreeIgnorePattern(ctx context.Context, dir, path string) (string, error) {
 	input := []byte("./" + filepath.ToSlash(path) + "\x00")
-	out, _, err := runGitCheckIgnore(ctx, dir, input, "check-ignore", "--no-index", "--verbose", "--stdin", "-z")
+	out, _, err := checkIgnore(ctx, dir, input, "--no-index", "--verbose", "--stdin", "-z")
 	if err != nil || len(out) == 0 {
 		return "", err
 	}
@@ -52,38 +52,22 @@ func WorktreeIgnorePattern(ctx context.Context, dir, path string) (string, error
 	return pattern, nil
 }
 
-func runGitCheckIgnore(ctx context.Context, dir string, input []byte, args ...string) ([]byte, int, error) {
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		return nil, -1, fmt.Errorf("git executable not found on PATH: %w", err)
-	}
-	effectiveArgs := make([]string, 0, len(args)+4)
-	effectiveArgs = append(effectiveArgs, "-c", "core.hooksPath="+os.DevNull, "-c", "init.templateDir=")
-	effectiveArgs = append(effectiveArgs, args...)
-	cmd := exec.CommandContext(ctx, gitPath, effectiveArgs...) // #nosec G204 -- fixed git check-ignore subcommand with validated arguments.
+// checkIgnore runs `git check-ignore` in dir and returns its output and exit
+// status. Status 1 means no path matched and is not an error.
+func checkIgnore(ctx context.Context, dir string, input []byte, args ...string) ([]byte, int, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"check-ignore"}, args...)...) // #nosec G204 -- fixed git subcommand; paths are literal arguments or stdin records.
 	cmd.Dir = dir
-	cmd.Env = gitenv.NonInteractive()
-	if input != nil {
-		cmd.Stdin = bytes.NewReader(input)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err = cmd.Run()
-	if err == nil {
-		return stdout.Bytes(), 0, nil
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, -1, fmt.Errorf("git %s failed: %w", strings.Join(args, " "), ctxErr)
-	}
+	cmd.Env = gitenv.FilterNonInteractive(os.Environ())
+	cmd.Stdin = bytes.NewReader(input)
+	out, err := cmd.Output()
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return stdout.Bytes(), 1, nil
+	switch {
+	case err == nil:
+		return out, 0, nil
+	case !errors.As(err, &exitErr):
+		return nil, -1, fmt.Errorf("git check-ignore failed: %w", err)
+	case exitErr.ExitCode() == 1:
+		return out, 1, nil
 	}
-	message := strings.TrimSpace(stderr.String())
-	if message == "" {
-		message = err.Error()
-	}
-	return nil, -1, fmt.Errorf("git %s failed: %s", strings.Join(args, " "), message)
+	return nil, -1, fmt.Errorf("git check-ignore failed: %w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
 }

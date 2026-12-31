@@ -355,7 +355,7 @@ func validateEntry(entry Entry, instructions bool) error {
 		// entry from the source-advance check while never advancing.
 		return fmt.Errorf("tracking %q requires ref_kind %q, not %q", TrackingTracked, RefKindBranch, entry.RefKind)
 	}
-	if err := validateCommitID(entry.Commit); err != nil {
+	if err := gitref.ValidateCommitID(entry.Commit); err != nil {
 		return fmt.Errorf("commit %q is invalid: %w", entry.Commit, err)
 	}
 	if entry.RefKind == RefKindCommit && entry.ResolvedRef != entry.Commit {
@@ -391,7 +391,7 @@ func validatePublication(publication Publication) error {
 	if publication.Branch != TrimRefPadding(publication.Branch) {
 		return fmt.Errorf("branch %q is not normalized", publication.Branch)
 	}
-	if err := validateCommitID(publication.Commit); err != nil {
+	if err := gitref.ValidateCommitID(publication.Commit); err != nil {
 		return fmt.Errorf("commit %q is invalid: %w", publication.Commit, err)
 	}
 	if err := validateTreeHash(publication.TreeHash); err != nil {
@@ -413,10 +413,6 @@ func validateSkillName(name string) error {
 		return fmt.Errorf("name %q must not start with a dot", name)
 	}
 	return nil
-}
-
-func validateCommitID(commit string) error {
-	return gitref.ValidateCommitID(commit)
 }
 
 func validateTreeHash(hash string) error {

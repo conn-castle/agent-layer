@@ -15,10 +15,10 @@ import (
 )
 
 // discoveryVariables are the environment variables that override how git decides
-// which repository or ref namespace it is operating on. Credentials, transport
-// settings, and configuration overrides are deliberately absent: they do not
-// redirect git to a different repository, and dropping them would change
-// behavior the caller asked for.
+// which repository it is operating on. Credentials, transport settings, and
+// configuration overrides are deliberately absent: they do not redirect git to a
+// different repository, and dropping them would change behavior the caller asked
+// for.
 var discoveryVariables = []string{
 	"GIT_DIR",
 	"GIT_WORK_TREE",
@@ -32,23 +32,18 @@ var discoveryVariables = []string{
 	"GIT_PREFIX",
 }
 
-// pathspecVariables globally alter pathspec magic parsing and cause commands
-// like `git check-ignore` to exit 128 when inherited from hooks or aliases.
-var pathspecVariables = []string{
+// nonInteractiveVariables are dropped by FilterNonInteractive. The pathspec
+// overrides would change how git reads the literal paths callers pass; the rest
+// are replaced with values that disable prompts and optional index locks.
+var nonInteractiveVariables = []string{
 	"GIT_LITERAL_PATHSPECS",
 	"GIT_GLOB_PATHSPECS",
 	"GIT_NOGLOB_PATHSPECS",
 	"GIT_ICASE_PATHSPECS",
-}
-
-// nonInteractiveDefaults disable interactive credential/SSH prompts and
-// optional index locks so git subprocesses fail fast instead of blocking or
-// contending on locks.
-var nonInteractiveDefaults = []struct{ name, value string }{
-	{"GIT_TERMINAL_PROMPT", "0"},
-	{"GIT_ASKPASS", ""},
-	{"SSH_ASKPASS", ""},
-	{"GIT_OPTIONAL_LOCKS", "0"},
+	"GIT_TERMINAL_PROMPT",
+	"GIT_ASKPASS",
+	"SSH_ASKPASS",
+	"GIT_OPTIONAL_LOCKS",
 }
 
 // WithoutDiscovery returns the current process environment with every
@@ -66,39 +61,15 @@ func FilterDiscovery(environ []string) []string {
 	return withoutDiscovery(environ)
 }
 
-// NonInteractive returns the current process environment with discovery and
-// pathspec-override variables removed, and interactive prompts and optional
-// index locks disabled.
-func NonInteractive() []string {
-	return FilterNonInteractive(os.Environ())
-}
-
-// FilterNonInteractive returns a copy of environ with discovery and
-// pathspec-override variables removed, and interactive prompts and optional
-// index locks disabled.
+// FilterNonInteractive returns a copy of environ with discovery and pathspec
+// variables removed and credential prompts and optional index locks disabled,
+// so git fails fast instead of blocking on a terminal.
 func FilterNonInteractive(environ []string) []string {
-	base := withoutDiscovery(environ)
-	cleaned := make([]string, 0, len(base)+len(nonInteractiveDefaults))
-	for _, entry := range base {
-		name, _, found := strings.Cut(entry, "=")
-		if found && (isNonInteractiveVar(name) || slices.Contains(pathspecVariables, name)) {
-			continue
-		}
-		cleaned = append(cleaned, entry)
-	}
-	for _, item := range nonInteractiveDefaults {
-		cleaned = append(cleaned, item.name+"="+item.value)
-	}
-	return cleaned
-}
-
-func isNonInteractiveVar(name string) bool {
-	for _, item := range nonInteractiveDefaults {
-		if item.name == name {
-			return true
-		}
-	}
-	return false
+	cleaned := slices.DeleteFunc(withoutDiscovery(environ), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(nonInteractiveVariables, name)
+	})
+	return append(cleaned, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "GIT_OPTIONAL_LOCKS=0")
 }
 
 // withoutDiscovery filters an explicit environment, so the behavior is testable

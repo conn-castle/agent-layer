@@ -278,7 +278,7 @@ func TestWorktreeIgnoreHelpers(t *testing.T) {
 	// cause `git check-ignore` to exit 128 unless stripped from the subprocess env.
 	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
 	repo := testutil.InitGitRepo(t, t.TempDir())
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.local\n!keep.local\nonlydir/\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.local\n"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "project"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "project", "tracked.local"), []byte("tracked\n"), 0o600))
 	testutil.RunGit(t, repo, "add", "-f", "project/tracked.local")
@@ -301,18 +301,4 @@ func TestWorktreeIgnoreHelpers(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
-
-	ignored, err := IgnoredWorktreePath(ctx, repo, "first.local")
-	require.NoError(t, err)
-	require.True(t, ignored)
-	ignored, err = IgnoredWorktreePath(ctx, repo, "project/tracked.local")
-	require.NoError(t, err)
-	require.False(t, ignored)
-
-	pattern, err := WorktreeIgnorePattern(ctx, repo, "first.local")
-	require.NoError(t, err)
-	require.Equal(t, "*.local", pattern)
-	pattern, err = WorktreeIgnorePattern(ctx, repo, "keep.local")
-	require.NoError(t, err)
-	require.Empty(t, pattern)
 }

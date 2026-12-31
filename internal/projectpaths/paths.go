@@ -8,12 +8,10 @@ import (
 	"strings"
 )
 
-// Canonical directory and file names under .agent-layer/ (and machine-level User Config).
+// Names under .agent-layer/ and the machine-level User Config directory.
 const (
 	AgentLayerDir               = ".agent-layer"
 	ConfigFileName              = "config.toml"
-	EnvFileName                 = ".env"
-	CommandsAllowFileName       = "commands.allow"
 	InstructionsDirName         = "instructions"
 	ImportedInstructionsDirName = "instructions-imported"
 	InstructionsLockFileName    = "instructions.lock.json"
@@ -24,11 +22,11 @@ const (
 
 // Project-relative storage directories.
 const (
-	Working    = AgentLayerDir + "/working"
-	Cache      = AgentLayerDir + "/cache"
-	Worktrees  = AgentLayerDir + "/worktrees"
-	Runs       = AgentLayerDir + "/state/runs"
-	LegacyTmp  = AgentLayerDir + "/tmp"
+	Working    = ".agent-layer/working"
+	Cache      = ".agent-layer/cache"
+	Worktrees  = ".agent-layer/worktrees"
+	Runs       = ".agent-layer/state/runs"
+	LegacyTmp  = ".agent-layer/tmp"
 	LegacyRuns = LegacyTmp + "/runs"
 )
 

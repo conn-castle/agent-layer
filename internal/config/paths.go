@@ -46,13 +46,13 @@ func pathsUnder(root, base string) Paths {
 		Root:                    root,
 		BaseDir:                 base,
 		ConfigPath:              filepath.Join(base, projectpaths.ConfigFileName),
-		EnvPath:                 filepath.Join(base, projectpaths.EnvFileName),
+		EnvPath:                 filepath.Join(base, ".env"),
 		InstructionsDir:         filepath.Join(base, projectpaths.InstructionsDirName),
 		SkillsDir:               filepath.Join(base, projectpaths.SkillsDirName),
-		ImportedSkillsDir:       filepath.Join(base, projectpaths.ImportedSkillsDirName),
-		SkillsLockPath:          filepath.Join(base, projectpaths.SkillsLockFileName),
+		ImportedSkillsDir:       filepath.Join(base, ImportedSkillsDirName),
+		SkillsLockPath:          filepath.Join(base, SkillsLockFileName),
 		ImportedInstructionsDir: filepath.Join(base, projectpaths.ImportedInstructionsDirName),
 		InstructionsLockPath:    filepath.Join(base, projectpaths.InstructionsLockFileName),
-		CommandsAllow:           filepath.Join(base, projectpaths.CommandsAllowFileName),
+		CommandsAllow:           filepath.Join(base, "commands.allow"),
 	}
 }

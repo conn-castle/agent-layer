@@ -63,14 +63,15 @@ var gitPolicyVars = []string{
 	"GIT_PROTOCOL_FROM_USER=",
 }
 
-// nonInteractiveEnv delegates repository-discovery, pathspec, and
-// non-interactive filtering to internal/gitenv, and replaces inherited
-// protocol policy so each command operates only on its caller-owned directory
-// and approved transports.
+// nonInteractiveEnv disables every interactive credential and SSH prompt so a
+// missing credential fails fast with an actionable error instead of blocking on
+// a terminal that an automated run does not have. The execution boundary also
+// runs Git without a controlling terminal. It removes every inherited
+// repository-selection variable and replaces inherited protocol policy so each
+// command operates only on its caller-owned directory and approved transports.
 func nonInteractiveEnv(base []string) []string {
-	cleaned := gitenv.FilterNonInteractive(base)
-	filtered := make([]string, 0, len(cleaned)+2)
-	for _, entry := range cleaned {
+	filtered := make([]string, 0, len(base)+6)
+	for _, entry := range gitenv.FilterNonInteractive(base) {
 		if hasAnyPrefix(entry, gitPolicyVars) {
 			continue
 		}
