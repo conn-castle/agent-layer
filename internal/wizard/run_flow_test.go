@@ -21,9 +21,8 @@ import (
 )
 
 func TestRun_HappyPath(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
+	initialConfig := strings.Replace(basicAgentConfig(), "[agents.antigravity]", "[agents.antigravity]\nmodel = \"private-alias\"", 1)
+	root := setupRunRepo(t, initialConfig, "")
 
 	t.Setenv("AL_NO_NETWORK", "")
 	r := newRunner()
@@ -36,9 +35,6 @@ func TestRun_HappyPath(t *testing.T) {
 		assert.NotNil(t, req.Cleanup)
 		return []string{"First Model", "Second Model"}, nil
 	}
-	initialConfig := strings.Replace(basicAgentConfig(), "[agents.antigravity]", "[agents.antigravity]\nmodel = \"private-alias\"", 1)
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
 
 	var failureNote string
 	ui := &MockUI{
@@ -63,24 +59,14 @@ func TestRun_HappyPath(t *testing.T) {
 			}
 			return nil
 		},
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == "Enable Agents" {
-				*selected = []string{AgentAntigravity, AgentCopilotCLI}
-			}
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{}
-			}
-			return nil
-		},
+		MultiSelectFunc: selectByTitle(map[string][]string{
+			messages.WizardEnableAgentsTitle:            {AgentAntigravity, AgentCopilotCLI},
+			messages.WizardEnableDefaultMCPServersTitle: {},
+		}),
 	}
 
-	syncCalled := false
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) {
-		syncCalled = true
-		return &alsync.Result{}, nil
-	}
-
-	err := r.runWithWriter(context.Background(), root, ui, mockSync, "", io.Discard, false)
+	var syncCalled bool
+	err := r.runWithWriter(context.Background(), root, ui, recordSync(&syncCalled), "", io.Discard, false)
 	require.NoError(t, err)
 	assert.True(t, syncCalled)
 
@@ -88,11 +74,9 @@ func TestRun_HappyPath(t *testing.T) {
 	// the antigravity block (F-C-17). The previous substring assertion would
 	// have passed even if `enabled = true` appeared in another block, since
 	// proximity to `[agents.antigravity]` was not verified.
-	cfgPath := filepath.Join(configDir, "config.toml")
-	data, readErr := os.ReadFile(cfgPath) // #nosec G304 -- test-owned path.
-	require.NoError(t, readErr)
-	assert.Contains(t, string(data), `mode = "all"`)
-	parsed, err := config.ParseConfig(data, cfgPath)
+	data := readRepoFile(t, root, "config.toml")
+	assert.Contains(t, data, `mode = "all"`)
+	parsed, err := config.ParseConfig([]byte(data), "config.toml")
 	require.NoError(t, err)
 	require.NotNil(t, parsed.Agents.Antigravity.Enabled, "antigravity enabled must be set")
 	assert.True(t, *parsed.Agents.Antigravity.Enabled, "antigravity must be enabled")
@@ -102,107 +86,30 @@ func TestRun_HappyPath(t *testing.T) {
 }
 
 func TestRun_SlimSeedDoesNotPromptToRestoreMissingCatalogDefaults(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	initialConfig := `[approvals]
-mode = "none"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-[mcp]
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
+	root := setupRunRepo(t, basicAgentConfig()+"[mcp]\n", "")
 	ui := &MockUI{
-		NoteFunc: func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error {
-			return nil
-		},
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			return nil
-		},
 		ConfirmFunc: func(title string, value *bool) error {
 			require.NotContains(t, title, "Default MCP server entries are missing")
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
-			}
-			return nil
+			return confirmApply(title, value)
 		},
 	}
 
-	err := Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	require.NoError(t, err)
-
-	data, readErr := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	require.NoError(t, readErr)
-	assert.NotContains(t, string(data), "[[mcp.servers]]")
+	require.NoError(t, Run(root, ui, syncOK, ""))
+	assert.NotContains(t, readRepoFile(t, root, "config.toml"), "[[mcp.servers]]")
 }
 
 func TestRun_CLISkillCatalogSelectionCopiesAndRemovesSkill(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	validConfig := `[approvals]
-mode = "none"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-[mcp]
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600))
-
+	root := setupRunRepo(t, basicAgentConfig()+"[mcp]\n", "")
 	runWithCLISkills := func(selectedSkills []string) {
 		ui := &MockUI{
-			NoteFunc:   func(title, body string) error { return nil },
-			SelectFunc: func(title string, options []string, current *string) error { return nil },
-			MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-				title, _, _ = strings.Cut(title, cliSkillsStatusHeading)
-				switch title {
-				case messages.WizardEnableAgentsTitle:
-					*selected = []string{}
-				case messages.WizardEnableCLISkillsTitle:
-					*selected = selectedSkills
-				case messages.WizardEnableDefaultMCPServersTitle:
-					*selected = []string{}
-				}
-				return nil
-			},
-			ConfirmFunc: func(title string, value *bool) error {
-				if title == messages.WizardApplyChangesPrompt {
-					*value = true
-				}
-				return nil
-			},
+			MultiSelectFunc: selectByTitle(map[string][]string{
+				messages.WizardEnableAgentsTitle:            {},
+				messages.WizardEnableCLISkillsTitle:         selectedSkills,
+				messages.WizardEnableDefaultMCPServersTitle: {},
+			}),
+			ConfirmFunc: confirmApply,
 		}
-		err := Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-		require.NoError(t, err)
+		require.NoError(t, Run(root, ui, syncOK, ""))
 	}
 
 	skillPath := filepath.Join(root, ".agent-layer", "skills", "benchmark", "SKILL.md")
@@ -217,34 +124,8 @@ enabled = false
 }
 
 func TestRun_ApplyCancel(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	validConfig := `[approvals]
-mode = "none"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
+	root := setupRunRepo(t, basicAgentConfig(), "")
 	ui := &MockUI{
-		NoteFunc:        func(title, body string) error { return nil },
-		SelectFunc:      func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error { return nil },
 		ConfirmFunc: func(title string, value *bool) error {
 			if title == messages.WizardApplyChangesPrompt {
 				*value = false
@@ -253,324 +134,110 @@ enabled = false
 		},
 	}
 
-	syncCalled := false
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) {
-		syncCalled = true
-		return &alsync.Result{}, nil
-	}
-
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
+	var syncCalled bool
+	require.NoError(t, Run(root, ui, recordSync(&syncCalled), ""))
 	assert.False(t, syncCalled)
 }
 
 func TestRun_SyncError(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	validConfig := `[approvals]
-mode = "none"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	ui := &MockUI{
-		NoteFunc:        func(title, body string) error { return nil },
-		SelectFunc:      func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error { return nil },
-		ConfirmFunc: func(title string, value *bool) error {
-			*value = true
-			return nil
-		},
-	}
-
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) {
+	root := setupRunRepo(t, basicAgentConfig(), "")
+	mockSync := func(context.Context, string) (*alsync.Result, error) {
 		return nil, errors.New("sync failed")
 	}
 
-	err := Run(root, ui, mockSync, "")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "sync failed")
+	err := Run(root, &MockUI{ConfirmFunc: acceptAll}, mockSync, "")
+	require.ErrorContains(t, err, "sync failed")
 }
 
 func TestRun_AddMissingDefaultViaMultiSelect(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
 	// context7 exists but is disabled; the other defaults (including fetch) are
 	// absent. The wizard no longer shows a blocking "restore missing defaults?"
 	// prompt — missing defaults are simply unselected options the user can opt into.
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-
+	root := setupRunRepo(t, approveAllConfig()+`
 [[mcp.servers]]
 id = "context7"
 enabled = false
 transport = "stdio"
 command = "npx"
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
+`, "")
 
-	restorePromptShown := false
 	ui := &MockUI{
 		ConfirmFunc: func(title string, value *bool) error {
-			if strings.Contains(title, "missing from config.toml") {
-				restorePromptShown = true
-			}
-			*value = true
-			return nil
+			assert.NotContains(t, title, "missing from config.toml", "wizard must not show a blocking restore prompt")
+			return acceptAll(title, value)
 		},
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			// Select the absent default "fetch" (added from catalog) and leave
-			// context7 unselected (kept, disabled in place — never deleted).
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"fetch"}
-			}
-			return nil
-		},
-		NoteFunc: func(title, body string) error { return nil },
+		// Select the absent default "fetch" (added from catalog) and leave
+		// context7 unselected (kept, disabled in place — never deleted).
+		MultiSelectFunc: selectByTitle(map[string][]string{messages.WizardEnableDefaultMCPServersTitle: {"fetch"}}),
 	}
 
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }
+	require.NoError(t, Run(root, ui, syncOK, ""))
 
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
-	assert.False(t, restorePromptShown, "wizard must not show a blocking restore-missing-defaults prompt")
-
-	data, _ := os.ReadFile(filepath.Join(configDir, "config.toml"))
+	data := readRepoFile(t, root, "config.toml")
 	// Selected missing default is added from the catalog and enabled.
-	assert.Contains(t, string(data), `id = "fetch"`)
-	assert.True(t, mcpServerEnabled(t, string(data), "fetch"))
+	assertMCPServerEnabled(t, data, "fetch", true)
 	// Existing unselected default is kept (not deleted) and disabled in place.
-	assert.Contains(t, string(data), `id = "context7"`)
-	assert.False(t, mcpServerEnabled(t, string(data), "context7"))
+	assertMCPServerEnabled(t, data, "context7", false)
 }
 
-func TestRun_ClaudeLocalConfigDir(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = true
-# local_config_dir = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	ui := &MockUI{
-		NoteFunc: func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error {
-			if title == "Approval Mode" {
-				label, ok := approvalModeLabelForValue(config.ApprovalModeAll)
-				require.True(t, ok)
-				*current = label
-			}
-			return nil
-		},
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == "Enable Agents" {
-				*selected = []string{"claude"}
-			}
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardClaudeLocalConfigDirPrompt {
-				*value = true
-			}
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
-			}
-			return nil
-		},
-	}
-
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
-
-	data, _ := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	assert.Contains(t, string(data), "local_config_dir = true")
+// approveAllConfig is basicAgentConfig with the "all" approval mode.
+func approveAllConfig() string {
+	return strings.Replace(basicAgentConfig(), `mode = "none"`, `mode = "all"`, 1)
 }
 
-func TestRun_ClaudeVSCodeOnlyLocalConfigDir(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-# local_config_dir = false
-[agents.claude_vscode]
-enabled = true
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	ui := &MockUI{
-		NoteFunc: func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error {
-			if title == "Approval Mode" {
-				label, ok := approvalModeLabelForValue(config.ApprovalModeAll)
-				require.True(t, ok)
-				*current = label
-			}
-			return nil
-		},
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == "Enable Agents" {
-				*selected = []string{"claude_vscode"}
-			}
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardClaudeLocalConfigDirPrompt {
-				*value = true
-			}
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
-			}
-			return nil
-		},
+func confirmApply(title string, value *bool) error {
+	if title == messages.WizardApplyChangesPrompt {
+		*value = true
 	}
-
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
-
-	data, _ := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	assert.Contains(t, string(data), "local_config_dir = true")
+	return nil
 }
 
-func TestRun_CodexLocalConfigDir(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
+// localConfigDirConfig enables agent and adds a commented local_config_dir to
+// the table of owner, the agent whose settings hold it.
+func localConfigDirConfig(agent, owner string) string {
+	ownerTable := "[agents." + owner + "]\nenabled = false\n"
+	agentTable := "[agents." + agent + "]\nenabled = "
+	content := strings.Replace(approveAllConfig(), ownerTable, ownerTable+"# local_config_dir = false\n", 1)
+	return strings.Replace(content, agentTable+"false", agentTable+"true", 1)
+}
 
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = true
-# local_config_dir = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	ui := &MockUI{
-		NoteFunc: func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error {
-			if title == messages.WizardApprovalModeTitle {
-				label, ok := approvalModeLabelForValue(config.ApprovalModeAll)
-				require.True(t, ok)
-				*current = label
-			}
-			return nil
-		},
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableAgentsTitle {
-				*selected = []string{AgentCodex}
-			}
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == messages.WizardCodexLocalConfigDirPrompt {
-				*value = true
-			}
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
-			}
-			return nil
-		},
+func selectApprovalAll(t *testing.T) func(string, []string, *string) error {
+	return func(title string, _ []string, current *string) error {
+		if title == messages.WizardApprovalModeTitle {
+			label, ok := approvalModeLabelForValue(config.ApprovalModeAll)
+			require.True(t, ok)
+			*current = label
+		}
+		return nil
 	}
+}
 
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }
+func TestRun_LocalConfigDir(t *testing.T) {
+	for _, tc := range []struct{ agent, owner, prompt string }{
+		{AgentClaude, AgentClaude, messages.WizardClaudeLocalConfigDirPrompt},
+		{AgentClaudeVSCode, AgentClaude, messages.WizardClaudeLocalConfigDirPrompt},
+		{AgentCodex, AgentCodex, messages.WizardCodexLocalConfigDirPrompt},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			root := setupRunRepo(t, localConfigDirConfig(tc.agent, tc.owner), "")
+			ui := &MockUI{
+				SelectFunc: selectApprovalAll(t),
+				MultiSelectFunc: selectByTitle(map[string][]string{
+					messages.WizardEnableAgentsTitle:            {tc.agent},
+					messages.WizardEnableDefaultMCPServersTitle: {},
+				}),
+				ConfirmFunc: func(title string, value *bool) error {
+					if title == tc.prompt {
+						*value = true
+					}
+					return confirmApply(title, value)
+				},
+			}
 
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
-
-	data, _ := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	assert.Contains(t, string(data), "local_config_dir = true")
+			require.NoError(t, Run(root, ui, syncOK, ""))
+			assert.Contains(t, readRepoFile(t, root, "config.toml"), "local_config_dir = true")
+		})
+	}
 }
 
 // TestRun_CodexVSCodeOnlyConfiguresSharedRuntimeFeatures drives the full wizard
@@ -578,30 +245,7 @@ enabled = false
 // must configure its shared CODEX_HOME and runtime feature settings through
 // agents.codex, without surfacing the CLI-only terminal statusline.
 func TestRun_CodexVSCodeOnlyConfiguresSharedRuntimeFeatures(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-# local_config_dir = false
-[agents.vscode]
-enabled = true
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
+	root := setupRunRepo(t, localConfigDirConfig(AgentVSCode, AgentCodex), "")
 
 	sawCodexLocalConfigDirPrompt := false
 	sawCodexRuntimeFeaturesPrompt := false
@@ -613,14 +257,7 @@ enabled = false
 			}
 			return nil
 		},
-		SelectFunc: func(title string, options []string, current *string) error {
-			if title == messages.WizardApprovalModeTitle {
-				label, ok := approvalModeLabelForValue(config.ApprovalModeAll)
-				require.True(t, ok)
-				*current = label
-			}
-			return nil
-		},
+		SelectFunc: selectApprovalAll(t),
 		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
 			if title == messages.WizardEnableAgentsTitle {
 				*selected = []string{AgentVSCode}
@@ -644,17 +281,11 @@ enabled = false
 				sawCodexLocalConfigDirPrompt = true
 				*value = true
 			}
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
-			}
-			return nil
+			return confirmApply(title, value)
 		},
 	}
 
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
+	require.NoError(t, Run(root, ui, syncOK, ""))
 
 	assert.True(t, sawCodexLocalConfigDirPrompt, "enabling only the Codex VS Code extension must still prompt for local_config_dir")
 	assert.True(t, sawCodexRuntimeFeaturesPrompt, "VS Code-only repos must be offered the shared Codex runtime feature toggles")
@@ -668,12 +299,12 @@ enabled = false
 	assert.Contains(t, summaryBody, messages.WizardSummaryCodexPluginsDisabled)
 	assert.Contains(t, summaryBody, messages.WizardSummaryCodexBrowserDisabled)
 
-	data, _ := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	assert.Contains(t, string(data), "local_config_dir = true")
-	assert.Contains(t, string(data), "apps = true")
-	assert.Contains(t, string(data), "plugins = false")
-	assert.Contains(t, string(data), "browser_use = false")
-	assert.False(t, tomlpatch.HasActiveKey(sectionLines(t, string(data), codexSection), "statusline"))
+	data := readRepoFile(t, root, "config.toml")
+	assert.Contains(t, data, "local_config_dir = true")
+	assert.Contains(t, data, "apps = true")
+	assert.Contains(t, data, "plugins = false")
+	assert.Contains(t, data, "browser_use = false")
+	assert.False(t, tomlpatch.HasActiveKey(sectionLines(t, data, codexSection), "statusline"))
 }
 
 // TestPromptModels_FeatureTogglesPreSelectAndRoundTrip proves the checkbox->
@@ -703,7 +334,6 @@ func TestPromptModels_FeatureTogglesPreSelectAndRoundTrip(t *testing.T) {
 	preSelected := map[string][]string{}
 	featureOptions := map[string][]string{}
 	ui := &MockUI{
-		SelectFunc: func(string, []string, *string) error { return nil },
 		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
 			if title == messages.WizardClaudeFeaturesTitle || title == messages.WizardCodexFeaturesTitle {
 				captured := make([]string, len(*selected))
@@ -715,9 +345,7 @@ func TestPromptModels_FeatureTogglesPreSelectAndRoundTrip(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices); err != nil {
-		t.Fatalf("promptModels error: %v", err)
-	}
+	require.NoError(t, promptModels(ui, choices))
 
 	// Pre-selection contains exactly the enabled features (inverted from the
 	// disable-sense fields).
@@ -765,8 +393,6 @@ func TestPromptModels_CodexDisabledRendersNoCodexMultiSelect(t *testing.T) {
 
 	var sawCodexFeatures bool
 	ui := &MockUI{
-		SelectFunc:  func(string, []string, *string) error { return nil },
-		ConfirmFunc: func(string, *bool) error { return nil },
 		MultiSelectFunc: func(title string, _ []string, _ *[]string) error {
 			if title == messages.WizardCodexFeaturesTitle {
 				sawCodexFeatures = true
@@ -775,9 +401,7 @@ func TestPromptModels_CodexDisabledRendersNoCodexMultiSelect(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices); err != nil {
-		t.Fatalf("promptModels error: %v", err)
-	}
+	require.NoError(t, promptModels(ui, choices))
 
 	assert.False(t, sawCodexFeatures, "Codex feature multi-select must not render when Codex is disabled")
 	assert.False(t, choices.CodexAppsTouched)
@@ -823,9 +447,7 @@ func TestPromptModels_VSCodeOnlyPromptsCodexRuntimeFeatures(t *testing.T) {
 		},
 	}
 
-	if err := promptModels(ui, choices); err != nil {
-		t.Fatalf("promptModels error: %v", err)
-	}
+	require.NoError(t, promptModels(ui, choices))
 
 	assert.True(t, sawCodexLocalConfigDirPrompt, "VS Code-only repos must be offered the Codex local_config_dir confirm")
 	assert.True(t, choices.CodexLocalConfigDir, "confirming the prompt must record the choice")

@@ -1,10 +1,7 @@
 package wizard
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,7 +11,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	alsync "github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -27,81 +23,63 @@ func catalogTestDefaults(t *testing.T) []DefaultMCPServer {
 	return defaults
 }
 
-// TestPatchConfig_Catalog_EnableInsertsBlockFromCatalog covers the
-// "catalog-only enable" case: no current block, EnabledMCPServers[id] = true,
-// EnabledMCPServersTouched. The catalog block should be inserted from
-// mcp-catalog.toml.
-func TestPatchConfig_Catalog_EnableInsertsBlockFromCatalog(t *testing.T) {
+// TestPatchConfig_Catalog covers toggling a default-catalog server. Disabling keeps
+// an existing block, customizations included, with enabled = false.
+func TestPatchConfig_Catalog(t *testing.T) {
 	defaults := catalogTestDefaults(t)
-	id := defaults[0].ID
-
-	content := `[mcp]
-`
-	choices := NewChoices()
-	choices.DefaultMCPServers = defaults
-	choices.EnabledMCPServersTouched = true
-	choices.EnabledMCPServers = map[string]bool{id: true}
-
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, id))
-	assert.Contains(t, out, "enabled = true")
-}
-
-// TestPatchConfig_Catalog_DisableInPlace covers the disable-in-place case:
-// existing block + EnabledMCPServersTouched + EnabledMCPServers[id] = false keeps
-// the block with enabled = false rather than deleting it.
-func TestPatchConfig_Catalog_DisableInPlace(t *testing.T) {
-	defaults := catalogTestDefaults(t)
-	id := defaults[0].ID
-
-	content := fmt.Sprintf(`[mcp]
-
-[[mcp.servers]]
-id = "%s"
-enabled = true
-transport = "stdio"
-command = "npx"
-`, id)
-	choices := NewChoices()
-	choices.DefaultMCPServers = defaults
-	choices.EnabledMCPServersTouched = true
-	choices.EnabledMCPServers = map[string]bool{id: false}
-
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, id))
-	assert.False(t, mcpServerEnabled(t, out, id), "disabled default must be kept with enabled = false")
-}
-
-// TestPatchConfig_Catalog_DisableKeepsCustomizedDefault locks in disable-in-place
-// for hand-customized default-catalog blocks: disabling preserves the block and
-// its customization, only flipping enabled to false.
-func TestPatchConfig_Catalog_DisableKeepsCustomizedDefault(t *testing.T) {
-	defaults := catalogTestDefaults(t)
-	id := "context7"
-
-	content := fmt.Sprintf(`[mcp]
-
-[[mcp.servers]]
-id = "%s"
-enabled = true
+	const stdioServer = "enabled = true\ntransport = \"stdio\"\ncommand = \"npx\"\n"
+	const customized = `enabled = true
 transport = "stdio"
 command = "/opt/custom/context7"
 args = ["--my-flag", "--enterprise"]
 env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
-`, id)
-	choices := NewChoices()
-	choices.DefaultMCPServers = defaults
-	choices.EnabledMCPServersTouched = true
-	choices.EnabledMCPServers = map[string]bool{id: false}
+`
+	const disabledWithEnv = "enabled = false\ntransport = \"stdio\"\ncommand = \"npx\"\n[mcp.servers.env]\nTOKEN = \"keep\"\n"
+	// Lenient legacy state: two blocks share one default id and must collapse.
+	duplicates := []string{
+		"enabled = false\ntransport = \"stdio\"\ncommand = \"npx\"\n",
+		"enabled = true\ntransport = \"stdio\"\ncommand = \"/usr/local/bin/context7-alt\"\n",
+	}
 
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, id))
-	assert.Contains(t, out, "/opt/custom/context7")
-	assert.Contains(t, out, "--enterprise")
-	assert.False(t, mcpServerEnabled(t, out, id), "disabled customized default must keep enabled = false")
+	for _, tc := range []struct {
+		name      string
+		id        string
+		blocks    []string // current server bodies for id
+		untouched bool     // the MCP step never ran, as for programmatic callers
+		crlf      bool
+		enable    bool
+		want      []string
+	}{
+		{name: "enable inserts block from catalog", id: defaults[0].ID, enable: true, want: []string{"enabled = true"}},
+		{name: "disable in place", id: defaults[0].ID, blocks: []string{stdioServer}},
+		{name: "disable keeps customized default", id: "context7", blocks: []string{customized}, want: []string{"/opt/custom/context7", "--enterprise"}},
+		{name: "disable without transport", id: "context7", blocks: []string{"enabled = true\ncommand = \"npx\"\n"}},
+		{name: "untouched preserves block", id: defaults[0].ID, blocks: []string{disabledWithEnv}, untouched: true, crlf: true},
+		{name: "disable collapses duplicates", id: "context7", blocks: duplicates},
+		{name: "enable collapses duplicates", id: "context7", blocks: duplicates, enable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idLine := fmt.Sprintf("id = %q", tc.id)
+			content := "[mcp]\n"
+			for _, block := range tc.blocks {
+				content += "\n[[mcp.servers]]\n" + idLine + "\n" + block
+			}
+			if tc.crlf {
+				content = strings.ReplaceAll(content, "\n", "\r\n")
+			}
+			choices := NewChoices()
+			choices.DefaultMCPServers = defaults
+			choices.EnabledMCPServersTouched = !tc.untouched
+			choices.EnabledMCPServers[tc.id] = tc.enable
+
+			out, err := PatchConfig(content, choices)
+			require.NoError(t, err)
+			assertMCPServerEnabled(t, out, tc.id, tc.enable)
+			for _, want := range tc.want {
+				assert.Contains(t, out, want)
+			}
+		})
+	}
 }
 
 // TestPatchConfig_Catalog_PreservesCustomServerThroughEnableDisable confirms
@@ -167,35 +145,6 @@ env = {
 	}
 }
 
-// TestPatchConfig_Catalog_TouchedFalsePreservesAll covers the no-op branch:
-// when EnabledMCPServersTouched = false, every existing block is preserved
-// regardless of EnabledMCPServers map state. This protects programmatic
-// callers that don't run the MCP step.
-func TestPatchConfig_Catalog_TouchedFalsePreservesAll(t *testing.T) {
-	defaults := catalogTestDefaults(t)
-	id := defaults[0].ID
-
-	content := fmt.Sprintf(`[mcp]
-
-[[mcp.servers]]
-id = "%s"
-enabled = false
-transport = "stdio"
-command = "npx"
-[mcp.servers.env]
-TOKEN = "keep"
-`, id)
-	content = strings.ReplaceAll(content, "\n", "\r\n")
-	choices := NewChoices()
-	choices.DefaultMCPServers = defaults
-	choices.EnabledMCPServersTouched = false
-	choices.EnabledMCPServers = map[string]bool{id: false}
-
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, id))
-}
-
 // TestLoadDefaultMCPServers_UnparseableCatalogErrors covers the "catalog file
 // unparseable" case: invalid TOML should bubble up as an error.
 func TestLoadDefaultMCPServers_UnparseableCatalogErrors(t *testing.T) {
@@ -212,108 +161,15 @@ func TestLoadDefaultMCPServers_UnparseableCatalogErrors(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestPatchConfig_Catalog_DuplicateIDLegacyState covers lenient legacy state:
-// a config that contains two [[mcp.servers]] blocks with the same default-catalog
-// id must collapse to exactly one block on both enable and disable.
-func TestPatchConfig_Catalog_DuplicateIDLegacyState(t *testing.T) {
-	defaults := catalogTestDefaults(t)
-	id := "context7"
-
-	content := fmt.Sprintf(`[mcp]
-
-[[mcp.servers]]
-id = "%[1]s"
-enabled = false
-transport = "stdio"
-command = "npx"
-
-[[mcp.servers]]
-id = "%[1]s"
-enabled = true
-transport = "stdio"
-command = "/usr/local/bin/context7-alt"
-`, id)
-
-	t.Run("disable collapses duplicates to one disabled block", func(t *testing.T) {
-		choices := NewChoices()
-		choices.DefaultMCPServers = defaults
-		choices.EnabledMCPServersTouched = true
-		choices.EnabledMCPServers = map[string]bool{id: false}
-
-		out, err := PatchConfig(content, choices)
-		require.NoError(t, err)
-		count := strings.Count(out, fmt.Sprintf(`id = "%s"`, id))
-		assert.Equal(t, 1, count, "duplicates must collapse to exactly one block")
-		assert.False(t, mcpServerEnabled(t, out, id), "kept block must be disabled")
-	})
-
-	t.Run("enable keeps exactly one block", func(t *testing.T) {
-		choices := NewChoices()
-		choices.DefaultMCPServers = defaults
-		choices.EnabledMCPServersTouched = true
-		choices.EnabledMCPServers = map[string]bool{id: true}
-
-		out, err := PatchConfig(content, choices)
-		require.NoError(t, err)
-		count := strings.Count(out, fmt.Sprintf(`id = "%s"`, id))
-		assert.Equal(t, 1, count, "expected exactly one block for default id")
-	})
-}
-
-// TestPatchConfig_Catalog_MalformedDefaultBlockDisablesCleanly covers a default
-// block missing the transport field. Disable-in-place must keep it with
-// enabled = false without errors.
-func TestPatchConfig_Catalog_MalformedDefaultBlockDisablesCleanly(t *testing.T) {
-	defaults := catalogTestDefaults(t)
-	id := "context7"
-
-	content := fmt.Sprintf(`[mcp]
-
-[[mcp.servers]]
-id = "%s"
-enabled = true
-command = "npx"
-`, id)
-	choices := NewChoices()
-	choices.DefaultMCPServers = defaults
-	choices.EnabledMCPServersTouched = true
-	choices.EnabledMCPServers = map[string]bool{id: false}
-
-	out, err := PatchConfig(content, choices)
-	require.NoError(t, err)
-	assert.Contains(t, out, fmt.Sprintf(`id = "%s"`, id))
-	assert.False(t, mcpServerEnabled(t, out, id))
-}
-
 // TestRun_Catalog_DisablesDefaultEndToEnd is the interactive-flow regression
 // test: drive the full Run flow with a MockUI that toggles one default-catalog
 // server off, then assert the rendered config keeps the [[mcp.servers]] entry
 // with enabled = false. This is the only path that exercises disable-in-place
 // end-to-end (profile-mode bypasses the MCP step).
 func TestRun_Catalog_DisablesDefaultEndToEnd(t *testing.T) {
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-
 	// Start from a config with context7 enabled — the wizard's MultiSelect mock
 	// will then leave it unchecked, which disables it in place.
-	initialConfig := `[approvals]
-mode = "none"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-[mcp]
+	root := setupRunRepo(t, basicAgentConfig()+`[mcp]
 
 [[mcp.servers]]
 id = "context7"
@@ -322,35 +178,14 @@ transport = "stdio"
 command = "npx"
 args = ["-y", "@upstash/context7-mcp@2.1.1"]
 env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte("AL_CONTEXT7_API_KEY=set\n"), 0o600))
+`, "AL_CONTEXT7_API_KEY=set\n")
 
 	ui := &MockUI{
-		ConfirmFunc: func(title string, value *bool) error {
-			*value = true
-			return nil
-		},
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			// Leave nothing selected — context7 was on, user toggles it off.
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{}
-			}
-			return nil
-		},
-		NoteFunc: func(title, body string) error { return nil },
+		ConfirmFunc: acceptAll,
+		// Leave nothing selected — context7 was on, user toggles it off.
+		MultiSelectFunc: selectByTitle(map[string][]string{messages.WizardEnableDefaultMCPServersTitle: {}}),
 	}
+	require.NoError(t, Run(root, ui, syncOK, ""))
 
-	mockSync := func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
-
-	data, readErr := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	require.NoError(t, readErr)
-	assert.Contains(t, string(data), `id = "context7"`,
-		"interactive wizard run that disables a default-catalog server should keep the block")
-	assert.False(t, mcpServerEnabled(t, string(data), "context7"),
-		"disabled default-catalog server should be kept with enabled = false")
+	assertMCPServerEnabled(t, readRepoFile(t, root, "config.toml"), "context7", false)
 }
