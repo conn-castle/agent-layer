@@ -44,15 +44,16 @@ exec(compile(ast.Module(body=[collector], type_ignores=[]), sys.argv[1], "exec")
 }
 
 func TestProjectedPathsCoverBenchmarkProjections(t *testing.T) {
+	t.Parallel()
 	runWorkspaceSubmissionScript(t, `
 roots = ast.literal_eval(next(node.value for node in source.body if isinstance(node, ast.Assign)
                               and any(getattr(t, "id", None) == "PROJECTED_PATHS" for t in node.targets)))
 for file in ("../projection/artifacts.go", "../providerhome/select.go"):
-    paths = re.findall(r'(?m)^\s*(\w+)\s*=\s*"(\.[^"]+)"', Path(file).read_text())
+    paths = re.findall(r'(?m)^\s*(\w+(?:Path|Dir|DirName))\s*=\s*"([^"]+)"', Path(file).read_text())
     assert paths, f"no path constants found in {file}"
     for name, path in paths:
         if not name.startswith("Muse"):  # No benchmark adapter.
-            assert any(Path(path).is_relative_to(root) for root in roots), f"PROJECTED_PATHS misses {name} ({path})"
+            assert any(path == root or path.startswith(root + "/") for root in roots), f"PROJECTED_PATHS misses {name} ({path})"
 `)
 }
 

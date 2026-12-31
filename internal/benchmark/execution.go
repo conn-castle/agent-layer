@@ -232,6 +232,12 @@ func (authentication benchmarkAuthentication) validateCodexLoginStatus(ctx conte
 		if ctx.Err() != nil {
 			return AuthenticationPreflight{}, errors.New("codex authentication status canceled")
 		}
+		// A host cleanup failure says nothing about the login. Its error holds
+		// only process state, never Codex output.
+		var cleanupErr *ownedprocess.CleanupError
+		if errors.As(err, &cleanupErr) {
+			return AuthenticationPreflight{}, fmt.Errorf("codex authentication status: %w", cleanupErr)
+		}
 		return AuthenticationPreflight{}, errors.New("codex authentication status command failed")
 	}
 	method, ok := parseCodexLoginStatus(output.Bytes())
