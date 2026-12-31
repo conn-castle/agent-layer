@@ -502,7 +502,7 @@ func TestDoctorCommand_MalformedSkill_NoContradictorySkillsOK(t *testing.T) {
 	writeTestRepoLenientConfig(t, root)
 	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
-	// A directory-format skill whose SKILL.md fails to load, so CheckConfig's
+	// A directory-format skill whose SKILL.md fails to load, so the config check's
 	// lenient fallback emits a Skills FAIL and leaves cfg.Skills empty.
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "broken")
 	if err := os.MkdirAll(skillDir, 0o700); err != nil {

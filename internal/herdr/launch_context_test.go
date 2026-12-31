@@ -31,7 +31,7 @@ func TestMuseLaunchContextChildProcess(t *testing.T) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := CaptureLaunch(root, runDir, os.Environ(), providerMuse); err != nil {
+		if err := CaptureLaunchForWorkspace(root, root, runDir, os.Environ(), providerMuse); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -394,7 +394,7 @@ func TestCaptureLaunchRejectsRelativeProviderHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := []string{EnvEnabled + "=1", EnvSocketPath + "=/fixture/socket", EnvPaneID + "=w1:p1", providerHomeKey(provider) + "=relative-home"}
-			if err := CaptureLaunch(root, runDir, env, provider); err == nil || !strings.Contains(err.Error(), messages.HerdRProviderHomeInvalid) {
+			if err := CaptureLaunchForWorkspace(root, root, runDir, env, provider); err == nil || !strings.Contains(err.Error(), messages.HerdRProviderHomeInvalid) {
 				t.Fatalf("capture error=%v, want %q", err, messages.HerdRProviderHomeInvalid)
 			}
 			entries, err := os.ReadDir(runDir)

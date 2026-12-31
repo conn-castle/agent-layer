@@ -200,11 +200,11 @@ Env vars may still be resolved at runtime for:
 * `internal/projection` (resolver/normalizer):
 
   * `ClientPlaceholderResolver()` returns a per-client `EnvVarResolver` function.
-  * `EffectiveMCPServers()` applies the resolver to produce `ResolvedMCPServer` structs with headers, URLs, args, and env vars in the target client’s placeholder syntax, plus the built-in dispatch server.
+  * `EffectiveMCPServersForRoots()` applies the resolver to produce `ResolvedMCPServer` structs with headers, URLs, args, and env vars in the target client’s placeholder syntax, plus the built-in dispatch server.
 
 * `internal/sync` (client writers):
 
-  * Writers obtain effective servers with the appropriate resolver, then convert them into the client’s config format. Muse passes a nil resolver to `EffectiveMCPServers()` so it receives resolved native values.
+  * Writers obtain effective servers with the appropriate resolver, then convert them into the client’s config format. Muse passes a nil resolver to `EffectiveMCPServersForRoots()` so it receives resolved native values.
 
 ### 4) Client projection rules
 

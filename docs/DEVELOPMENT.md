@@ -409,7 +409,7 @@ Order affects projection only, independently of repository/ref identity and
 lock versions. Skills retain grouped selectors and wildcard behavior.
 
 With an existing config, upgrade requires explicit local instruction orders before writing. When config is absent, upgrade seeds the template so the wizard can finish a tracked partial install. Supported wizard,
-profile and preview paths retain `MigrateInstructionOrder(FS)`
+profile and preview paths retain `MigrateInstructionOrderFS`
 for fresh and supported layouts. Sync never assigns orders or fetches content.
 
 ### Upgrade and migration internals

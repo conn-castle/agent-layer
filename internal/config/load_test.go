@@ -529,10 +529,10 @@ enabled = true
 [agents.codex.dispatch]
 default_agent = "claude"
 `)
-	if !HasLegacyDispatchConfig(data) {
+	if !hasLegacyDispatch(decodeRawConfig(data)) {
 		t.Fatal("expected retired dispatch table to be detected")
 	}
-	if HasLegacyDispatchConfig([]byte("# [agents.codex.dispatch]\n[agents.codex]\nenabled = true\n")) {
+	if hasLegacyDispatch(decodeRawConfig([]byte("# [agents.codex.dispatch]\n[agents.codex]\nenabled = true\n"))) {
 		t.Fatal("commented dispatch table must not be detected")
 	}
 }
@@ -542,8 +542,8 @@ func TestHasLegacyGeminiConfig_TabIndentedHeader(t *testing.T) {
 	// missed them and skipped the legacy-Gemini diagnostic. The map-based
 	// helper relies on the TOML parser, which handles tabs natively.
 	data := []byte("\t[agents.gemini]\n\tenabled = true\n")
-	if !HasLegacyGeminiConfig(data) {
-		t.Fatal("expected HasLegacyGeminiConfig to detect tab-indented [agents.gemini]")
+	if !hasLegacyGemini(decodeRawConfig(data)) {
+		t.Fatal("expected hasLegacyGemini to detect tab-indented [agents.gemini]")
 	}
 }
 
@@ -551,7 +551,7 @@ func TestHasLegacyGeminiConfig_CommentLineDoesNotFalsePositive(t *testing.T) {
 	// A comment line mentioning [agents.gemini] is not a real table — the
 	// substring-based helper used to false-positive here.
 	data := []byte("# legacy: [agents.gemini] removed in 0.10.2\n[agents.antigravity]\nenabled = true\n")
-	if HasLegacyGeminiConfig(data) {
+	if hasLegacyGemini(decodeRawConfig(data)) {
 		t.Fatal("expected comment mentioning [agents.gemini] to not be detected as a real table")
 	}
 }

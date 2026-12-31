@@ -59,10 +59,6 @@ func OpenSource(ctx context.Context, runner *Runner, workDir string, repository 
 	return &Source{runner: runner, dir: dir, repository: repository}, nil
 }
 
-// Repository returns the configured source repository reference, with any
-// placeholder text intact.
-func (s *Source) Repository() string { return s.repository.String() }
-
 // DefaultBranch resolves the repository's actual default branch name.
 func (s *Source) DefaultBranch(ctx context.Context) (string, error) {
 	return s.runner.remoteDefaultBranch(ctx, s.dir, s.repository, "; specify an explicit ref")

@@ -67,6 +67,15 @@ func newFallbackProject(t *testing.T, toml string, env *string) string {
 	return root
 }
 
+func requireFallbackConfig(t *testing.T, root string) ([]Result, *config.ProjectConfig) {
+	t.Helper()
+	results, load := CheckConfigForWorkspace(root, root)
+	if load.Config == nil {
+		t.Fatal("expected non-nil config from lenient fallback")
+	}
+	return results, load.Config
+}
+
 func TestCheckConfig_LenientFallback(t *testing.T) {
 	root := newFallbackProject(t, missingClaudeVSCode, new("AL_TEST_TOKEN=loaded\n"))
 
@@ -119,10 +128,7 @@ enabled = true
 ` + fallbackCopilot
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, _ := requireFallbackConfig(t, root)
 	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	details, detailsErr := configUnknownKeys(configPath)
 	if detailsErr != nil {
@@ -170,10 +176,7 @@ model = "legacy-key-not-supported"
 `
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, _ := requireFallbackConfig(t, root)
 	result := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
 	if result.Status != StatusFail {
 		t.Fatalf("expected FAIL status, got %s", result.Status)
@@ -192,10 +195,7 @@ enabled = true
 `
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, _ := requireFallbackConfig(t, root)
 	result := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
 	if result.Status != StatusFail {
 		t.Fatalf("expected FAIL status, got %s", result.Status)
@@ -218,10 +218,7 @@ enabled = true
 `
 	root := newFallbackProject(t, toml, new(""))
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, _ := requireFallbackConfig(t, root)
 	result := requireResultByCheckName(t, results, messages.DoctorCheckNameConfig)
 	if result.Status != StatusFail {
 		t.Fatalf("expected FAIL status, got %s", result.Status)
@@ -276,10 +273,7 @@ description: test
 Body.
 `)
 
-	_, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	_, cfg := requireFallbackConfig(t, root)
 	if len(cfg.Skills) != 1 {
 		t.Fatalf("expected 1 loaded skill, got %d", len(cfg.Skills))
 	}
@@ -296,10 +290,7 @@ Body.
 func TestCheckConfig_LenientFallback_MissingSkillsDir_DoesNotAddSkillsFailure(t *testing.T) {
 	root := newFallbackConfigRoot(t, missingClaudeVSCode)
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, cfg := requireFallbackConfig(t, root)
 	for _, result := range results {
 		if result.CheckName == messages.DoctorCheckNameSkills {
 			t.Fatalf("did not expect skills failure for missing skills directory: %#v", results)
@@ -320,10 +311,7 @@ func TestCheckConfig_LenientFallback_SkillsPathIsFile_ReportsLoadFailure(t *test
 	root := newFallbackConfigRoot(t, missingClaudeVSCode)
 	writeFallbackFile(t, root, "skills", "not-a-directory")
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, _ := requireFallbackConfig(t, root)
 
 	var foundSkillsLoadFailure bool
 	for _, result := range results {
@@ -348,10 +336,7 @@ func TestCheckConfig_LenientFallback_InvalidSkillFile_ReportsLoadFailure(t *test
 	// Malformed YAML frontmatter should make LoadSkills fail.
 	writeFallbackFile(t, root, "skills/broken/SKILL.md", "---\nname: [\n---\nBody.\n")
 
-	results, cfg := CheckConfig(root)
-	if cfg == nil {
-		t.Fatal("expected non-nil config from lenient fallback")
-	}
+	results, _ := requireFallbackConfig(t, root)
 
 	skillsResult := requireResultByCheckName(t, results, messages.DoctorCheckNameSkills)
 	if skillsResult.Status != StatusFail {

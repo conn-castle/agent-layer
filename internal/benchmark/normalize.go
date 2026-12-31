@@ -34,14 +34,10 @@ const (
 )
 
 type pierTaskResult struct {
-	TrialName      string    `json:"trial_name"`
-	TaskChecksum   string    `json:"task_checksum"`
-	StartedAt      time.Time `json:"started_at"`
-	FinishedAt     time.Time `json:"finished_at"`
-	AgentExecution *struct {
-		StartedAt  time.Time `json:"started_at"`
-		FinishedAt time.Time `json:"finished_at"`
-	} `json:"agent_execution"`
+	TrialName         string    `json:"trial_name"`
+	TaskChecksum      string    `json:"task_checksum"`
+	StartedAt         time.Time `json:"started_at"`
+	FinishedAt        time.Time `json:"finished_at"`
 	VerifierExecution *struct {
 		StartedAt  time.Time `json:"started_at"`
 		FinishedAt time.Time `json:"finished_at"`
@@ -715,10 +711,6 @@ type treatmentCost struct {
 	usedWebSearch    bool
 }
 
-func codexAttemptCost(stage string) (treatmentCost, error) {
-	return codexAttemptCostForMode(stage, false)
-}
-
 func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, error) {
 	table, err := pricing.Load()
 	if err != nil {
@@ -814,10 +806,6 @@ func codexAttemptCostForMode(stage string, customRunner bool) (treatmentCost, er
 		return treatmentCost{}, fmt.Errorf("custom-runner benchmark attempt has no completed Codex child sessions")
 	}
 	return result, nil
-}
-
-func treatmentClaudeCost(stage string, coordinator *float64) (treatmentCost, error) {
-	return treatmentClaudeCostForMode(stage, coordinator, false)
 }
 
 func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner bool) (treatmentCost, error) {
@@ -929,14 +917,10 @@ func treatmentClaudeCostForMode(stage string, coordinator *float64, customRunner
 	return result, nil
 }
 
-// streamProviderAttemptCost prices the raw, bounded provider streams emitted
+// streamProviderAttemptCostForMode prices the raw, bounded provider streams emitted
 // by the custom Pier adapters.  It intentionally does not use a CLI account or
 // subscription total: Antigravity reports usage rather than subscription cost,
 // and Grok is reconstructed from the provider's request usage records.
-func streamProviderAttemptCost(stage, provider, model string) (treatmentCost, error) {
-	return streamProviderAttemptCostForMode(stage, provider, model, false)
-}
-
 func streamProviderAttemptCostForMode(stage, provider, model string, customRunner bool) (treatmentCost, error) {
 	table, err := pricing.Load()
 	if err != nil {
@@ -1117,11 +1101,6 @@ func streamProviderAttemptCostForMode(stage, provider, model string, customRunne
 		return treatmentCost{}, fmt.Errorf("benchmark attempt has no priced %s requests", provider)
 	}
 	return result, nil
-}
-
-func parseStreamProviderUsage(path, provider string) (string, []pricing.StreamUsage, *float64, error) {
-	id, usage, cost, _, err := parseStreamProviderUsageWithFallback(path, provider, "")
-	return id, usage, cost, err
 }
 
 func parseStreamProviderUsageWithFallback(path, provider, fallbackSessionID string) (string, []pricing.StreamUsage, *float64, bool, error) {

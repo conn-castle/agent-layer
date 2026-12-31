@@ -39,6 +39,98 @@ func (a Auth) Environment(native ...string) (env, secrets []string) {
 	return config.WithoutAPIKeyEnvVars(caller, native...), config.CollectAPIKeySecrets(caller, a.ProjectEnv, extra...)
 }
 
+// Contained stages one provider run outside the workspace. Only redacted
+// artifacts are published into ProbeDir.
+type Contained struct {
+	*Output
+	StageDir, ProbeDir string
+	ProbedAt           time.Time
+	binaryPath         string
+	published          bool
+
+	Env, Secrets               []string
+	Version                    string
+	ExitCode, WallClockSeconds int
+	TimedOut, MCPInvoked       bool
+	Error                      string
+}
+
+// NewContained allocates the probe directories. Callers must defer Close.
+func NewContained(tmpRoot, label, binary string, outputLimit int) (*Contained, error) {
+	if tmpRoot == "" {
+		return nil, fmt.Errorf("%s probe requires a temporary root", strings.ToLower(label))
+	}
+	output, err := NewOutput(label, outputLimit)
+	if err != nil {
+		return nil, err
+	}
+	binaryPath, err := exec.LookPath(binary)
+	if err != nil {
+		return nil, fmt.Errorf("%s probe requires %s on PATH: %w", output.provider, binary, err)
+	}
+	c := &Contained{Output: output, ProbedAt: time.Now().UTC(), binaryPath: binaryPath}
+	if c.ProbeDir, err = CreateDir(tmpRoot, c.provider, c.ProbedAt); err != nil {
+		return nil, err
+	}
+	if c.StageDir, err = CreateStagingDir(c.provider, tmpRoot); err != nil {
+		_ = os.RemoveAll(c.ProbeDir)
+		return nil, err
+	}
+	return c, nil
+}
+
+// Close removes the staging directory, and the probe directory unless Publish
+// succeeded.
+func (c *Contained) Close() {
+	_ = os.RemoveAll(c.StageDir)
+	if !c.published {
+		_ = os.RemoveAll(c.ProbeDir)
+	}
+}
+
+// Prepare builds the environment and detects the version after staging.
+// Only the probe itself counts against the 45-second timeout.
+func (c *Contained) Prepare(ctx context.Context, auth Auth, nativeKeys ...string) (context.Context, context.CancelFunc) {
+	c.Env, c.Secrets = auth.Environment(nativeKeys...)
+	c.Version = DetectVersion(ctx, c.binaryPath, c.Secrets)
+	return context.WithTimeout(ctx, 45*time.Second)
+}
+
+// Run records the process outcome and checks for the fixture invocation.
+func (c *Contained) Run(ctx context.Context, dir, markerPath string, args ...string) {
+	// #nosec G204 -- binaryPath is resolved via exec.LookPath for the explicit probe target.
+	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
+	cmd := exec.Command(c.binaryPath, args...)
+	cmd.Dir = dir
+	cmd.Env = c.Env
+	cmd.Stdout = &c.Stdout
+	cmd.Stderr = &c.Stderr
+
+	start := time.Now()
+	err := ownedprocess.Run(ctx, cmd)
+	c.WallClockSeconds = int(time.Since(start).Round(time.Second).Seconds())
+	c.ExitCode = ExitCode(err)
+	c.MCPInvoked = FixtureInvoked(markerPath)
+	c.TimedOut = errors.Is(err, context.DeadlineExceeded)
+	if err != nil {
+		c.Error = config.RedactSecrets(err.Error(), c.Secrets...)
+	}
+}
+
+// Publish copies the redacted staging artifacts and provider streams into
+// ProbeDir and returns the redacted stdout.
+func (c *Contained) Publish() ([]byte, error) {
+	stdout, stderr := c.Redacted(c.Secrets)
+	if err := PublishSanitizedDir(c.StageDir, c.ProbeDir, c.Secrets); err != nil {
+		return nil, fmt.Errorf("publish sanitized %s probe outputs: %w", c.provider, err)
+	}
+	if err := WriteOutputs(c.ProbeDir, c.provider, stdout, stderr); err != nil {
+		return nil, err
+	}
+	c.published = true
+	return stdout, nil
+}
+
 // CreateDir creates a unique provider probe directory under tmpRoot, creating
 // tmpRoot first when needed. The returned path is absolute.
 func CreateDir(tmpRoot string, provider string, probedAt time.Time) (string, error) {

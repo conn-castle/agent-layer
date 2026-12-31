@@ -1,4 +1,4 @@
 // Package probe provides shared capability-probe scaffolding: the deterministic
-// MCP fixture, bounded redacted output capture, version detection, and probe
-// directory helpers.
+// MCP fixture, the contained staging/run/publish lifecycle, bounded redacted
+// output capture, and version detection.
 package probe

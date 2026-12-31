@@ -44,15 +44,11 @@ type launchContext struct {
 	ProviderHome  *string `json:"provider_home,omitempty"`
 }
 
-// CaptureLaunch binds session hooks to an AL terminal launch in this project.
-// It stores identity and the effective provider home; recovery reapplies project configuration.
-func CaptureLaunch(root, runDir string, env []string, provider string) error {
-	return CaptureLaunchForWorkspace(root, root, runDir, env, provider)
-}
-
 // CaptureLaunchForWorkspace binds session hooks to an AL terminal launch whose
 // run records live in configRoot (main checkout) while the provider runs in
 // workspaceRoot (the linked worktree, or configRoot for ordinary checkouts).
+// It stores identity and the effective provider home; recovery reapplies
+// project configuration.
 func CaptureLaunchForWorkspace(configRoot, workspaceRoot, runDir string, env []string, provider string) error {
 	values := environment(env)
 	if values[EnvEnabled] != "1" {
@@ -378,7 +374,7 @@ func readLiveCodexLaunchContext(path, root string) (launchContext, bool, error) 
 }
 
 // deadLaunchContextName proves a protected record is historic from its
-// CaptureLaunch filename before JSON decoding. It only ignores a malformed
+// CaptureLaunchForWorkspace filename before JSON decoding. It only ignores a malformed
 // record after the recorded PID is absent or its start identity changed; a
 // live owner and malformed/unsafe filename remain hard failures.
 func deadLaunchContextName(path string) (bool, error) {

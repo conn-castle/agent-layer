@@ -10,8 +10,6 @@ const (
 	FieldBool FieldType = "bool"
 	// FieldEnum accepts one of a fixed set of options.
 	FieldEnum FieldType = "enum"
-	// FieldFreetext accepts arbitrary string input.
-	FieldFreetext FieldType = "freetext"
 	// FieldPositiveInt accepts a positive integer.
 	FieldPositiveInt FieldType = "positive_int"
 )

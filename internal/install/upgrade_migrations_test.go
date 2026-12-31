@@ -1893,8 +1893,8 @@ default_agent = "claude"
 	if err != nil {
 		t.Fatalf("read migrated config: %v", err)
 	}
-	if config.HasLegacyDispatchConfig(data) {
-		t.Fatalf("retired dispatch tables remain in migrated config:\n%s", data)
+	if _, err := config.DecodeConfig(data, true); err != nil {
+		t.Fatalf("migrated config must decode strictly without retired dispatch tables: %v\n%s", err, data)
 	}
 	for _, id := range []string{
 		"a-delete-retired-antigravity-dispatch-default",

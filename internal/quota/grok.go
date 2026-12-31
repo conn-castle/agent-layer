@@ -33,7 +33,6 @@ type grokBilling struct {
 	Percent       *float64        `json:"creditUsagePercent"`
 	Unified       *bool           `json:"isUnifiedBillingUser"`
 	Prepaid       *grokAmount     `json:"prepaidBalance"`
-	TopUpMethod   string          `json:"topUpMethod"`
 	MonthlyLimit  *grokAmount     `json:"monthlyLimit"`
 	IncludedUsed  *grokAmount     `json:"includedUsed"`
 	BillingStart  json.RawMessage `json:"billingPeriodStart"`
@@ -61,8 +60,7 @@ func (v *grokAmount) UnmarshalJSON(raw []byte) error {
 }
 
 type grokTopUp struct {
-	Enabled    *bool `json:"enabled"`
-	CapReached *bool `json:"capReached"`
+	Enabled *bool `json:"enabled"`
 }
 
 func readGrok(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {

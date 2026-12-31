@@ -163,14 +163,9 @@ func decodeRawConfig(data []byte) map[string]any {
 	return raw
 }
 
-// HasLegacyGeminiConfig reports whether `data` contains a legacy `[agents.gemini]`
-// table or any subkey under it. Parses the raw TOML map so whitespace, tabs,
-// comments, and TOML inline-table forms are all handled correctly — the previous
-// space-strip substring scan missed tab-indented and comment-style configs.
-func HasLegacyGeminiConfig(data []byte) bool {
-	return hasLegacyGemini(decodeRawConfig(data))
-}
-
+// hasLegacyGemini reports whether raw contains a legacy `[agents.gemini]` table
+// or any subkey under it. It reads the parsed TOML map so whitespace, tabs,
+// comments, and inline-table forms are all handled correctly.
 func hasLegacyGemini(raw map[string]any) bool {
 	agents, ok := raw["agents"].(map[string]any)
 	if !ok {
@@ -180,12 +175,8 @@ func hasLegacyGemini(raw map[string]any) bool {
 	return ok
 }
 
-// HasLegacyDispatchConfig reports whether data contains retired per-agent
-// dispatch default tables that must be removed by al upgrade.
-func HasLegacyDispatchConfig(data []byte) bool {
-	return hasLegacyDispatch(decodeRawConfig(data))
-}
-
+// hasLegacyDispatch reports whether raw contains retired per-agent dispatch
+// default tables that must be removed by al upgrade.
 func hasLegacyDispatch(raw map[string]any) bool {
 	agents, ok := raw["agents"].(map[string]any)
 	if !ok {

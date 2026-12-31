@@ -296,15 +296,7 @@ func MigrateInstructionOrderFS(fsys fs.FS, root, raw string) (string, error) {
 	return migrateInstructionOrder(raw, names, cfg.Instructions)
 }
 
-// MigrateInstructionOrder records legacy lexical positions without touching content.
-func MigrateInstructionOrder(raw string, names []string) (string, error) {
-	cfg, err := ParseConfigLenient([]byte(raw), "config.toml")
-	if err != nil {
-		return "", err
-	}
-	return migrateInstructionOrder(raw, names, cfg.Instructions)
-}
-
+// migrateInstructionOrder records legacy lexical positions without touching content.
 func migrateInstructionOrder(raw string, names []string, cfg InstructionsConfig) (string, error) {
 	if len(cfg.Local)+len(cfg.Imports) == 0 && len(names) > 0 {
 		sort.Strings(names)

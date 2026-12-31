@@ -6,13 +6,15 @@ import (
 	"context"
 	"os/exec"
 	"testing"
+
+	"github.com/conn-castle/agent-layer/internal/probe"
 )
 
 func TestProbeE2E(t *testing.T) {
 	if _, err := exec.LookPath("agy"); err != nil {
 		t.Skip("agy is not on PATH")
 	}
-	result, err := Probe(context.Background(), t.TempDir())
+	result, err := ProbeWithOptions(context.Background(), t.TempDir(), probe.Auth{})
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
