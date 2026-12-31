@@ -68,11 +68,8 @@ func newInitCmd(deps cliDeps) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(pinVersion) == "" {
-				// An explicit init reports updates even where AL_SUPPRESS_UPDATE_WARNING
-				// silences the sync and launch notices.
 				updatewarn.WarnIfOutdatedWithOptions(cmd.Context(), deps.version, cmd.ErrOrStderr(), updatewarn.Options{
-					Check:          deps.checkForUpdate,
-					IgnoreSuppress: true,
+					Check: deps.checkForUpdate, IgnoreSuppress: true,
 				})
 			}
 			opts := install.Options{

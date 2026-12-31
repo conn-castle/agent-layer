@@ -196,12 +196,8 @@ func StartCacheRefresh() {
 	startCacheRefresh(runRefreshFork)
 }
 
-// startCacheRefresh is StartCacheRefresh with an injected fork step.
 func startCacheRefresh(fork func(path string) error) {
-	if cacheIsFresh() {
-		return
-	}
-	if !tryClaimRefreshAttempt() {
+	if cacheIsFresh() || !tryClaimRefreshAttempt() {
 		return
 	}
 	path, err := os.Executable()

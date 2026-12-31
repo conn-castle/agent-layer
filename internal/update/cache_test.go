@@ -427,14 +427,9 @@ func TestStartCacheRefreshThrottlesConcurrentSpawns(t *testing.T) {
 		spawns.Add(1)
 		return nil
 	}
-	const launchers = 32
 	var wg sync.WaitGroup
-	for range launchers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			startCacheRefresh(fork)
-		}()
+	for range 32 {
+		wg.Go(func() { startCacheRefresh(fork) })
 	}
 	wg.Wait()
 	if got := spawns.Load(); got != 1 {

@@ -265,63 +265,7 @@ func firstCommandArg(args []string) string {
 	return ""
 }
 
-// valueFlags lists every subcommand flag that consumes the following argument.
-// TestStartupFlagTablesMatchCommands checks both tables against the command tree.
-var valueFlags = []string{
-	"--agent",
-	"--allow-skill",
-	"--answers",
-	"--artifact",
-	"--client",
-	"--condition",
-	"--continue",
-	"--diff-lines",
-	"--digest",
-	"--expect-account",
-	"--format",
-	"--from",
-	"--from-invocation",
-	"--keep",
-	"--lease-fd",
-	"--max-depth",
-	"--mcp-config",
-	"--min-group",
-	"--model",
-	"--offset",
-	"--order",
-	"--profile",
-	"--prompt",
-	"--prompt-file",
-	"--push-branch",
-	"--push-repository",
-	"--reasoning-effort",
-	"--ref",
-	"--reservation",
-	"--retries",
-	"--role",
-	"--root",
-	"--run",
-	"--run-dir",
-	"--sandbox",
-	"--server",
-	"--skill",
-	"--spec",
-	"--timeout",
-	"--to",
-	"--tracking",
-	"--version",
-	"--write",
-}
-
-// rawArgCommands lists the commands that parse their own arguments.
-var rawArgCommands = []string{
-	messages.ClaudeUse, messages.CodexUse, messages.VSCodeUse, messages.AntigravityUse,
-	messages.CopilotUse, messages.GrokUse, agentMuse, "benchmark",
-}
-
-// hasQuietFlag reports the effective quiet flag before Cobra runs. Values such
-// as --prompt "--quiet=false" are skipped. The selected binary reports parse
-// errors.
+// hasQuietFlag reads startup flags without constructing the Cobra tree.
 func hasQuietFlag(args []string) bool {
 	if len(args) < 2 {
 		return false
@@ -330,25 +274,38 @@ func hasQuietFlag(args []string) bool {
 	quiet, sawCommand := false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		enabled, valid, err := quietflag.Parse(arg)
-		switch {
-		case err != nil:
-			return false
-		case valid:
-			quiet = enabled
-		case arg == "--" || arg == "--help" || arg == "-h":
+		switch arg {
+		case "--", "--help", "-h":
 			return quiet
-		case arg == "" || strings.HasPrefix(arg, "-"):
-			// Before a command, --version is the root's boolean flag.
-			if slices.Contains(valueFlags, arg) && (sawCommand || arg != "--version") {
-				i++
-			}
-		case !sawCommand:
-			if slices.Contains(rawArgCommands, arg) {
+		case messages.ClaudeUse, messages.CodexUse, messages.VSCodeUse, messages.AntigravityUse,
+			messages.CopilotUse, messages.GrokUse, agentMuse, "benchmark":
+			if !sawCommand {
 				_, quiet, _, _ := splitLaunchArgs(args, false)
 				return quiet
 			}
-			sawCommand = true
+		case "--version":
+			if sawCommand { // Only the root's --version is boolean.
+				i++
+			}
+		// Skip separate values even when they look like flags, e.g. --prompt "-q".
+		case "--agent", "--allow-skill", "--answers", "--artifact", "--client", "--condition",
+			"--continue", "--diff-lines", "--digest", "--expect-account", "--format", "--from",
+			"--from-invocation", "--keep", "--lease-fd", "--max-depth", "--mcp-config", "--min-group",
+			"--model", "--offset", "--order", "--profile", "--prompt", "--prompt-file", "--push-branch",
+			"--push-repository", "--reasoning-effort", "--ref", "--reservation", "--retries", "--role",
+			"--root", "--run", "--run-dir", "--sandbox", "--server", "--skill", "--spec", "--timeout",
+			"--to", "--tracking", "--write":
+			i++
+		default:
+			enabled, valid, err := quietflag.Parse(arg)
+			if err != nil {
+				return false
+			}
+			if valid {
+				quiet = enabled
+			} else if arg != "" && !strings.HasPrefix(arg, "-") {
+				sawCommand = true
+			}
 		}
 	}
 	return quiet

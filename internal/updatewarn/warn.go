@@ -24,7 +24,7 @@ type CheckFunc func(ctx context.Context, currentVersion string) (update.CheckRes
 type Options struct {
 	// Check performs the live release check. Nil means update.Check.
 	Check CheckFunc
-	// IgnoreSuppress emits the notice even when EnvSuppress is set.
+	// IgnoreSuppress lets init report updates even when EnvSuppress is set.
 	IgnoreSuppress bool
 }
 
@@ -39,7 +39,7 @@ func warnCached(ctx context.Context, currentVersion string, stderr io.Writer, ch
 		return
 	}
 	result, err := check(ctx, currentVersion)
-	if err == nil {
+	if err == nil && stderr != nil {
 		printNotice(result, stderr)
 	}
 	refresh()
@@ -63,19 +63,14 @@ func WarnIfOutdatedWithOptions(ctx context.Context, currentVersion string, stder
 	if suppressed(opts.IgnoreSuppress) {
 		return
 	}
-	if stderr == nil {
-		stderr = io.Discard
+	if opts.Check == nil {
+		opts.Check = update.Check
 	}
-
-	check := opts.Check
-	if check == nil {
-		check = update.Check
+	result, err := opts.Check(ctx, currentVersion)
+	if stderr == nil || update.IsRateLimitError(err) {
+		return
 	}
-	result, err := check(ctx, currentVersion)
 	if err != nil {
-		if update.IsRateLimitError(err) {
-			return
-		}
 		_, _ = color.New(color.FgYellow).Fprintf(stderr, messages.InitWarnUpdateCheckFailedFmt, err)
 		return
 	}
@@ -83,9 +78,6 @@ func WarnIfOutdatedWithOptions(ctx context.Context, currentVersion string, stder
 }
 
 func printNotice(result update.CheckResult, stderr io.Writer) {
-	if stderr == nil {
-		stderr = io.Discard
-	}
 	warnColor := color.New(color.FgYellow)
 	if result.CurrentIsDev {
 		_, _ = warnColor.Fprintf(stderr, messages.InitWarnDevBuildFmt, result.Latest)

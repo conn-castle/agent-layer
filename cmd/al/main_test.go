@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -294,9 +293,6 @@ func TestHasQuietFlag(t *testing.T) {
 		{name: "quiet false", args: []string{"al", "--quiet=false"}, want: false},
 		{name: "quiet zero", args: []string{"al", "--quiet=0"}, want: false},
 		{name: "value then quiet", args: []string{"al", "dispatch", "start", "--prompt", "--agent", "-q"}, want: true},
-		{name: "boolean then quiet", args: []string{"al", "inspect", "--json", "-q"}, want: true},
-		{name: "root version then quiet", args: []string{"al", "--version", "-q"}, want: true},
-		{name: "init version value", args: []string{"al", "init", "--version", "-q"}},
 		{name: "malformed assignment", args: []string{"al", "-q", "doctor", "--quiet=maybe"}},
 		{name: "help stops", args: []string{"al", "doctor", "--help", "-q"}},
 		{name: "separator stops", args: []string{"al", "--", "--quiet"}, want: false},
@@ -311,31 +307,20 @@ func TestHasQuietFlag(t *testing.T) {
 	}
 }
 
-func TestStartupFlagTablesMatchCommands(t *testing.T) {
-	values := map[string]bool{}
-	var booleans, raw []string
+func TestStartupQuietMatchesCommands(t *testing.T) {
 	var visit func(*cobra.Command)
 	visit = func(cmd *cobra.Command) {
-		if cmd.DisableFlagParsing {
-			raw = append(raw, cmd.Name())
-		}
+		args := strings.Fields(cmd.CommandPath())
+		// Only pass-through commands treat -q after --prompt as a flag.
+		require.Equal(t, cmd.DisableFlagParsing, hasQuietFlag(append(args, "--prompt", "-q")), cmd.CommandPath())
 		cmd.LocalFlags().VisitAll(func(f *pflag.Flag) {
-			if f.NoOptDefVal == "" {
-				values["--"+f.Name] = true
-			} else if cmd.HasParent() {
-				booleans = append(booleans, "--"+f.Name)
-			}
+			require.Equal(t, f.NoOptDefVal != "", hasQuietFlag(append(args, "--"+f.Name, "-q")), "%s --%s", cmd.CommandPath(), f.Name)
 		})
 		for _, child := range cmd.Commands() {
 			visit(child)
 		}
 	}
 	visit(newRootCmd(defaultCLIDeps()))
-	require.ElementsMatch(t, slices.Collect(maps.Keys(values)), valueFlags)
-	require.ElementsMatch(t, raw, rawArgCommands)
-	for _, name := range booleans {
-		require.NotContains(t, valueFlags, name, "flag takes a value on only some commands")
-	}
 }
 
 func TestRunMainStartupDiscovery(t *testing.T) {
