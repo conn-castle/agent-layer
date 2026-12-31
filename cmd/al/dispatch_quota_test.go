@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +21,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/quota"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
+
+func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) quota.Response) *cobra.Command {
+	deps := defaultCLIDeps()
+	deps.quotaQuery = query
+	return newDispatchQuotaCmd(deps)
+}
 
 func TestDispatchQuotaCLIProfilesAndOutcomes(t *testing.T) {
 	for _, tc := range []struct {
@@ -83,7 +90,7 @@ func TestDispatchQuotaCLIRejectsInvalidArguments(t *testing.T) {
 	} {
 		t.Run(args[0], func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			cmd := newDispatchQuotaCmd()
+			cmd := newDispatchQuotaCmd(defaultCLIDeps())
 			cmd.SilenceErrors = true
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)

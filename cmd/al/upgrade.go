@@ -21,16 +21,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/wizard"
 )
 
-var installRepairGitignoreBlock = install.RepairGitignoreBlock
-var dispatchPrefetchVersion = versiondispatch.PrefetchVersion
-
 type upgradeKeepListUI interface {
 	MultiSelect(title string, options []string, selected *[]string) error
 }
 
-var newUpgradeKeepListUI = func(ctx context.Context) upgradeKeepListUI { return wizard.NewHuhUIWithContext(ctx) }
-
-func newUpgradeCmd() *cobra.Command {
+func newUpgradeCmd(deps cliDeps) *cobra.Command {
 	var policy install.ApplyPolicy
 	var diffLines int
 	var pinVersion string
@@ -43,7 +38,7 @@ func newUpgradeCmd() *cobra.Command {
 			if diffLines <= 0 {
 				return fmt.Errorf(messages.UpgradeDiffLinesInvalidFmt, diffLines)
 			}
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -52,26 +47,18 @@ func newUpgradeCmd() *cobra.Command {
 			}
 			root := roots.ConfigRoot
 
-			if err := validateUpgradeApplyPolicy(isTerminal(), policy); err != nil {
+			if err := validateUpgradeApplyPolicy(deps.isTerminal(), policy); err != nil {
 				return err
 			}
 			if err := writeUpgradeSkippedCategoryNotes(cmd.ErrOrStderr(), policy); err != nil {
 				return err
 			}
 
-			targetPin, err := resolvePinVersionForInit(commandContext(cmd), pinVersion, Version)
+			targetPin, err := resolveInstallPin(commandContext(cmd), deps, pinVersion, messages.UpgradeTargetRequiresNewerCLIFmt, messages.UpgradeTargetOlderThanCLIFmt)
 			if err != nil {
 				return err
 			}
-			if err := requireUpgradeTargetCLI(targetPin); err != nil {
-				return err
-			}
-			if strings.TrimSpace(pinVersion) != "" && !strings.EqualFold(strings.TrimSpace(pinVersion), "latest") {
-				if err := validatePinnedReleaseVersionFunc(commandContext(cmd), targetPin); err != nil {
-					return err
-				}
-			}
-			if err := writeUpgradeVersionBanner(cmd.OutOrStdout(), root, targetPin); err != nil {
+			if err := writeUpgradeVersionBanner(cmd.OutOrStdout(), root, deps.version, targetPin); err != nil {
 				return err
 			}
 			opts := install.Options{
@@ -86,12 +73,12 @@ func newUpgradeCmd() *cobra.Command {
 				Converter:    skillimport.UpgradeConverter{},
 			}
 			if !policy.NonInteractive {
-				opts.Prompter = buildUpgradePrompter(cmd)
+				opts.Prompter = buildUpgradePrompter(deps, cmd)
 			}
-			if err := installRun(root, opts); err != nil {
+			if err := deps.installRun(root, opts); err != nil {
 				return err
 			}
-			if err := runPostUpgradeSync(commandContext(cmd), cmd.OutOrStdout(), cmd.ErrOrStderr(), root); err != nil {
+			if err := runPostUpgradeSync(commandContext(cmd), deps, cmd.OutOrStdout(), cmd.ErrOrStderr(), root); err != nil {
 				return err
 			}
 			if err := wizard.MigrateBackups(root); err != nil {
@@ -105,10 +92,10 @@ func newUpgradeCmd() *cobra.Command {
 		},
 	}
 	cmd.AddCommand(
-		newUpgradePlanCmd(&diffLines),
-		newUpgradeRollbackCmd(),
-		newUpgradePrefetchCmd(),
-		newUpgradeRepairGitignoreBlockCmd(),
+		newUpgradePlanCmd(deps, &diffLines),
+		newUpgradeRollbackCmd(deps),
+		newUpgradePrefetchCmd(deps),
+		newUpgradeRepairGitignoreBlockCmd(deps),
 	)
 
 	cmd.Flags().BoolVar(&policy.NonInteractive, "yes", false, messages.UpgradeFlagYes)
@@ -121,7 +108,7 @@ func newUpgradeCmd() *cobra.Command {
 	return cmd
 }
 
-func newUpgradeRollbackCmd() *cobra.Command {
+func newUpgradeRollbackCmd(deps cliDeps) *cobra.Command {
 	var list bool
 	cmd := &cobra.Command{
 		Use:   messages.UpgradeRollbackUse,
@@ -136,7 +123,7 @@ func newUpgradeRollbackCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -160,7 +147,7 @@ func newUpgradeRollbackCmd() *cobra.Command {
 				return err
 			}
 			snapshotID := strings.TrimSpace(args[0])
-			if err := installRollbackUpgradeSnapshot(root, snapshotID, install.RollbackUpgradeSnapshotOptions{
+			if err := deps.installRollbackUpgradeSnapshot(root, snapshotID, install.RollbackUpgradeSnapshotOptions{
 				Context: commandContext(cmd),
 				System:  install.RealSystem{},
 			}); err != nil {
@@ -174,14 +161,14 @@ func newUpgradeRollbackCmd() *cobra.Command {
 	return cmd
 }
 
-func newUpgradePrefetchCmd() *cobra.Command {
+func newUpgradePrefetchCmd(deps cliDeps) *cobra.Command {
 	var versionFlag string
 	cmd := &cobra.Command{
 		Use:   messages.UpgradePrefetchUse,
 		Short: messages.UpgradePrefetchShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			targetVersion, err := resolvePinVersionForInit(commandContext(cmd), versionFlag, Version)
+			targetVersion, err := resolvePinVersionForInit(commandContext(cmd), deps, versionFlag)
 			if err != nil {
 				return err
 			}
@@ -189,7 +176,7 @@ func newUpgradePrefetchCmd() *cobra.Command {
 			if targetVersion == "" {
 				return fmt.Errorf(messages.UpgradePrefetchVersionRequired)
 			}
-			if err := dispatchPrefetchVersion(commandContext(cmd), targetVersion, cmd.ErrOrStderr()); err != nil {
+			if err := deps.prefetchVersion(commandContext(cmd), targetVersion, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), messages.UpgradePrefetchDoneFmt, targetVersion)
@@ -200,13 +187,13 @@ func newUpgradePrefetchCmd() *cobra.Command {
 	return cmd
 }
 
-func newUpgradeRepairGitignoreBlockCmd() *cobra.Command {
+func newUpgradeRepairGitignoreBlockCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.UpgradeRepairGitignoreUse,
 		Short: messages.UpgradeRepairGitignoreShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -214,7 +201,7 @@ func newUpgradeRepairGitignoreBlockCmd() *cobra.Command {
 				return err
 			}
 			root := roots.ConfigRoot
-			if err := installRepairGitignoreBlock(root, install.RepairGitignoreBlockOptions{
+			if err := deps.installRepairGitignoreBlock(root, install.RepairGitignoreBlockOptions{
 				System: install.RealSystem{},
 			}); err != nil {
 				return err
@@ -230,9 +217,9 @@ func newUpgradeRepairGitignoreBlockCmd() *cobra.Command {
 // without requiring the user to invoke `al sync` manually. Sync warnings are
 // surfaced on stderr; sync errors are wrapped to make clear that the upgrade
 // itself succeeded.
-func runPostUpgradeSync(ctx context.Context, stdout, stderr io.Writer, root string) error {
+func runPostUpgradeSync(ctx context.Context, deps cliDeps, stdout, stderr io.Writer, root string) error {
 	_, _ = fmt.Fprintln(stdout, messages.UpgradeRunningSync)
-	result, err := syncRun(ctx, root)
+	result, err := deps.syncRun(ctx, root)
 	if err != nil {
 		return fmt.Errorf(messages.UpgradeSyncFailedFmt, err)
 	}
@@ -262,13 +249,14 @@ func validateUpgradeApplyPolicy(interactive bool, policy install.ApplyPolicy) er
 	return nil
 }
 
-func buildUpgradePrompter(cmd *cobra.Command) *install.PromptFuncs {
+func buildUpgradePrompter(deps cliDeps, cmd *cobra.Command) *install.PromptFuncs {
 	// Shared buffered reader for all prompts in this upgrade session. Creating
 	// a single reader prevents buffered stdin bytes from being lost when
 	// multiple prompts are issued sequentially (e.g., chained config_set_default
 	// migration operations).
 	ctx := commandContext(cmd)
 	stdinReader := newCommandPromptReader(cmd)
+	colorize := shouldColorizeDiffOutput(deps)
 
 	return &install.PromptFuncs{
 		SelectUnknownsToKeepFunc: func(paths []string) ([]string, error) {
@@ -288,7 +276,7 @@ func buildUpgradePrompter(cmd *cobra.Command) *install.PromptFuncs {
 				return nil, err
 			}
 			selected := []string{}
-			if err := newUpgradeKeepListUI(ctx).MultiSelect(messages.UpgradeKeepListSelectTitle, paths, &selected); err != nil {
+			if err := deps.newUpgradeKeepListUI(ctx).MultiSelect(messages.UpgradeKeepListSelectTitle, paths, &selected); err != nil {
 				if errors.Is(err, wizard.ErrBack) {
 					return nil, nil
 				}
@@ -315,17 +303,17 @@ func buildUpgradePrompter(cmd *cobra.Command) *install.PromptFuncs {
 			return nil, fmt.Errorf(messages.UpgradeDeclinedRequiredKeyFmt, key)
 		},
 		OverwriteAllUnifiedPreviewFunc: func(managedPreviews []install.DiffPreview, memoryPreviews []install.DiffPreview) (bool, bool, error) {
-			return promptUnifiedOverwriteSections(stdinReader, cmd.OutOrStdout(), managedPreviews, memoryPreviews)
+			return promptUnifiedOverwriteSections(stdinReader, cmd.OutOrStdout(), managedPreviews, memoryPreviews, colorize)
 		},
 		OverwritePreviewFunc: func(preview install.DiffPreview) (bool, error) {
-			if err := printDiffPreviews(cmd.OutOrStdout(), "", []install.DiffPreview{preview}); err != nil {
+			if err := printDiffPreviews(cmd.OutOrStdout(), "", []install.DiffPreview{preview}, colorize); err != nil {
 				return false, err
 			}
 			prompt := fmt.Sprintf(messages.UpgradeOverwritePromptFmt, preview.Path)
 			return promptYesNo(stdinReader, cmd.OutOrStdout(), prompt, true)
 		},
 		StatuslineSourcePreviewFunc: func(preview install.DiffPreview) (bool, error) {
-			if err := printDiffPreviews(cmd.OutOrStdout(), messages.UpgradeStatuslineSourceDiffHeader, []install.DiffPreview{preview}); err != nil {
+			if err := printDiffPreviews(cmd.OutOrStdout(), messages.UpgradeStatuslineSourceDiffHeader, []install.DiffPreview{preview}, colorize); err != nil {
 				return false, err
 			}
 			prompt := fmt.Sprintf(messages.UpgradeOverwriteStatuslineSourcePromptFmt, preview.Path)
@@ -373,18 +361,18 @@ func buildUpgradePrompter(cmd *cobra.Command) *install.PromptFuncs {
 // promptUnifiedOverwriteSections prints summary lists for both managed and
 // memory previews, asks once whether to view the full diffs (default no),
 // optionally renders them, and then asks the apply prompt for each section.
-func promptUnifiedOverwriteSections(in io.Reader, out io.Writer, managedPreviews []install.DiffPreview, memoryPreviews []install.DiffPreview) (bool, bool, error) {
+func promptUnifiedOverwriteSections(in io.Reader, out io.Writer, managedPreviews []install.DiffPreview, memoryPreviews []install.DiffPreview, colorize bool) (bool, bool, error) {
 	reader := bufferedReader(in)
-	if err := printDiffPreviewSummary(out, messages.UpgradeOverwriteManagedHeader, managedPreviews); err != nil {
+	if err := printDiffPreviewSummary(out, messages.UpgradeOverwriteManagedHeader, managedPreviews, colorize); err != nil {
 		return false, false, err
 	}
-	if err := printDiffPreviewSummary(out, messages.UpgradeOverwriteMemoryHeader, memoryPreviews); err != nil {
+	if err := printDiffPreviewSummary(out, messages.UpgradeOverwriteMemoryHeader, memoryPreviews, colorize); err != nil {
 		return false, false, err
 	}
 	combined := make([]install.DiffPreview, 0, len(managedPreviews)+len(memoryPreviews))
 	combined = append(combined, managedPreviews...)
 	combined = append(combined, memoryPreviews...)
-	if err := promptOptionalViewDiff(reader, out, combined); err != nil {
+	if err := promptOptionalViewDiff(reader, out, combined, colorize); err != nil {
 		return false, false, err
 	}
 	applyManaged := false
@@ -423,7 +411,7 @@ func bufferedReader(in io.Reader) promptLineReader {
 // renders the unified diff bodies when the user accepts. The prompt is
 // suppressed when no preview carries a non-empty diff body, since there is
 // nothing to show.
-func promptOptionalViewDiff(in io.Reader, out io.Writer, previews []install.DiffPreview) error {
+func promptOptionalViewDiff(in io.Reader, out io.Writer, previews []install.DiffPreview, colorize bool) error {
 	if !hasNonEmptyDiff(previews) {
 		return nil
 	}
@@ -434,7 +422,7 @@ func promptOptionalViewDiff(in io.Reader, out io.Writer, previews []install.Diff
 	if !view {
 		return nil
 	}
-	return printDiffPreviewBodies(out, previews)
+	return printDiffPreviewBodies(out, previews, colorize)
 }
 
 // hasNonEmptyDiff reports whether any preview has a non-empty unified diff body.
@@ -467,7 +455,7 @@ func writeUpgradeSkippedCategoryNotes(out io.Writer, policy install.ApplyPolicy)
 	return ew.err
 }
 
-func newUpgradePlanCmd(diffLines *int) *cobra.Command {
+func newUpgradePlanCmd(deps cliDeps, diffLines *int) *cobra.Command {
 	var pinVersion string
 	cmd := &cobra.Command{
 		Use:   messages.UpgradePlanUse,
@@ -480,23 +468,15 @@ func newUpgradePlanCmd(diffLines *int) *cobra.Command {
 			if *diffLines <= 0 {
 				return fmt.Errorf(messages.UpgradeDiffLinesInvalidFmt, *diffLines)
 			}
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
 			root := roots.ConfigRoot
 
-			targetPin, err := resolvePinVersionForInit(commandContext(cmd), pinVersion, Version)
+			targetPin, err := resolveInstallPin(commandContext(cmd), deps, pinVersion, messages.UpgradeTargetRequiresNewerCLIFmt, messages.UpgradeTargetOlderThanCLIFmt)
 			if err != nil {
 				return err
-			}
-			if err := requireUpgradeTargetCLI(targetPin); err != nil {
-				return err
-			}
-			if strings.TrimSpace(pinVersion) != "" && !strings.EqualFold(strings.TrimSpace(pinVersion), "latest") {
-				if err := validatePinnedReleaseVersionFunc(commandContext(cmd), targetPin); err != nil {
-					return err
-				}
 			}
 			plan, err := install.BuildUpgradePlan(root, install.UpgradePlanOptions{
 				TargetPinVersion: targetPin,
@@ -512,21 +492,21 @@ func newUpgradePlanCmd(diffLines *int) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return renderUpgradePlanText(cmd.OutOrStdout(), plan, previews)
+			return renderUpgradePlanText(cmd.OutOrStdout(), plan, previews, shouldColorizeDiffOutput(deps))
 		},
 	}
 	cmd.Flags().StringVar(&pinVersion, "version", "", messages.UpgradeFlagVersion)
 	return cmd
 }
 
-func writeUpgradeVersionBanner(out io.Writer, root, targetPin string) error {
+func writeUpgradeVersionBanner(out io.Writer, root, cliVersion, targetPin string) error {
 	current, err := currentRepoPinVersion(root)
 	if err != nil {
 		return err
 	}
 	target := strings.TrimSpace(targetPin)
 	if target == "" {
-		target = Version
+		target = cliVersion
 	}
 	_, err = fmt.Fprintf(out, messages.UpgradeStartFmt, update.FormatCLIVersion(current), update.FormatCLIVersion(target))
 	return err
@@ -543,14 +523,8 @@ func currentRepoPinVersion(root string) (string, error) {
 	return pinned, nil
 }
 
-// requireUpgradeTargetCLI rejects a release-build upgrade target other than the
-// running CLI version, because only this version's templates are embedded.
-func requireUpgradeTargetCLI(targetVersion string) error {
-	return requireTargetCLI(targetVersion, messages.UpgradeTargetRequiresNewerCLIFmt, messages.UpgradeTargetOlderThanCLIFmt)
-}
-
-func renderUpgradePlanText(out io.Writer, plan install.UpgradePlan, previews map[string]install.DiffPreview) error {
-	ew := &errWriter{w: out}
+func renderUpgradePlanText(out io.Writer, plan install.UpgradePlan, previews map[string]install.DiffPreview, colorize bool) error {
+	ew := &errWriter{w: out, colorize: colorize}
 	ew.println(messages.UpgradePlanDryRunNoFiles)
 	writeUpgradeSummary(ew, plan)
 	allUpdates := make([]install.UpgradeChange, 0, len(plan.TemplateUpdates)+len(plan.SectionAwareUpdates))
@@ -606,8 +580,9 @@ func writeUpgradeChangeSection(ew *errWriter, title string, changes []install.Up
 // errWriter wraps an io.Writer and accumulates the first error encountered,
 // allowing sequential writes without per-call error checks.
 type errWriter struct {
-	w   io.Writer
-	err error
+	w        io.Writer
+	err      error
+	colorize bool
 }
 
 func (ew *errWriter) printf(format string, args ...any) {
@@ -664,33 +639,33 @@ func writeSinglePreviewBlock(ew *errWriter, preview install.DiffPreview) {
 		return
 	}
 	ew.println(messages.UpgradePlanDiffLabel)
-	// Stop before the terminal check, and keep the assignment below from clearing an earlier error.
+	// Keep the assignment below from clearing an earlier error.
 	if ew.err != nil {
 		return
 	}
-	ew.err = writeUnifiedDiff(ew.w, preview.UnifiedDiff, shouldColorizeDiffOutput(), "      ")
+	ew.err = writeUnifiedDiff(ew.w, preview.UnifiedDiff, ew.colorize, "      ")
 }
 
 // printDiffPreviews renders the file-list summary (with +/- stats) followed
 // by every non-empty diff body. Used by the per-file overwrite prompt where
 // the user has already chosen to inspect a single file.
-func printDiffPreviews(out io.Writer, header string, previews []install.DiffPreview) error {
+func printDiffPreviews(out io.Writer, header string, previews []install.DiffPreview, colorize bool) error {
 	if len(previews) == 0 {
 		return nil
 	}
-	if err := printDiffPreviewSummary(out, header, previews); err != nil {
+	if err := printDiffPreviewSummary(out, header, previews, colorize); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintln(out); err != nil {
 		return err
 	}
-	return printDiffPreviewBodies(out, previews)
+	return printDiffPreviewBodies(out, previews, colorize)
 }
 
 // printDiffPreviewSummary prints a header (when non-empty) followed by a list
 // of "  - <path>  +N -M" lines, with the +N green and -M red when output is
 // colorized. Paths are left-aligned in a single column for readability.
-func printDiffPreviewSummary(out io.Writer, header string, previews []install.DiffPreview) error {
+func printDiffPreviewSummary(out io.Writer, header string, previews []install.DiffPreview, colorize bool) error {
 	if len(previews) == 0 {
 		return nil
 	}
@@ -708,10 +683,9 @@ func printDiffPreviewSummary(out io.Writer, header string, previews []install.Di
 			maxPath = n
 		}
 	}
-	colorize := shouldColorizeDiffOutput()
 	for _, preview := range previews {
-		added := formatDiffStat(preview.LinesAdded, "+", diffColorAdded, colorize)
-		removed := formatDiffStat(preview.LinesRemoved, "-", diffColorRemoved, colorize)
+		added := formatDiffStat(preview.LinesAdded, "+", color.FgGreen, colorize)
+		removed := formatDiffStat(preview.LinesRemoved, "-", color.FgRed, colorize)
 		if _, err := fmt.Fprintf(out, "  - %-*s  %s %s\n", maxPath, preview.Path, added, removed); err != nil {
 			return err
 		}
@@ -722,8 +696,7 @@ func printDiffPreviewSummary(out io.Writer, header string, previews []install.Di
 // printDiffPreviewBodies prints "Diff for <path>:" followed by each preview's
 // unified diff body, separated by blank lines. Previews with empty diff
 // bodies are skipped.
-func printDiffPreviewBodies(out io.Writer, previews []install.DiffPreview) error {
-	colorize := shouldColorizeDiffOutput()
+func printDiffPreviewBodies(out io.Writer, previews []install.DiffPreview, colorize bool) error {
 	for _, preview := range previews {
 		if strings.TrimSpace(preview.UnifiedDiff) == "" {
 			continue
@@ -744,23 +717,25 @@ func printDiffPreviewBodies(out io.Writer, previews []install.DiffPreview) error
 // formatDiffStat formats a stat token like "+5" or "-3", colorized when both
 // colorize is true and the count is non-zero. Zero counts stay plain so the
 // absence of changes does not draw the eye.
-func formatDiffStat(count int, sign string, c *color.Color, colorize bool) string {
+func formatDiffStat(count int, sign string, attr color.Attribute, colorize bool) string {
 	text := fmt.Sprintf("%s%d", sign, count)
 	if colorize && count > 0 {
-		return c.Sprint(text)
+		return diffColor(attr).Sprint(text)
 	}
 	return text
 }
 
-func shouldColorizeDiffOutput() bool {
-	return isTerminal() && !color.NoColor
+func shouldColorizeDiffOutput(deps cliDeps) bool {
+	return deps.isTerminal() && !deps.noColor
 }
 
-var (
-	diffColorAdded   = color.New(color.FgGreen)
-	diffColorRemoved = color.New(color.FgRed)
-	diffColorHunk    = color.New(color.FgCyan)
-)
+// diffColor returns a color that always renders. Callers decide whether to
+// colorize with shouldColorizeDiffOutput.
+func diffColor(attr color.Attribute) *color.Color {
+	c := color.New(attr)
+	c.EnableColor()
+	return c
+}
 
 func formatUnifiedDiffLine(line string, colorize bool) string {
 	if !colorize {
@@ -768,11 +743,11 @@ func formatUnifiedDiffLine(line string, colorize bool) string {
 	}
 	switch {
 	case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-		return diffColorAdded.Sprint(line)
+		return diffColor(color.FgGreen).Sprint(line)
 	case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-		return diffColorRemoved.Sprint(line)
+		return diffColor(color.FgRed).Sprint(line)
 	case strings.HasPrefix(line, "@@"):
-		return diffColorHunk.Sprint(line)
+		return diffColor(color.FgCyan).Sprint(line)
 	default:
 		return line
 	}

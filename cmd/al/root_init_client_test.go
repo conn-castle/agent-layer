@@ -17,7 +17,8 @@ import (
 func TestInitAndSyncCommands(t *testing.T) {
 	root := t.TempDir()
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newInitCmd()
+		deps := defaultCLIDeps()
+		cmd := newInitCmd(deps)
 		cmd.SetArgs([]string{"--no-wizard"})
 		var out bytes.Buffer
 		cmd.SetOut(&out)
@@ -31,7 +32,7 @@ func TestInitAndSyncCommands(t *testing.T) {
 		t.Setenv("PATH", binDir)
 		t.Setenv(versiondispatch.EnvNoNetwork, "1")
 
-		syncCmd := newSyncCmd()
+		syncCmd := newSyncCmd(deps)
 		err := syncCmd.RunE(syncCmd, nil)
 		// Sync might fail with warnings if templates are large, which is expected behavior now.
 		if err != nil && !errors.Is(err, ErrSyncCompletedWithWarnings) {
@@ -49,7 +50,7 @@ func TestClientCommandsMissingConfig(t *testing.T) {
 
 	root := t.TempDir()
 	testutil.WithWorkingDir(t, root, func() {
-		for _, cmd := range newLaunchCmds() {
+		for _, cmd := range newLaunchCmds(defaultCLIDeps()) {
 			cmd.SetContext(context.Background())
 			err := cmd.RunE(cmd, nil)
 			if err == nil {
@@ -98,7 +99,7 @@ func TestSyncCommand_WithWarnings(t *testing.T) {
 	testutil.WriteStub(t, binDir, "al")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newSyncCmd()
+		cmd := newSyncCmd(defaultCLIDeps())
 		err := cmd.RunE(cmd, nil)
 		// Sync should fail when warnings exist
 		if err == nil {
@@ -117,7 +118,7 @@ func TestSyncCommand_QuietSuppressesWarnings(t *testing.T) {
 	testutil.WriteStub(t, binDir, "al")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newSyncCmd()
+		cmd := newSyncCmd(defaultCLIDeps())
 		cmd.Flags().Bool("quiet", false, "")
 		if err := cmd.Flags().Set("quiet", "true"); err != nil {
 			t.Fatalf("set quiet flag: %v", err)
@@ -142,14 +143,13 @@ func TestSyncCommand_QuietSuppressesWarnings(t *testing.T) {
 }
 
 func TestWizardCommand(t *testing.T) {
-	originalIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = originalIsTerminal })
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return false }
 
 	root := t.TempDir()
 	testutil.WithWorkingDir(t, root, func() {
 		// Force the non-interactive path to keep tests deterministic.
-		cmd := newWizardCmd()
+		cmd := newWizardCmd(deps)
 		err := cmd.RunE(cmd, nil)
 		// Should fail because not interactive
 		if err == nil {

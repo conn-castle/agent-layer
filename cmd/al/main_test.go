@@ -28,7 +28,7 @@ import (
 
 func TestMainVersion(t *testing.T) {
 	var out bytes.Buffer
-	if err := execute(context.Background(), []string{"al", "--version"}, &out, &out); err != nil {
+	if err := execute(context.Background(), defaultCLIDeps(), []string{"al", "--version"}, &out, &out); err != nil {
 		t.Fatalf("execute error: %v", err)
 	}
 	if !strings.Contains(out.String(), Version) {
@@ -37,15 +37,14 @@ func TestMainVersion(t *testing.T) {
 }
 
 func TestRunMainSuccess(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return nil
 	}
 
 	var out bytes.Buffer
 	called := false
-	runMain(context.Background(), []string{"al", "--version"}, &out, &out, func(code int) {
+	runMain(context.Background(), deps, []string{"al", "--version"}, &out, &out, func(code int) {
 		called = true
 	})
 	if called {
@@ -54,15 +53,14 @@ func TestRunMainSuccess(t *testing.T) {
 }
 
 func TestRunMainError(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return nil
 	}
 
 	var out bytes.Buffer
 	code := 0
-	runMain(context.Background(), []string{"al", "unknown"}, &out, &out, func(exitCode int) {
+	runMain(context.Background(), deps, []string{"al", "unknown"}, &out, &out, func(exitCode int) {
 		code = exitCode
 	})
 	if code != 1 {
@@ -74,10 +72,6 @@ func TestRunMainError(t *testing.T) {
 }
 
 func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
-	originalMaybeExec := maybeExecFunc
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
-	t.Cleanup(func() { maybeExecFunc = originalMaybeExec })
-
 	tests := []struct {
 		name string
 		sig  os.Signal
@@ -87,14 +81,14 @@ func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			originalExecute := executeFunc
+			deps := defaultCLIDeps()
+			deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
 			started := make(chan struct{})
-			executeFunc = func(ctx context.Context, _ []string, _ io.Writer, _ io.Writer) error {
+			deps.execute = func(ctx context.Context, _ cliDeps, _ []string, _ io.Writer, _ io.Writer) error {
 				close(started)
 				<-ctx.Done()
 				return ctx.Err()
 			}
-			t.Cleanup(func() { executeFunc = originalExecute })
 
 			stopped := make(chan struct{})
 			notifyContext := func(parent context.Context, signals ...os.Signal) (context.Context, context.CancelFunc) {
@@ -109,7 +103,7 @@ func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
 			var out bytes.Buffer
 			done := make(chan int, 1)
 			go func() {
-				done <- runWithSignalContext([]string{"al"}, &out, &out, notifyContext)
+				done <- runWithSignalContext(deps, []string{"al"}, &out, &out, notifyContext)
 			}()
 
 			select {
@@ -142,26 +136,23 @@ func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
 }
 
 func TestRunWithSignalContextCancelsVersionDispatch(t *testing.T) {
-	originalMaybeExec := maybeExecFunc
 	started := make(chan struct{})
-	maybeExecFunc = func(ctx context.Context, _ versiondispatch.System, _ []string, _ string, _ string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(ctx context.Context, _ versiondispatch.System, _ []string, _ string, _ string) error {
 		close(started)
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	t.Cleanup(func() { maybeExecFunc = originalMaybeExec })
-	originalExecute := executeFunc
 	executed := false
-	executeFunc = func(context.Context, []string, io.Writer, io.Writer) error {
+	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error {
 		executed = true
 		return nil
 	}
-	t.Cleanup(func() { executeFunc = originalExecute })
 
 	var out bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- runWithSignalContext([]string{"al", "doctor"}, &out, &out, signal.NotifyContext)
+		done <- runWithSignalContext(deps, []string{"al", "doctor"}, &out, &out, signal.NotifyContext)
 	}()
 
 	select {
@@ -190,15 +181,14 @@ func TestRunWithSignalContextCancelsVersionDispatch(t *testing.T) {
 }
 
 func TestRunMain_DispatchError(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return errors.New("dispatch failed")
 	}
 
 	var out bytes.Buffer
 	var code int
-	runMain(context.Background(), []string{"al"}, &out, &out, func(c int) { code = c })
+	runMain(context.Background(), deps, []string{"al"}, &out, &out, func(c int) { code = c })
 
 	if code != 1 {
 		t.Errorf("expected exit 1, got %d", code)
@@ -209,15 +199,14 @@ func TestRunMain_DispatchError(t *testing.T) {
 }
 
 func TestRunMain_Dispatched(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return versiondispatch.ErrDispatched
 	}
 
 	var out bytes.Buffer
 	var code int
-	runMain(context.Background(), []string{"al"}, &out, &out, func(c int) { code = c })
+	runMain(context.Background(), deps, []string{"al"}, &out, &out, func(c int) { code = c })
 
 	if code != 0 {
 		t.Errorf("expected exit 0 (default), got %d (called exit?)", code)
@@ -231,17 +220,16 @@ func TestRunMain_Dispatched(t *testing.T) {
 func TestRunMain_CommandsBypassDispatch(t *testing.T) {
 	for _, cmd := range []string{"init", "upgrade", "update"} {
 		t.Run(cmd, func(t *testing.T) {
-			orig := maybeExecFunc
-			defer func() { maybeExecFunc = orig }()
 			dispatchCalled := false
-			maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+			deps := defaultCLIDeps()
+			deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 				dispatchCalled = true
 				return errors.New("dispatch should be bypassed for " + cmd)
 			}
 
 			var out bytes.Buffer
 			exitCode := -1
-			runMain(context.Background(), []string{"al", cmd, "--help"}, &out, &out, func(code int) {
+			runMain(context.Background(), deps, []string{"al", cmd, "--help"}, &out, &out, func(code int) {
 				exitCode = code
 			})
 
@@ -304,7 +292,8 @@ func TestHasQuietFlag(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := hasQuietFlag(tt.args); got != tt.want {
+			deps := defaultCLIDeps()
+			if got := hasQuietFlag(deps, tt.args); got != tt.want {
 				t.Fatalf("hasQuietFlag(%v) = %v, want %v", tt.args, got, tt.want)
 			}
 		})
@@ -323,12 +312,11 @@ func TestRunMainStartupDiscovery(t *testing.T) {
 	}
 
 	outside := t.TempDir()
-	origFind, origVersion, origExecute := findProjectRoots, Version, executeFunc
-	t.Cleanup(func() { findProjectRoots, Version, executeFunc = origFind, origVersion, origExecute })
-	Version = "1.9.0"
-	t.Setenv(versiondispatch.EnvVersionOverride, Version)
+	deps := defaultCLIDeps()
+	deps.version = "1.9.0"
+	t.Setenv(versiondispatch.EnvVersionOverride, deps.version)
 	t.Setenv(versiondispatch.EnvDevelopmentExecutable, "")
-	executeFunc = func(context.Context, []string, io.Writer, io.Writer) error { return nil }
+	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error { return nil }
 
 	for _, tc := range []struct {
 		cwd, command, bypass, source string
@@ -349,12 +337,12 @@ func TestRunMainStartupDiscovery(t *testing.T) {
 		t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, tc.bypass)
 		t.Setenv(versiondispatch.EnvDevelopmentSourceRoot, tc.source)
 		calls := 0
-		findProjectRoots = func(start string) (root.ProjectRoots, bool, error) {
+		deps.findProjectRoots = func(start string) (root.ProjectRoots, bool, error) {
 			calls++
-			return origFind(start)
+			return root.FindProjectRoots(start)
 		}
 		var stderr bytes.Buffer
-		runMain(t.Context(), strings.Fields("al "+tc.command), io.Discard, &stderr, func(code int) { t.Fatalf("%+v: exit %d: %s", tc, code, stderr.String()) })
+		runMain(t.Context(), deps, strings.Fields("al "+tc.command), io.Discard, &stderr, func(code int) { t.Fatalf("%+v: exit %d: %s", tc, code, stderr.String()) })
 		if calls != tc.calls || (stderr.Len() > 0) != tc.wantOutput {
 			t.Errorf("%+v: got %d lookups, stderr %q", tc, calls, stderr.String())
 		}
@@ -362,16 +350,15 @@ func TestRunMainStartupDiscovery(t *testing.T) {
 }
 
 func TestRunMain_SilentExitError(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
 	for _, err := range []error{&SilentExitError{Code: 3}, &clients.ExitCodeError{Code: 3, Err: errors.New("exit status 3")}} {
-		maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+		deps := defaultCLIDeps()
+		deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 			return err
 		}
 
 		var out bytes.Buffer
 		exitCode := 0
-		runMain(context.Background(), []string{"al"}, &out, &out, func(code int) { exitCode = code })
+		runMain(context.Background(), deps, []string{"al"}, &out, &out, func(code int) { exitCode = code })
 		if exitCode != 3 {
 			t.Fatalf("expected exit 3, got %d", exitCode)
 		}
@@ -382,15 +369,14 @@ func TestRunMain_SilentExitError(t *testing.T) {
 }
 
 func TestRunMain_DispatchWrappedExitErrorPropagatesCode(t *testing.T) {
-	orig := maybeExecFunc
-	defer func() { maybeExecFunc = orig }()
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return fmt.Errorf("dispatch failed: %w", wrappedExitError(t, 42))
 	}
 
 	var out bytes.Buffer
 	exitCode := 0
-	runMain(context.Background(), []string{"al"}, &out, &out, func(code int) { exitCode = code })
+	runMain(context.Background(), deps, []string{"al"}, &out, &out, func(code int) { exitCode = code })
 	if exitCode != 42 {
 		t.Fatalf("expected exit 42, got %d", exitCode)
 	}
@@ -400,21 +386,18 @@ func TestRunMain_DispatchWrappedExitErrorPropagatesCode(t *testing.T) {
 }
 
 func TestRunMain_ExecuteWrappedExitErrorPropagatesCode(t *testing.T) {
-	origMaybeExec := maybeExecFunc
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		return nil
 	}
-	t.Cleanup(func() { maybeExecFunc = origMaybeExec })
 
-	origExecute := executeFunc
-	executeFunc = func(context.Context, []string, io.Writer, io.Writer) error {
+	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error {
 		return fmt.Errorf("execute failed: %w", wrappedExitError(t, 43))
 	}
-	t.Cleanup(func() { executeFunc = origExecute })
 
 	var out bytes.Buffer
 	exitCode := 0
-	runMain(context.Background(), []string{"al"}, &out, &out, func(code int) { exitCode = code })
+	runMain(context.Background(), deps, []string{"al"}, &out, &out, func(code int) { exitCode = code })
 	if exitCode != 43 {
 		t.Fatalf("expected exit 43, got %d", exitCode)
 	}
@@ -428,22 +411,17 @@ func TestRunMainCancellationReachesContextAwareCommand(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
 		t.Fatalf("mkdir .agent-layer: %v", err)
 	}
-	originalGetwd := getwd
-	getwd = func() (string, error) { return root, nil }
-	t.Cleanup(func() { getwd = originalGetwd })
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return root, nil }
 
-	originalMaybeExec := maybeExecFunc
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
-	t.Cleanup(func() { maybeExecFunc = originalMaybeExec })
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
 
 	started := make(chan struct{})
-	originalProbe := runAntigravityProbe
-	runAntigravityProbe = func(ctx context.Context, _ string, _ probe.Auth) (*antigravity.Result, error) {
+	deps.runAntigravityProbe = func(ctx context.Context, _ string, _ probe.Auth) (*antigravity.Result, error) {
 		close(started)
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	t.Cleanup(func() { runAntigravityProbe = originalProbe })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -452,7 +430,7 @@ func TestRunMainCancellationReachesContextAwareCommand(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMain(ctx, []string{"al", "probe", "agy"}, &out, &out, func(code int) { exitCode = code })
+		runMain(ctx, deps, []string{"al", "probe", "agy"}, &out, &out, func(code int) { exitCode = code })
 	}()
 
 	select {
@@ -488,15 +466,6 @@ func wrappedExitError(t *testing.T, code int) error {
 }
 
 func TestVersionString(t *testing.T) {
-	origVersion := Version
-	origCommit := Commit
-	origBuildDate := BuildDate
-	defer func() {
-		Version = origVersion
-		Commit = origCommit
-		BuildDate = origBuildDate
-	}()
-
 	tests := []struct {
 		name      string
 		version   string
@@ -543,10 +512,8 @@ func TestVersionString(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			Version = tt.version
-			Commit = tt.commit
-			BuildDate = tt.buildDate
-			if got := versionString(); got != tt.want {
+			deps := cliDeps{version: tt.version, commit: tt.commit, buildDate: tt.buildDate}
+			if got := versionString(deps); got != tt.want {
 				t.Errorf("versionString() = %v, want %v", got, tt.want)
 			}
 		})
@@ -558,41 +525,37 @@ func TestVersionString(t *testing.T) {
 func TestRunMainPreservesExplicitDevelopmentExecutable(t *testing.T) {
 	t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, "1")
 	t.Setenv(versiondispatch.EnvDevelopmentExecutable, "/stale/al")
-	oldExecute := executeFunc
-	t.Cleanup(func() { executeFunc = oldExecute })
 	want := "/stale/al"
-	executeFunc = func(context.Context, []string, io.Writer, io.Writer) error {
+	deps := defaultCLIDeps()
+	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error {
 		if got := os.Getenv(versiondispatch.EnvDevelopmentExecutable); got != want {
 			t.Fatalf("child executable = %q, want %q", got, want)
 		}
 		return nil
 	}
-	runMain(context.Background(), []string{"al", "--version"}, io.Discard, io.Discard, func(code int) { t.Fatalf("unexpected exit %d", code) })
+	runMain(context.Background(), deps, []string{"al", "--version"}, io.Discard, io.Discard, func(code int) { t.Fatalf("unexpected exit %d", code) })
 }
 
 func TestRunMainRefreshBypassesDispatchAndProjectCommands(t *testing.T) {
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
-	origMaybeExec, origExecute := maybeExecFunc, executeFunc
-	t.Cleanup(func() { maybeExecFunc, executeFunc = origMaybeExec, origExecute })
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		t.Fatal("refresh attempted version dispatch")
 		return nil
 	}
-	executeFunc = func(context.Context, []string, io.Writer, io.Writer) error {
+	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error {
 		t.Fatal("refresh executed project command")
 		return nil
 	}
 	var out bytes.Buffer
-	runMain(context.Background(), []string{"al", update.RefreshCommand}, &out, &out, func(int) { t.Fatal("refresh failed CLI execution") })
+	runMain(context.Background(), deps, []string{"al", update.RefreshCommand}, &out, &out, func(int) { t.Fatal("refresh failed CLI execution") })
 	if out.Len() != 0 {
 		t.Fatalf("refresh emitted output: %q", out.String())
 	}
-	origSpawn := spawnDetachedRefreshFunc
 	spawned := false
-	spawnDetachedRefreshFunc = func() { spawned = true }
-	t.Cleanup(func() { spawnDetachedRefreshFunc = origSpawn })
+	deps.spawnDetachedRefresh = func() { spawned = true }
 	out.Reset()
-	runMain(context.Background(), []string{"al", update.RefreshForkCommand}, &out, &out, func(int) { t.Fatal("fork failed CLI execution") })
+	runMain(context.Background(), deps, []string{"al", update.RefreshForkCommand}, &out, &out, func(int) { t.Fatal("fork failed CLI execution") })
 	if !spawned {
 		t.Fatal("fork command did not detach the refresh helper")
 	}
@@ -602,14 +565,13 @@ func TestRunMainRefreshBypassesDispatchAndProjectCommands(t *testing.T) {
 }
 
 func TestRunMainRoutesOnlyMCPServerToImageDispatch(t *testing.T) {
-	origPlain, origMCP := maybeExecFunc, maybeExecMCPServerFunc
-	t.Cleanup(func() { maybeExecFunc, maybeExecMCPServerFunc = origPlain, origMCP })
 	var routed []string
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		routed = append(routed, "plain")
 		return versiondispatch.ErrDispatched
 	}
-	maybeExecMCPServerFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps.maybeExecMCPServer = func(context.Context, versiondispatch.System, []string, string, string) error {
 		routed = append(routed, "mcp-server")
 		return versiondispatch.ErrDispatched
 	}
@@ -630,7 +592,7 @@ func TestRunMainRoutesOnlyMCPServerToImageDispatch(t *testing.T) {
 		{"al", "dispatch", "mcp-server", "--help"},
 		{}, // No argv[0]: plain dispatch reports it instead of panicking.
 	} {
-		runMain(context.Background(), args, io.Discard, io.Discard, func(int) {})
+		runMain(context.Background(), deps, args, io.Discard, io.Discard, func(int) {})
 	}
 	if want := []string{"mcp-server", "mcp-server", "mcp-server", "mcp-server", "mcp-server", "mcp-server", "mcp-server", "plain", "plain", "plain", "plain", "plain", "plain", "plain", "plain"}; !slices.Equal(routed, want) {
 		t.Fatalf("routed %v, want %v", routed, want)
@@ -638,16 +600,15 @@ func TestRunMainRoutesOnlyMCPServerToImageDispatch(t *testing.T) {
 }
 
 func TestRunMainIsolatedBridgeBypassesDispatchAndRefusesNonContainerPath(t *testing.T) {
-	orig := maybeExecFunc
-	t.Cleanup(func() { maybeExecFunc = orig })
-	maybeExecFunc = func(context.Context, versiondispatch.System, []string, string, string) error {
+	deps := defaultCLIDeps()
+	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		t.Fatal("isolated bridge must bypass version dispatch")
 		return nil
 	}
 	for _, mode := range [][]string{nil, {"--mcp-socket", "/nonexistent.sock"}, {"--muse-mcp-allow", "tools"}} {
 		var out bytes.Buffer
 		code := 0
-		runMain(context.Background(), append([]string{"al", "__dispatch-isolated-bridge"}, mode...), &out, &out, func(c int) { code = c })
+		runMain(context.Background(), deps, append([]string{"al", "__dispatch-isolated-bridge"}, mode...), &out, &out, func(c int) { code = c })
 		if code != 1 || !strings.Contains(out.String(), "/opt/al/bin/al") {
 			t.Fatalf("%v: got code=%d output=%q, want exit 1 mentioning /opt/al/bin/al", mode, code, out.String())
 		}

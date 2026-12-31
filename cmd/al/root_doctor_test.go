@@ -27,52 +27,36 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-func stubUpdateCheck(t *testing.T, result update.CheckResult, err error) *int {
-	t.Helper()
-
-	orig := checkForUpdate
+// doctorTestDeps stubs the update check, counting its calls, and keeps doctor
+// hermetic: fixtures enable the built-in Agent Dispatch MCP server, whose real
+// discovery would start the host's `al dispatch mcp-server`.
+func doctorTestDeps(result update.CheckResult, err error) (cliDeps, *int) {
+	deps := defaultCLIDeps()
 	calls := 0
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
 		calls++
 		return result, err
 	}
-	t.Cleanup(func() { checkForUpdate = orig })
-	return &calls
-}
-
-// hermeticDoctorChecks keeps doctor hermetic: fixtures enable the built-in
-// Agent Dispatch MCP server, whose real discovery would start the host's
-// `al dispatch mcp-server`.
-func hermeticDoctorChecks() doctorChecks {
-	checks := defaultDoctorChecks()
-	checks.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+	deps.doctor.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		return nil, warnings.MCPSummary{}
 	}
-	return checks
+	return deps, &calls
 }
 
-// runDoctor runs `al [flags] doctor` in dir with a doctor command that owns checks.
-func runDoctor(t *testing.T, dir string, checks doctorChecks, flags ...string) (string, error) {
+// runDoctor runs `al [flags] doctor` in dir.
+func runDoctor(t *testing.T, dir string, deps cliDeps, flags ...string) (string, error) {
 	t.Helper()
-	cmd := newRootCmd()
-	stock, _, err := cmd.Find([]string{"doctor"})
-	require.NoError(t, err)
-	cmd.RemoveCommand(stock)
-	cmd.AddCommand(newDoctorCmdWithChecks(checks))
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs(append(flags, "doctor"))
-	testutil.WithWorkingDir(t, dir, func() { err = cmd.Execute() })
-	return out.String(), err
+	out, _, err := runCLICmdWithDeps(t, deps, dir, append(flags, "doctor")...)
+	return out, err
 }
 
 func TestDoctorCommand(t *testing.T) {
 	root := t.TempDir()
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// Test failure (no repo)
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
+		cmd := newDoctorCmd(deps)
 		err := cmd.RunE(cmd, nil)
 		if err == nil {
 			t.Fatal("expected doctor failure in empty dir")
@@ -82,7 +66,7 @@ func TestDoctorCommand(t *testing.T) {
 	// Test success
 	writeDoctorTestRepo(t, root)
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
+		cmd := newDoctorCmd(deps)
 		// Capture output? doctor prints to stdout.
 		// We just care about return code for now.
 		if err := cmd.RunE(cmd, nil); err != nil {
@@ -97,7 +81,7 @@ func TestDoctorCommand(t *testing.T) {
 func TestDoctorCommandSkipsMCPServerExcludedByOS(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 	otherOS := "darwin"
 	if runtime.GOOS == otherOS {
 		otherOS = "linux"
@@ -111,7 +95,7 @@ func TestDoctorCommandSkipsMCPServerExcludedByOS(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(configPath, append(base, server...), 0o600)) // #nosec G703 -- test-owned path.
 
-	out, err := runDoctor(t, root, hermeticDoctorChecks())
+	out, err := runDoctor(t, root, deps)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Skipping MCP server other-os-server: its os filter excludes "+runtime.GOOS)
 	require.Equal(t, 1, strings.Count(out, "other-os-server"), out)
@@ -122,11 +106,11 @@ func TestDoctorCommandSkipsMCPServerExcludedByOS(t *testing.T) {
 func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
+		cmd := newDoctorCmd(deps)
 		if err := cmd.RunE(cmd, nil); err != nil {
 			t.Fatalf("doctor failed when updates are skipped: %v", err)
 		}
@@ -139,33 +123,10 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{}, &update.RateLimitError{StatusCode: 429, Status: "429 Too Many Requests"})
+	deps, calls := doctorTestDeps(update.CheckResult{}, &update.RateLimitError{StatusCode: 429, Status: "429 Too Many Requests"})
 
-	origStdout := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = w.Close()
-		_ = r.Close()
-		os.Stdout = origStdout
-	})
-	os.Stdout = w
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
-		if err := cmd.RunE(cmd, nil); err != nil {
-			t.Fatalf("doctor failed on rate limit: %v", err)
-		}
-	})
-
-	_ = w.Close()
-	outBytes, readErr := io.ReadAll(r)
-	if readErr != nil {
-		t.Fatalf("read stdout: %v", readErr)
-	}
-	output := string(outBytes)
+	output, err := runDoctor(t, root, deps)
+	require.NoError(t, err)
 	if !strings.Contains(output, messages.DoctorUpdateRateLimited) {
 		t.Fatalf("expected rate-limit message in output, got:\n%s", output)
 	}
@@ -180,22 +141,21 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 	root := t.TempDir()
 	writeTestRepoInvalidConfig(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
-	checks := defaultDoctorChecks()
 	calledInstructions := false
 	calledMCP := false
-	checks.instructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	deps.doctor.instructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		calledInstructions = true
 		return nil, warnings.InstructionSummary{}, nil
 	}
-	checks.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+	deps.doctor.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		calledMCP = true
 		return nil, warnings.MCPSummary{}
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(checks)
+		cmd := newDoctorCmd(deps)
 		if err := cmd.RunE(cmd, nil); err == nil {
 			t.Fatal("expected doctor error for invalid config")
 		}
@@ -211,9 +171,9 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 func TestDoctorCommand_WithWarnings(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepoWithWarnings(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
+		cmd := newDoctorCmd(deps)
 		err := cmd.RunE(cmd, nil)
 		// Doctor should fail when warnings exist
 		if err == nil {
@@ -231,7 +191,7 @@ func TestDoctorCommand_WithWarnings(t *testing.T) {
 func TestDoctorCommand_QuietNoiseModeStillShowsWarnings(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepoWithWarnings(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
 	configToml := `
 [[instructions.local]]
@@ -272,7 +232,7 @@ instruction_token_threshold = 1
 
 	var out bytes.Buffer
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
+		cmd := newDoctorCmd(deps)
 		cmd.SetOut(&out)
 		err := cmd.RunE(cmd, nil)
 		if err == nil {
@@ -290,7 +250,7 @@ instruction_token_threshold = 1
 func TestDoctorCommand_QuietFlagSuppressesWarningNotifications(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepoWithWarnings(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "alpha")
 	if err := os.MkdirAll(skillDir, 0o700); err != nil {
@@ -306,7 +266,7 @@ Body.
 		t.Fatalf("write skill: %v", err)
 	}
 
-	output, err := runDoctor(t, root, hermeticDoctorChecks(), "--quiet")
+	output, err := runDoctor(t, root, deps, "--quiet")
 	require.NoError(t, err, output)
 	if strings.Contains(output, "[WARN]") {
 		t.Fatalf("expected --quiet to suppress warning results, got:\n%s", output)
@@ -325,22 +285,14 @@ Body.
 func TestDoctorCommand_QuietFlagPreservesFailures(t *testing.T) {
 	root := t.TempDir()
 	writeTestRepoInvalidConfig(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
-	var out bytes.Buffer
-	var execErr error
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newRootCmd()
-		cmd.SetOut(&out)
-		cmd.SetArgs([]string{"--quiet", "doctor"})
-		execErr = cmd.Execute()
-	})
-
-	if execErr == nil {
-		t.Fatalf("expected --quiet doctor to return non-nil error on FAIL; output:\n%s", out.String())
+	out, err := runDoctor(t, root, deps, "--quiet")
+	if err == nil {
+		t.Fatalf("expected --quiet doctor to return non-nil error on FAIL; output:\n%s", out)
 	}
-	if !strings.Contains(out.String(), messages.DoctorStatusFailLabel) {
-		t.Fatalf("expected --quiet to preserve %q in output, got:\n%s", messages.DoctorStatusFailLabel, out.String())
+	if !strings.Contains(out, messages.DoctorStatusFailLabel) {
+		t.Fatalf("expected --quiet to preserve %q in output, got:\n%s", messages.DoctorStatusFailLabel, out)
 	}
 	if *calls == 0 {
 		t.Fatal("expected update check to run")
@@ -350,10 +302,10 @@ func TestDoctorCommand_QuietFlagPreservesFailures(t *testing.T) {
 func TestDoctorCommand_InstructionsError(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 	require.NoError(t, os.Mkdir(filepath.Join(root, "AGENTS.md"), 0o700))
 
-	out, err := runDoctor(t, root, hermeticDoctorChecks())
+	out, err := runDoctor(t, root, deps)
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Instructions: size unavailable (")
 	require.NotContains(t, out, "Failed to check instructions:")
@@ -361,7 +313,7 @@ func TestDoctorCommand_InstructionsError(t *testing.T) {
 	require.Positive(t, *calls)
 
 	writeDoctorTestRepoWithWarnings(t, root)
-	out, err = runDoctor(t, root, hermeticDoctorChecks())
+	out, err = runDoctor(t, root, deps)
 	require.Error(t, err)
 	require.Contains(t, out, "Instructions: size unavailable (")
 	require.Contains(t, out, "Failed to check instructions:")
@@ -371,20 +323,19 @@ func TestDoctorCommand_InstructionsError(t *testing.T) {
 func TestDoctorCommand_IndependentChecks(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	calls := stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
-	healthy := hermeticDoctorChecks()
-	failing := healthy
-	failing.models = func(_ *config.ProjectConfig, _ agentoptions.DiscoveryRequest, report func(doctor.Result)) []doctor.Result {
+	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	failing := deps
+	failing.doctor.models = func(_ *config.ProjectConfig, _ agentoptions.DiscoveryRequest, report func(doctor.Result)) []doctor.Result {
 		report(doctor.Result{CheckName: "test models", Status: doctor.StatusOK, Message: "custom discovery"})
 		return nil
 	}
-	failing.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+	failing.doctor.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		return []warnings.Warning{{Code: warnings.CodeMCPServerUnreachable, Subject: "srv", Message: "mcp failed"}}, warnings.MCPSummary{}
 	}
 
 	// Construct both before running either so a shared override would affect the first command.
-	failingCmd := newDoctorCmdWithChecks(failing)
-	healthyCmd := newDoctorCmdWithChecks(healthy)
+	failingCmd := newDoctorCmd(failing)
+	healthyCmd := newDoctorCmd(deps)
 	t.Chdir(root)
 	var failedOut, healthyOut bytes.Buffer
 	failingCmd.SetOut(&failedOut)
@@ -472,7 +423,7 @@ func TestDoctorCommand_FlatSkillsDetectedEvenWhenConfigFails(t *testing.T) {
 	root := t.TempDir()
 	// Set up a repo with invalid config (cfg will be nil) and flat-format skills.
 	writeTestRepoInvalidConfig(t, root)
-	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// Add a flat-format skill file.
 	skillsDir := filepath.Join(root, ".agent-layer", "skills")
@@ -485,7 +436,7 @@ func TestDoctorCommand_FlatSkillsDetectedEvenWhenConfigFails(t *testing.T) {
 
 	var out bytes.Buffer
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd()
+		cmd := newDoctorCmd(deps)
 		cmd.SetOut(&out)
 		err := cmd.RunE(cmd, nil)
 		if err == nil {
@@ -549,7 +500,7 @@ enabled = true
 func TestDoctorCommand_MalformedSkill_NoContradictorySkillsOK(t *testing.T) {
 	root := t.TempDir()
 	writeTestRepoLenientConfig(t, root)
-	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// A directory-format skill whose SKILL.md fails to load, so CheckConfig's
 	// lenient fallback emits a Skills FAIL and leaves cfg.Skills empty.
@@ -563,7 +514,7 @@ func TestDoctorCommand_MalformedSkill_NoContradictorySkillsOK(t *testing.T) {
 
 	var out bytes.Buffer
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
+		cmd := newDoctorCmd(deps)
 		cmd.SetOut(&out)
 		if err := cmd.RunE(cmd, nil); err == nil {
 			t.Fatal("expected doctor to fail")
@@ -587,7 +538,7 @@ func TestDoctorCommand_MalformedEnv_NoMissingSecretCascade(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer", "skills"), 0o700); err != nil {
 		t.Fatalf("mkdir skills: %v", err)
 	}
-	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
 	// A malformed .env (line without `=`).
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", ".env"), []byte("AL_NO_EQUALS_HERE\n"), 0o600); err != nil {
@@ -596,7 +547,7 @@ func TestDoctorCommand_MalformedEnv_NoMissingSecretCascade(t *testing.T) {
 
 	var out bytes.Buffer
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(hermeticDoctorChecks())
+		cmd := newDoctorCmd(deps)
 		cmd.SetOut(&out)
 		if err := cmd.RunE(cmd, nil); err == nil {
 			t.Fatal("expected doctor to fail")
@@ -619,7 +570,7 @@ func TestDoctorCommand_MalformedEnv_NoMissingSecretCascade(t *testing.T) {
 
 func TestStartMCPDiscoveryReporterZero(t *testing.T) {
 	var output bytes.Buffer
-	reporter, stop := startMCPDiscoveryReporter(nil, &output)
+	reporter, stop := startMCPDiscoveryReporter(nil, false, &output)
 	if reporter != nil {
 		t.Fatalf("expected nil reporter when no MCP servers are enabled")
 	}
@@ -772,24 +723,23 @@ func TestDoctorCommand_SizeSummaryAlwaysPrinted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			writeDoctorTestRepo(t, root)
-			stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+			deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 
-			checks := defaultDoctorChecks()
 			instructionCalls := 0
-			checks.instructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
+			deps.doctor.instructions = func(context.Context, string, string, *int, *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 				instructionCalls++
 				return nil, warnings.InstructionSummary{Tokens: 1234, Subject: "AGENTS.md"}, nil
 			}
-			checks.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+			deps.doctor.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 				return nil, warnings.MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 7, TotalSchemaTokens: 4200}
 			}
-			checks.policy = func(*config.ProjectConfig) []warnings.Warning { return nil }
+			deps.doctor.policy = func(*config.ProjectConfig) []warnings.Warning { return nil }
 
 			var flags []string
 			if quiet {
 				flags = []string{"--quiet"}
 			}
-			s, err := runDoctor(t, root, checks, flags...)
+			s, err := runDoctor(t, root, deps, flags...)
 			require.NoError(t, err, s)
 			require.Equal(t, 1, instructionCalls)
 			for _, want := range []string{
@@ -827,23 +777,21 @@ func TestDoctorPrintsCompletedChecksWhileModelsAndUpdatesArePending(t *testing.T
 	if err := os.WriteFile(path, data, 0o600); err != nil { // #nosec G703 -- path belongs to the test repository.
 		t.Fatal(err)
 	}
-	checks := hermeticDoctorChecks()
-	origUpdate := checkForUpdate
-	t.Cleanup(func() { checkForUpdate = origUpdate })
+	deps, _ := doctorTestDeps(update.CheckResult{}, nil)
 	releaseModels, releaseUpdate := make(chan struct{}), make(chan struct{})
-	checks.models = func(_ *config.ProjectConfig, _ agentoptions.DiscoveryRequest, report func(doctor.Result)) []doctor.Result {
+	deps.doctor.models = func(_ *config.ProjectConfig, _ agentoptions.DiscoveryRequest, report func(doctor.Result)) []doctor.Result {
 		report(doctor.Result{CheckName: "claude models", Status: doctor.StatusOK, Message: "completed harness"})
 		<-releaseModels
 		report(doctor.Result{CheckName: "grok models", Status: doctor.StatusOK, Message: "completed grok"})
 		return nil
 	}
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
 		<-releaseUpdate
 		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
 	}
 	testutil.WithWorkingDir(t, root, func() {
 		lines := make(chan string, 1000)
-		cmd := newDoctorCmdWithChecks(checks)
+		cmd := newDoctorCmd(deps)
 		cmd.SetOut(doctorProgressWriter{lines: lines})
 		done := make(chan error, 1)
 		go func() { done <- cmd.RunE(cmd, nil) }()
@@ -890,12 +838,11 @@ func TestDoctorPrintsCompletedChecksWhileModelsAndUpdatesArePending(t *testing.T
 func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
-	checks := defaultDoctorChecks()
-	checks.models = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
+	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
+	deps.doctor.models = func(*config.ProjectConfig, agentoptions.DiscoveryRequest, func(doctor.Result)) []doctor.Result {
 		return nil
 	}
-	checks.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
+	deps.doctor.mcpServers = func(context.Context, *config.ProjectConfig, warnings.Connector, warnings.MCPDiscoveryStatusFunc) ([]warnings.Warning, warnings.MCPSummary) {
 		t.Error("MCP discovery started after cancellation")
 		return nil, warnings.MCPSummary{}
 	}
@@ -924,7 +871,7 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 		}
 	}()
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmdWithChecks(checks)
+		cmd := newDoctorCmd(deps)
 		cmd.SetOut(io.Discard)
 		cmd.SetContext(ctx)
 		startedAt := time.Now()
@@ -943,8 +890,7 @@ func TestDoctorInterruptStopsVersionCheckAndSkipsLaterWork(t *testing.T) {
 func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	stubUpdateCheck(t, update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
-	checks := hermeticDoctorChecks()
+	deps, _ := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil)
 	t.Setenv(config.EnvNoUserConfig, "")
 	xdg := t.TempDir()
 	t.Setenv(config.EnvXDGConfigHome, xdg)
@@ -960,8 +906,8 @@ func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
 
 	// Remove the source config and project file before sizing. A second read
 	// would miss both the user instructions and any pending import.
-	orig := checks.instructions
-	checks.instructions = func(ctx context.Context, configRoot, workspace string, threshold *int, fallback *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
+	orig := deps.doctor.instructions
+	deps.doctor.instructions = func(ctx context.Context, configRoot, workspace string, threshold *int, fallback *warnings.InstructionFallback) ([]warnings.Warning, warnings.InstructionSummary, error) {
 		require.NoError(t, os.Rename(user.ConfigPath, user.ConfigPath+".saved"))
 		require.NoError(t, os.Rename(local, local+".saved"))
 		warns, summary, err := orig(ctx, configRoot, workspace, threshold, fallback)
@@ -972,7 +918,7 @@ func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
 	require.NoError(t, os.WriteFile(personal, []byte("user rules"), 0o600))
 	for _, prefix := range []string{"", "unknown_key=true\n"} {
 		require.NoError(t, os.WriteFile(project.ConfigPath, append([]byte(prefix), strict...), 0o600)) // #nosec G703 -- test-owned fixture.
-		out, err := runDoctor(t, root, checks)
+		out, err := runDoctor(t, root, deps)
 		require.Equal(t, prefix != "", err != nil, out)
 		require.NoFileExists(t, projectlock.DirPath(user.BaseDir))
 		require.Contains(t, out, fmt.Sprintf("Instructions (local and imported): %d tokens", warnings.EstimateTokens("user rules\n\nbase")))
@@ -980,19 +926,19 @@ func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(project.ConfigPath, strict, 0o600)) // #nosec G703 -- test-owned fixture.
 	require.NoError(t, os.MkdirAll(filepath.Join(user.ImportedSkillsDir, ".staging"), 0o700))
-	out, err := runDoctor(t, root, checks)
+	out, err := runDoctor(t, root, deps)
 	require.Error(t, err)
 	require.NoFileExists(t, projectlock.DirPath(user.BaseDir))
 	require.Contains(t, out, "Instructions: size unavailable (unfinished User Config import transaction")
 
-	checks.instructions = orig
+	deps.doctor.instructions = orig
 	// A directory at User Config sync.lock must fail al doctor without modifying it.
 	require.NoError(t, os.RemoveAll(filepath.Join(user.ImportedSkillsDir, ".staging")))
 	lockDir := projectlock.DirPath(user.BaseDir)
 	lockMarker := filepath.Join(lockDir, "keep")
 	require.NoError(t, os.Mkdir(lockDir, 0o700))
 	require.NoError(t, os.WriteFile(lockMarker, []byte("ok"), 0o600))
-	out, err = runDoctor(t, root, checks)
+	out, err = runDoctor(t, root, deps)
 	require.Error(t, err)
 	require.Contains(t, out, "[FAIL]")
 	require.FileExists(t, lockMarker)
@@ -1002,7 +948,7 @@ func TestDoctorCommand_UserConfigSnapshot(t *testing.T) {
 	require.NoError(t, projectlock.WithDirContext(t.Context(), projectlock.RealSystem{}, user.BaseDir, func() error {
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
-		require.ErrorIs(t, execute(ctx, []string{"al", "doctor"}, io.Discard, io.Discard), context.DeadlineExceeded)
+		require.ErrorIs(t, execute(ctx, deps, []string{"al", "doctor"}, io.Discard, io.Discard), context.DeadlineExceeded)
 		return nil
 	}))
 }

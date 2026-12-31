@@ -23,10 +23,12 @@ func (kind importCommand) text(skills, instructions string) string {
 	return skills
 }
 
-func newSkillsCmd() *cobra.Command       { return newImportCmd(commandSkills) }
-func newInstructionsCmd() *cobra.Command { return newImportCmd(instructionsCommandName) }
+func newSkillsCmd(deps cliDeps) *cobra.Command { return newImportCmd(deps, commandSkills) }
+func newInstructionsCmd(deps cliDeps) *cobra.Command {
+	return newImportCmd(deps, instructionsCommandName)
+}
 
-func newImportCmd(kind importCommand) *cobra.Command {
+func newImportCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   string(kind),
 		Short: kind.text(messages.SkillsShort, messages.InstructionsShort),
@@ -38,19 +40,19 @@ func newImportCmd(kind importCommand) *cobra.Command {
 	}
 	cmd.PersistentFlags().Bool("user-config", false, messages.SkillsUserConfigFlag)
 	cmd.AddCommand(
-		newImportAddCmd(kind),
-		newImportRemoveCmd(kind),
-		newImportStatusCmd(kind),
-		newImportDiffCmd(kind),
-		newImportPullCmd(kind),
-		newImportResetCmd(kind),
-		newImportResolveCmd(kind),
-		newImportPushCmd(kind),
+		newImportAddCmd(deps, kind),
+		newImportRemoveCmd(deps, kind),
+		newImportStatusCmd(deps, kind),
+		newImportDiffCmd(deps, kind),
+		newImportPullCmd(deps, kind),
+		newImportResetCmd(deps, kind),
+		newImportResolveCmd(deps, kind),
+		newImportPushCmd(deps, kind),
 	)
 	return cmd
 }
 
-func newImportDiffCmd(kind importCommand) *cobra.Command {
+func newImportDiffCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	var from string
 	var to string
 	cmd := &cobra.Command{
@@ -59,7 +61,7 @@ func newImportDiffCmd(kind importCommand) *cobra.Command {
 		Long:  kind.text(messages.SkillsDiffLong, messages.InstructionsDiffLong),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "diff", false)
+			svc, err := resolveImportService(deps, cmd, "diff", false)
 			if err != nil {
 				return err
 			}
@@ -76,14 +78,14 @@ func newImportDiffCmd(kind importCommand) *cobra.Command {
 	return cmd
 }
 
-func newImportResolveCmd(kind importCommand) *cobra.Command {
+func newImportResolveCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.SkillsResolveUse,
 		Short: kind.text(messages.SkillsResolveShort, messages.InstructionsResolveShort),
 		Long:  kind.text(messages.SkillsResolveLong, messages.InstructionsResolveLong),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "resolve", true)
+			svc, err := resolveImportService(deps, cmd, "resolve", true)
 			if err != nil {
 				return err
 			}
@@ -93,7 +95,7 @@ func newImportResolveCmd(kind importCommand) *cobra.Command {
 	}
 }
 
-func newImportResetCmd(kind importCommand) *cobra.Command {
+func newImportResetCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	var yes bool
 	promptFmt := kind.text(messages.SkillsResetConfirmFmt, messages.InstructionsResetConfirmFmt)
 	cmd := &cobra.Command{
@@ -102,11 +104,11 @@ func newImportResetCmd(kind importCommand) *cobra.Command {
 		Long:  kind.text(messages.SkillsResetLong, messages.InstructionsResetLong),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "reset", true)
+			svc, err := resolveImportService(deps, cmd, "reset", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, "reset", fmt.Sprintf(promptFmt, args[0]), yes); err != nil {
+			if err := confirmSkillsMutation(deps, cmd, "reset", fmt.Sprintf(promptFmt, args[0]), yes); err != nil {
 				return err
 			}
 			report, err := svc.Reset(cmd.Context(), args[0])
@@ -117,7 +119,7 @@ func newImportResetCmd(kind importCommand) *cobra.Command {
 	return cmd
 }
 
-func newImportAddCmd(kind importCommand) *cobra.Command {
+func newImportAddCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	var opts skillimport.AddOptions
 	var yes bool
 	promptFmt := kind.text(messages.SkillsAddConfirmFmt, messages.InstructionsAddConfirmFmt)
@@ -127,11 +129,11 @@ func newImportAddCmd(kind importCommand) *cobra.Command {
 		Long:  kind.text(messages.SkillsAddLong, messages.InstructionsAddLong),
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "add", true)
+			svc, err := resolveImportService(deps, cmd, "add", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, "add", fmt.Sprintf(promptFmt, strings.Join(args[1:], ", "), args[0]), yes); err != nil {
+			if err := confirmSkillsMutation(deps, cmd, "add", fmt.Sprintf(promptFmt, strings.Join(args[1:], ", "), args[0]), yes); err != nil {
 				return err
 			}
 			opts.Repository = args[0]
@@ -154,7 +156,7 @@ func newImportAddCmd(kind importCommand) *cobra.Command {
 	return cmd
 }
 
-func newImportRemoveCmd(kind importCommand) *cobra.Command {
+func newImportRemoveCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	var yes bool
 	promptFmt := kind.text(messages.SkillsRemoveConfirmFmt, messages.InstructionsRemoveConfirmFmt)
 	cmd := &cobra.Command{
@@ -163,11 +165,11 @@ func newImportRemoveCmd(kind importCommand) *cobra.Command {
 		Long:  kind.text(messages.SkillsRemoveLong, messages.InstructionsRemoveLong),
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "remove", true)
+			svc, err := resolveImportService(deps, cmd, "remove", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, "remove", fmt.Sprintf(promptFmt, args[1], args[0]), yes); err != nil {
+			if err := confirmSkillsMutation(deps, cmd, "remove", fmt.Sprintf(promptFmt, args[1], args[0]), yes); err != nil {
 				return err
 			}
 			report, err := svc.Remove(cmd.Context(), args[0], args[1])
@@ -178,14 +180,14 @@ func newImportRemoveCmd(kind importCommand) *cobra.Command {
 	return cmd
 }
 
-func newImportStatusCmd(kind importCommand) *cobra.Command {
+func newImportStatusCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   messages.SkillsStatusUse,
 		Short: kind.text(messages.SkillsStatusShort, messages.InstructionsStatusShort),
 		Long:  kind.text(messages.SkillsStatusLong, messages.InstructionsStatusLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "status", false)
+			svc, err := resolveImportService(deps, cmd, "status", false)
 			if err != nil {
 				return err
 			}
@@ -202,14 +204,14 @@ func newImportStatusCmd(kind importCommand) *cobra.Command {
 	return cmd
 }
 
-func newImportPullCmd(kind importCommand) *cobra.Command {
+func newImportPullCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.SkillsPullUse,
 		Short: kind.text(messages.SkillsPullShort, messages.InstructionsPullShort),
 		Long:  kind.text(messages.SkillsPullLong, messages.InstructionsPullLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "pull", true)
+			svc, err := resolveImportService(deps, cmd, "pull", true)
 			if err != nil {
 				return err
 			}
@@ -219,7 +221,7 @@ func newImportPullCmd(kind importCommand) *cobra.Command {
 	}
 }
 
-func newImportPushCmd(kind importCommand) *cobra.Command {
+func newImportPushCmd(deps cliDeps, kind importCommand) *cobra.Command {
 	var yes bool
 	prompt := kind.text(messages.SkillsPushConfirm, messages.InstructionsPushConfirm)
 	cmd := &cobra.Command{
@@ -228,11 +230,11 @@ func newImportPushCmd(kind importCommand) *cobra.Command {
 		Long:  kind.text(messages.SkillsPushLong, messages.InstructionsPushLong),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, err := resolveImportService(cmd, "push", true)
+			svc, err := resolveImportService(deps, cmd, "push", true)
 			if err != nil {
 				return err
 			}
-			if err := confirmSkillsMutation(cmd, "push", prompt, yes); err != nil {
+			if err := confirmSkillsMutation(deps, cmd, "push", prompt, yes); err != nil {
 				return err
 			}
 			report, err := svc.Push(cmd.Context())
@@ -243,7 +245,7 @@ func newImportPushCmd(kind importCommand) *cobra.Command {
 	return cmd
 }
 
-func resolveImportService(cmd *cobra.Command, operation string, mutating bool) (*skillimport.Service, error) {
+func resolveImportService(deps cliDeps, cmd *cobra.Command, operation string, mutating bool) (*skillimport.Service, error) {
 	if isUserConfigCommand(cmd) {
 		userDir, err := config.UserConfigDir()
 		if err != nil {
@@ -251,7 +253,7 @@ func resolveImportService(cmd *cobra.Command, operation string, mutating bool) (
 		}
 		return skillimport.NewUserConfig(userDir, isInstructionsCommand(cmd)), nil
 	}
-	roots, err := resolveProjectRoots()
+	roots, err := resolveProjectRoots(deps)
 	if err != nil {
 		return nil, err
 	}
@@ -266,11 +268,11 @@ func resolveImportService(cmd *cobra.Command, operation string, mutating bool) (
 // confirmSkillsMutation protects persistent configuration changes, destructive
 // imported-skill replacement, and remote publication. Interactive calls use a
 // default-no prompt; automation must opt in explicitly with --yes.
-func confirmSkillsMutation(cmd *cobra.Command, operation string, prompt string, yes bool) error {
+func confirmSkillsMutation(deps cliDeps, cmd *cobra.Command, operation string, prompt string, yes bool) error {
 	if yes {
 		return nil
 	}
-	if !isTerminal() {
+	if !deps.isTerminal() {
 		return fmt.Errorf(messages.ImportNonInteractiveRequiresYesFmt, importCommandName(cmd), operation)
 	}
 	confirmed, err := promptYesNo(newCommandPromptReader(cmd), cmd.OutOrStdout(), prompt, false)

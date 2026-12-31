@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -21,13 +20,8 @@ const (
 	shellFish = "fish"
 )
 
-var (
-	lookPath    = exec.LookPath
-	execCommand = exec.Command
-)
-
 // newCompletionCmd builds the completion subcommand with optional install behavior.
-func newCompletionCmd() *cobra.Command {
+func newCompletionCmd(deps cliDeps) *cobra.Command {
 	var install bool
 	cmd := &cobra.Command{
 		Use:       messages.CompletionUse,
@@ -44,7 +38,7 @@ func newCompletionCmd() *cobra.Command {
 				_, err := fmt.Fprint(cmd.OutOrStdout(), script)
 				return err
 			}
-			return installCompletion(shell, script, cmd.OutOrStdout())
+			return installCompletion(deps, shell, script, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVar(&install, "install", false, messages.CompletionInstall)
@@ -74,8 +68,8 @@ func generateCompletion(root *cobra.Command, shell string) (string, error) {
 }
 
 // installCompletion writes the completion script to the user-level install location.
-func installCompletion(shell string, script string, out io.Writer) error {
-	path, note, err := completionInstallPath(shell)
+func installCompletion(deps cliDeps, shell string, script string, out io.Writer) error {
+	path, note, err := completionInstallPath(deps, shell)
 	if err != nil {
 		return err
 	}
@@ -98,7 +92,7 @@ func installCompletion(shell string, script string, out io.Writer) error {
 }
 
 // completionInstallPath returns the destination path and any follow-up note to display.
-func completionInstallPath(shell string) (string, string, error) {
+func completionInstallPath(deps cliDeps, shell string) (string, string, error) {
 	switch shell {
 	case shellBash:
 		xdgData, err := xdgDataHome()
@@ -117,7 +111,7 @@ func completionInstallPath(shell string) (string, string, error) {
 		note := messages.CompletionFishNote
 		return path, note, nil
 	case shellZsh:
-		dir, ok := firstWritableFpath()
+		dir, ok := firstWritableFpath(deps)
 		if ok {
 			return filepath.Join(dir, "_al"), "", nil
 		}
@@ -158,7 +152,7 @@ func xdgConfigHome() (string, error) {
 }
 
 // firstWritableFpath returns the first writable directory in $fpath, if any.
-func firstWritableFpath() (string, bool) {
+func firstWritableFpath(deps cliDeps) (string, bool) {
 	for _, dir := range parseFpathEnv() {
 		if dir == "" {
 			continue
@@ -168,11 +162,11 @@ func firstWritableFpath() (string, bool) {
 		}
 	}
 
-	zshPath, err := lookPath("zsh")
+	zshPath, err := deps.lookPath("zsh")
 	if err != nil {
 		return "", false
 	}
-	cmd := execCommand(zshPath, "-c", "print -l $fpath")
+	cmd := deps.completionExec(zshPath, "-c", "print -l $fpath")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", false

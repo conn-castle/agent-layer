@@ -56,7 +56,8 @@ func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 	}
 	t.Chdir(root)
 
-	inspect := newDispatchInspectCmd()
+	deps := defaultCLIDeps()
+	inspect := newDispatchInspectCmd(deps)
 	var inspectOut bytes.Buffer
 	inspect.SetOut(&inspectOut)
 	inspect.SetArgs([]string{id})
@@ -76,7 +77,7 @@ func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 		t.Fatalf("inspect CLI = %#v", inspected)
 	}
 
-	output := newDispatchOutputCmd()
+	output := newDispatchOutputCmd(deps)
 	var outputOut bytes.Buffer
 	output.SetOut(&outputOut)
 	output.SetArgs([]string{id, "--artifact", "events"})
@@ -93,7 +94,7 @@ func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 		t.Fatalf("output CLI = %#v", retrieved)
 	}
 	for _, flags := range [][]string{{"--offset", "4"}, {"--tail"}} {
-		paged := newDispatchOutputCmd()
+		paged := newDispatchOutputCmd(deps)
 		var out bytes.Buffer
 		paged.SetOut(&out)
 		paged.SetArgs(append([]string{id, "--artifact", "events"}, flags...))
@@ -120,7 +121,7 @@ func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 }
 
 func TestDispatchOutputRequiresArtifactFlag(t *testing.T) {
-	output := newDispatchOutputCmd()
+	output := newDispatchOutputCmd(defaultCLIDeps())
 	output.SetOut(io.Discard)
 	output.SetErr(io.Discard)
 	output.SetArgs([]string{"tiny-round-capacitor"})

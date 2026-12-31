@@ -12,13 +12,11 @@ import (
 
 const organizeScratchCommandName = "organize-scratch"
 
-var runOrganizeScratch = organizescratch.Run
-
 // newOrganizeScratchCmd wires the scratch organizer. It is hidden rather than
 // absent: the command is a maintenance aid for agents tidying a scratch
 // directory, not part of the documented surface, and hiding it keeps `al --help`
 // focused on the workflow commands.
-func newOrganizeScratchCmd() *cobra.Command {
+func newOrganizeScratchCmd(deps cliDeps) *cobra.Command {
 	options := organizescratch.Options{}
 	var keep []string
 	command := &cobra.Command{
@@ -52,7 +50,7 @@ func newOrganizeScratchCmd() *cobra.Command {
 				return errors.New(organizeScratchCommandName + " requires --root")
 			}
 			options.Keep = splitKeepNames(keep)
-			return runOrganizeScratch(cmd.Context(), options, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return deps.runOrganizeScratch(cmd.Context(), options, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 	command.Flags().StringVar(&options.Root, "root", "", "directory to organize (required)")

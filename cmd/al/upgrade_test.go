@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
@@ -16,229 +18,40 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-func TestUpgradeCmd_RequiresTerminalWithoutApplyFlags(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installCalled := false
-	installRun = func(string, install.Options) error {
-		installCalled = true
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		err := cmd.Execute()
-		if err == nil {
-			t.Fatal("expected error")
+func TestUpgradeCmd_ApplyFlagErrors(t *testing.T) {
+	for _, tc := range []struct {
+		interactive bool
+		args        []string
+		want        string
+	}{
+		{false, []string{"upgrade"}, messages.UpgradeRequiresTerminal},
+		{true, []string{"upgrade", "--yes"}, messages.UpgradeYesRequiresApply},
+		{false, []string{"upgrade", "--apply-managed-updates"}, messages.UpgradeNonInteractiveRequiresYesApply},
+	} {
+		deps, root := upgradeTestDeps(t, tc.interactive)
+		deps.installRun = func(string, install.Options) error {
+			t.Fatal("invalid flags reached install")
+			return nil
 		}
-		if err.Error() != messages.UpgradeRequiresTerminal {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if installCalled {
-			t.Fatal("expected installRun not to be called when terminal is required")
-		}
-	})
-}
-
-func TestRequireUpgradeTargetCLIAllowsDevelopmentBuild(t *testing.T) {
-	originalVersion := Version
-	Version = "dev"
-	t.Cleanup(func() { Version = originalVersion })
-
-	if err := requireUpgradeTargetCLI("v999.0.0"); err != nil {
-		t.Fatalf("development build rejected newer upgrade target: %v", err)
+		_, _, err := runCLICmdWithDeps(t, deps, root, tc.args...)
+		require.EqualError(t, err, tc.want)
 	}
-}
-
-func TestRequireUpgradeTargetCLIFormatsNormalizedTarget(t *testing.T) {
-	originalVersion := Version
-	Version = "v0.18.3"
-	t.Cleanup(func() { Version = originalVersion })
-
-	err := requireUpgradeTargetCLI("v0.18.4")
-	if err == nil || !strings.Contains(err.Error(), "CLI v0.18.3 cannot upgrade to v0.18.4") ||
-		strings.Contains(err.Error(), "vv0.18.4") || !strings.Contains(err.Error(), "al --version") {
-		t.Fatalf("normalized target error = %v", err)
-	}
-}
-
-func TestRequireUpgradeTargetCLIAcceptsRunningVersion(t *testing.T) {
-	originalVersion := Version
-	Version = "v0.23.1"
-	t.Cleanup(func() { Version = originalVersion })
-
-	for _, target := range []string{"0.23.1", "v0.23.1"} {
-		if err := requireUpgradeTargetCLI(target); err != nil {
-			t.Fatalf("requireUpgradeTargetCLI(%q) = %v", target, err)
-		}
-	}
-}
-
-func TestRequireUpgradeTargetCLIRejectsOlderTarget(t *testing.T) {
-	originalVersion := Version
-	Version = "v0.23.1"
-	t.Cleanup(func() { Version = originalVersion })
-
-	err := requireUpgradeTargetCLI("v0.21.0")
-	if err == nil || !strings.Contains(err.Error(), "CLI v0.23.1 cannot upgrade to older v0.21.0") ||
-		!strings.Contains(err.Error(), "al upgrade rollback") {
-		t.Fatalf("older target error = %v", err)
-	}
-}
-
-func TestUpgradeCmdRejectsTargetOlderThanInvokingCLI(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	originalVersion := Version
-	Version = "v0.23.1"
-	t.Cleanup(func() { Version = originalVersion })
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	originalValidate := validatePinnedReleaseVersionFunc
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
-		t.Fatal("older target reached remote release validation")
-		return nil
-	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = originalValidate })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error {
-		t.Fatal("older target reached install")
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"--version", "0.21.0", "--yes", "--apply-managed-updates"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		err := cmd.Execute()
-		if err == nil || !strings.Contains(err.Error(), "cannot upgrade to older v0.21.0") {
-			t.Fatalf("older target error = %v", err)
-		}
-	})
-}
-
-func TestUpgradeCmd_YesWithoutApplyFlagsErrors(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installCalled := false
-	installRun = func(string, install.Options) error {
-		installCalled = true
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"--yes"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		err := cmd.Execute()
-		if err == nil {
-			t.Fatal("expected error")
-		}
-		if err.Error() != messages.UpgradeYesRequiresApply {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if installCalled {
-			t.Fatal("expected installRun not to be called")
-		}
-	})
-}
-
-func TestUpgradeCmd_NonInteractiveApplyWithoutYesErrors(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installCalled := false
-	installRun = func(string, install.Options) error {
-		installCalled = true
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"--apply-managed-updates"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		err := cmd.Execute()
-		if err == nil {
-			t.Fatal("expected error")
-		}
-		if err.Error() != messages.UpgradeNonInteractiveRequiresYesApply {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if installCalled {
-			t.Fatal("expected installRun not to be called")
-		}
-	})
 }
 
 func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithoutPrompter(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
 	var captured install.Options
-	installRun = func(gotRoot string, opts install.Options) error {
+	deps.installRun = func(gotRoot string, opts install.Options) error {
 		if canonicalPath(gotRoot) != canonicalPath(root) {
 			t.Fatalf("installRun root = %q, want %q", gotRoot, root)
 		}
 		captured = opts
 		return nil
 	}
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
@@ -275,127 +88,24 @@ func TestUpgradeCmd_NonInteractiveYesApplyManagedRunsInstallWithoutPrompter(t *t
 }
 
 func TestUpgradeCmd_PrintsFromAndToVersionsAtStart(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
+	for _, tc := range []struct{ pin, version, want string }{
+		{"1.0.0\n", "1.2.3", "v1.0.0 to v1.2.3"},
+		{"# release pin\n\n1.2.3\n", "2.0.0", "v1.2.3 to v2.0.0"},
+		{"", "dev", "unknown to dev"},
+	} {
+		deps, root := upgradeTestDeps(t, true)
+		deps.version = tc.version
+		if tc.pin != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte(tc.pin), 0o600))
+		}
+		out, _, err := runCLICmdWithDeps(t, deps, root, "upgrade")
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(strings.TrimSpace(out), "Upgrading this repository from "+tc.want+"."), out)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.0.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	originalVersion := Version
-	Version = "1.2.3"
-	t.Cleanup(func() { Version = originalVersion })
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		var stdout bytes.Buffer
-		cmd.SetArgs([]string{})
-		cmd.SetOut(&stdout)
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("execute upgrade: %v", err)
-		}
-		out := stdout.String()
-		if !strings.HasPrefix(strings.TrimSpace(out), "Upgrading this repository from v1.0.0 to v1.2.3.") {
-			t.Fatalf("expected version banner at the start of upgrade output, got %q", out)
-		}
-	})
-}
-
-func TestUpgradeCmd_StartVersionsIgnorePinCommentsAndBlankLines(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-	pin := "# release pin\n\n1.2.3\n"
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte(pin), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	originalVersion := Version
-	Version = "2.0.0"
-	t.Cleanup(func() { Version = originalVersion })
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		var stdout bytes.Buffer
-		cmd.SetArgs([]string{})
-		cmd.SetOut(&stdout)
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("execute upgrade: %v", err)
-		}
-		out := stdout.String()
-		if !strings.HasPrefix(strings.TrimSpace(out), "Upgrading this repository from v1.2.3 to v2.0.0.") {
-			t.Fatalf("expected version banner to use the parsed pin, got %q", out)
-		}
-	})
-}
-
-func TestUpgradeCmd_StartVersionsUseUnknownAndDevWhenUnpinned(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	originalVersion := Version
-	Version = "dev"
-	t.Cleanup(func() { Version = originalVersion })
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		var stdout bytes.Buffer
-		cmd.SetArgs([]string{})
-		cmd.SetOut(&stdout)
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("execute upgrade: %v", err)
-		}
-		if !strings.Contains(stdout.String(), "Upgrading this repository from unknown to dev.") {
-			t.Fatalf("expected unknown/dev start versions, got %q", stdout.String())
-		}
-	})
 }
 
 func TestUpgradeCmd_SuccessMessageOnCompletion(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, true)
 
 	for _, name := range []string{"config.toml.bak", ".env.bak"} {
 		if err := os.WriteFile(filepath.Join(root, ".agent-layer", name), []byte("previous"), 0600); err != nil {
@@ -403,17 +113,8 @@ func TestUpgradeCmd_SuccessMessageOnCompletion(t *testing.T) {
 		}
 	}
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
-
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		cmd.SetArgs([]string{})
 		cmd.SetOut(&stdout)
@@ -446,26 +147,17 @@ func TestUpgradeCmd_SuccessMessageOnCompletion(t *testing.T) {
 }
 
 func TestUpgradeCmd_NoSuccessMessageOnError(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 
 	legacy := filepath.Join(root, ".agent-layer", ".env.bak")
 	if err := os.WriteFile(legacy, []byte("recovery"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return errors.New("boom") }
-	t.Cleanup(func() { installRun = origInstallRun })
+	deps.installRun = func(string, install.Options) error { return errors.New("boom") }
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&stdout)
@@ -495,31 +187,18 @@ func TestUpgradeCmd_NoSuccessMessageOnError(t *testing.T) {
 }
 
 func TestUpgradeCmd_RunsSyncAfterSuccessfulInstall(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	origSyncRun := syncRun
 	var syncCalls int
 	var syncRoot string
-	syncRun = func(_ context.Context, gotRoot string) (*alsync.Result, error) {
+	deps.syncRun = func(_ context.Context, gotRoot string) (*alsync.Result, error) {
 		syncCalls++
 		syncRoot = gotRoot
 		return &alsync.Result{}, nil
 	}
-	t.Cleanup(func() { syncRun = origSyncRun })
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&stdout)
@@ -546,29 +225,16 @@ func TestUpgradeCmd_RunsSyncAfterSuccessfulInstall(t *testing.T) {
 }
 
 func TestUpgradeCmd_SyncWarningsPrintedToStderr(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	origSyncRun := syncRun
-	syncRun = func(context.Context, string) (*alsync.Result, error) {
+	deps.syncRun = func(context.Context, string) (*alsync.Result, error) {
 		return &alsync.Result{
 			Warnings: []warnings.Warning{{Message: "trusted folders not set"}},
 		}, nil
 	}
-	t.Cleanup(func() { syncRun = origSyncRun })
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout, stderr bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&stdout)
@@ -588,33 +254,20 @@ func TestUpgradeCmd_SyncWarningsPrintedToStderr(t *testing.T) {
 }
 
 func TestUpgradeCmd_SyncFailureWrappedNonFatalLoud(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 
 	legacy := filepath.Join(root, ".agent-layer", ".env.bak")
 	if err := os.WriteFile(legacy, []byte("recovery"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-
 	syncErr := errors.New("config invalid")
-	origSyncRun := syncRun
-	syncRun = func(context.Context, string) (*alsync.Result, error) {
+	deps.syncRun = func(context.Context, string) (*alsync.Result, error) {
 		return nil, syncErr
 	}
-	t.Cleanup(func() { syncRun = origSyncRun })
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&stdout)
@@ -653,29 +306,18 @@ func TestUpgradeCmd_SyncFailureWrappedNonFatalLoud(t *testing.T) {
 }
 
 func TestUpgradeCmd_SyncNotRunWhenInstallFails(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
+	deps.installRun = func(string, install.Options) error { return errors.New("install boom") }
 
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return errors.New("install boom") }
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	origSyncRun := syncRun
 	syncCalled := false
-	syncRun = func(context.Context, string) (*alsync.Result, error) {
+	deps.syncRun = func(context.Context, string) (*alsync.Result, error) {
 		syncCalled = true
 		return &alsync.Result{}, nil
 	}
-	t.Cleanup(func() { syncRun = origSyncRun })
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -691,24 +333,10 @@ func TestUpgradeCmd_SyncNotRunWhenInstallFails(t *testing.T) {
 }
 
 func TestUpgradeCmd_InteractiveWiresPrompter(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error {
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
+	deps, root := upgradeTestDeps(t, true)
 
 	var captured install.Options
-	installRun = func(gotRoot string, opts install.Options) error {
+	deps.installRun = func(gotRoot string, opts install.Options) error {
 		if canonicalPath(gotRoot) != canonicalPath(root) {
 			t.Fatalf("installRun root = %q, want %q", gotRoot, root)
 		}
@@ -717,7 +345,7 @@ func TestUpgradeCmd_InteractiveWiresPrompter(t *testing.T) {
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		cmd.SetArgs([]string{})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -745,29 +373,19 @@ func TestUpgradeCmd_InteractiveWiresPrompter(t *testing.T) {
 }
 
 func TestUpgradeCmd_InteractiveApplyManagedAutoApprovesOnlyManaged(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	deps, root := upgradeTestDeps(t, true)
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origInstallRun := installRun
 	var captured install.Options
-	installRun = func(gotRoot string, opts install.Options) error {
+	deps.installRun = func(gotRoot string, opts install.Options) error {
 		if canonicalPath(gotRoot) != canonicalPath(root) {
 			t.Fatalf("installRun root = %q, want %q", gotRoot, root)
 		}
 		captured = opts
 		return nil
 	}
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		cmd.SetArgs([]string{"--apply-managed-updates"})
@@ -799,12 +417,11 @@ func TestUpgradeCmd_InteractiveApplyManagedAutoApprovesOnlyManaged(t *testing.T)
 func TestUpgradeCmd_MissingAgentLayerErrors(t *testing.T) {
 	root := t.TempDir()
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return true }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return true }
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -826,7 +443,7 @@ func TestUpgradeCmd_InvalidDiffLines(t *testing.T) {
 		t.Fatalf("mkdir .agent-layer: %v", err)
 	}
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(defaultCLIDeps())
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates", "--diff-lines=0"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -843,104 +460,59 @@ func TestUpgradeCmd_InvalidDiffLines(t *testing.T) {
 }
 
 func TestUpgradeCmd_VersionFlagValidatesExplicitPin(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	origValidate := validatePinnedReleaseVersionFunc
-	calledValidate := false
-	validatePinnedReleaseVersionFunc = func(_ context.Context, version string) error {
-		calledValidate = true
-		if version != "1.2.3" {
-			t.Fatalf("validated version = %q, want 1.2.3", version)
+	for _, tc := range []struct{ cli, target, want string }{
+		{"dev", "1.2.3", "1.2.3"},
+		{"dev", "v999.0.0", "999.0.0"},
+		{"v0.23.1", "0.23.1", "0.23.1"},
+		{"v0.23.1", "v0.23.1", "0.23.1"},
+	} {
+		deps, root := upgradeTestDeps(t, false)
+		deps.version = tc.cli
+		require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("0.9.0\n"), 0o600))
+		var validated, installed string
+		deps.validatePinnedRelease = func(_ context.Context, version string) error {
+			validated = version
+			return nil
 		}
-		return nil
-	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = origValidate })
-
-	origInstallRun := installRun
-	calledInstall := false
-	installRun = func(_ string, opts install.Options) error {
-		calledInstall = true
-		if opts.PinVersion != "1.2.3" {
-			t.Fatalf("opts.PinVersion = %q, want 1.2.3", opts.PinVersion)
+		deps.installRun = func(_ string, opts install.Options) error {
+			installed = opts.PinVersion
+			return nil
 		}
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
-
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("0.9.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		var stdout bytes.Buffer
-		cmd.SetArgs([]string{"--yes", "--apply-managed-updates", "--version", "1.2.3"})
-		cmd.SetOut(&stdout)
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("execute upgrade: %v", err)
-		}
-		if !strings.Contains(stdout.String(), "Upgrading this repository from v0.9.0 to v1.2.3.") {
-			t.Fatalf("expected explicit target in start banner, got %q", stdout.String())
-		}
-	})
-
-	if !calledValidate {
-		t.Fatal("expected explicit pin to be validated")
-	}
-	if !calledInstall {
-		t.Fatal("expected installRun to be called")
+		out, _, err := runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates", "--version", tc.target)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, validated)
+		require.Equal(t, tc.want, installed)
+		require.Contains(t, out, "Upgrading this repository from v0.9.0 to v"+tc.want+".")
 	}
 }
 
-func TestUpgradeCmdRejectsTargetNewerThanInvokingCLI(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	originalVersion := Version
-	Version = "v0.18.3"
-	t.Cleanup(func() { Version = originalVersion })
-
-	originalTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = originalTerminal })
-
-	originalValidate := validatePinnedReleaseVersionFunc
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
-		t.Fatal("newer target reached remote release validation")
+func TestUpgradeCmd_VersionFlagValidationError(t *testing.T) {
+	deps, root := upgradeTestDeps(t, false)
+	deps.installRun = func(string, install.Options) error {
+		t.Fatal("rejected target reached install")
 		return nil
 	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = originalValidate })
+	sentinel := errors.New("invalid pin")
+	deps.validatePinnedRelease = func(context.Context, string) error { return sentinel }
+	_, _, err := runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates", "--version", "1.2.3")
+	require.ErrorIs(t, err, sentinel)
 
-	originalInstall := installRun
-	installRun = func(string, install.Options) error {
-		t.Fatal("newer target reached installation")
+	deps.validatePinnedRelease = func(context.Context, string) error {
+		t.Fatal("incompatible target reached remote release validation")
 		return nil
 	}
-	t.Cleanup(func() { installRun = originalInstall })
+	deps.version = "v0.23.1"
+	_, _, err = runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates", "--version", "0.21.0")
+	require.ErrorContains(t, err, "CLI v0.23.1 cannot upgrade to older v0.21.0")
+	require.ErrorContains(t, err, "al upgrade rollback")
 
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"--yes", "--apply-managed-updates", "--version", "v0.18.4"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		err := cmd.Execute()
-		if err == nil || !strings.Contains(err.Error(), "CLI v0.18.3 cannot upgrade to v0.18.4") ||
-			!strings.Contains(err.Error(), "al update") || !strings.Contains(err.Error(), "prefetch") {
-			t.Fatalf("newer target error = %v", err)
-		}
-	})
+	deps.version = "v0.18.3"
+	_, _, err = runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates", "--version", "v0.18.4")
+	require.ErrorContains(t, err, "CLI v0.18.3 cannot upgrade to v0.18.4")
+	require.NotContains(t, err.Error(), "vv0.18.4")
+	require.ErrorContains(t, err, "al --version")
+	require.ErrorContains(t, err, "al update")
+	require.ErrorContains(t, err, "prefetch")
 }
 
 func TestWriteMigrationReportSection_BreakingAnnotation(t *testing.T) {
@@ -1076,49 +648,8 @@ func TestWriteMigrationReportSection_SkippedSourceTooOldBreakingNoAnnotation(t *
 	}
 }
 
-func TestUpgradeCmd_VersionFlagValidationError(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-
-	sentinel := errors.New("invalid pin")
-	origValidate := validatePinnedReleaseVersionFunc
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
-		return sentinel
-	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = origValidate })
-
-	origInstallRun := installRun
-	installRun = func(_ string, _ install.Options) error {
-		t.Fatal("installRun should not be called when version validation fails")
-		return nil
-	}
-	t.Cleanup(func() { installRun = origInstallRun })
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
-		cmd.SetArgs([]string{"--yes", "--apply-managed-updates", "--version", "1.2.3"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(bytes.NewBufferString(""))
-
-		err := cmd.Execute()
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("expected sentinel error, got %v", err)
-		}
-	})
-}
-
 func TestUpgradeCmd_BackupMigrationFailure(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	deps, root := upgradeTestDeps(t, false)
 	legacy := filepath.Join(root, ".agent-layer", ".env.bak")
 	if err := os.WriteFile(legacy, []byte("recovery"), 0600); err != nil {
 		t.Fatal(err)
@@ -1126,15 +657,8 @@ func TestUpgradeCmd_BackupMigrationFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "state"), []byte("blocked"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-	origInstallRun := installRun
-	installRun = func(string, install.Options) error { return nil }
-	t.Cleanup(func() { installRun = origInstallRun })
-	stubSyncRunNoop(t)
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates"})
 		cmd.SetOut(&stdout)

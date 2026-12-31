@@ -10,21 +10,16 @@ import (
 
 func TestResolveProjectRootsAndWorkingDirPreservesCallerDirectory(t *testing.T) {
 	workingDir := filepath.Join(t.TempDir(), "linked-worktree")
-	originalGetwd := getwd
-	originalFind := findProjectRoots
-	getwd = func() (string, error) { return workingDir, nil }
-	findProjectRoots = func(got string) (root.ProjectRoots, bool, error) {
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return workingDir, nil }
+	deps.findProjectRoots = func(got string) (root.ProjectRoots, bool, error) {
 		if got != workingDir {
 			t.Fatalf("find root input = %q, want %q", got, workingDir)
 		}
 		return root.ProjectRoots{ConfigRoot: "/config-root", WorkspaceRoot: workingDir, LinkedWorktree: true}, true, nil
 	}
-	t.Cleanup(func() {
-		getwd = originalGetwd
-		findProjectRoots = originalFind
-	})
 
-	roots, gotWorkingDir, err := resolveProjectRootsAndWorkingDir()
+	roots, gotWorkingDir, err := resolveProjectRootsAndWorkingDir(deps)
 	if err != nil {
 		t.Fatalf("resolve project roots and working directory: %v", err)
 	}
@@ -50,11 +45,10 @@ func TestResolveProjectRootsAndWorkingDirResolvesRootWithoutRewritingCallerDirec
 	}
 	logicalWorkingDir := filepath.Join(linkedRepo, "packages", "service")
 
-	originalGetwd := getwd
-	getwd = func() (string, error) { return logicalWorkingDir, nil }
-	t.Cleanup(func() { getwd = originalGetwd })
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return logicalWorkingDir, nil }
 
-	gotRoots, gotWorkingDir, err := resolveProjectRootsAndWorkingDir()
+	gotRoots, gotWorkingDir, err := resolveProjectRootsAndWorkingDir(deps)
 	if err != nil {
 		t.Fatalf("resolve project roots and working directory: %v", err)
 	}

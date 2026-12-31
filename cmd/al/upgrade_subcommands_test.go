@@ -20,7 +20,7 @@ import (
 )
 
 func TestUpgradeCmd_HelpShowsApplyFlagsWithoutForce(t *testing.T) {
-	cmd := newUpgradeCmd()
+	cmd := newUpgradeCmd(defaultCLIDeps())
 	cmd.SetArgs([]string{"--help"})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -52,7 +52,7 @@ func TestUpgradeRollbackCmd_RequiresSnapshotID(t *testing.T) {
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(defaultCLIDeps())
 		cmd.SetArgs([]string{"rollback"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -74,11 +74,11 @@ func TestUpgradeRollbackCmd_InvokesInstallRollback(t *testing.T) {
 		t.Fatalf("mkdir .agent-layer: %v", err)
 	}
 
-	origRollback := installRollbackUpgradeSnapshot
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	called := false
-	installRollbackUpgradeSnapshot = func(gotRoot string, snapshotID string, opts install.RollbackUpgradeSnapshotOptions) error {
+	deps := defaultCLIDeps()
+	deps.installRollbackUpgradeSnapshot = func(gotRoot string, snapshotID string, opts install.RollbackUpgradeSnapshotOptions) error {
 		called = true
 		if canonicalPath(gotRoot) != canonicalPath(root) {
 			t.Fatalf("rollback root = %q, want %q", gotRoot, root)
@@ -94,10 +94,9 @@ func TestUpgradeRollbackCmd_InvokesInstallRollback(t *testing.T) {
 		}
 		return nil
 	}
-	t.Cleanup(func() { installRollbackUpgradeSnapshot = origRollback })
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		cmd.SetContext(ctx)
 		var out bytes.Buffer
 		cmd.SetArgs([]string{"rollback", "snapshot-123"})
@@ -124,7 +123,7 @@ func TestUpgradeRollbackCmd_ListNoSnapshots(t *testing.T) {
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(defaultCLIDeps())
 		var out bytes.Buffer
 		cmd.SetArgs([]string{"rollback", "--list"})
 		cmd.SetOut(&out)
@@ -156,7 +155,7 @@ func TestUpgradeRollbackCmd_ListPrintsSnapshots(t *testing.T) {
 	}
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(defaultCLIDeps())
 		var out bytes.Buffer
 		cmd.SetArgs([]string{"rollback", "--list"})
 		cmd.SetOut(&out)
@@ -180,7 +179,7 @@ func TestUpgradeRollbackCmd_ListPrintsSnapshots(t *testing.T) {
 }
 
 func TestUpgradeRollbackCmd_ListRejectsPositionalArgs(t *testing.T) {
-	cmd := newUpgradeRollbackCmd()
+	cmd := newUpgradeRollbackCmd(defaultCLIDeps())
 	if err := cmd.Flags().Set("list", "true"); err != nil {
 		t.Fatalf("set --list: %v", err)
 	}
@@ -195,17 +194,16 @@ func TestUpgradeRollbackCmd_ListRejectsPositionalArgs(t *testing.T) {
 
 func TestUpgradePrefetchCmd_UsesVersionFlagAndCallsDispatch(t *testing.T) {
 	type ctxKey struct{}
-	origPrefetch := dispatchPrefetchVersion
 	var gotVersion string
 	var gotCtx context.Context
-	dispatchPrefetchVersion = func(ctx context.Context, versionInput string, progressOut io.Writer) error {
+	deps := defaultCLIDeps()
+	deps.prefetchVersion = func(ctx context.Context, versionInput string, progressOut io.Writer) error {
 		gotCtx = ctx
 		gotVersion = versionInput
 		return nil
 	}
-	t.Cleanup(func() { dispatchPrefetchVersion = origPrefetch })
 
-	cmd := newUpgradeCmd()
+	cmd := newUpgradeCmd(deps)
 	var out bytes.Buffer
 	cmd.SetArgs([]string{"prefetch", "--version", "1.2.3"})
 	cmd.SetOut(&out)
@@ -227,11 +225,10 @@ func TestUpgradePrefetchCmd_UsesVersionFlagAndCallsDispatch(t *testing.T) {
 }
 
 func TestUpgradePrefetchCmd_DevBuildRequiresVersion(t *testing.T) {
-	origVersion := Version
-	Version = "dev"
-	t.Cleanup(func() { Version = origVersion })
+	deps := defaultCLIDeps()
+	deps.version = "dev"
 
-	cmd := newUpgradeCmd()
+	cmd := newUpgradeCmd(deps)
 	cmd.SetArgs([]string{"prefetch"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -249,13 +246,13 @@ func TestUpgradePrefetchCmd_DevBuildRequiresVersion(t *testing.T) {
 func TestUpgradeLeafCommands_RejectPositionalArgsBeforeRunE(t *testing.T) {
 	tests := []struct {
 		name string
-		cmd  func() *cobra.Command
+		cmd  func(cliDeps) *cobra.Command
 	}{
 		{
 			name: "plan",
-			cmd: func() *cobra.Command {
+			cmd: func(deps cliDeps) *cobra.Command {
 				diffLines := install.DefaultDiffMaxLines
-				return newUpgradePlanCmd(&diffLines)
+				return newUpgradePlanCmd(deps, &diffLines)
 			},
 		},
 		{
@@ -266,7 +263,7 @@ func TestUpgradeLeafCommands_RejectPositionalArgsBeforeRunE(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := tt.cmd()
+			cmd := tt.cmd(defaultCLIDeps())
 			runECalled := false
 			cmd.RunE = func(*cobra.Command, []string) error {
 				runECalled = true
@@ -293,9 +290,9 @@ func TestUpgradeRepairGitignoreBlockCmd_InvokesRepair(t *testing.T) {
 		t.Fatalf("mkdir .agent-layer: %v", err)
 	}
 
-	origRepair := installRepairGitignoreBlock
 	called := false
-	installRepairGitignoreBlock = func(gotRoot string, opts install.RepairGitignoreBlockOptions) error {
+	deps := defaultCLIDeps()
+	deps.installRepairGitignoreBlock = func(gotRoot string, opts install.RepairGitignoreBlockOptions) error {
 		called = true
 		if canonicalPath(gotRoot) != canonicalPath(root) {
 			t.Fatalf("repair root = %q, want %q", gotRoot, root)
@@ -305,10 +302,9 @@ func TestUpgradeRepairGitignoreBlockCmd_InvokesRepair(t *testing.T) {
 		}
 		return nil
 	}
-	t.Cleanup(func() { installRepairGitignoreBlock = origRepair })
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var out bytes.Buffer
 		cmd.SetArgs([]string{"repair-gitignore-block"})
 		cmd.SetOut(&out)

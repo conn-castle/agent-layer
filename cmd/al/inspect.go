@@ -16,7 +16,7 @@ import (
 
 const inspectCommandName = "inspect"
 
-func newInspectCmd() *cobra.Command {
+func newInspectCmd(deps cliDeps) *cobra.Command {
 	var asJSON, rendered bool
 	cmd := &cobra.Command{
 		Use:   inspectCommandName,
@@ -29,17 +29,17 @@ func newInspectCmd() *cobra.Command {
 			return err
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
 			if rendered {
-				requested, _, matches, err := versiondispatch.ReleaseSelectionForRoots(roots.ConfigRoot, roots.WorkspaceRoot, Version)
+				requested, _, matches, err := versiondispatch.ReleaseSelectionForRoots(roots.ConfigRoot, roots.WorkspaceRoot, deps.version)
 				if err != nil {
 					return err
 				}
 				if !matches {
-					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), messages.InspectVersionMismatchFmt, Version, requested); err != nil {
+					if _, err := fmt.Fprintf(cmd.ErrOrStderr(), messages.InspectVersionMismatchFmt, deps.version, requested); err != nil {
 						return err
 					}
 				}

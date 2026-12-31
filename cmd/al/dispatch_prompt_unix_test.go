@@ -27,7 +27,7 @@ func TestDispatchPromptFileCancellationCLI(t *testing.T) {
 			}
 			t.Chdir(root)
 			fifo := testutil.MakeFIFO(t, filepath.Join(root, "prompt"), false)
-			cmd := newDispatchCmd()
+			cmd := newDispatchCmd(defaultCLIDeps())
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			args := []string{command}

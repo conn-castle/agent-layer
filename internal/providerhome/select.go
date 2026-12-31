@@ -77,6 +77,18 @@ func Select(configRoot, workspaceRoot, current, dirName string, set, localConfig
 	return Selection{Home: selected, Export: true, Foreign: !atMain}
 }
 
+// IsSharedHomeDir reports whether dir is a managed provider home or one of its descendants.
+func IsSharedHomeDir(configRoot, dir string) bool {
+	dir = ResolvePath(dir)
+	for _, name := range []string{AntigravityDirName, CodexDirName, GrokDirName, ClaudeDirName, MuseDataDirName} {
+		rel, err := filepath.Rel(ResolvePath(filepath.Join(configRoot, name)), dir)
+		if err == nil && filepath.IsLocal(rel) {
+			return true
+		}
+	}
+	return false
+}
+
 // Canonical returns the physical, lexically clean form of path for identity
 // comparisons. Existing components are resolved through symlinks, including the
 // parents of a missing leaf, so a home that does not exist yet still compares

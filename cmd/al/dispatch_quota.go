@@ -30,11 +30,7 @@ type dispatchQuotaFlags struct {
 	format                             string
 }
 
-func newDispatchQuotaCmd() *cobra.Command {
-	return dispatchQuotaCommandWithReader(quota.Query)
-}
-
-func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) quota.Response) *cobra.Command {
+func newDispatchQuotaCmd(deps cliDeps) *cobra.Command {
 	var options dispatchQuotaFlags
 	cmd := &cobra.Command{
 		Use: dispatchQuotaCommand, Short: "Read subscription quota as JSON",
@@ -48,7 +44,7 @@ func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) q
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runDispatchQuota(cmd, options, query)
+			return runDispatchQuota(deps, cmd, options)
 		},
 	}
 	// Avoid including caller-supplied flag values in parse errors.
@@ -66,7 +62,7 @@ func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) q
 	return cmd
 }
 
-func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func(context.Context, quota.Request) quota.Response) error {
+func runDispatchQuota(deps cliDeps, cmd *cobra.Command, options dispatchQuotaFlags) error {
 	jsonOutput, err := cmd.Flags().GetBool("json")
 	if err != nil {
 		return err
@@ -85,7 +81,7 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 	defer cancel()
 	req := quota.Request{Sources: sources}
 	if len(options.agents) > 0 || len(options.profiles) == 0 {
-		roots, workDir, err := resolveProjectRootsAndWorkingDir()
+		roots, workDir, err := resolveProjectRootsAndWorkingDir(deps)
 		if err != nil {
 			return dispatchCommandError(cmd, &agentdispatch.ExitError{Code: agentdispatch.ExitConfig, Message: "dispatch quota requires a readable Agent Layer project"})
 		}
@@ -107,7 +103,7 @@ func runDispatchQuota(cmd *cobra.Command, options dispatchQuotaFlags, query func
 	noNetwork, _ := clients.GetEnv(effective, versiondispatch.EnvNoNetwork)
 	req.Offline = strings.TrimSpace(noNetwork) != ""
 	req.MaxRetries = options.retries
-	output := query(ctx, req)
+	output := deps.quotaQuery(ctx, req)
 	var document any = output
 	if options.format == quotaFormatSummary {
 		document = output.Summary(req.Sources)

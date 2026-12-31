@@ -4,20 +4,15 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/update"
 )
 
-func newUpdateCmd() *cobra.Command {
-	return newUpdateCmdWithUpdater(update.SelfUpdater{})
-}
-
-func newUpdateCmdWithUpdater(updater update.SelfUpdater) *cobra.Command {
+func newUpdateCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.UpdateUse,
 		Short: messages.UpdateShort,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return updater.Run(cmd.Context(), Version, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return deps.updater.Run(cmd.Context(), deps.version, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 }

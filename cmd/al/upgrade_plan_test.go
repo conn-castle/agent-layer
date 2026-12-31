@@ -15,13 +15,14 @@ import (
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/update"
 )
 
 func TestUpgradePlanCmd_TextOutputIncludesPlainSections(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &diffLines)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -66,7 +67,7 @@ func TestUpgradePlanCmd_TextOutputIncludesUnknownDirectoryRemoval(t *testing.T) 
 	}
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &diffLines)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -98,7 +99,7 @@ func TestUpgradePlanCmd_TextOutputHidesOwnershipDiagnostics(t *testing.T) {
 
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &diffLines)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -126,7 +127,7 @@ func TestUpgradePlanCmd_JSONFlagRemoved(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &diffLines)
 		cmd.SetArgs([]string{"--json"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -145,7 +146,7 @@ func TestUpgradePlanCmd_TextOutputIncludesDiffPreviewAndTruncation(t *testing.T)
 	root := prepareUpgradeTestRepo(t)
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := 1
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &diffLines)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -167,7 +168,7 @@ func TestUpgradePlanCmd_InvalidDiffLines(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := 0
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &diffLines)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -185,20 +186,19 @@ func TestUpgradePlanCmd_InvalidDiffLines(t *testing.T) {
 func TestUpgradePlanCmd_VersionFlagValidatesExplicitPin(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 
-	origValidate := validatePinnedReleaseVersionFunc
 	calledValidate := false
-	validatePinnedReleaseVersionFunc = func(_ context.Context, version string) error {
+	deps := defaultCLIDeps()
+	deps.validatePinnedRelease = func(_ context.Context, version string) error {
 		calledValidate = true
 		if version != "0.8.4" {
 			t.Fatalf("validated version = %q, want 0.8.4", version)
 		}
 		return nil
 	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = origValidate })
 
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(deps, &diffLines)
 		cmd.SetArgs([]string{"--version", "0.8.4"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -218,20 +218,17 @@ func TestUpgradePlanCmdRejectsTargetNewerThanInvokingCLI(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	originalVersion := Version
-	Version = "v0.18.3"
-	t.Cleanup(func() { Version = originalVersion })
+	deps := defaultCLIDeps()
+	deps.version = "v0.18.3"
 
-	originalValidate := validatePinnedReleaseVersionFunc
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
+	deps.validatePinnedRelease = func(context.Context, string) error {
 		t.Fatal("newer target reached remote release validation")
 		return nil
 	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = originalValidate })
 
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(deps, &diffLines)
 		cmd.SetArgs([]string{"--version", "v0.18.4"})
 		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
@@ -246,21 +243,18 @@ func TestUpgradePlanCmdRejectsTargetNewerThanInvokingCLI(t *testing.T) {
 func TestUpgradePlanCmd_VersionLatestSkipsValidation(t *testing.T) {
 	root := prepareUpgradeTestRepo(t)
 
-	origResolveLatest := resolveLatestPinVersion
-	resolveLatestPinVersion = func(context.Context, string) (string, error) {
-		return "0.8.4", nil
+	deps := defaultCLIDeps()
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+		return update.CheckResult{Latest: "0.8.4"}, nil
 	}
-	t.Cleanup(func() { resolveLatestPinVersion = origResolveLatest })
 
-	origValidate := validatePinnedReleaseVersionFunc
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
+	deps.validatePinnedRelease = func(context.Context, string) error {
 		return errors.New("validate should be skipped for latest")
 	}
-	t.Cleanup(func() { validatePinnedReleaseVersionFunc = origValidate })
 
 	testutil.WithWorkingDir(t, root, func() {
 		diffLines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&diffLines)
+		cmd := newUpgradePlanCmd(deps, &diffLines)
 		cmd.SetArgs([]string{"--version", "latest"})
 		var out bytes.Buffer
 		cmd.SetOut(&out)
@@ -366,7 +360,7 @@ func TestUpgradePlanCmdRefusesUnsupportedSourceWithoutPrintingPlan(t *testing.T)
 	before := testutil.SnapshotEvidence(t, root)
 	testutil.WithWorkingDir(t, root, func() {
 		lines := install.DefaultDiffMaxLines
-		cmd := newUpgradePlanCmd(&lines)
+		cmd := newUpgradePlanCmd(defaultCLIDeps(), &lines)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
