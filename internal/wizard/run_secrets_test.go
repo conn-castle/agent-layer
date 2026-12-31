@@ -15,66 +15,84 @@ import (
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
-func TestRun_WithSecrets(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
+// selectTavily enables the tavily default, which requires AL_TAVILY_API_KEY.
+var selectTavily = selectByTitle(map[string][]string{messages.WizardEnableDefaultMCPServersTitle: {"tavily"}})
 
-	// Config with no MCP servers, so 'tavily' is missing default
-	initialConfig := `[approvals]
-mode = "all"
-[agents.antigravity]
-enabled = false
-[agents.claude]
-enabled = false
-[agents.claude_vscode]
-enabled = false
-[agents.codex]
-enabled = false
-[agents.vscode]
-enabled = false
-[agents.copilot_cli]
-enabled = false
-[agents.grok]
-enabled = false
-`
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(initialConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
+func TestRun_Secrets(t *testing.T) {
+	const key = "AL_TAVILY_API_KEY"
+	for _, tc := range []struct {
+		name   string
+		env    string   // inherited process value of key
+		inputs []string // answers to successive secret prompts; all must be consumed
+		// decline is the one confirm answered no; it must be shown.
+		decline   string
+		wantValue string // empty means the secret and server must not be written
+		cancelled bool   // stops without syncing or changing config.toml
+	}{
+		{name: "entered", inputs: []string{"my-token"}, wantValue: "my-token"},
+		{name: "from env", env: "env-token", wantValue: "env-token"},
+		{
+			name:      "from env declined",
+			env:       "env-token",
+			inputs:    []string{"manual-token"},
+			decline:   fmt.Sprintf(messages.WizardEnvSecretFoundPromptFmt, key),
+			wantValue: "manual-token",
+		},
+		{name: "blank disables server", inputs: []string{""}},
+		{
+			name:      "blank then retry",
+			inputs:    []string{"", "retry-token"},
+			decline:   fmt.Sprintf(messages.WizardSecretMissingDisablePromptFmt, key, "tavily"),
+			wantValue: "retry-token",
+		},
+		// A disabled *missing* default is never added, so skipping writes no tavily
+		// block and must not leak the key or the "skip" sentinel into .env.
+		{name: "skip disables server", inputs: []string{"skip"}},
+		{name: "cancel stops without apply", inputs: []string{"cancel"}, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(key, tc.env)
+			root := setupRunRepo(t, basicAgentConfig(), "")
 
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == "Enable Agents" {
-				*selected = []string{}
+			inputCalls, declined, syncCalled := 0, false, false
+			ui := &MockUI{
+				MultiSelectFunc: selectTavily,
+				ConfirmFunc: func(title string, value *bool) error {
+					*value = title != tc.decline
+					declined = declined || !*value
+					return nil
+				},
+				SecretInputFunc: func(title string, value *string) error {
+					require.Equal(t, "Enter AL_TAVILY_API_KEY (leave blank to skip)", title)
+					require.Less(t, inputCalls, len(tc.inputs), "unexpected secret prompt")
+					*value = tc.inputs[inputCalls]
+					inputCalls++
+					return nil
+				},
 			}
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
+			mockSync := func(context.Context, string) (*alsync.Result, error) {
+				syncCalled = true
+				return &alsync.Result{}, nil
 			}
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			if title == "Enter AL_TAVILY_API_KEY (leave blank to skip)" {
-				*value = "my-token"
+
+			require.NoError(t, Run(root, ui, mockSync, ""))
+			assert.Equal(t, len(tc.inputs), inputCalls)
+			assert.Equal(t, tc.decline != "", declined)
+			assert.Equal(t, !tc.cancelled, syncCalled)
+
+			configTOML, env := readRepoFile(t, root, "config.toml"), readRepoFile(t, root, ".env")
+			if tc.wantValue != "" {
+				assert.Contains(t, env, key+"="+tc.wantValue)
+			} else {
+				assert.NotContains(t, configTOML, `id = "tavily"`)
+				assert.NotContains(t, env, key)
+				assert.NotContains(t, env, "skip")
 			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			// Confirm every prompt (apply, warnings, etc.).
-			*value = true
-			return nil
-		},
+			if tc.cancelled {
+				assert.Equal(t, basicAgentConfig(), configTOML)
+			}
+		})
 	}
-
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-
-	err := Run(root, ui, mockSync, "")
-	require.NoError(t, err)
-
-	// Verify .env
-	envData, _ := os.ReadFile(filepath.Join(configDir, ".env"))
-	assert.Contains(t, string(envData), `AL_TAVILY_API_KEY=my-token`)
 }
 
 func TestRun_SecretsExisting(t *testing.T) {
@@ -83,22 +101,13 @@ func TestRun_SecretsExisting(t *testing.T) {
 	edited := strings.Replace(original, "old-token", "edited-token", 1)
 
 	for _, override := range []bool{false, true} {
-		root := t.TempDir()
-		setupRepo(t, root)
-		configDir := filepath.Join(root, ".agent-layer")
-		envPath := filepath.Join(configDir, ".env")
-		require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(basicAgentConfig()), 0600))
-		require.NoError(t, os.WriteFile(envPath, []byte(original), 0600))
+		root := setupRunRepo(t, basicAgentConfig(), original)
+		envPath := filepath.Join(root, ".agent-layer", ".env")
 
 		notes := map[string]string{}
 		ui := &MockUI{
-			NoteFunc: func(title, body string) error { notes[title] = body; return nil },
-			MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-				if title == messages.WizardEnableDefaultMCPServersTitle {
-					*selected = []string{"tavily"}
-				}
-				return nil
-			},
+			NoteFunc:        func(title, body string) error { notes[title] = body; return nil },
+			MultiSelectFunc: selectTavily,
 			ConfirmFunc: func(title string, value *bool) error {
 				switch title {
 				case fmt.Sprintf(messages.WizardSecretAlreadySetPromptFmt, "AL_TAVILY_API_KEY"):
@@ -115,266 +124,19 @@ func TestRun_SecretsExisting(t *testing.T) {
 			},
 		}
 
-		err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-		require.NoError(t, err)
+		require.NoError(t, Run(root, ui, syncOK, ""))
 
-		envData, err := os.ReadFile(envPath)
-		require.NoError(t, err)
+		envData := readRepoFile(t, root, ".env")
 		summary, preview := notes[messages.WizardSummaryTitle], notes[messages.WizardRewritePreviewTitle]
 		assert.Equal(t, override, strings.Contains(preview, ".agent-layer/.env (proposed)"))
 		assert.Equal(t, override, strings.Contains(preview, "<redacted proposed>"))
 		assert.NotContains(t, preview, "-token")
 		if override {
 			assert.Contains(t, summary, messages.WizardSummarySecretsHeader+"- AL_TAVILY_API_KEY\n")
-			assert.Equal(t, "export AL_TAVILY_API_KEY=new-token\n", string(envData))
+			assert.Equal(t, "export AL_TAVILY_API_KEY=new-token\n", envData)
 		} else {
 			assert.Contains(t, summary, messages.WizardSummarySecretsHeader+messages.WizardSummaryNone)
-			assert.Equal(t, edited, string(envData))
+			assert.Equal(t, edited, envData)
 		}
 	}
-}
-
-func TestRun_SecretFromEnv(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "env-token")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	validConfig := basicAgentConfig()
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			*value = true
-			return nil
-		},
-	}
-
-	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	require.NoError(t, err)
-
-	envData, _ := os.ReadFile(filepath.Join(configDir, ".env"))
-	assert.Contains(t, string(envData), `AL_TAVILY_API_KEY=env-token`)
-}
-
-func TestRun_SecretFromEnv_Declined(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "env-token")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	validConfig := basicAgentConfig()
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	confirmCalls := 0
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == fmt.Sprintf(messages.WizardEnvSecretFoundPromptFmt, "AL_TAVILY_API_KEY") {
-				confirmCalls++
-				*value = false
-				return nil
-			}
-			*value = true
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			*value = "manual-token"
-			return nil
-		},
-	}
-
-	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	require.NoError(t, err)
-
-	envData, _ := os.ReadFile(filepath.Join(configDir, ".env"))
-	assert.Contains(t, string(envData), `AL_TAVILY_API_KEY=manual-token`)
-}
-
-func TestRun_SecretBlank_DisableMCP(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	validConfig := basicAgentConfig()
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	secretInputCalls := 0
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			*value = true // Yes to all confirms including disable
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			secretInputCalls++
-			*value = "" // Leave blank
-			return nil
-		},
-	}
-
-	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	require.NoError(t, err)
-	assert.Equal(t, 1, secretInputCalls)
-}
-
-func TestRun_SecretBlank_Retry(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	validConfig := basicAgentConfig()
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0600))
-
-	secretInputCalls := 0
-	confirmCalls := 0
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			if title == fmt.Sprintf(messages.WizardSecretMissingDisablePromptFmt, "AL_TAVILY_API_KEY", "tavily") {
-				confirmCalls++
-				*value = false
-				return nil
-			}
-			*value = true
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			secretInputCalls++
-			if secretInputCalls == 1 {
-				*value = "" // First try blank
-			} else {
-				*value = "retry-token" // Second try with value
-			}
-			return nil
-		},
-	}
-
-	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	require.NoError(t, err)
-	assert.Equal(t, 2, secretInputCalls)
-
-	envData, _ := os.ReadFile(filepath.Join(configDir, ".env"))
-	assert.Contains(t, string(envData), `AL_TAVILY_API_KEY=retry-token`)
-}
-
-func TestRun_SecretInputSkip_DisablesServer(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	validConfig := basicAgentConfig()
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600))
-
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			*value = true
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			*value = "skip"
-			return nil
-		},
-	}
-
-	err := Run(root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
-	require.NoError(t, err)
-
-	configData, err := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	require.NoError(t, err)
-	// tavily is an absent default that the user selected, but skipping its required
-	// secret sets EnabledMCPServers[tavily] = false. A disabled *missing* default is
-	// never added, so no tavily block is written. The user can re-enable it later by
-	// re-running the wizard and supplying the secret.
-	assert.NotContains(t, string(configData), `id = "tavily"`)
-
-	// The skipped secret must not leak into .env: neither the key nor the "skip"
-	// sentinel should be persisted.
-	envData, err := os.ReadFile(filepath.Join(configDir, ".env"))
-	require.NoError(t, err)
-	assert.NotContains(t, string(envData), "AL_TAVILY_API_KEY")
-	assert.NotContains(t, string(envData), "skip")
-}
-
-func TestRun_SecretInputCancel_StopsWithoutApply(t *testing.T) {
-	t.Setenv("AL_TAVILY_API_KEY", "")
-	root := t.TempDir()
-	setupRepo(t, root)
-	configDir := filepath.Join(root, ".agent-layer")
-	validConfig := basicAgentConfig()
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(validConfig), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(configDir, ".env"), []byte(""), 0o600))
-
-	syncCalled := false
-	ui := &MockUI{
-		NoteFunc:   func(title, body string) error { return nil },
-		SelectFunc: func(title string, options []string, current *string) error { return nil },
-		MultiSelectFunc: func(title string, options []string, selected *[]string) error {
-			if title == messages.WizardEnableDefaultMCPServersTitle {
-				*selected = []string{"tavily"}
-			}
-			return nil
-		},
-		ConfirmFunc: func(title string, value *bool) error {
-			*value = true
-			return nil
-		},
-		SecretInputFunc: func(title string, value *string) error {
-			*value = "cancel"
-			return nil
-		},
-	}
-
-	originalConfig, err := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	require.NoError(t, err)
-	err = Run(root, ui, func(context.Context, string) (*alsync.Result, error) {
-		syncCalled = true
-		return &alsync.Result{}, nil
-	}, "")
-	require.NoError(t, err)
-	assert.False(t, syncCalled)
-
-	updatedConfig, err := os.ReadFile(filepath.Join(configDir, "config.toml"))
-	require.NoError(t, err)
-	assert.Equal(t, string(originalConfig), string(updatedConfig))
 }

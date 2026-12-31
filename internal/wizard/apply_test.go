@@ -377,7 +377,6 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, string(data))
 	}
-	syncOK := func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }
 
 	t.Run("env backup failure", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
@@ -487,7 +486,6 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, string(data))
 	}
-	syncOK := func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }
 
 	t.Run("unchanged documents keep files and backups", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
