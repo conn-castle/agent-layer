@@ -48,6 +48,9 @@ func TestGitIsolation(t *testing.T) {
 	home := filepath.Join(parent, "home")
 	require.NoError(t, os.Mkdir(home, 0o700))
 	gitFixture(t, parent, "config", "--file", filepath.Join(home, ".gitconfig"), "core.hooksPath", hooks)
+	ignore := filepath.Join(home, ".config/git/ignore")
+	require.NoError(t, os.MkdirAll(filepath.Dir(ignore), 0o700))
+	require.NoError(t, os.WriteFile(ignore, []byte("file\n"), 0o600))
 	before := testutil.SnapshotEvidence(t, parent)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGitIsolation$", "-test.count=1") // #nosec G204 G702 -- re-exec the regression under a disposable hook context.
 	cmd.Dir = parent

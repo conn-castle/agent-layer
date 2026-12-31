@@ -53,7 +53,7 @@ var validWarningNoiseModes = map[string]struct{}{
 	"quiet":   {},
 }
 
-// Validate ensures the config is complete and consistent.
+// Validate ensures the config is complete and consistent without modifying it.
 func (c *Config) Validate(path string) error {
 	if !isValidApprovalMode(c.Approvals.Mode) {
 		return fmt.Errorf(messages.ConfigApprovalsModeInvalidFmt, path)
@@ -138,10 +138,6 @@ func (c *Config) Validate(path string) error {
 		}
 		switch server.Transport {
 		case TransportHTTP:
-			// Silently strip stdio-only fields; they are meaningless for HTTP.
-			c.MCP.Servers[i].Command = ""
-			c.MCP.Servers[i].Args = nil
-			c.MCP.Servers[i].Env = nil
 			if server.URL == "" {
 				return fmt.Errorf(messages.ConfigMcpServerURLRequiredFmt, path, i)
 			}
@@ -154,11 +150,6 @@ func (c *Config) Validate(path string) error {
 				return fmt.Errorf(messages.ConfigMcpServerAuthInvalidFmt, path, i)
 			}
 		case TransportStdio:
-			// Silently strip HTTP-only fields; they are meaningless for stdio.
-			c.MCP.Servers[i].HTTPTransport = ""
-			c.MCP.Servers[i].URL = ""
-			c.MCP.Servers[i].Headers = nil
-			c.MCP.Servers[i].Auth = ""
 			if server.Command == "" {
 				return fmt.Errorf(messages.ConfigMcpServerCommandRequiredFmt, path, i)
 			}

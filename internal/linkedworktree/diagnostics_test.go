@@ -6,7 +6,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
+
+func init() { testutil.IsolateGit() }
 
 func TestInspectEntry(t *testing.T) {
 	dir := t.TempDir()
@@ -38,4 +43,40 @@ func TestInspectEntry(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	conflict(file)
 	conflict(empty)
+}
+
+func TestInspectWarnings(t *testing.T) {
+	main := testutil.InitGitRepo(t, t.TempDir())
+	linked := testutil.AddWorktree(t, main, t.TempDir(), "linked")
+	check := func(ignore string, want ...string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(linked, ".gitignore"), []byte(ignore), 0o600))
+		var got []string
+		for _, w := range InspectWarnings(main, linked) {
+			got = append(got, w.Code+" "+w.Subject)
+		}
+		require.Equal(t, want, got)
+	}
+	const (
+		ignored       = "/.agent-layer/working\n/.agent-layer/cache\n"
+		directoryOnly = "/.agent-layer/working/\n/.agent-layer/cache/\n"
+		outdated      = warnings.CodeLinkedWorktreeGitignoreOutdated + " .gitignore"
+		conflict      = warnings.CodeLinkedWorktreeSharedStorageConflict + " "
+	)
+	require.Empty(t, InspectWarnings(main, main+"/."))
+	check("", outdated)
+	check(ignored)
+
+	working, cache := filepath.Join(linked, ".agent-layer/working"), filepath.Join(linked, ".agent-layer/cache")
+	require.NoError(t, os.MkdirAll(working, 0o700))
+	require.NoError(t, os.Mkdir(cache, 0o700))
+	check(ignored)
+	check(directoryOnly, outdated) // Would stop matching once sync creates symlinks.
+	check("/.agent-layer/\n")
+	require.NoError(t, os.WriteFile(filepath.Join(working, "keep"), nil, 0o600))
+	check(ignored, conflict+".agent-layer/working")
+
+	require.NoError(t, os.Mkdir(filepath.Join(main, ".agent-layer"), 0o700))
+	require.NoError(t, os.Symlink(linked, filepath.Join(main, ".agent-layer/cache")))
+	check(ignored, conflict+".agent-layer/working", conflict+".agent-layer/cache")
 }

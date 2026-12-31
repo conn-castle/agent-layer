@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/tools/gitignorecheck"
 )
 
 func main() {
@@ -84,7 +85,7 @@ func generate(root string, check bool) error {
 	if err != nil {
 		return err
 	}
-	if err := projectpaths.CheckRepoGitignore(string(gitignoreData)); err != nil {
+	if err := gitignorecheck.Check(string(gitignoreData)); err != nil {
 		return fmt.Errorf("%s: %w", gitignoreFile, err)
 	}
 	return nil

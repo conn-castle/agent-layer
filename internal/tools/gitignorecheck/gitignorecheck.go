@@ -1,4 +1,6 @@
-package projectpaths
+// Package gitignorecheck verifies the shipped .agent-layer/.gitignore template
+// for repository tooling and tests. Runtime packages must not import it.
+package gitignorecheck
 
 import (
 	"context"
@@ -12,20 +14,21 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
-// CheckRepoGitignore reports whether the hand-maintained .agent-layer/.gitignore
+// Check reports whether the hand-maintained .agent-layer/.gitignore
 // template agrees with the storage layout. Working and Cache must be listed
 // without a trailing slash, and Worktrees as a directory pattern. Git must
 // ignore the linked-worktree symlinks and files inside the real directories,
 // including Runs; negations and rule order follow Git rather than line text.
 // Generator markers must be absent. An exact Runs entry is rejected only when
 // Runs sits under a parent directory, where that entry is redundant.
-func CheckRepoGitignore(content string) error {
-	return checkRepoGitignore(content, Working, Cache, Worktrees, Runs)
+func Check(content string) error {
+	return check(content, projectpaths.Working, projectpaths.Cache, projectpaths.Worktrees, projectpaths.Runs)
 }
 
-func checkRepoGitignore(content, working, cache, worktrees, runs string) error {
+func check(content, working, cache, worktrees, runs string) error {
 	workingRel, err := agentLayerRel(working)
 	if err != nil {
 		return err

@@ -40,6 +40,8 @@ func prepareTestGit(binary string) error {
 	for name, value := range map[string]string{
 		"GIT_CONFIG_GLOBAL":   os.DevNull,
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0",
+		// Git reads the user's default ignore file even without global config.
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile", "GIT_CONFIG_VALUE_0": os.DevNull,
 		"AL_NO_USER_CONFIG": "1",
 		"TMPDIR":            parent, "AL_TEST_GIT_BINARY": binary,
 	} {

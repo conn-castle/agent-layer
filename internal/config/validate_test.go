@@ -664,86 +664,31 @@ func TestValidateWarningsNoiseModeQuiet(t *testing.T) {
 	}
 }
 
-func TestValidateSanitizesTransportIncompatibleFields(t *testing.T) {
-	enabled := true
-	base := Config{
-		Approvals: ApprovalsConfig{Mode: ApprovalModeAll},
-		Agents: AgentsConfig{
-			Antigravity:  AntigravityConfig{Enabled: &enabled},
-			Claude:       ClaudeConfig{Enabled: &enabled},
-			ClaudeVSCode: EnableOnlyConfig{Enabled: &enabled},
-			Codex:        CodexConfig{Enabled: &enabled},
-			VSCode:       EnableOnlyConfig{Enabled: &enabled},
-			CopilotCLI:   AgentConfig{Enabled: &enabled},
-			Grok:         GrokConfig{Enabled: &enabled},
-		},
-	}
+func TestMCPTransportNormalization(t *testing.T) {
+	const fields = `command = "tool", args = ["--flag"], env = { TOKEN = "x" }, ` +
+		`url = "https://example.com", headers = { X = "val" }, http_transport = "sse", auth = "oauth"`
+	data := []byte(baseConfigTOML + `
+[mcp]
+servers = [
+  { id = "stdio", enabled = true, transport = "stdio", ` + fields + ` },
+  { id = "http", enabled = true, transport = "http", ` + fields + ` },
+]`)
+	cfg, err := ParseConfig(data, "config.toml")
+	require.NoError(t, err)
+	require.Equal(t, []MCPServer{
+		{ID: "stdio", Enabled: new(true), Transport: "stdio", Command: "tool", Args: []string{"--flag"}, Env: map[string]string{"TOKEN": "x"}},
+		{ID: "http", Enabled: new(true), Transport: "http", URL: "https://example.com", Headers: map[string]string{"X": "val"}, HTTPTransport: "sse", Auth: "oauth"},
+	}, cfg.MCP.Servers)
 
-	t.Run("stdio strips headers url http_transport and auth", func(t *testing.T) {
-		cfg := base
-		cfg.MCP.Servers = []MCPServer{{
-			ID:            "s1",
-			Enabled:       &enabled,
-			Transport:     "stdio",
-			Command:       "tool",
-			Headers:       map[string]string{"X-Key": "val"},
-			URL:           "https://leftover.example.com",
-			HTTPTransport: "sse",
-			Auth:          "oauth",
-		}}
-		if err := cfg.Validate("config.toml"); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-		srv := cfg.MCP.Servers[0]
-		if srv.Headers != nil {
-			t.Errorf("expected headers to be nil, got %v", srv.Headers)
-		}
-		if srv.URL != "" {
-			t.Errorf("expected url to be empty, got %q", srv.URL)
-		}
-		if srv.HTTPTransport != "" {
-			t.Errorf("expected http_transport to be empty, got %q", srv.HTTPTransport)
-		}
-		if srv.Auth != "" {
-			t.Errorf("expected auth to be empty, got %q", srv.Auth)
-		}
-		if srv.Command != "tool" {
-			t.Errorf("expected command to be preserved, got %q", srv.Command)
-		}
-	})
-
-	t.Run("http strips command args and env and preserves auth", func(t *testing.T) {
-		cfg := base
-		cfg.MCP.Servers = []MCPServer{{
-			ID:        "s1",
-			Enabled:   &enabled,
-			Transport: "http",
-			URL:       "https://example.com",
-			Auth:      "oauth",
-			Command:   "leftover",
-			Args:      []string{"--flag"},
-			Env:       map[string]string{"TOKEN": "x"},
-		}}
-		if err := cfg.Validate("config.toml"); err != nil {
-			t.Fatalf("expected no error, got %v", err)
-		}
-		srv := cfg.MCP.Servers[0]
-		if srv.Command != "" {
-			t.Errorf("expected command to be empty, got %q", srv.Command)
-		}
-		if srv.Args != nil {
-			t.Errorf("expected args to be nil, got %v", srv.Args)
-		}
-		if srv.Env != nil {
-			t.Errorf("expected env to be nil, got %v", srv.Env)
-		}
-		if srv.URL != "https://example.com" {
-			t.Errorf("expected url to be preserved, got %q", srv.URL)
-		}
-		if srv.Auth != "oauth" {
-			t.Errorf("expected auth to be preserved, got %q", srv.Auth)
-		}
-	})
+	// Validation alone must preserve even the fields unused by each transport.
+	raw, err := ParseConfigLenient(data, "config.toml")
+	require.NoError(t, err)
+	require.Equal(t, "tool", raw.MCP.Servers[1].Command)
+	require.Equal(t, "https://example.com", raw.MCP.Servers[0].URL)
+	want, err := ParseConfigLenient(data, "config.toml")
+	require.NoError(t, err)
+	require.NoError(t, raw.Validate("config.toml"))
+	require.Equal(t, want, raw)
 }
 
 func TestAgentAuthMethod(t *testing.T) {
