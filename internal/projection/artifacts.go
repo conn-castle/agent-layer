@@ -106,18 +106,25 @@ func HasMuseApprovalHook(data []byte) bool {
 	if !bytes.Contains(data, []byte(MuseApprovalHookCommandPrefix)) || !bytes.Contains(data, []byte(MuseApprovalHookMarker)) {
 		return false
 	}
-	var document struct {
-		Hooks struct {
-			PermissionRequest []struct {
-				Hooks []any `json:"hooks"`
-			} `json:"PermissionRequest"`
-		} `json:"hooks"`
-	}
+	// Decode into maps: struct fields would also match differently cased user keys.
+	var document map[string]any
 	if json.Unmarshal(data, &document) != nil {
 		return true
 	}
-	for _, entry := range document.Hooks.PermissionRequest {
-		if entry.Hooks == nil || slices.ContainsFunc(entry.Hooks, IsMuseApprovalHandler) {
+	hooksValue, present := document["hooks"]
+	hooks, ok := hooksValue.(map[string]any)
+	if !ok {
+		return present
+	}
+	entriesValue, present := hooks["PermissionRequest"]
+	entries, ok := entriesValue.([]any)
+	if !ok {
+		return present
+	}
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		handlers, ok := entry["hooks"].([]any)
+		if !ok || slices.ContainsFunc(handlers, IsMuseApprovalHandler) {
 			return true
 		}
 	}

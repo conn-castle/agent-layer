@@ -2,6 +2,7 @@ package sync
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +80,25 @@ func TestDisablingMusePrunesCommandsWithoutProjectHook(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(root, ".muse/hooks.json")))
 	enabled = false
 	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.Empty(t, museOwnedCommandPrefixes(t, filepath.Join(native, "muse/approval-policy.json")))
+}
+
+func TestDisablingMuseMatchesLegacyHookKeysExactly(t *testing.T) {
+	root, native := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", native)
+	enabled := true
+	project := &config.ProjectConfig{Root: root, CommandsAllow: []string{"git status"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
+	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	// Hooks from before policy receipts are owned by their content alone.
+	require.NoError(t, os.Remove(filepath.Join(root, projection.MusePolicyReceiptPath)))
+	path := filepath.Join(root, projection.MuseHooksPath)
+	command := projection.MuseApprovalHookCommandPrefix + shellSingleQuote(root) + projection.MuseApprovalHookMarker
+	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, `{"hooks":{"PermissionRequest":[{"hooks":[{"command":%q}]}],"permissionrequest":[]}}`, command), 0o600))
+	enabled = false
+	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
+	require.NoError(t, err)
+	require.JSONEq(t, `{"hooks":{"permissionrequest":[]}}`, string(data))
 	require.Empty(t, museOwnedCommandPrefixes(t, filepath.Join(native, "muse/approval-policy.json")))
 }
 
