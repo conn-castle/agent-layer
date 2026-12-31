@@ -7,40 +7,38 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const (
-	claudeStartupTimeout = 2 * time.Minute
 	claudeMCPStatus      = "mcp_status"
-	claudeControlReply   = "control_response"
 	claudeUserEventType  = "user"
 	claudeSuccessSubtype = "success"
 )
 
 // claudeHandoff consumes startup replies before the stdout capture sees them.
 // These replies can contain account details and MCP credentials. Other events
-// (including hooks and errors) pass through to the usual stream parser.
+// (including hooks and errors) stream through to the usual parser.
+//
+// It sets no startup deadline. Claude answers only after its startup hooks
+// finish, and it reports an unresponsive MCP server as failed by itself.
 type claudeHandoff struct {
 	acpClient
 	execution *providerExecution
 	records   *bufio.Reader
 	prompt    []byte
-	unread    []byte
+	unread    []byte // aliases the buffer of records
+	partial   bool   // unread ends partway through a line
 	request   string // one request at a time, empty after handoff
 	awaiting  string
 }
 
 func (e *providerExecution) startClaudeHandoff(prompt []byte) (*claudeHandoff, error) {
-	if err := e.pipes.stdout.SetReadDeadline(time.Now().Add(claudeStartupTimeout)); err != nil {
-		return nil, fmt.Errorf("bound Claude startup: %w", err)
-	}
 	h := &claudeHandoff{
 		acpClient: acpClient{stdin: e.pipes.acpWrite, consume: e.consumeProviderEvent},
-		execution: e, records: bufio.NewReader(e.pipes.stdout), prompt: prompt,
+		execution: e, records: bufio.NewReaderSize(e.pipes.stdout, structuredJSONBufferBytes), prompt: prompt,
 	}
 	return h, h.requestControl(acpMethodInitialize, "Claude to initialize")
 }
@@ -57,29 +55,42 @@ func (h *claudeHandoff) Read(p []byte) (int, error) {
 		if h.request == "" {
 			return h.records.Read(p)
 		}
-		line, err := h.records.ReadBytes('\n')
-		control := bytes.Contains(line, []byte(claudeControlReply))
-		if err != nil && (len(line) == 0 || control) {
+		chunk, err := h.records.ReadSlice('\n')
+		// Claude writes the type first, so the first chunk of a line has it.
+		if !h.partial && bytes.Contains(chunk, []byte(`"control_response"`)) {
+			if err := h.readReply(chunk, err); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if len(chunk) == 0 {
 			return 0, h.startupReadError(err)
 		}
-		if !control {
-			h.unread = line
-			break
-		}
-		if err := h.handleReply(line); err != nil {
-			return 0, err
-		}
+		h.unread, h.partial = chunk, err != nil
 	}
 	n := copy(p, h.unread)
 	h.unread = h.unread[n:]
 	return n, nil
 }
 
-func (h *claudeHandoff) startupReadError(err error) error {
-	// Never authorize handoff on an unterminated reply, even if valid JSON.
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return h.emit(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude did not finish starting within %s while dispatch waited for %s; the prompt was not sent", claudeStartupTimeout, h.awaiting)})
+// readReply collects the rest of a control reply and handles it.
+func (h *claudeHandoff) readReply(chunk []byte, err error) error {
+	line := bytes.Clone(chunk)
+	for errors.Is(err, bufio.ErrBufferFull) {
+		if len(line) > acpMaxFrameBytes {
+			return h.fail(fmt.Sprintf("Claude's reply to %q exceeded the %d byte limit", h.request, acpMaxFrameBytes))
+		}
+		chunk, err = h.records.ReadSlice('\n')
+		line = append(line, chunk...)
 	}
+	if err != nil {
+		// Never authorize handoff on an unterminated reply, even if valid JSON.
+		return h.startupReadError(err)
+	}
+	return h.handleReply(line)
+}
+
+func (h *claudeHandoff) startupReadError(err error) error {
 	if errors.Is(err, io.EOF) {
 		// Keep the process exit status as the primary error.
 		reason := fmt.Sprintf("Claude closed its output while dispatch waited for %s; the prompt was not sent", h.awaiting)
@@ -92,7 +103,6 @@ func (h *claudeHandoff) startupReadError(err error) error {
 
 func (h *claudeHandoff) handleReply(line []byte) error {
 	var reply struct {
-		Type     string
 		Response struct {
 			RequestID      string `json:"request_id"`
 			Subtype, Error string
@@ -100,25 +110,21 @@ func (h *claudeHandoff) handleReply(line []byte) error {
 		}
 	}
 	if err := json.Unmarshal(line, &reply); err != nil {
-		return h.emit(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude sent an unreadable reply to %q: %v", h.request, err)})
-	}
-	if reply.Type != claudeControlReply {
-		h.unread = line
-		return nil
+		return h.fail(fmt.Sprintf("Claude sent an unreadable reply to %q: %v", h.request, err))
 	}
 	response := reply.Response
 	if response.RequestID != h.request {
 		return nil
 	}
 	if response.Subtype != claudeSuccessSubtype {
-		return h.emit(providerEvent{Kind: eventFailure, Reason: fmt.Sprintf("Claude rejected the startup request %q (%s); install a Claude Code version that supports it", h.request, response.Error)})
+		return h.fail(fmt.Sprintf("Claude rejected the startup request %q (%s); install a Claude Code version that supports it", h.request, response.Error))
 	}
 	pending := h.execution.command.SessionMCPServers
 	if h.request == claudeMCPStatus {
 		var failure string
 		pending, failure = checkClaudeSessionMCP(pending, response.Response.MCPServers, true)
 		if failure != "" {
-			return h.emit(providerEvent{Kind: eventFailure, Reason: failure})
+			return h.fail(failure)
 		}
 	}
 	if len(pending) == 0 {
@@ -131,26 +137,30 @@ func (h *claudeHandoff) handleReply(line []byte) error {
 }
 
 func (h *claudeHandoff) sendPrompt() error {
+	// No reply can match this, so a repeated one cannot hand off again.
+	h.request, h.awaiting = "prompt", "Claude to accept the prompt"
+	written := 0
 	// Durably revoke non-delivery before writing any prompt bytes.
-	if err := h.emit(providerEvent{Kind: eventHandoff}); err != nil {
+	err := h.emit(providerEvent{Kind: eventHandoff})
+	if err == nil {
+		written, err = h.writeMessage(map[string]any{
+			jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: string(h.prompt)},
+		})
+		err = claudeInputError(err)
+	}
+	_ = h.stdin.Close()
+	if written == 0 {
+		// This restores the proof even if saving the handoff failed or
+		// cancellation won the run revision.
+		h.execution.run.Record.PromptDelivery = promptNotDelivered
 		return err
 	}
-	n, err := h.writeMessage(map[string]any{
-		jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: string(h.prompt)},
-	})
-	_ = h.stdin.Close()
-	if n == 0 {
-		// Only a zero-byte write restores proof, even if cancellation won
-		// the run revision. Keep the startup deadline while draining output.
-		h.awaiting = "Claude to accept the prompt"
-		h.execution.run.Record.PromptDelivery = promptNotDelivered
-	} else {
-		h.request = ""
-		if deadlineErr := h.execution.pipes.stdout.SetReadDeadline(time.Time{}); deadlineErr != nil {
-			return fmt.Errorf("end Claude startup: %w", deadlineErr)
-		}
-	}
-	return claudeInputError(err)
+	h.request = ""
+	return err
+}
+
+func (h *claudeHandoff) fail(reason string) error {
+	return h.emit(providerEvent{Kind: eventFailure, Reason: reason})
 }
 
 // Let Claude's output and exit status explain a closed input.

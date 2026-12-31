@@ -930,11 +930,12 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	default:
 		var stream io.Reader = stdoutPipe
 		if command.Provider == AgentClaude {
+			// An isolated run cannot finish until this input closes.
+			defer func() { _ = e.pipes.acpWrite.Close() }()
 			handoff, err := e.startClaudeHandoff(prompt)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = handoff.stdin.Close() }()
 			stream = handoff
 		}
 		return readStructuredEventsWithSessionMCP(stream, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)

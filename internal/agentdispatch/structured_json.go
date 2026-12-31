@@ -45,7 +45,6 @@ type claudeToolUseBlock struct {
 type claudeMCPServerStatus struct {
 	Name   string
 	Status string
-	Error  string // only present in mcp_status replies
 }
 
 // claudePermissionDenial is one entry of a terminal result's permission_denials.

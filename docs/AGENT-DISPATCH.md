@@ -349,8 +349,8 @@ permitted without interactive approval prompts in every `approvals.mode` without
 changing approvals for any other tool. Startup or tool-discovery failures fail
 the invocation with an actionable error instead of running without the server
 (all providers fail before inference; Claude receives the prompt only after it
-reports every required session server connected, within two minutes of starting,
-and rejects completion if one disconnects before the turn starts). Session
+reports every required session server connected, and rejects completion if one
+disconnects before the turn starts). Session
 server processes are tracked in isolated process groups and terminated and
 proven dead before `termination_confirmed` becomes true.
 

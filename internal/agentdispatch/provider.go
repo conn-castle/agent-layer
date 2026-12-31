@@ -1299,11 +1299,8 @@ func checkClaudeSessionMCP(required []string, servers []claudeMCPServerStatus, s
 		case !ok:
 			return nil, fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude's MCP servers); check the server command and configuration", name)
 		default:
-			status := fmt.Sprintf("status: %q", server.Status)
-			if server.Error != "" {
-				status += ", error: " + server.Error
-			}
-			return nil, fmt.Sprintf("Claude session MCP server %q failed to start (%s); check the server command, arguments, and environment", name, status)
+			// Claude's error text can quote the server, including its credentials.
+			return nil, fmt.Sprintf("Claude session MCP server %q failed to start (status: %q); check the server command, arguments, and environment", name, server.Status)
 		}
 	}
 	return pending, ""

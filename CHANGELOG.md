@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Fixed
-- Claude dispatch now sends the prompt only after Claude has started and connected the required session MCP servers. If startup fails, exits, times out or is cancelled first, the invocation reports `prompt_delivery: "not_delivered"` and the same handle can retry fresh, instead of failing with exit 87.
+- Claude dispatch now sends the prompt only after Claude has started and connected the required session MCP servers. If startup fails, exits or is cancelled first, the invocation reports `prompt_delivery: "not_delivered"` and the same handle can retry fresh, instead of failing with exit 87.
 - Editing a skill import's selectors, or a managed Codex setting, now keeps a comment that follows a multi-line value.
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.

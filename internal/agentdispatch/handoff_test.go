@@ -583,19 +583,25 @@ func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
 case "$line" in *'"subtype":"mcp_status"'*) ;; *) echo "$line" >> "$AL_TEST_LOG"; exit 4 ;; esac
 `
 	status := func(name, state string) string {
-		return `echo '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[{"name":"` + name + `","status":"` + state + `","error":"spawn failed","config":{"headers":{"Authorization":"project-secret"}}}]}}}'` + "\n"
+		return `echo '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[{"name":"` + name + `","status":"` + state + `","error":"rejected server-secret","config":{"headers":{"Authorization":"project-secret"}}}]}}}'` + "\n"
 	}
 	pending := dispatchtest.ClaudeInitialize + poll + status("fixture", "pending") + poll
 	connected := status("fixture", "connected")
+	// Startup hooks can print more than one read buffer before Claude replies.
+	const hook = `printf '{"type":"system","subtype":"hook_response","output":"%s hook-end"}\n' "$(head -c 200000 /dev/zero | tr '\0' x)"
+`
 	const linger = `touch "$AL_RUN_DIR/starting"; while [ -d "$AL_RUN_DIR" ] && [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done
 `
 	for _, tc := range []struct{ name, startup, state, reason string }{
-		{"server failed", pending + status("fixture", "failed"), dispatchStateFailed, `"fixture" failed to start (status: "failed", error: spawn failed)`},
+		{"server failed", pending + status("fixture", "failed"), dispatchStateFailed, `"fixture" failed to start (status: "failed")`},
 		{"server missing", pending + status("other", "connected"), dispatchStateFailed, `"fixture" was not initialized`},
 		{"request rejected", `read -r line; echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"error","error":"unsupported"}}'` + "\n", dispatchStateFailed, `rejected the startup request "initialize" (unsupported)`},
 		{"process exit", "exit 3\n", dispatchStateFailed, "exited with code 3"},
 		{"input closed", pending + "exec <&-\n" + connected, dispatchStateFailed, "exited with code 3; `al dispatch` exiting 70; last provider error: Claude closed its output while dispatch waited for Claude to accept the prompt"},
 		{"reply unterminated", pending + strings.Replace(connected, "echo", "printf %s", 1) + "exec >&-\n", dispatchStateFailed, "closed its output while dispatch waited for session MCP servers fixture"},
+		{"handoff not saved", pending + `trap '' TERM; chmod 500 "$AL_RUN_DIR"
+` + connected + `read -r line; chmod 700 "$AL_RUN_DIR"; exit 3
+`, dispatchStateFailed, "write dispatch run record"},
 		{"cancelled", pending + linger + connected, dispatchStateCancelled, ""},
 		{"cancelled at handoff", pending + "exec <&-\n" + connected + `while [ -d "$AL_RUN_DIR" ] && ! grep -q '"prompt_delivery":"unknown"' "$AL_RUN_DIR/dispatch.json"; do sleep 0.01; done
 ` + linger, dispatchStateCancelled, ""},
@@ -631,7 +637,7 @@ echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status
 			require.True(t, got.TerminationConfirmed)
 			assertFileDoesNotContain(t, log, `"content":"first"`)
 
-			stub(pending + connected)
+			stub(hook + pending + connected)
 			second := mustContinue(t, ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "retry", launchWorker: launch})
 			wait()
 			got = mustInspect(t, InspectRequest{Root: root, InvocationID: second.InvocationID})
@@ -640,8 +646,10 @@ echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status
 			require.True(t, got.ResumableSessionConfirmed)
 			assertFileContains(t, log, `"content":"retry"`)
 			assertFileDoesNotContain(t, log, "--resume")
+			assertFileContains(t, mustLoadRun(t, root, second.InvocationID).StdoutPath, " hook-end")
 			for path, data := range testutil.SnapshotEvidence(t, dispatchStatePath(root)) {
 				require.NotContains(t, data, "project-secret", path)
+				require.NotContains(t, data, "server-secret", path)
 			}
 		})
 	}
