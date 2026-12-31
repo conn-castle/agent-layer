@@ -36,7 +36,7 @@ func TestDisabledMuseCleanupPreservesNativeSettings(t *testing.T) {
 			if err := os.WriteFile(path, []byte(test.input), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := cleanMuseSettings(RealSystem{}, root); err != nil {
+			if err := cleanMuseSettings(realSystem{}, root); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
@@ -77,7 +77,7 @@ func TestDisabledMuseCleanupRemovesOnlyTrackedEntries(t *testing.T) {
 	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanMuseSettings(RealSystem{}, root); err != nil {
+	if err := cleanMuseSettings(realSystem{}, root); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
@@ -120,7 +120,7 @@ func TestDisabledMuseCleanupPreservesUnownedDirectorySymlink(t *testing.T) {
 	if err := os.Symlink(external, filepath.Join(root, ".muse-config")); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanMuseSettings(RealSystem{}, root); err != nil {
+	if err := cleanMuseSettings(realSystem{}, root); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.

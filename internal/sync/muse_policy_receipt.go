@@ -2,6 +2,7 @@ package sync
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,7 +16,7 @@ import (
 // state in projects that never enabled Muse. It contains no credentials.
 type musePolicyReceipt = musepolicy.Receipt
 
-func readMusePolicyReceipt(sys System, path string) (*musePolicyReceipt, error) {
+func readMusePolicyReceipt(sys system, path string) (*musePolicyReceipt, error) {
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -66,8 +67,8 @@ func musePolicyRetirementDirectory(receipt *musePolicyReceipt, root string) (str
 	return receipt.Directory, nil
 }
 
-func writeMusePolicyReceipt(sys System, path, directory, root string) error {
-	data, err := sys.MarshalIndent(musePolicyReceipt{GeneratedBy: projection.ProjectMCPGeneratedBy, Directory: directory, Root: root}, "", "  ")
+func writeMusePolicyReceipt(sys system, path, directory, root string) error {
+	data, err := json.MarshalIndent(musePolicyReceipt{GeneratedBy: projection.ProjectMCPGeneratedBy, Directory: directory, Root: root}, "", "  ")
 	if err != nil {
 		return err
 	}

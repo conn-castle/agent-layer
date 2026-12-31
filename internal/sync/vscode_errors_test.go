@@ -26,7 +26,7 @@ func TestWriteVSCodeSettingsInvalidJSONCExtraTokensAfterRoot(t *testing.T) {
 		},
 	}
 
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err == nil {
+	if err := writeVSCodeSettings(realSystem{}, root, project); err == nil {
 		t.Fatalf("expected error")
 	}
 }

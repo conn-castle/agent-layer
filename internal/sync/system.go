@@ -1,15 +1,12 @@
 package sync
 
 import (
-	"encoding/json"
 	"os"
-	"time"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
-	"github.com/conn-castle/agent-layer/internal/projectlock"
 )
 
-// skillFS is the part of System used to publish a skill tree. Shared skills
+// skillFS is the part of system used to publish a skill tree. Shared skills
 // use paths relative to a pinned directory. Claude uses ordinary paths.
 type skillFS interface {
 	Lstat(name string) (os.FileInfo, error)
@@ -24,84 +21,35 @@ type skillFS interface {
 	Rename(oldpath string, newpath string) error
 }
 
-// System abstracts system-level operations to enable dependency injection in sync logic.
-type System interface {
+// system is the path-based filesystem seam that lets package tests inject
+// faults. Symlink resolution and operations pinned to an open directory use the
+// OS directly: their guarantees depend on real descriptors.
+type system interface {
 	skillFS
 	Stat(name string) (os.FileInfo, error)
-	MarshalIndent(v any, prefix, indent string) ([]byte, error)
 	Remove(name string) error
-	Close(file *os.File) error
-	Flock(fd int, how int) error
-	Now() time.Time
-	Sleep(d time.Duration)
 }
 
-// RealSystem implements System using actual system calls.
-type RealSystem struct{ projectlock.RealSystem }
+// realSystem implements system using the OS.
+type realSystem struct{}
 
-// Stat returns a FileInfo describing the named file.
-func (RealSystem) Stat(name string) (os.FileInfo, error) {
-	return os.Stat(name)
-}
+func (realSystem) Stat(name string) (os.FileInfo, error)        { return os.Stat(name) }
+func (realSystem) Lstat(name string) (os.FileInfo, error)       { return os.Lstat(name) }
+func (realSystem) Readlink(name string) (string, error)         { return os.Readlink(name) }
+func (realSystem) Symlink(oldname, newname string) error        { return os.Symlink(oldname, newname) }
+func (realSystem) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
+func (realSystem) Chmod(path string, perm os.FileMode) error    { return os.Chmod(path, perm) }
+func (realSystem) ReadDir(name string) ([]os.DirEntry, error)   { return os.ReadDir(name) }
+func (realSystem) Remove(name string) error                     { return os.Remove(name) }
+func (realSystem) RemoveAll(path string) error                  { return os.RemoveAll(path) }
+func (realSystem) Rename(oldpath string, newpath string) error  { return os.Rename(oldpath, newpath) }
 
-// Lstat returns a FileInfo describing the named file without following symlinks.
-func (RealSystem) Lstat(name string) (os.FileInfo, error) {
-	return os.Lstat(name)
-}
-
-// Readlink returns the destination of a symbolic link.
-func (RealSystem) Readlink(name string) (string, error) {
-	return os.Readlink(name)
-}
-
-// Symlink creates a symbolic link without following an existing destination.
-func (RealSystem) Symlink(oldname, newname string) error {
-	return os.Symlink(oldname, newname)
-}
-
-// MkdirAll creates a directory named path, along with any necessary parents.
-func (RealSystem) MkdirAll(path string, perm os.FileMode) error {
-	return os.MkdirAll(path, perm)
-}
-
-// Chmod sets exact permissions on newly staged skill directories, regardless of umask.
-func (RealSystem) Chmod(path string, perm os.FileMode) error {
-	return os.Chmod(path, perm)
+func (realSystem) ReadFile(name string) ([]byte, error) {
+	return os.ReadFile(name) // #nosec G304 -- pass-through wrapper; sync internals are responsible for the path origin.
 }
 
 // WriteFileAtomic writes changed data atomically and preserves an identical
 // regular file so no-op syncs do not emit configuration watcher events.
-func (RealSystem) WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
+func (realSystem) WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	return fsutil.WriteFileAtomicIfChanged(filename, data, perm)
-}
-
-// MarshalIndent returns the JSON encoding of v with indentation.
-func (RealSystem) MarshalIndent(v any, prefix, indent string) ([]byte, error) {
-	return json.MarshalIndent(v, prefix, indent)
-}
-
-// ReadFile reads the named file and returns the contents.
-func (RealSystem) ReadFile(name string) ([]byte, error) {
-	return os.ReadFile(name) // #nosec G304 -- pass-through wrapper for the System abstraction; callers (sync internals) are responsible for the path origin.
-}
-
-// ReadDir reads the named directory and returns all directory entries.
-func (RealSystem) ReadDir(name string) ([]os.DirEntry, error) {
-	return os.ReadDir(name)
-}
-
-// Remove removes the named file or empty directory.
-func (RealSystem) Remove(name string) error {
-	return os.Remove(name)
-}
-
-// RemoveAll removes path and any children it contains.
-func (RealSystem) RemoveAll(path string) error {
-	return os.RemoveAll(path)
-}
-
-// Rename moves oldpath to newpath. Skill projection uses it to publish a fully
-// staged skill tree and to roll a failed publication back.
-func (RealSystem) Rename(oldpath string, newpath string) error {
-	return os.Rename(oldpath, newpath)
 }

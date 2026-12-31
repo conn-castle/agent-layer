@@ -40,11 +40,11 @@ func legacyClaudeStatuslineSourcePath(root string) string {
 // enabled. When disabled or absent, it removes any previously generated copy so
 // a stale script does not linger. No release projected .claude/statusline.sh, so
 // that path is user-owned and never removed.
-func writeClaudeStatusline(sys System, root string, project *config.ProjectConfig) error {
+func writeClaudeStatusline(sys system, root string, project *config.ProjectConfig) error {
 	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
 }
 
-func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+func writeClaudeStatuslineForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	dest := claudeStatuslinePath(workspaceRoot)
 	if !project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {
 		if err := sys.Remove(dest); err != nil && !os.IsNotExist(err) {
@@ -73,7 +73,7 @@ func writeClaudeStatuslineForWorkspace(sys System, configRoot, workspaceRoot str
 // true), and otherwise fails when explicit statusline enablement has no source
 // file. Wizard and upgrade own template seeding so ordinary sync never creates
 // user-owned sources silently.
-func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool) ([]byte, error) {
+func ensureStatuslineSourceWithMode(sys system, root string, readOnlyLegacy bool) ([]byte, error) {
 	src := claudeStatuslineSourcePath(root)
 	data, err := readRegularFile(sys, src)
 	if err == nil {
@@ -104,7 +104,7 @@ func ensureStatuslineSourceWithMode(sys System, root string, readOnlyLegacy bool
 
 // sharedStatusline returns the native command entry that runs the editable
 // Claude status line source in place. Antigravity and Grok accept this shape.
-func sharedStatusline(sys System, root string) (map[string]any, error) {
+func sharedStatusline(sys system, root string) (map[string]any, error) {
 	path := claudeStatuslineSourcePath(root)
 	src, err := filepath.Abs(path)
 	if err != nil {

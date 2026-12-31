@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 
@@ -23,13 +24,13 @@ type vscodeMCPServer struct {
 }
 
 // writeVSCodeMCPConfig generates .vscode/mcp.json.
-func (p Policy) writeVSCodeMCPConfig(sys System, root string, project *config.ProjectConfig) error {
+func (p Policy) writeVSCodeMCPConfig(sys system, root string, project *config.ProjectConfig) error {
 	cfg, err := buildVSCodeMCPConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}
 
-	data, err := sys.MarshalIndent(cfg, "", "  ")
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalVSCodeMCPConfigFailedFmt, err)
 	}

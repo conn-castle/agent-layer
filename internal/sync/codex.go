@@ -55,18 +55,18 @@ const (
 
 // writeCodexConfigWithCLISettings projects shared Codex configuration while
 // allowing callers to exclude terminal-only settings for IDE-only use.
-func writeCodexConfigWithCLISettings(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) error {
+func writeCodexConfigWithCLISettings(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) error {
 	_, err := PolicyForEnv(nil).writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 	return err
 }
 
-func shouldWriteMainCodexHome(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
+func (p Policy) shouldWriteMainCodexHome(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
 	cfg := project.Config.Agents.Codex
 	if !linkedworktree.IsLinked(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
 		return false
 	}
 	_, err := sys.Stat(filepath.Join(configRoot, ".codex"))
-	return err == nil || vscodeEnabled || providertrust.CodexHomeTargetsMain(configRoot, workspaceRoot, os.Environ(), project.Env, cfg)
+	return err == nil || vscodeEnabled || providertrust.CodexHomeTargetsMain(configRoot, workspaceRoot, p.environ(), project.Env, cfg)
 }
 
 // writeCodexConfigForWorkspace writes the disposable project layer under
@@ -78,7 +78,7 @@ func shouldWriteMainCodexHome(sys System, configRoot, workspaceRoot string, proj
 // trusted project layers, so a command removed from commands.allow would
 // otherwise stay approved through main's stale default.rules. When Codex CLI
 // is disabled, sync.go owns generated-rules cleanup in both roots.
-func (p Policy) writeCodexConfigForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, writeMain bool) (*warnings.Warning, error) {
+func (p Policy) writeCodexConfigForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, codexEnabled, writeMain bool) (*warnings.Warning, error) {
 	warning, err := p.writeCodexConfigAtTarget(sys, workspaceRoot, configRoot, workspaceRoot, project, project.PlaceholderEnv(), codexEnabled)
 	if err != nil || !writeMain {
 		return warning, err
@@ -94,7 +94,7 @@ func (p Policy) writeCodexConfigForWorkspace(sys System, configRoot, workspaceRo
 }
 
 func (p Policy) writeCodexConfigAtTarget(
-	sys System,
+	sys system,
 	targetRoot string,
 	configRoot string,
 	workspaceRoot string,
@@ -133,7 +133,7 @@ func (p Policy) writeCodexConfigAtTarget(
 // codexHerdRTitleDisabledWarning reads the just-synced project-local config,
 // so both an explicit Agent Layer opt-out and a native Codex opt-out use the
 // same warning pipeline and launch rendering. It never reads CODEX_HOME.
-func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning, error) {
+func codexHerdRTitleDisabledWarning(sys system, root string) (*warnings.Warning, error) {
 	path, err := checkedCodexConfigPath(sys, root)
 	if err != nil {
 		return nil, err
@@ -160,7 +160,7 @@ func codexHerdRTitleDisabledWarning(sys System, root string) (*warnings.Warning,
 }
 
 // writeCodexRules generates .codex/rules/default.rules.
-func writeCodexRules(sys System, root string, project *config.ProjectConfig) error {
+func writeCodexRules(sys system, root string, project *config.ProjectConfig) error {
 	content := buildCodexRules(project)
 	codexDir := filepath.Join(root, ".codex")
 	if err := ensureCodexDir(sys, root, codexDir, 0o700); err != nil {
@@ -178,7 +178,7 @@ func writeCodexRules(sys System, root string, project *config.ProjectConfig) err
 
 // Check required destinations before sync changes any output. Use Lstat to
 // distinguish missing entries from dangling links.
-func preflightCodexOutputs(sys System, root string, rules bool) error {
+func preflightCodexOutputs(sys system, root string, rules bool) error {
 	home := filepath.Join(root, ".codex")
 	dirs := []string{home}
 	if rules {
@@ -200,19 +200,19 @@ func preflightCodexOutputs(sys System, root string, rules bool) error {
 
 // A merge reads through a file link before atomically replacing it. Validate
 // the target but keep the original path for publication.
-func checkedCodexConfigPath(sys System, root string) (string, error) {
+func checkedCodexConfigPath(sys system, root string) (string, error) {
 	path := filepath.Join(root, projection.CodexConfigPath)
 	if _, err := sys.Lstat(path); os.IsNotExist(err) {
 		return path, nil
 	} else if err != nil {
 		return "", fmt.Errorf(messages.InstallFailedStatFmt, path, err)
 	}
-	return path, requireCodexPathInRoot(root, path)
+	return path, requireCodexPathInRoot(sys, root, path)
 }
 
 // ensureCodexDir creates dir and refuses one that resolves outside root, so a
 // linked .codex or .codex/rules cannot redirect generated output.
-func ensureCodexDir(sys System, root, dir string, perm os.FileMode) error {
+func ensureCodexDir(sys system, root, dir string, perm os.FileMode) error {
 	if err := sys.MkdirAll(dir, perm); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, dir, err)
 	}
@@ -223,7 +223,7 @@ func ensureCodexDir(sys System, root, dir string, perm os.FileMode) error {
 // file, following in-root directory symlinks without deleting outside root,
 // failing on broken/unreadable symlinks, or removing file symlinks or
 // user-authored rules.
-func cleanCodexRules(sys System, root string) error {
+func cleanCodexRules(sys system, root string) error {
 	codexDir := filepath.Join(root, ".codex")
 	rulesDir := filepath.Join(codexDir, "rules")
 	for _, dir := range []string{codexDir, rulesDir} {
@@ -269,7 +269,7 @@ func cleanCodexRules(sys System, root string) error {
 }
 
 // checkCodexDir requires an existing directory inside the intended checkout.
-func checkCodexDir(sys System, root, dir string) error {
+func checkCodexDir(sys system, root, dir string) error {
 	info, err := sys.Stat(dir)
 	if err != nil {
 		return fmt.Errorf(messages.InstallFailedStatFmt, dir, err)
@@ -277,43 +277,26 @@ func checkCodexDir(sys System, root, dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("expected a Codex directory at %s", dir)
 	}
-	return requireCodexPathInRoot(root, dir)
+	return requireCodexPathInRoot(sys, root, dir)
 }
 
-func requireCodexPathInRoot(root, path string) error {
-	realRoot, err := resolveCodexPath(root)
-	if err != nil {
-		return err
-	}
-	resolved, err := resolveCodexPath(path)
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(realRoot, resolved)
-	if err != nil || !filepath.IsLocal(rel) {
+func requireCodexPathInRoot(sys system, root, path string) error {
+	err := requireContainedPath(sys, root, path, allowInternalLinks)
+	if errors.Is(err, errPathOutside) {
 		return fmt.Errorf("refusing Codex path %s: it resolves outside checkout %s. Move the link aside and rerun al sync", path, root)
+	}
+	if err != nil {
+		return fmt.Errorf("resolve Codex path %s: %w", path, err)
 	}
 	return nil
 }
 
-func resolveCodexPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("locate Codex path %s: %w", path, err)
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("resolve Codex path %s: %w", path, err)
-	}
-	return resolved, nil
-}
-
-func buildCodexManagedConfigWithSystem(sys System, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
+func buildCodexManagedConfigWithSystem(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
 	return PolicyForEnv(nil).buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 }
 
 func (p Policy) buildCodexManagedConfigAtTarget(
-	sys System,
+	sys system,
 	targetRoot string,
 	configRoot string,
 	workspaceRoot string,

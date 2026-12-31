@@ -79,7 +79,7 @@ func TestRunWithProjectMusePreflightFailsBeforeGeneratedOrNativeWrites(t *testin
 				},
 			}
 
-			_, err := RunWithProject(RealSystem{}, root, project)
+			_, err := RunWithProject(realSystem{}, root, project)
 			require.ErrorContains(t, err, test.errorDetail)
 			assertSameFileAndData(t, generatedPath, generatedInfo, generatedData)
 			assertSameFileAndData(t, nativePath, nativeInfo, nativeData)

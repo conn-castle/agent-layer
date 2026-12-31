@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -15,11 +16,11 @@ import (
 const claudeDirectory = ".claude"
 
 // writeClaudeSettings generates .claude/settings.json.
-func writeClaudeSettings(sys System, root string, project *config.ProjectConfig) error {
+func writeClaudeSettings(sys system, root string, project *config.ProjectConfig) error {
 	return writeClaudeSettingsForWorkspace(sys, root, root, project)
 }
 
-func writeClaudeSettingsForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	settings, err := buildClaudeSettingsForWorkspace(configRoot, workspaceRoot, project)
 	if err != nil {
 		return err
@@ -30,7 +31,7 @@ func writeClaudeSettingsForWorkspace(sys System, configRoot, workspaceRoot strin
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, claudeDir, err)
 	}
 
-	data, err := sys.MarshalIndent(settings, "", "  ")
+	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalClaudeSettingsFailedFmt, err)
 	}

@@ -66,11 +66,11 @@ command = "old-tool"
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second writeCodexConfig: %v", err)
 	}
 	second := readCodexConfig(t, root)
@@ -169,11 +169,11 @@ command = "old-tool"
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("first writeCodexConfig: %v", err)
 	}
 	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second writeCodexConfig: %v", err)
 	}
 	second := readCodexConfig(t, root)
@@ -200,7 +200,7 @@ func TestWriteCodexConfig_InlineTableProjectsSeedConflictFailsWithActionableErro
 	existing := codexPartialHeader + "projects = { \"/other/repo\" = { trust_level = \"on-request\" } }\n"
 	writeExistingCodexConfig(t, root, existing)
 
-	err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
+	err := writeCodexConfig(realSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
 	if err == nil || !strings.Contains(err.Error(), "incompatible shape at projects") {
 		t.Fatalf("expected projects shape conflict, got %v", err)
 	}
@@ -221,7 +221,7 @@ func TestWriteCodexConfig_InlineTableProjectsWithTrustedRootSucceeds(t *testing.
 	existing := codexPartialHeader + "projects = { " + tomlpatch.FormatKey(absRoot) + " = { trust_level = \"on-request\" } }\n"
 	writeExistingCodexConfig(t, root, existing)
 
-	if err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}}); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, &config.ProjectConfig{Env: map[string]string{}}); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -250,7 +250,7 @@ func TestWriteCodexConfig_ManagedScalarAsTableHeaderFailsWithActionableError(t *
 	}
 	// Managed sync writes a root scalar `model = ...`, which collides with the
 	// existing [model] table header; fail loud naming `model`.
-	err := writeCodexConfig(RealSystem{}, root, project)
+	err := writeCodexConfig(realSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "incompatible shape at model") {
 		t.Fatalf("expected model shape conflict, got %v", err)
 	}
@@ -270,7 +270,7 @@ func TestWriteCodexConfig_ManagedScalarTableHeaderPreservedWhenNotManaged(t *tes
 		Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone}},
 		Env:    map[string]string{},
 	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -300,7 +300,7 @@ notifications = true
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 
@@ -333,11 +333,11 @@ timeout = 2
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second writeCodexConfig: %v", err)
 	}
 	second := readCodexConfig(t, root)
@@ -377,11 +377,11 @@ read = true
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second writeCodexConfig: %v", err)
 	}
 	second := readCodexConfig(t, root)
@@ -457,7 +457,7 @@ func TestWriteCodexConfig_ChimePreservesAgentSpecificStopHooks(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -496,7 +496,7 @@ func TestWriteCodexConfig_AgentSpecificStopResync(t *testing.T) {
 			var previous string
 			for i, chime := range tt.chime {
 				project.Config.Notifications.Chime = &chime
-				if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+				if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 					t.Fatalf("sync %d: %v", i, err)
 				}
 				content := readCodexConfig(t, root)
@@ -531,12 +531,12 @@ func TestWriteCodexConfig_AgentSpecificStopEdit(t *testing.T) {
 				},
 				Env: map[string]string{},
 			}
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 				t.Fatalf("initial sync: %v", err)
 			}
 			assertCodexStopEntries(t, readCodexConfig(t, root), "echo one", chime)
 			project.Config.Agents.Codex.AgentSpecific = codexAgentSpecificStopForTest("echo two")
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 				t.Fatalf("sync after edit: %v", err)
 			}
 			first := readCodexConfig(t, root)
@@ -544,7 +544,7 @@ func TestWriteCodexConfig_AgentSpecificStopEdit(t *testing.T) {
 			if strings.Contains(first, "echo one") {
 				t.Fatalf("expected old hook removed, got:\n%s", first)
 			}
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 				t.Fatalf("sync after replacement: %v", err)
 			}
 			second := readCodexConfig(t, root)
@@ -570,7 +570,7 @@ func TestWriteCodexConfig_AgentSpecificEmptyStopOverChimeOnly(t *testing.T) {
 	}
 	var previous string
 	for i := 0; i < 2; i++ {
-		if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+		if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 			t.Fatalf("sync %d: %v", i, err)
 		}
 		content := readCodexConfig(t, root)
@@ -637,7 +637,7 @@ k = 1
 					if i == 2 {
 						project.Config.Agents.Codex.AgentSpecific = nil
 					}
-					if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+					if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 						t.Fatalf("sync %d: %v", i, err)
 					}
 					content := readCodexConfig(t, root)
@@ -758,7 +758,7 @@ func TestWriteCodexConfig_InsertsBesideDottedKeysThatDefineTable(t *testing.T) {
 			}
 			var previous string
 			for i := 0; i < 2; i++ {
-				if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+				if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 					t.Fatalf("sync %d: %v", i, err)
 				}
 				content := readCodexConfig(t, root)
@@ -802,7 +802,7 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("repair sync: %v", err)
 	}
 	first := readCodexConfig(t, root)
@@ -810,7 +810,7 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 	if notice, _ := parseCodexConfig(t, first)["notice"].(map[string]any); notice["hide"] != true {
 		t.Fatalf("expected notice preserved, got:\n%s", first)
 	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second sync: %v", err)
 	}
 	if second := readCodexConfig(t, root); second != first {
@@ -834,7 +834,7 @@ timeout = 2
 		Env:    map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -861,7 +861,7 @@ read = true
 		Env:    map[string]string{},
 	}
 
-	err := writeCodexConfig(RealSystem{}, root, project)
+	err := writeCodexConfig(realSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "markers are incomplete or ambiguous") {
 		t.Fatalf("expected ambiguous chime marker error, got %v", err)
 	}
@@ -886,7 +886,7 @@ timeout = 2
 		t.Fatalf("chmod existing config: %v", err)
 	}
 
-	if err := cleanCodexChimeHook(RealSystem{}, root); err != nil {
+	if err := cleanCodexChimeHook(realSystem{}, root); err != nil {
 		t.Fatalf("cleanCodexChimeHook: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -926,7 +926,7 @@ description = "user-owned"
 				Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 				Env:    map[string]string{},
 			}
-			err := writeCodexConfig(RealSystem{}, root, project)
+			err := writeCodexConfig(realSystem{}, root, project)
 			if err == nil || !strings.Contains(err.Error(), "augmented or ambiguous") {
 				t.Fatalf("writeCodexConfig error = %v, want ownership ambiguity", err)
 			}
@@ -940,7 +940,7 @@ description = "user-owned"
 		t.Parallel()
 		root := t.TempDir()
 		writeExistingCodexConfig(t, root, augmented)
-		err := cleanCodexChimeHook(RealSystem{}, root)
+		err := cleanCodexChimeHook(realSystem{}, root)
 		if err == nil || !strings.Contains(err.Error(), "augmented or ambiguous") {
 			t.Fatalf("cleanCodexChimeHook error = %v, want ownership ambiguity", err)
 		}
@@ -962,7 +962,7 @@ func TestCleanCodexChimeHookRejectsSymlinkConfigDir(t *testing.T) {
 		t.Fatalf("seed .codex symlink: %v", err)
 	}
 
-	err := cleanCodexChimeHook(RealSystem{}, root)
+	err := cleanCodexChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 		t.Fatalf("expected symlink cleanup error, got %v", err)
 	}
@@ -1004,7 +1004,7 @@ func TestCleanCodexChimeHookIgnoresSymlinkedConfigWithoutChime(t *testing.T) {
 				t.Fatalf("seed .codex symlink: %v", err)
 			}
 
-			if err := cleanCodexChimeHook(RealSystem{}, root); err != nil {
+			if err := cleanCodexChimeHook(realSystem{}, root); err != nil {
 				t.Fatalf("cleanCodexChimeHook: %v", err)
 			}
 			if tc.config == "" {
@@ -1033,7 +1033,7 @@ func TestCleanCodexChimeHookRejectsSymlinkConfigFile(t *testing.T) {
 		t.Fatalf("seed config symlink: %v", err)
 	}
 
-	err := cleanCodexChimeHook(RealSystem{}, root)
+	err := cleanCodexChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 		t.Fatalf("expected symlink cleanup error, got %v", err)
 	}
@@ -1061,7 +1061,7 @@ func TestCleanCodexChimeHookIgnoresMalformedConfigWithoutActiveChime(t *testing.
 				t.Fatalf("write config: %v", err)
 			}
 
-			if err := cleanCodexChimeHook(RealSystem{}, root); err != nil {
+			if err := cleanCodexChimeHook(realSystem{}, root); err != nil {
 				t.Fatalf("cleanCodexChimeHook should ignore malformed config without an active chime hook: %v", err)
 			}
 			if got := readFileForTest(t, configPath); got != content {
@@ -1089,7 +1089,7 @@ timeout = 5
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -1119,7 +1119,7 @@ func TestWriteCodexConfig_ChimeMigratesLegacyDirectSoundGroups(t *testing.T) {
 			writeExistingCodexConfig(t, root, codexPartialHeader+"\n"+group)
 			enabled := true
 			project := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}, Env: map[string]string{}}
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 				t.Fatalf("writeCodexConfig: %v", err)
 			}
 			merged := readCodexConfig(t, root)
@@ -1151,11 +1151,11 @@ func TestWriteCodexConfig_ChimePreservesHookTrustStateInsideManagedMarkers(t *te
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second writeCodexConfig: %v", err)
 	}
 	second := readCodexConfig(t, root)
@@ -1198,7 +1198,7 @@ func TestWriteCodexConfig_ChimeIgnoresMarkersInsideMultilineStrings(t *testing.T
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -1227,7 +1227,7 @@ func TestWriteCodexConfig_ChimeRootInlineHooksConflictFails(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	err := writeCodexConfig(RealSystem{}, root, project)
+	err := writeCodexConfig(realSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "incompatible shape at hooks") {
 		t.Fatalf("expected root inline hooks conflict, got %v", err)
 	}
@@ -1252,7 +1252,7 @@ func TestWriteCodexConfig_ChimeRejectsLegacyAgentSpecificHook(t *testing.T) {
 		},
 		Env: map[string]string{},
 	}
-	err := writeCodexConfig(RealSystem{}, t.TempDir(), project)
+	err := writeCodexConfig(realSystem{}, t.TempDir(), project)
 	if err == nil || !strings.Contains(err.Error(), "agents.codex.agent_specific.hooks") {
 		t.Fatalf("expected legacy agent_specific chime error, got %v", err)
 	}
@@ -1277,7 +1277,7 @@ tui = { status_line = ["old"], notifications = true }
 		},
 		Env: map[string]string{},
 	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
@@ -1300,7 +1300,7 @@ func TestWriteCodexConfig_FailsOnInvalidExistingTOMLWithoutOverwrite(t *testing.
 	const invalid = "[tui\nstatus_line = []\n"
 	writeExistingCodexConfig(t, root, invalid)
 
-	err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
+	err := writeCodexConfig(realSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
 	if err == nil || !strings.Contains(err.Error(), "invalid existing Codex config TOML") {
 		t.Fatalf("expected invalid existing TOML error, got %v", err)
 	}
@@ -1317,16 +1317,16 @@ func TestWriteCodexConfig_ReadErrorDoesNotWrite(t *testing.T) {
 	readErr := errors.New("read denied")
 	wrote := false
 	sys := &MockSystem{
-		Fallback: RealSystem{},
+		system: realSystem{},
 		ReadFileFunc: func(name string) ([]byte, error) {
 			if name == path {
 				return nil, readErr
 			}
-			return RealSystem{}.ReadFile(name)
+			return realSystem{}.ReadFile(name)
 		},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			wrote = true
-			return RealSystem{}.WriteFileAtomic(filename, data, perm)
+			return realSystem{}.WriteFileAtomic(filename, data, perm)
 		},
 	}
 
@@ -1362,7 +1362,7 @@ func TestWriteCodexConfig_MalformedAgentSpecificProjectsFails(t *testing.T) {
 				},
 				Env: map[string]string{},
 			}
-			err := writeCodexConfig(RealSystem{}, t.TempDir(), project)
+			err := writeCodexConfig(realSystem{}, t.TempDir(), project)
 			if err == nil || !strings.Contains(err.Error(), "agents.codex.agent_specific.projects") {
 				t.Fatalf("expected malformed projects error, got %v", err)
 			}
@@ -1385,7 +1385,7 @@ func TestWriteCodexConfig_PreservesExistingQuotedProjectTrust(t *testing.T) {
 trust_level = "on-request"
 `)
 
-	if err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}}); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, &config.ProjectConfig{Env: map[string]string{}}); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 
@@ -1407,7 +1407,7 @@ func TestWriteCodexConfig_ExistingShapeConflictFailsWithoutOverwrite(t *testing.
 	const conflict = "tui = \"not-a-table\"\n"
 	writeExistingCodexConfig(t, root, conflict)
 
-	err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
+	err := writeCodexConfig(realSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
 	if err == nil || !strings.Contains(err.Error(), "incompatible shape at tui") {
 		t.Fatalf("expected shape conflict, got %v", err)
 	}
@@ -1449,7 +1449,7 @@ keep = true
 		Env: map[string]string{},
 	}
 
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 
@@ -1500,7 +1500,7 @@ func TestWriteCodexConfig_AgentSpecificManagedScalarTableFails(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	err := writeCodexConfig(RealSystem{}, root, project)
+	err := writeCodexConfig(realSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "cannot render TOML table as scalar literal") {
 		t.Fatalf("expected scalar table conflict, got %v", err)
 	}

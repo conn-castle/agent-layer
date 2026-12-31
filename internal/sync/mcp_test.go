@@ -63,7 +63,7 @@ func TestWriteMCPConfig(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	sys := &MockSystem{
-		Fallback: RealSystem{},
+		system: realSystem{},
 	}
 	enabled := true
 	project := &config.ProjectConfig{
@@ -224,7 +224,7 @@ func TestWriteMCPConfigSortsMapKeys(t *testing.T) {
 			{ID: "zeta", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://example.test/mcp", Headers: map[string]string{"X-Zed": "z", "Authorization": "a"}},
 			{ID: "alpha", Enabled: &enabled, Transport: config.TransportStdio, Command: "tool", Env: map[string]string{"ZED": "z", "ALPHA": "a"}},
 		}}}}
-	if err := writeMCPConfig(RealSystem{}, root, project); err != nil {
+	if err := writeMCPConfig(realSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, ".mcp.json")) // #nosec G304 -- test-owned project.
@@ -255,7 +255,7 @@ func TestSharedMuseClaudeMCP(t *testing.T) {
 			{ID: "claude-only", Enabled: &enabled, Clients: []string{"claude"}, Transport: config.TransportStdio, Command: "claude-tool"},
 			{ID: "muse-only", Enabled: &enabled, Clients: []string{"muse"}, Transport: config.TransportStdio, Command: "muse-tool"},
 		}}}}
-	if err := writeMCPConfig(RealSystem{}, root, project); err != nil {
+	if err := writeMCPConfig(realSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, ".mcp.json")) // #nosec G304 -- test-owned project.
@@ -327,7 +327,7 @@ func TestMuseOnlySyncMigratesOwnedSettingsWithoutMovingNativeState(t *testing.T)
 	}
 	enabled := true
 	project := &config.ProjectConfig{Root: root, Env: map[string]string{config.BuiltinRepoRootEnvVar: root}, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
-	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, ".mcp.json")) // #nosec G304 -- test-owned project.
@@ -385,14 +385,14 @@ func TestMuseMCPRefusesTrackedOrUnignoredSecrets(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeMCPConfig(RealSystem{}, root, project); err == nil || !strings.Contains(err.Error(), "untracked and gitignored") {
+	if err := writeMCPConfig(realSystem{}, root, project); err == nil || !strings.Contains(err.Error(), "untracked and gitignored") {
 		t.Fatalf("unignored file: %v", err)
 	}
 	runGit("add", ".mcp.json")
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("/.mcp.json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeMCPConfig(RealSystem{}, root, project); err == nil {
+	if err := writeMCPConfig(realSystem{}, root, project); err == nil {
 		t.Fatal("tracked ignored file was overwritten")
 	} else if strings.Contains(err.Error(), secret) {
 		t.Fatal("secret leaked through the protective write error")
@@ -402,7 +402,7 @@ func TestMuseMCPRefusesTrackedOrUnignoredSecrets(t *testing.T) {
 		t.Fatalf("unsafe output changed: %s %v", data, err)
 	}
 	runGit("rm", "--cached", ".mcp.json")
-	if err := writeMCPConfig(RealSystem{}, root, project); err != nil {
+	if err := writeMCPConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("safe ignored output rejected: %v", err)
 	}
 }
@@ -423,7 +423,7 @@ func TestNoMCPConsumersRemoveOnlyGeneratedOutput(t *testing.T) {
 		if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+		if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(path) // #nosec G304 -- test-owned project.
@@ -474,7 +474,7 @@ func TestMCPBillingKeyReferences(t *testing.T) {
 				require.Contains(t, out, want)
 				require.Contains(t, out, key)
 			}
-			out, err := buildCodexConfigWithSystem(RealSystem{}, project.Root, project)
+			out, err := buildCodexConfigWithSystem(realSystem{}, project.Root, project)
 			check(out, tc.codex, err)
 			cfg, err := buildMCPConfig(project, projection.DispatchLauncherOptions{})
 			raw, marshalErr := json.Marshal(cfg)

@@ -32,22 +32,22 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 				err := testutil.BoundedFIFO(t, fifo, func() error {
 					switch relative {
 					case ".agent-layer/claude-statusline.sh", ".agent-layer/statusline.sh":
-						return writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject())
+						return writeClaudeStatusline(realSystem{}, root, enabledStatuslineProject())
 					case ".agent-layer/codex-statusline.toml":
-						_, err := readCodexStatuslineSource(RealSystem{}, root)
+						_, err := readCodexStatuslineSource(realSystem{}, root)
 						return err
 					case ".codex/config.toml":
-						return writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{})
+						return writeCodexConfig(realSystem{}, root, &config.ProjectConfig{})
 					case ".grok-config/trusted_folders.toml":
-						return writeGrokTrustedFolders(RealSystem{}, root)
+						return writeGrokTrustedFolders(realSystem{}, root)
 					default:
-						return writeVSCodeSettings(RealSystem{}, root, &config.ProjectConfig{})
+						return writeVSCodeSettings(realSystem{}, root, &config.ProjectConfig{})
 					}
 				})
 				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
 				}
-				if _, err := sharedStatusline(RealSystem{}, root); relative == ".agent-layer/claude-statusline.sh" && !errors.Is(err, fsutil.ErrNotRegularFile) {
+				if _, err := sharedStatusline(realSystem{}, root); relative == ".agent-layer/claude-statusline.sh" && !errors.Is(err, fsutil.ErrNotRegularFile) {
 					t.Fatalf("shared command error = %v", err)
 				}
 				info, err := os.Stat(path)
@@ -72,7 +72,7 @@ func TestLoadSourcesForInspectRefusesSkillLockFIFO(t *testing.T) {
 		path := config.DefaultPaths(root).SkillsLockPath
 		fifo := testutil.MakeFIFO(t, path, linked)
 		err := testutil.BoundedFIFO(t, fifo, func() error {
-			_, err := LoadSourcesForInspect(t.Context(), RealSystem{}, root, root)
+			_, err := LoadSourcesForInspect(t.Context(), root, root)
 			return err
 		})
 		if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
@@ -102,11 +102,11 @@ func TestNativeConfigReadersMergeRegularSymlinks(t *testing.T) {
 			var err error
 			switch relative {
 			case ".codex/config.toml":
-				err = writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{})
+				err = writeCodexConfig(realSystem{}, root, &config.ProjectConfig{})
 			case ".grok-config/trusted_folders.toml":
-				err = writeGrokTrustedFolders(RealSystem{}, root)
+				err = writeGrokTrustedFolders(realSystem{}, root)
 			default:
-				err = writeVSCodeSettings(RealSystem{}, root, &config.ProjectConfig{})
+				err = writeVSCodeSettings(realSystem{}, root, &config.ProjectConfig{})
 			}
 			if err != nil {
 				t.Fatal(err)

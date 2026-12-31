@@ -33,14 +33,13 @@ func TestLockedLoadsRemoveEmptyDeployedSkillDirectory(t *testing.T) {
 			emptyDir := filepath.Join(root, ".agent-layer", "skills", "abandoned")
 			require.NoError(t, os.Mkdir(emptyDir, 0o750))
 
-			sys := RealSystem{}
 			switch operation {
 			case "load":
 				_, err := PolicyForEnv(nil).LoadProjectForWorkspace(t.Context(), root, root)
 				require.NoError(t, err)
 			case "import":
-				require.NoError(t, withProjectSyncLock(t.Context(), sys, root, func() error {
-					_, err := ProjectLocked(sys, root)
+				require.NoError(t, withProjectSyncLock(t.Context(), root, func() error {
+					_, err := ProjectLocked(root)
 					return err
 				}))
 			case "sync":
@@ -71,7 +70,7 @@ func TestRemoveEmptyDeployedSkillDirsPreservesOtherEntries(t *testing.T) {
 		t.Fatalf("write plain file: %v", err)
 	}
 
-	if err := removeEmptyDeployedSkillDirs(RealSystem{}, root); err != nil {
+	if err := removeEmptyDeployedSkillDirs(realSystem{}, root); err != nil {
 		t.Fatalf("remove empty skill directories: %v", err)
 	}
 	if _, err := os.Stat(emptyDir); !os.IsNotExist(err) {
@@ -85,7 +84,7 @@ func TestRemoveEmptyDeployedSkillDirsPreservesOtherEntries(t *testing.T) {
 }
 
 func TestRemoveEmptyDeployedSkillDirsMissingRootIsNoop(t *testing.T) {
-	if err := removeEmptyDeployedSkillDirs(RealSystem{}, t.TempDir()); err != nil {
+	if err := removeEmptyDeployedSkillDirs(realSystem{}, t.TempDir()); err != nil {
 		t.Fatalf("missing skills root should be a no-op: %v", err)
 	}
 }
@@ -97,7 +96,7 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 		root := t.TempDir()
 		skillsRoot := filepath.Join(root, ".agent-layer", "skills")
 		sys := emptySkillCleanupFaultSystem{
-			System: RealSystem{},
+			system: realSystem{},
 			readDir: func(path string) ([]os.DirEntry, error) {
 				if path == skillsRoot {
 					return nil, injected
@@ -118,7 +117,7 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 			t.Fatal(err)
 		}
 		sys := emptySkillCleanupFaultSystem{
-			System: RealSystem{},
+			system: realSystem{},
 			remove: func(path string) error {
 				if path == emptyDir {
 					return injected
@@ -139,7 +138,7 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 			t.Fatal(err)
 		}
 		sys := emptySkillCleanupFaultSystem{
-			System: RealSystem{},
+			system: realSystem{},
 			readDir: func(path string) ([]os.DirEntry, error) {
 				if path == skillDir {
 					return nil, injected
@@ -155,7 +154,7 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 }
 
 type emptySkillCleanupFaultSystem struct {
-	System
+	system
 	readDir func(string) ([]os.DirEntry, error)
 	remove  func(string) error
 }
@@ -164,12 +163,12 @@ func (s emptySkillCleanupFaultSystem) ReadDir(path string) ([]os.DirEntry, error
 	if s.readDir != nil {
 		return s.readDir(path)
 	}
-	return s.System.ReadDir(path)
+	return s.system.ReadDir(path)
 }
 
 func (s emptySkillCleanupFaultSystem) Remove(path string) error {
 	if s.remove != nil {
 		return s.remove(path)
 	}
-	return s.System.Remove(path)
+	return s.system.Remove(path)
 }

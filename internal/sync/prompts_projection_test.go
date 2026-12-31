@@ -33,8 +33,8 @@ func TestSkillRootsProjectTheSameCanonicalTreeByteForByte(t *testing.T) {
 		skilltree.File{Path: "scripts/run.sh", Data: []byte("#!/bin/sh\n"), Executable: true},
 	)
 
-	for _, write := range []func(System, string, []config.Skill) error{WriteAgentSkills, WriteClaudeSkills} {
-		if err := write(RealSystem{}, root, []config.Skill{skill}); err != nil {
+	for _, write := range []func(system, string, []config.Skill) error{writeAgentSkills, writeClaudeSkills} {
+		if err := write(realSystem{}, root, []config.Skill{skill}); err != nil {
 			t.Fatalf("write projection: %v", err)
 		}
 	}
@@ -61,15 +61,15 @@ func TestBothClientProjectionsReuseTheLoadedTreeWithoutSourceReads(t *testing.T)
 	root := t.TempDir()
 	skill := projectionSkill(t, "alpha", projectionManifest("alpha"))
 	sys := &MockSystem{
-		Fallback: RealSystem{},
+		system: realSystem{},
 		ReadFileFunc: func(name string) ([]byte, error) {
 			return nil, errors.New("unexpected projection read: " + name)
 		},
 	}
-	if err := WriteAgentSkills(sys, root, []config.Skill{skill}); err != nil {
+	if err := writeAgentSkills(sys, root, []config.Skill{skill}); err != nil {
 		t.Fatalf("agent projection reread source state: %v", err)
 	}
-	if err := WriteClaudeSkills(sys, root, []config.Skill{skill}); err != nil {
+	if err := writeClaudeSkills(sys, root, []config.Skill{skill}); err != nil {
 		t.Fatalf("Claude projection reread source state: %v", err)
 	}
 	for _, parent := range []string{".agents", ".claude"} {
@@ -107,7 +107,7 @@ func TestNFKCEquivalentSkillNamesFailBeforeProjection(t *testing.T) {
 		{SourceDir: filepath.Join(".agent-layer", "skills", "ﬁle"), Tree: projectionSkill(t, "file", projectionManifest("file")).Tree},
 	}
 
-	err := WriteAgentSkills(RealSystem{}, root, skills)
+	err := WriteAgentSkills(root, skills)
 	if err == nil || !strings.Contains(err.Error(), "file") || !strings.Contains(err.Error(), "ﬁle") {
 		t.Fatalf("expected normalized duplicate error, got %v", err)
 	}
@@ -137,7 +137,7 @@ func TestSkillRootReplacementRemovesEveryExtraEntryAndRepairsEdits(t *testing.T)
 	}
 
 	skill := projectionSkill(t, "alpha", projectionManifest("alpha"))
-	if err := WriteAgentSkills(RealSystem{}, root, []config.Skill{skill}); err != nil {
+	if err := WriteAgentSkills(root, []config.Skill{skill}); err != nil {
 		t.Fatalf("WriteAgentSkills: %v", err)
 	}
 	for _, extra := range []string{"extra-file", "extra-dir", "extra-link"} {
@@ -156,25 +156,25 @@ func TestSkillRootRetryRebuildsAfterInterruptedSwap(t *testing.T) {
 	root := t.TempDir()
 	live := filepath.Join(root, ".claude", "skills")
 	v1 := projectionSkill(t, "alpha", projectionManifest("alpha"), skilltree.File{Path: "version", Data: []byte("one")})
-	if err := WriteClaudeSkills(RealSystem{}, root, []config.Skill{v1}); err != nil {
+	if err := WriteClaudeSkills(root, []config.Skill{v1}); err != nil {
 		t.Fatalf("initial projection: %v", err)
 	}
 
 	v2 := projectionSkill(t, "alpha", projectionManifest("alpha"), skilltree.File{Path: "version", Data: []byte("two")})
 	publishErr := errors.New("injected publish failure")
-	sys := &MockSystem{Fallback: RealSystem{}, RenameFunc: func(oldpath, newpath string) error {
+	sys := &MockSystem{system: realSystem{}, RenameFunc: func(oldpath, newpath string) error {
 		if oldpath == live+projectionStageSuffix && newpath == live {
 			return publishErr
 		}
 		return os.Rename(oldpath, newpath)
 	}}
-	if err := WriteClaudeSkills(sys, root, []config.Skill{v2}); !errors.Is(err, publishErr) {
+	if err := writeClaudeSkills(sys, root, []config.Skill{v2}); !errors.Is(err, publishErr) {
 		t.Fatalf("interrupted projection error = %v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(live, "alpha", "version")); err != nil || string(got) != "one" { // #nosec G304 -- test-owned projection path.
 		t.Fatalf("failed swap did not preserve the previous root: %q, %v", got, err)
 	}
-	if err := WriteClaudeSkills(RealSystem{}, root, []config.Skill{v2}); err != nil {
+	if err := WriteClaudeSkills(root, []config.Skill{v2}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(live, "alpha", "version")) // #nosec G304 -- test-controlled path.
@@ -202,7 +202,7 @@ func TestSkillRootValidationFinishesBeforeLiveRootIsTouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = WriteAgentSkills(RealSystem{}, root, []config.Skill{{Name: "alpha", SourceDir: "alpha", Tree: invalidTree}})
+	err = WriteAgentSkills(root, []config.Skill{{Name: "alpha", SourceDir: "alpha", Tree: invalidTree}})
 	if err == nil || !strings.Contains(err.Error(), "rename") {
 		t.Fatalf("expected lowercase rename error, got %v", err)
 	}
@@ -220,7 +220,7 @@ func TestDisabledSkillProjectionRemovesOwnedRootAndScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cleanSharedAgentSkills(RealSystem{}, root); err != nil {
+	if err := cleanSharedAgentSkills(realSystem{}, root); err != nil {
 		t.Fatalf("cleanSharedAgentSkills: %v", err)
 	}
 	for _, path := range []string{live, live + projectionStageSuffix, live + projectionDiscardSuffix} {
@@ -242,7 +242,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 	t.Run("staging cleanup", func(t *testing.T) {
 		root := t.TempDir()
 		stage := filepath.Join(root, ".agents", "skills") + projectionStageSuffix
-		sys := &MockSystem{Fallback: RealSystem{}, RemoveAllFunc: func(path string) error {
+		sys := &MockSystem{system: realSystem{}, RemoveAllFunc: func(path string) error {
 			if path == stage {
 				return failure
 			}
@@ -256,7 +256,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 	t.Run("staging creation", func(t *testing.T) {
 		root := t.TempDir()
 		stage := filepath.Join(root, ".agents", "skills") + projectionStageSuffix
-		sys := &MockSystem{Fallback: RealSystem{}, MkdirAllFunc: func(path string, perm os.FileMode) error {
+		sys := &MockSystem{system: realSystem{}, MkdirAllFunc: func(path string, perm os.FileMode) error {
 			if path == stage {
 				return failure
 			}
@@ -271,11 +271,11 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 		root := t.TempDir()
 		manifest := filepath.Join(root, ".agents", "skills") + projectionStageSuffix
 		manifest = filepath.Join(manifest, "alpha", "SKILL.md")
-		sys := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+		sys := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
 			if path == manifest {
 				return failure
 			}
-			return RealSystem{}.WriteFileAtomic(path, data, perm)
+			return realSystem{}.WriteFileAtomic(path, data, perm)
 		}}
 		if err := write(sys, root); err == nil || !strings.Contains(err.Error(), manifest) {
 			t.Fatalf("skill write failure was not actionable: %v", err)
@@ -285,7 +285,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 	t.Run("live root inspection", func(t *testing.T) {
 		root := t.TempDir()
 		live := filepath.Join(root, ".agents", "skills")
-		sys := &MockSystem{Fallback: RealSystem{}, LstatFunc: func(path string) (os.FileInfo, error) {
+		sys := &MockSystem{system: realSystem{}, LstatFunc: func(path string) (os.FileInfo, error) {
 			if path == live {
 				return nil, failure
 			}
@@ -302,7 +302,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 		if err := os.MkdirAll(live, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		sys := &MockSystem{Fallback: RealSystem{}, RenameFunc: func(oldPath string, newPath string) error {
+		sys := &MockSystem{system: realSystem{}, RenameFunc: func(oldPath string, newPath string) error {
 			if oldPath == live {
 				return failure
 			}
@@ -320,7 +320,7 @@ func TestSkillRootPublicationFailuresIdentifyTheFailedBoundary(t *testing.T) {
 		if err := os.MkdirAll(live, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		sys := &MockSystem{Fallback: RealSystem{}, RemoveAllFunc: func(path string) error {
+		sys := &MockSystem{system: realSystem{}, RemoveAllFunc: func(path string) error {
 			if path == discard {
 				if _, err := os.Lstat(live); err == nil {
 					return failure
@@ -345,7 +345,7 @@ func TestClaudeSharedSkillTransitions(t *testing.T) {
 				skilltree.File{Path: "scripts/run.sh", Data: []byte("#!/bin/sh\n"), Executable: true})}}
 			for _, enabled := range [][]string{{client}, {client, "muse"}, {client, "muse"}, {client}, {client, "muse"}, {"muse"}, {client, "muse"}, {}} {
 				project.Config.Agents = agentsForSkillsTest(enabled...)
-				if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+				if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 					t.Fatalf("sync %v: %v", enabled, err)
 				}
 				claude := filepath.Join(root, ".claude", "skills", "alpha")
@@ -406,7 +406,7 @@ func TestClaudeLinksRemainReadableAfterSyncFailure(t *testing.T) {
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 					Agents:    agentsForSkillsTest("claude", "muse"),
 				}, Skills: []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))}}
-				if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+				if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 					t.Fatal(err)
 				}
 				project.Skills = nil
@@ -414,7 +414,7 @@ func TestClaudeLinksRemainReadableAfterSyncFailure(t *testing.T) {
 					project.Skills = append(project.Skills, projectionSkill(t, name, projectionManifest(name)))
 				}
 				injected := errors.New("injected projection failure")
-				sys := &MockSystem{Fallback: RealSystem{}}
+				sys := &MockSystem{system: realSystem{}}
 				if failure == "link creation" {
 					sys.SymlinkFunc = func(target, path string) error {
 						if strings.Contains(path, "skills.al-stage") {
@@ -458,7 +458,7 @@ func TestClaudeLinksRemainReadableAfterSyncFailure(t *testing.T) {
 				if _, err := os.Lstat(filepath.Join(shared, "beta")); !os.IsNotExist(err) {
 					t.Fatalf("failed sync retained new shared skill: %v", err)
 				}
-				if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+				if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 					t.Fatalf("retry: %v", err)
 				}
 				if _, err := os.Lstat(filepath.Join(root, ".claude", "skills", "alpha")); !os.IsNotExist(err) {
@@ -481,13 +481,13 @@ func TestClaudeDiscardCleanupFailureKeepsPublishedLinksReadable(t *testing.T) {
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 		Agents:    agentsForSkillsTest("claude", "muse"),
 	}, Skills: []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))}}
-	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	project.Skills = []config.Skill{projectionSkill(t, "beta", projectionManifest("beta"))}
 	claudeDiscard := filepath.Join(root, ".claude", "skills") + projectionDiscardSuffix
 	injected := errors.New("injected discard cleanup failure")
-	sys := &MockSystem{Fallback: RealSystem{}, RemoveAllFunc: func(path string) error {
+	sys := &MockSystem{system: realSystem{}, RemoveAllFunc: func(path string) error {
 		if path == claudeDiscard {
 			if _, err := os.Lstat(filepath.Join(root, ".claude", "skills", "beta")); err == nil {
 				return injected
@@ -504,7 +504,7 @@ func TestClaudeDiscardCleanupFailureKeepsPublishedLinksReadable(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, ".claude", "skills", "alpha")); !os.IsNotExist(err) {
 		t.Fatalf("old Claude skill survived publication: %v", err)
 	}
-	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 }
@@ -515,10 +515,10 @@ func TestClaudeSkillLinksSupportRelocatedClaudeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	skills := []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))}
-	if err := WriteAgentSkills(RealSystem{}, root, skills); err != nil {
+	if err := WriteAgentSkills(root, skills); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeClaudeSkillLinksWithDiscard(RealSystem{}, root, skills, false); err != nil {
+	if err := writeClaudeSkillLinksWithDiscard(realSystem{}, root, skills, false); err != nil {
 		t.Fatal(err)
 	}
 	shared, err := os.Stat(filepath.Join(root, ".agents", "skills", "alpha", "SKILL.md"))
@@ -538,16 +538,16 @@ func TestClaudeSkillRefreshPrecedesUnrelatedClientFailure(t *testing.T) {
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 		Agents:    agentsForSkillsTest("claude", "muse", "vscode"),
 	}, Skills: []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))}}
-	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	project.Skills = []config.Skill{projectionSkill(t, "beta", projectionManifest("beta"))}
 	injected := errors.New("VS Code settings write failed")
-	sys := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(path string, data []byte, mode os.FileMode) error {
+	sys := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(path string, data []byte, mode os.FileMode) error {
 		if path == filepath.Join(root, ".vscode", "settings.json") {
 			return injected
 		}
-		return (RealSystem{}).WriteFileAtomic(path, data, mode)
+		return (realSystem{}).WriteFileAtomic(path, data, mode)
 	}}
 	if _, err := RunWithProject(sys, root, project); !errors.Is(err, injected) {
 		t.Fatalf("sync error = %v", err)
@@ -567,13 +567,13 @@ func TestUnchangedSkillProjectionsSkipPublication(t *testing.T) {
 	skills := []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"),
 		skilltree.File{Path: "scripts/run.sh", Data: []byte("#!/bin/sh\n"), Executable: true})}
 	for _, linked := range []bool{false, true} {
-		write := func(sys System) error {
+		write := func(sys system) error {
 			if linked {
 				return writeLinkedSkillRoots(sys, root, skills)
 			}
-			return WriteClaudeSkills(sys, root, skills)
+			return writeClaudeSkills(sys, root, skills)
 		}
-		if err := write(RealSystem{}); err != nil {
+		if err := write(realSystem{}); err != nil {
 			t.Fatal(err)
 		}
 		manifest := filepath.Join(root, ".claude", "skills", "alpha", "SKILL.md")
@@ -581,7 +581,7 @@ func TestUnchangedSkillProjectionsSkipPublication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sys := &MockSystem{Fallback: RealSystem{},
+		sys := &MockSystem{system: realSystem{},
 			WriteFileAtomicFunc: func(string, []byte, os.FileMode) error {
 				t.Error("unchanged skill was written")
 				return errors.New("unexpected write")
@@ -612,7 +612,7 @@ func TestSkillProjectionRepairsSnapshotDrift(t *testing.T) {
 			root := t.TempDir()
 			skills := []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"),
 				skilltree.File{Path: "scripts/run.sh", Data: []byte("#!/bin/sh\n"), Executable: true})}
-			if err := writeLinkedSkillRoots(RealSystem{}, root, skills); err != nil {
+			if err := writeLinkedSkillRoots(realSystem{}, root, skills); err != nil {
 				t.Fatal(err)
 			}
 			live := filepath.Join(root, ".agents", "skills")
@@ -647,10 +647,10 @@ func TestSkillProjectionRepairsSnapshotDrift(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writeLinkedSkillRoots(RealSystem{}, root, skills); err != nil {
+			if err := writeLinkedSkillRoots(realSystem{}, root, skills); err != nil {
 				t.Fatal(err)
 			}
-			matches, err := skillRootMatches(RealSystem{}, live, skills, "")
+			matches, err := skillRootMatches(realSystem{}, live, skills, "")
 			if err != nil || !matches {
 				t.Fatalf("drift not repaired: %v", err)
 			}
@@ -666,7 +666,7 @@ func TestClaudeFailurePreservesUnchangedSharedSkills(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	skills := []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))}
-	if err := writeLinkedSkillRoots(RealSystem{}, root, skills); err != nil {
+	if err := writeLinkedSkillRoots(realSystem{}, root, skills); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, ".claude", "skills", "alpha")
@@ -674,7 +674,7 @@ func TestClaudeFailurePreservesUnchangedSharedSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	injected := errors.New("injected link failure")
-	sys := &MockSystem{Fallback: RealSystem{}, SymlinkFunc: func(string, string) error { return injected }}
+	sys := &MockSystem{system: realSystem{}, SymlinkFunc: func(string, string) error { return injected }}
 	if err := writeLinkedSkillRoots(sys, root, skills); !errors.Is(err, injected) {
 		t.Fatalf("error = %v", err)
 	}
@@ -689,7 +689,7 @@ func TestSkillProjectionConvergesWithRestrictiveDirectoryCreation(t *testing.T) 
 	root := t.TempDir()
 	skills := []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"),
 		skilltree.File{Path: "nested/scripts/run.sh", Data: []byte("#!/bin/sh\n"), Executable: true})}
-	sys := &MockSystem{Fallback: RealSystem{}, MkdirAllFunc: func(path string, _ os.FileMode) error {
+	sys := &MockSystem{system: realSystem{}, MkdirAllFunc: func(path string, _ os.FileMode) error {
 		// Model a restrictive umask without changing this test process's global umask.
 		return os.MkdirAll(path, 0o700)
 	}}
@@ -717,7 +717,7 @@ func TestSkillDirectoryPermissionFailurePreservesLiveProjection(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	skills := []config.Skill{projectionSkill(t, "alpha", projectionManifest("alpha"))}
-	if err := WriteAgentSkills(RealSystem{}, root, skills); err != nil {
+	if err := WriteAgentSkills(root, skills); err != nil {
 		t.Fatal(err)
 	}
 	live := filepath.Join(root, ".agents", "skills")
@@ -727,7 +727,7 @@ func TestSkillDirectoryPermissionFailurePreservesLiveProjection(t *testing.T) {
 	}
 	skills = append(skills, projectionSkill(t, "beta", projectionManifest("beta")))
 	injected := errors.New("injected permission failure")
-	sys := &MockSystem{Fallback: RealSystem{}, ChmodFunc: func(string, os.FileMode) error { return injected }}
+	sys := &MockSystem{system: realSystem{}, ChmodFunc: func(string, os.FileMode) error { return injected }}
 	if err := writeSkillRoot(sys, live, skills, "", false); !errors.Is(err, injected) {
 		t.Fatalf("error=%v", err)
 	}

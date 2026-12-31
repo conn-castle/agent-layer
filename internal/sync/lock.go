@@ -2,9 +2,7 @@ package sync
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
@@ -17,11 +15,8 @@ var ErrPostWriteLockCleanup = projectlock.ErrPostWriteCleanup
 
 // withProjectSyncLock acquires the project lock and recovers interrupted
 // imports before fn can observe a partially applied transaction.
-func withProjectSyncLock(ctx context.Context, sys System, root string, fn func() error) error {
-	if sys == nil {
-		return fmt.Errorf(messages.SyncSystemRequired)
-	}
-	return projectlock.WithContext(ctx, sys, root, func() error {
+func withProjectSyncLock(ctx context.Context, root string, fn func() error) error {
+	return projectlock.WithContext(ctx, projectlock.RealSystem{}, root, func() error {
 		if recoverErr := skilljournal.RecoverBoth(root); recoverErr != nil {
 			return recoverErr
 		}

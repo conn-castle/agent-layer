@@ -20,7 +20,6 @@ import (
 type Service struct {
 	root string
 	importScope
-	sys             sync.System
 	deferProjection bool
 	// newRunner is injected so tests can exercise reporting without git. It
 	// receives the AL_-filtered `.agent-layer/.env` map every repository
@@ -36,7 +35,7 @@ type Service struct {
 
 // New returns a service bound to a repository root.
 func New(root string) *Service {
-	return &Service{root: root, sys: sync.RealSystem{}, newRunner: gitrepo.NewRunner, newTransaction: newTransaction}
+	return &Service{root: root, newRunner: gitrepo.NewRunner, newTransaction: newTransaction}
 }
 
 // newSourceOnly commits imports for a caller that owns the final project sync.
@@ -90,7 +89,7 @@ func (s *Service) withLockedState(ctx context.Context, fn func(st *state) error)
 		paths = config.UserPaths(root)
 		lock = projectlock.WithDirContext
 	}
-	return lock(ctx, s.sys, root, func() error {
+	return lock(ctx, projectlock.RealSystem{}, root, func() error {
 		if err := skilljournal.RecoverBothInDir(paths.BaseDir); err != nil {
 			return err
 		}
@@ -143,7 +142,7 @@ func (s *Service) project(report *Report) {
 	if s.deferProjection {
 		return
 	}
-	if _, err := sync.ProjectLocked(s.sys, s.root); err != nil {
+	if _, err := sync.ProjectLocked(s.root); err != nil {
 		report.ProjectionErr = err
 	}
 }

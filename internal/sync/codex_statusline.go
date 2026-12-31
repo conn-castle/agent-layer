@@ -13,7 +13,7 @@ import (
 
 const codexStatuslineSourceName = "codex-statusline.toml"
 
-func codexAgentSpecificForOutput(sys System, root string, cfg *config.Config, includeCLISettings bool) (map[string]any, bool, error) {
+func codexAgentSpecificForOutput(sys system, root string, cfg *config.Config, includeCLISettings bool) (map[string]any, bool, error) {
 	codex := cfg.Agents.Codex
 	var agentSpecific map[string]any
 	if len(codex.AgentSpecific) > 0 {
@@ -79,7 +79,7 @@ func injectCodexStatusLine(agentSpecific map[string]any, statusLine []string) er
 	return nil
 }
 
-func readCodexStatuslineSource(sys System, root string) ([]string, error) {
+func readCodexStatuslineSource(sys system, root string) ([]string, error) {
 	src := filepath.Join(root, ".agent-layer", codexStatuslineSourceName)
 	data, err := readRegularFile(sys, src)
 	if err != nil {

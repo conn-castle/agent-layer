@@ -129,7 +129,7 @@ func TestBuildCodexConfigHTTP(t *testing.T) {
 		Env: map[string]string{"AL_SYNC_TEST_TOKEN": "abc", "API_KEY": "def"},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestBuildCodexConfigStdio(t *testing.T) {
 		Env: map[string]string{"AL_SYNC_TEST_TOKEN": "abc"},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestBuildCodexConfigResolvesProcessEnvBeforeDotenv(t *testing.T) {
 		Env: map[string]string{"AL_PROCESS_TOKEN": "from-dotenv"},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestBuildCodexConfigHeaderPrecedesModelSettings(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestBuildCodexConfigAgentSpecificDifferentProjectDoesNotSuppressTrust(t *te
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, root, project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, root, project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestBuildCodexConfigAgentSpecificSameProjectSuppressesManagedTrust(t *testi
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, root, project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, root, project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestBuildCodexConfigYOLO(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -430,7 +430,7 @@ func TestWriteCodexConfigDisablesBenchmarkWebSearch(t *testing.T) {
 				project.Config.Agents.Codex.AgentSpecific = map[string]any{config.CodexWebSearchKey: tc.passthrough}
 			}
 
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 				t.Fatalf("writeCodexConfig: %v", err)
 			}
 			output := readCodexConfig(t, root)
@@ -471,7 +471,7 @@ func TestBuildCodexConfigAgentSpecific(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestBuildCodexConfigAgentSpecificOverrides(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -560,7 +560,7 @@ func TestBuildCodexConfigRejectsAgentSpecificDispatchServerOverride(t *testing.T
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil || !strings.Contains(err.Error(), "agent-layer is reserved for Agent Dispatch") {
 		t.Fatalf("error = %v, want reserved Agent Dispatch server rejection", err)
 	}
@@ -596,7 +596,7 @@ func TestBuildCodexConfigAgentSpecificRootOverridesRemainTopLevelWithManagedMCP(
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -654,7 +654,7 @@ func TestWriteCodexConfigStatuslineEnabledPreservesSource(t *testing.T) {
 	if err := os.WriteFile(sourcePath, []byte(edited), 0o600); err != nil {
 		t.Fatalf("edit codex statusline source: %v", err)
 	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	preserved, err := os.ReadFile(sourcePath) // #nosec G304 -- test-controlled path.
@@ -675,7 +675,7 @@ func TestWriteCodexConfigStatuslineEnabledPreservesSource(t *testing.T) {
 func TestWriteCodexConfigStatuslineEnabledMissingSourceErrors(t *testing.T) {
 	t.Parallel()
 	enabled := true
-	err := writeCodexConfig(RealSystem{}, t.TempDir(), &config.ProjectConfig{
+	err := writeCodexConfig(realSystem{}, t.TempDir(), &config.ProjectConfig{
 		Config: config.Config{
 			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 			Agents:    config.AgentsConfig{Codex: config.CodexConfig{Statusline: &enabled}},
@@ -696,7 +696,7 @@ func TestBuildCodexConfigDefaultStatuslineIncludesWeeklyLimitOnly(t *testing.T) 
 	}
 	writeCodexStatuslineSource(t, root, string(templateBytes))
 	enabled := true
-	output, err := buildCodexConfigWithSystem(RealSystem{}, root, &config.ProjectConfig{
+	output, err := buildCodexConfigWithSystem(realSystem{}, root, &config.ProjectConfig{
 		Config: config.Config{
 			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 			Agents:    config.AgentsConfig{Codex: config.CodexConfig{Statusline: &enabled}},
@@ -741,7 +741,7 @@ func TestBuildCodexConfigAgentSpecificStatuslineWinsOverSource(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, root, project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, root, project)
 	if err != nil {
 		t.Fatalf("buildCodexConfig: %v", err)
 	}
@@ -781,7 +781,7 @@ func TestBuildCodexConfigStatuslineMergePreservesUnrelatedTUIKeys(t *testing.T) 
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, root, project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, root, project)
 	if err != nil {
 		t.Fatalf("buildCodexConfig: %v", err)
 	}
@@ -815,7 +815,7 @@ func TestBuildCodexConfigStatuslineDisabledPreservesUnrelatedTUIKeys(t *testing.
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("buildCodexConfig: %v", err)
 	}
@@ -848,7 +848,7 @@ func TestBuildCodexConfigStatuslineDisabledPreservesExplicitAgentSpecificStatusl
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("buildCodexConfig: %v", err)
 	}
@@ -872,7 +872,7 @@ func TestBuildCodexConfigStatuslineSourceInvalidOrMissingFails(t *testing.T) {
 			writeCodexStatuslineSource(t, root, tt.content)
 			enabled := true
 
-			_, err := buildCodexConfigWithSystem(RealSystem{}, root, &config.ProjectConfig{
+			_, err := buildCodexConfigWithSystem(realSystem{}, root, &config.ProjectConfig{
 				Config: config.Config{
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 					Agents:    config.AgentsConfig{Codex: config.CodexConfig{Statusline: &enabled}},
@@ -902,7 +902,7 @@ func TestBuildCodexConfigStatuslineSourceUnrelatedKeysFail(t *testing.T) {
 			writeCodexStatuslineSource(t, root, tt.content)
 			enabled := true
 
-			_, err := buildCodexConfigWithSystem(RealSystem{}, root, &config.ProjectConfig{
+			_, err := buildCodexConfigWithSystem(realSystem{}, root, &config.ProjectConfig{
 				Config: config.Config{
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 					Agents:    config.AgentsConfig{Codex: config.CodexConfig{Statusline: &enabled}},
@@ -935,7 +935,7 @@ func TestBuildCodexConfigStatuslineSourceNonStringListFails(t *testing.T) {
 			writeCodexStatuslineSource(t, root, tt.content)
 			enabled := true
 
-			_, err := buildCodexConfigWithSystem(RealSystem{}, root, &config.ProjectConfig{
+			_, err := buildCodexConfigWithSystem(realSystem{}, root, &config.ProjectConfig{
 				Config: config.Config{
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 					Agents:    config.AgentsConfig{Codex: config.CodexConfig{Statusline: &enabled}},
@@ -971,7 +971,7 @@ func TestBuildCodexConfigStatuslineNonTableAgentSpecificTUIFails(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, root, project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, root, project)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -1002,7 +1002,7 @@ func TestBuildCodexConfigUnsupportedHeaderPlaceholder(t *testing.T) {
 		Env: map[string]string{"TOKEN": "abc"},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -1087,7 +1087,7 @@ func TestBuildCodexConfigMissingEnv(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -1122,7 +1122,7 @@ func TestWriteCodexConfig(t *testing.T) {
 		},
 		Env: map[string]string{},
 	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig error: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".codex", "config.toml")); err != nil {
@@ -1165,7 +1165,7 @@ func TestBuildCodexConfigMultipleServers(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1199,7 +1199,7 @@ func TestBuildCodexConfigUnsupportedTransport(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil {
 		t.Fatalf("expected error for unsupported transport")
 	}
@@ -1229,7 +1229,7 @@ func TestBuildCodexConfigStdioMissingCommandEnv(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil {
 		t.Fatalf("expected error for missing command env var")
 	}
@@ -1260,7 +1260,7 @@ func TestBuildCodexConfigStdioMissingArgEnv(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil {
 		t.Fatalf("expected error for missing arg env var")
 	}
@@ -1291,7 +1291,7 @@ func TestBuildCodexConfigStdioMissingEnvVarEnv(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	_, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	_, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err == nil {
 		t.Fatalf("expected error for missing env var env")
 	}
@@ -1323,7 +1323,7 @@ func TestBuildCodexConfigDisableBrowserFeatures(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), project)
+	output, err := buildCodexConfigWithSystem(realSystem{}, t.TempDir(), project)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1359,7 +1359,7 @@ func TestCodexSyncCreatesPrivateHomePreservesExistingMode(t *testing.T) {
 			}
 			before = info.Mode().Perm()
 		}
-		if err := writeCodexConfigWithCLISettings(RealSystem{}, root, &config.ProjectConfig{Root: root}, true); err != nil {
+		if err := writeCodexConfigWithCLISettings(realSystem{}, root, &config.ProjectConfig{Root: root}, true); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(home)
@@ -1390,7 +1390,7 @@ func TestCodexRulesCreatesPrivateHomePreservesExistingMode(t *testing.T) {
 			}
 			before = info.Mode().Perm()
 		}
-		if err := writeCodexRules(RealSystem{}, root, &config.ProjectConfig{Root: root}); err != nil {
+		if err := writeCodexRules(realSystem{}, root, &config.ProjectConfig{Root: root}); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(home)

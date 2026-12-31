@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -17,7 +16,7 @@ func grokChimeHookPath(root string) string {
 	return filepath.Join(root, projection.GrokChimeHookPath)
 }
 
-func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) error {
+func writeGrokChimeHook(sys system, root string, project *config.ProjectConfig) error {
 	if !config.NotificationsChimeEnabled(project.Config) {
 		return cleanGrokChimeHook(sys, root)
 	}
@@ -31,10 +30,7 @@ func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) 
 
 	path := grokChimeHookPath(root)
 	dir := filepath.Dir(path)
-	if err := ensureGrokChimePathContained(sys, root, dir); err != nil {
-		return err
-	}
-	if err := ensureGrokChimePathContained(sys, root, path); err != nil {
+	if err := ensureChimePathContained(sys, root, path, messages.SyncGrokChimeHookConflictFmt); err != nil {
 		return err
 	}
 	info, err := sys.Lstat(path)
@@ -69,7 +65,7 @@ func writeGrokChimeHook(sys System, root string, project *config.ProjectConfig) 
 	return nil
 }
 
-func cleanGrokChimeHook(sys System, root string) error {
+func cleanGrokChimeHook(sys system, root string) error {
 	target, exists, err := existingChimeCleanupTarget(sys, root, projection.GrokChimeHookPath)
 	if err != nil {
 		return err
@@ -106,10 +102,4 @@ func cleanGrokChimeHook(sys System, root string) error {
 		return fmt.Errorf(messages.SyncRemoveFailedFmt, dir, err)
 	}
 	return nil
-}
-
-func ensureGrokChimePathContained(sys System, root string, target string) error {
-	relDir := path.Dir(projection.GrokChimeHookPath)
-	return ensureChimePathContained(sys, root, target, path.Dir(relDir), path.Base(relDir),
-		"grok chime hook path points outside "+relDir+": %s", messages.SyncGrokChimeHookConflictFmt)
 }

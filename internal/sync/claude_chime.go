@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -45,7 +46,7 @@ func appendClaudeChimeStopHook(existing any) []any {
 // the normal settings regeneration path will not run. A symlinked settings
 // path is left alone unless it holds the hook, which fails instead of
 // rewriting a file outside the repository.
-func cleanClaudeChimeHook(sys System, root string) error {
+func cleanClaudeChimeHook(sys system, root string) error {
 	target, exists, err := existingChimeCleanupTarget(sys, root, projection.ClaudeSettingsPath)
 	if err != nil {
 		return err
@@ -61,7 +62,7 @@ func cleanClaudeChimeHook(sys System, root string) error {
 	if !containsChimeCommandText(string(data), agentLayerClaudeChimeCommand) {
 		return nil
 	}
-	settings, err := decodeHookDocument(data)
+	settings, err := decodeJSONObject(data)
 	if err != nil {
 		return fmt.Errorf("invalid Claude settings %s: %w", path, err)
 	}
@@ -75,7 +76,7 @@ func cleanClaudeChimeHook(sys System, root string) error {
 	if err := target.checkWritable(); err != nil {
 		return err
 	}
-	out, err := sys.MarshalIndent(settings, "", "  ")
+	out, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalClaudeSettingsFailedFmt, err)
 	}

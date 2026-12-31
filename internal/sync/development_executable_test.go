@@ -11,36 +11,11 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
-	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
-
-// developmentBoundarySystem invalidates a previously valid source only after acquiring the sync lock.
-type developmentBoundarySystem struct {
-	RealSystem
-	source      string
-	invalidated bool
-	writes      int
-}
-
-func (s *developmentBoundarySystem) Flock(fd, how int) error {
-	if err := s.RealSystem.Flock(fd, how); err != nil {
-		return err
-	}
-	if how&unix.LOCK_EX != 0 && !s.invalidated {
-		s.invalidated = true
-		return os.Remove(s.source)
-	}
-	return nil
-}
-
-func (s *developmentBoundarySystem) WriteFileAtomic(string, []byte, os.FileMode) error {
-	s.writes++
-	return errors.New("unexpected projection write")
-}
 
 func TestSyncRechecksDevelopmentAfterAcquiringLock(t *testing.T) {
 	project := builtInProject(t)
@@ -61,10 +36,19 @@ func TestSyncRechecksDevelopmentAfterAcquiringLock(t *testing.T) {
 	if err := versiondispatch.ValidateDevelopmentExecutable(root); err != nil {
 		t.Fatal(err)
 	}
-	sys := &developmentBoundarySystem{source: source}
-	_, err := RunWithProject(sys, root, project)
-	if !errors.Is(err, os.ErrNotExist) || !sys.invalidated || sys.writes != 0 {
-		t.Fatalf("projection boundary: error=%v invalidated=%v writes=%d", err, sys.invalidated, sys.writes)
+	sys := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(path string, _ []byte, _ os.FileMode) error {
+		t.Errorf("unexpected projection write to %s", path)
+		return nil
+	}}
+	err := withProjectSyncLock(t.Context(), root, func() error {
+		if err := os.Remove(source); err != nil {
+			return err
+		}
+		_, err := PolicyForEnv(nil).runLockedProjectForWorkspace(t.Context(), sys, root, "", project)
+		return err
+	})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "selected development executable") {
+		t.Fatalf("projection boundary error = %v", err)
 	}
 }
 
@@ -95,7 +79,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 			}
 			// Prove the complete fixture can sync and change both operator files.
 			writeMarkers()
-			if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+			if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 				t.Fatalf("valid-source control sync: %v", err)
 			}
 			for _, path := range paths {
@@ -124,7 +108,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 			}
 			writeMarkers()
 			check := func() error {
-				_, syncErr := RunWithProject(RealSystem{}, root, project)
+				_, syncErr := RunWithProject(realSystem{}, root, project)
 				// Check writes even when sync fails at a later projection boundary.
 				for _, path := range paths {
 					data, err := fsutil.ReadRegularFile(path)
@@ -138,7 +122,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 				if syncErr == nil || !strings.Contains(syncErr.Error(), "selected development executable") {
 					return fmt.Errorf("sync did not reject unusable dev source: %v", syncErr)
 				}
-				if err := writeCodexConfigWithCLISettings(RealSystem{}, root, project, true); err == nil || !strings.Contains(err.Error(), "selected development executable") {
+				if err := writeCodexConfigWithCLISettings(realSystem{}, root, project, true); err == nil || !strings.Contains(err.Error(), "selected development executable") {
 					return errors.New("direct projection accepted unusable dev source")
 				}
 				if command, err := herdrCommand("codex", root); err == nil {
@@ -199,7 +183,7 @@ func TestLegacyBypassDoesNotSelectDevelopmentProjections(t *testing.T) {
 				t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 				t.Setenv("AL_DEV_SOURCE_ROOT", "")
 				t.Setenv("AL_DEV_EXECUTABLE", source)
-				if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+				if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 					t.Fatalf("legacy bypass sync: %v", err)
 				}
 				command := mustHerdRCommand(t, "codex", root)

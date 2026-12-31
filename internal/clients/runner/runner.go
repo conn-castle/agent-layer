@@ -89,7 +89,7 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 	var project *config.ProjectConfig
 	var result *sync.Result
 	policy := sync.PolicyForEnv(nil)
-	err = policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	err = policy.WithLockedProjectForWorkspace(ctx, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		if err := ensureEnabled(name, enabled(&loaded.Config)); err != nil {
 			return err
 		}
@@ -100,7 +100,7 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 		// Sync writes in steps without rollback. Once it starts, let it finish
 		// updating generated files and the linked worktree stamp under the lock.
 		var runErr error
-		result, runErr = policy.EnsureLockedProjectForWorkspace(context.WithoutCancel(ctx), sync.RealSystem{}, configRoot, workspaceRoot, loaded)
+		result, runErr = policy.EnsureLockedProjectForWorkspace(context.WithoutCancel(ctx), configRoot, workspaceRoot, loaded)
 		if runErr != nil {
 			return runErr
 		}

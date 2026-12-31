@@ -815,7 +815,7 @@ func prepareProjection(ctx context.Context, project *config.ProjectConfig, confi
 	}
 	// Sync writes in steps without rollback. Once it starts, let it finish
 	// updating generated files and the linked worktree stamp under the lock.
-	result, err := policy.EnsureLockedProjectForWorkspace(context.WithoutCancel(ctx), sync.RealSystem{}, configRoot, workspaceRoot, project)
+	result, err := policy.EnsureLockedProjectForWorkspace(context.WithoutCancel(ctx), configRoot, workspaceRoot, project)
 	if err != nil {
 		return syncRunExitError(err)
 	}
@@ -876,9 +876,9 @@ func prepareTargetProjection(project *config.ProjectConfig, workspaceRoot string
 
 	var err error
 	if target.SharedSkillProject {
-		err = sync.WriteAgentSkills(sync.RealSystem{}, projectionRoot, project.Skills)
+		err = sync.WriteAgentSkills(projectionRoot, project.Skills)
 	} else {
-		err = sync.WriteClaudeSkills(sync.RealSystem{}, projectionRoot, project.Skills)
+		err = sync.WriteClaudeSkills(projectionRoot, project.Skills)
 	}
 	if err != nil {
 		return "", syncRunExitError(err)

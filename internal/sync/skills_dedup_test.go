@@ -142,7 +142,7 @@ func TestSkillProjectionDoesNotDuplicateEnabledClientDiscovery(t *testing.T) {
 					projectionSkill(t, "beta", projectionManifest("beta")),
 				},
 			}
-			if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+			if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 				t.Fatalf("RunWithProject: %v", err)
 			}
 

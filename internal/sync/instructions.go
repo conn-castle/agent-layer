@@ -43,11 +43,11 @@ const ClaudeInstructionsTarget = "../AGENTS.md"
 // was retired in 0.10.2 and agy reads AGENTS.md. The v0.10.2 migration's
 // `f-delete-orphan-gemini-md` op removes any leftover GEMINI.md from
 // pre-0.10.2 repos.
-func writeInstructionShims(sys System, root string, instructions []config.InstructionFile) error {
+func writeInstructionShims(sys system, root string, instructions []config.InstructionFile) error {
 	return writeInstructionShimsForWorkspace(sys, root, root, instructions)
 }
 
-func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot string, instructions []config.InstructionFile) error {
+func writeInstructionShimsForWorkspace(sys system, configRoot, workspaceRoot string, instructions []config.InstructionFile) error {
 	header := instructionHeaderForWorkspace(configRoot, workspaceRoot)
 	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
 		return err
@@ -78,7 +78,7 @@ func writeInstructionShimsForWorkspace(sys System, configRoot, workspaceRoot str
 // writeClaudeInstructionsWithHeader shares the canonical file with Claude.
 // Muse warns about distinct AGENTS.md and CLAUDE.md files even when their
 // contents match.
-func writeClaudeInstructionsWithHeader(sys System, root string, header string, instructions []config.InstructionFile) error {
+func writeClaudeInstructionsWithHeader(sys system, root string, header string, instructions []config.InstructionFile) error {
 	path := filepath.Join(root, ClaudeInstructionsPath)
 	dir := filepath.Dir(path)
 	existingLink, err := inspectClaudeInstructionDestination(sys, root)
@@ -126,7 +126,7 @@ func writeClaudeInstructionsWithHeader(sys System, root string, header string, i
 // the path. Missing destinations are allowed so callers can abort before
 // mutating AGENTS.md when an existing unmanaged file would block the later
 // write.
-func inspectClaudeInstructionDestination(sys System, root string) (existingLink bool, err error) {
+func inspectClaudeInstructionDestination(sys system, root string) (existingLink bool, err error) {
 	path := filepath.Join(root, ClaudeInstructionsPath)
 	info, err := sys.Lstat(path)
 	if err != nil {
@@ -158,7 +158,7 @@ func inspectClaudeInstructionDestination(sys System, root string) (existingLink 
 }
 
 // Legacy cleanup owns only ordinary repository paths, never user symlinks.
-func cleanClaudeRulesInstructions(sys System, root string) error {
+func cleanClaudeRulesInstructions(sys system, root string) error {
 	path := root
 	for _, part := range []string{claudeDirectory, "rules", "agent-layer.md"} {
 		path = filepath.Join(path, part)
@@ -176,7 +176,7 @@ func cleanClaudeRulesInstructions(sys System, root string) error {
 	return removeGeneratedInstructionShim(sys, path)
 }
 
-func writeInstructionFileWithHeader(sys System, path string, header string, instructions []config.InstructionFile) error {
+func writeInstructionFileWithHeader(sys system, path string, header string, instructions []config.InstructionFile) error {
 	content := buildInstructionShimWithHeader(header, instructions)
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
@@ -226,7 +226,7 @@ func buildInstructionShimWithHeader(header string, instructions []config.Instruc
 // Codex reads root AGENTS.md as project instructions. When CODEX_HOME points at
 // repo-local .codex, .codex/AGENTS.md is loaded as home-level instructions and
 // duplicates the project document.
-func cleanCodexInstructions(sys System, root string) error {
+func cleanCodexInstructions(sys system, root string) error {
 	codexDir := filepath.Join(root, ".codex")
 	if checkCodexDir(sys, root, codexDir) == nil {
 		return removeGeneratedInstructionShim(sys, filepath.Join(codexDir, "AGENTS.md"))
@@ -236,11 +236,11 @@ func cleanCodexInstructions(sys System, root string) error {
 
 // cleanClaudeRootInstructions removes a generated root CLAUDE.md. Claude Code
 // reads `.claude/CLAUDE.md`; a leftover root copy is still loaded by Grok.
-func cleanClaudeRootInstructions(sys System, root string) error {
+func cleanClaudeRootInstructions(sys system, root string) error {
 	return removeGeneratedInstructionShim(sys, filepath.Join(root, "CLAUDE.md"))
 }
 
-func removeGeneratedInstructionShim(sys System, path string) error {
+func removeGeneratedInstructionShim(sys system, path string) error {
 	isGenerated, err := hasGeneratedMarker(sys, path)
 	if err != nil {
 		return err
@@ -256,7 +256,7 @@ func removeGeneratedInstructionShim(sys System, path string) error {
 
 // hasGeneratedMarker reports whether path is a regular generated instruction
 // shim. Symlinks and other non-regular paths are never classified as generated.
-func hasGeneratedMarker(sys System, path string) (bool, error) {
+func hasGeneratedMarker(sys system, path string) (bool, error) {
 	info, err := sys.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {

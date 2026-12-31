@@ -172,7 +172,7 @@ func TestHerdRHookWritersRejectSymlinkedProviderDirectories(t *testing.T) {
 			if err := os.Symlink(outside, path); err != nil {
 				t.Fatal(err)
 			}
-			if err := ensureHerdRHookPathContained(RealSystem{}, root, filepath.Join(path, "agent-layer-herdr.json")); err == nil {
+			if err := ensureHerdRHookPathContained(realSystem{}, root, filepath.Join(path, "agent-layer-herdr.json")); err == nil {
 				t.Fatal("symlinked HerdR hook directory was accepted")
 			}
 		})
@@ -198,7 +198,7 @@ func TestProviderRecoveryProjectionPreservesUserHooksOnResyncAndDisable(t *testi
 				t.Fatal(err)
 			}
 			for range 2 {
-				if err := writeProviderHerdRHook(RealSystem{}, root, provider, event, mustHerdRCommand(t, provider)); err != nil {
+				if err := writeProviderHerdRHook(realSystem{}, root, provider, event, mustHerdRCommand(t, provider)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -210,7 +210,7 @@ func TestProviderRecoveryProjectionPreservesUserHooksOnResyncAndDisable(t *testi
 				t.Fatalf("resync lost or duplicated hooks: %s", data)
 			}
 			for range 2 {
-				if err := cleanProviderHerdRHook(RealSystem{}, root, provider); err != nil {
+				if err := cleanProviderHerdRHook(realSystem{}, root, provider); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -286,16 +286,16 @@ func TestHerdRHookFiles(t *testing.T) {
 		{
 			name:  "antigravity",
 			path:  filepath.Join(".agy", "config", "hooks.json"),
-			write: func(root string) error { return writeAgyHerdRHook(RealSystem{}, root) },
-			clean: func(root string) error { return cleanAgyHerdRHook(RealSystem{}, root) },
+			write: func(root string) error { return writeAgyHerdRHook(realSystem{}, root) },
+			clean: func(root string) error { return cleanAgyHerdRHook(realSystem{}, root) },
 		},
 		{
 			name: "grok",
 			path: filepath.Join(".grok", "hooks", "agent-layer-herdr.json"),
 			write: func(root string) error {
-				return writeProviderHerdRHook(RealSystem{}, root, herdrGrokProvider, "SessionStart", "exec al hook herdr grok # agent-layer-herdr")
+				return writeProviderHerdRHook(realSystem{}, root, herdrGrokProvider, "SessionStart", "exec al hook herdr grok # agent-layer-herdr")
 			},
-			clean: func(root string) error { return cleanProviderHerdRHook(RealSystem{}, root, herdrGrokProvider) },
+			clean: func(root string) error { return cleanProviderHerdRHook(realSystem{}, root, herdrGrokProvider) },
 		},
 	} {
 		t.Run(tc.name+"/insert", func(t *testing.T) {
@@ -352,10 +352,10 @@ func TestHerdRJSONCleanup(t *testing.T) {
 	const agy = `"agent-layer-herdr":{},`
 	for _, tc := range []struct {
 		path, input, owned string
-		clean              func(System, string) error
+		clean              func(system, string) error
 	}{
 		{".claude/settings.json", mixed, managed, cleanClaudeHerdRHook},
-		{".grok/hooks/agent-layer-herdr.json", mixed, managed, func(sys System, root string) error {
+		{".grok/hooks/agent-layer-herdr.json", mixed, managed, func(sys system, root string) error {
 			return cleanProviderHerdRHook(sys, root, herdrGrokProvider)
 		}},
 		{".agy/config/hooks.json", `{` + agy + `"user":` + user + `}`, agy, cleanAgyHerdRHook},
@@ -370,7 +370,7 @@ func TestHerdRJSONCleanup(t *testing.T) {
 			if err := os.WriteFile(path, []byte(escaped), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := tc.clean(RealSystem{}, root); err != nil {
+			if err := tc.clean(realSystem{}, root); err != nil {
 				t.Fatal(err)
 			}
 			cleaned := readTestFile(t, path)
@@ -382,7 +382,7 @@ func TestHerdRJSONCleanup(t *testing.T) {
 				json.Unmarshal([]byte(strings.Replace(tc.input, tc.owned, "", 1)), &want) != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %#v, want %#v", got, want)
 			}
-			sys := &MockSystem{Fallback: RealSystem{},
+			sys := &MockSystem{system: realSystem{},
 				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
 				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
 			}
@@ -415,11 +415,11 @@ func TestCodexHerdRExpandsExistingSessionStartAssignment(t *testing.T) {
 [hooks]
 SessionStart = [{ matcher = "startup", hooks = [{ type = "command", command = "echo user-start", timeout = 3 }] }]
 `)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("second writeCodexConfig: %v", err)
 	}
 	if second := readCodexConfig(t, root); second != first {
@@ -504,7 +504,7 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 			root := t.TempDir()
 			writeExistingCodexConfig(t, root, tc.existing)
 			project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled, AgentSpecific: tc.agentSpecific}}}, Env: map[string]string{}}
-			err := writeCodexConfig(RealSystem{}, root, project)
+			err := writeCodexConfig(realSystem{}, root, project)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("writeCodexConfig error = %v, want %q", err, tc.wantError)
@@ -518,7 +518,7 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := readCodexConfig(t, root)
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+			if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 				t.Fatal(err)
 			}
 			if second := readCodexConfig(t, root); second != first {
@@ -543,7 +543,7 @@ UserPromptSubmit = [{ matcher = "prompt", hooks = [{ type = "command", command =
 	writeExistingCodexConfig(t, root, user)
 	project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled}}}, Env: map[string]string{}}
 	for range 2 {
-		if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+		if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -656,7 +656,7 @@ func TestCodexHerdRPreservesAgentSpecificSessionStartAcrossResyncs(t *testing.T)
 
 			var previous string
 			for i := range 3 {
-				if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+				if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 					t.Fatalf("sync %d: %v", i, err)
 				}
 				content := readCodexConfig(t, root)
@@ -670,7 +670,7 @@ func TestCodexHerdRPreservesAgentSpecificSessionStartAcrossResyncs(t *testing.T)
 
 			project.Config.Agents.Codex.AgentSpecific = userSessionStart("echo user-edited")
 			for i := range 2 {
-				if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+				if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 					t.Fatalf("edited sync %d: %v", i, err)
 				}
 				content := readCodexConfig(t, root)
@@ -703,7 +703,7 @@ func TestCodexEmptySessionStartReleaseRegression(t *testing.T) {
 			}},
 		},
 	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+	if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 		t.Fatalf("valid empty SessionStart prevents sync: %v", err)
 	}
 	assertCodexManagedHookEvents(t, readCodexConfig(t, root), true, false, nil)
@@ -767,10 +767,10 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 					for i := range 3 {
 						var err error
 						if herdR {
-							err = writeCodexConfig(RealSystem{}, root, project)
+							err = writeCodexConfig(realSystem{}, root, project)
 						} else {
 							// Codex disabled with VS Code enabled still projects shared settings.
-							err = writeCodexConfigWithCLISettings(RealSystem{}, root, project, false)
+							err = writeCodexConfigWithCLISettings(realSystem{}, root, project, false)
 						}
 						if err != nil {
 							t.Fatalf("%s sync %d: %v", step, i, err)
@@ -797,7 +797,7 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 				syncUntilStable(t, "codex re-enabled", true)
 
 				codexEnabled = false
-				if err := cleanCodexChimeHook(RealSystem{}, root); err != nil {
+				if err := cleanCodexChimeHook(realSystem{}, root); err != nil {
 					t.Fatalf("clean disabled codex hooks: %v", err)
 				}
 				content := readCodexConfig(t, root)
@@ -855,7 +855,7 @@ Stop = [{ hooks = [{ type = "command", command = "echo old-stop" }] }]
 				writeExistingCodexConfig(t, root, content)
 				var previous string
 				for i := range 2 {
-					if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
+					if err := writeCodexConfig(realSystem{}, root, project); err != nil {
 						t.Fatalf("sync %d: %v", i, err)
 					}
 					output := readCodexConfig(t, root)

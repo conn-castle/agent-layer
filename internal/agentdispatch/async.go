@@ -294,7 +294,7 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 	var version string
 	var prompt []byte
 	policy := sync.PolicyForEnv(opts.Env)
-	err := policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
+	err := policy.WithLockedProjectForWorkspace(ctx, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr

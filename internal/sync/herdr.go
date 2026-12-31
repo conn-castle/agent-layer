@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -71,21 +69,14 @@ func canonicalHerdRDevelopmentExecutable(roots ...string) (string, error) {
 	if len(roots) == 0 {
 		return "", nil
 	}
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(roots...); err != nil {
+		return "", err
+	}
 	executable := versiondispatch.DevelopmentExecutableForRoots(roots...)
 	if executable == "" {
 		return "", nil
 	}
-	if !filepath.IsAbs(executable) {
-		return "", errors.New("development executable must be absolute")
-	}
 	canonical, err := filepath.EvalSymlinks(executable)
-	if err == nil {
-		var info os.FileInfo
-		info, err = os.Stat(canonical) // #nosec G703 -- explicit development selection; metadata only, never opened or written.
-		if err == nil {
-			err = fsutil.RequireExecutable(canonical, info)
-		}
-	}
 	if err != nil {
 		return "", fmt.Errorf("selected development executable %q is missing or unusable: %w", executable, err)
 	}
@@ -151,21 +142,6 @@ func removeManagedHandlers(value any) ([]any, bool, error) {
 	return filterHookGroupHandlers(entries, isHerdRHandler, nil)
 }
 
-// decodeHookDocument preserves user numbers when adding or removing managed hooks.
-func decodeHookDocument(data []byte) (map[string]any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var document map[string]any
-	if err := decoder.Decode(&document); err != nil {
-		return nil, err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, errors.New("trailing data after JSON value")
-	}
-	return document, nil
-}
-
 // Preserve diagnostics for malformed files bearing the literal marker. Only
 // decoded handlers or keys establish ownership for cleanup.
 func herdrCleanupDiagnostic(data []byte, err error) error {
@@ -175,7 +151,7 @@ func herdrCleanupDiagnostic(data []byte, err error) error {
 	return err
 }
 
-func cleanClaudeHerdRHook(sys System, root string) error {
+func cleanClaudeHerdRHook(sys system, root string) error {
 	target, exists, err := existingChimeCleanupTarget(sys, root, projection.ClaudeSettingsPath)
 	if err != nil || !exists {
 		return err
@@ -185,7 +161,7 @@ func cleanClaudeHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	settings, err := decodeHookDocument(data)
+	settings, err := decodeJSONObject(data)
 	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Claude settings %s: %w", path, err))
 	}
@@ -211,28 +187,21 @@ func cleanClaudeHerdRHook(sys System, root string) error {
 	if err := target.checkWritable(); err != nil {
 		return err
 	}
-	output, err := sys.MarshalIndent(settings, "", "  ")
+	output, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
 	}
 	return sys.WriteFileAtomic(path, append(output, '\n'), target.mode)
 }
 
-func writeAgyHerdRHook(sys System, root string) error {
+func writeAgyHerdRHook(sys system, root string) error {
 	path := filepath.Join(root, ".agy", "config", "hooks.json")
 	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
 		return err
 	}
-	document := map[string]any{}
-	data, err := sys.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
-	}
-	if len(bytes.TrimSpace(data)) > 0 {
-		document, err = decodeHookDocument(data)
-		if err != nil || document == nil {
-			return fmt.Errorf("invalid Antigravity hooks %s", path)
-		}
+	document, err := readJSONObjectFile(sys, path, "Antigravity hooks")
+	if err != nil {
+		return err
 	}
 	// Shared main-checkout Antigravity hooks stay independent of worktree-rooted
 	// development executables so main and sibling worktrees never exec a deleted
@@ -242,7 +211,7 @@ func writeAgyHerdRHook(sys System, root string) error {
 		return err
 	}
 	document[agentLayerHerdRMarker] = map[string]any{herdrEnabledKey: true, "PreInvocation": []any{herdrHandler(command)}}
-	encoded, err := sys.MarshalIndent(document, "", "  ")
+	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -252,11 +221,11 @@ func writeAgyHerdRHook(sys System, root string) error {
 	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
 }
 
-func cleanAgyHerdRHook(sys System, root string) error {
+func cleanAgyHerdRHook(sys system, root string) error {
 	path := filepath.Join(root, ".agy", "config", "hooks.json")
 	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
 		// Never follow, rewrite, or remove a user-managed symlinked path.
-		if errors.Is(err, errHerdRHookPathConflict) {
+		if _, conflict := errors.AsType[*pathConflictError](err); conflict {
 			return nil
 		}
 		return err
@@ -268,7 +237,7 @@ func cleanAgyHerdRHook(sys System, root string) error {
 	if err != nil {
 		return err
 	}
-	document, err := decodeHookDocument(data)
+	document, err := decodeJSONObject(data)
 	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid Antigravity hooks %s: %w", path, err))
 	}
@@ -279,7 +248,7 @@ func cleanAgyHerdRHook(sys System, root string) error {
 	if len(document) == 0 {
 		return sys.Remove(path)
 	}
-	encoded, err := sys.MarshalIndent(document, "", "  ")
+	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -293,26 +262,19 @@ func providerHerdRHookPath(root, provider string) string {
 	return filepath.Join(root, ".github", "hooks", "agent-layer-herdr.json")
 }
 
-func writeProviderHerdRHook(sys System, root, provider, event, command string) error {
+func writeProviderHerdRHook(sys system, root, provider, event, command string) error {
 	path := providerHerdRHookPath(root, provider)
 	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
 		return err
 	}
-	document := map[string]any{}
-	data, err := sys.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
+	document, err := readJSONObjectFile(sys, path, provider+" HerdR hooks")
+	if err != nil {
 		return err
-	}
-	if len(bytes.TrimSpace(data)) > 0 {
-		document, err = decodeHookDocument(data)
-		if err != nil || document == nil {
-			return fmt.Errorf("invalid %s HerdR hooks %s", provider, path)
-		}
 	}
 	if err := injectEventHook(document, event, command); err != nil {
 		return fmt.Errorf("update %s HerdR hooks %s: %w", provider, path, err)
 	}
-	encoded, err := sys.MarshalIndent(document, "", "  ")
+	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -322,11 +284,11 @@ func writeProviderHerdRHook(sys System, root, provider, event, command string) e
 	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
 }
 
-func cleanProviderHerdRHook(sys System, root, provider string) error {
+func cleanProviderHerdRHook(sys system, root, provider string) error {
 	path := providerHerdRHookPath(root, provider)
 	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
 		// Never follow, rewrite, or remove a user-managed symlinked path.
-		if errors.Is(err, errHerdRHookPathConflict) {
+		if _, conflict := errors.AsType[*pathConflictError](err); conflict {
 			return nil
 		}
 		return err
@@ -338,8 +300,8 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 	if err != nil {
 		return err
 	}
-	document, err := decodeHookDocument(data)
-	if err != nil || document == nil {
+	document, err := decodeJSONObject(data)
+	if err != nil {
 		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid %s HerdR hooks %s", provider, path))
 	}
 	hooks, ok := document[hooksKey].(map[string]any)
@@ -382,36 +344,19 @@ func cleanProviderHerdRHook(sys System, root, provider string) error {
 			return sys.Remove(path)
 		}
 	}
-	encoded, err := sys.MarshalIndent(document, "", "  ")
+	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return err
 	}
 	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
 }
 
-var errHerdRHookPathConflict = errors.New("HerdR hook path conflict")
-
-// ensureHerdRHookPathContained rejects a hook path outside root, or one reached
-// through a symlinked or non-directory parent, or whose existing final entry is
-// a symlink or non-regular file, so writes and cleanup never follow user links.
-func ensureHerdRHookPathContained(sys System, root, path string) error {
-	root = filepath.Clean(root)
-	path = filepath.Clean(path)
-	rel, err := filepath.Rel(root, path)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
-		return fmt.Errorf("HerdR hook path is outside the project: %s", path)
-	}
-	for directory := filepath.Dir(path); directory != root; directory = filepath.Dir(directory) {
-		info, err := sys.Lstat(directory)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf(messages.InstallFailedStatFmt, directory, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("%w: %s", errHerdRHookPathConflict, directory)
-		}
+// ensureHerdRHookPathContained rejects a hook path reached through a symlinked
+// or non-directory parent, or whose existing final entry is a symlink or
+// non-regular file, so writes and cleanup never follow user links.
+func ensureHerdRHookPathContained(sys system, root, path string) error {
+	if err := requireContainedPath(sys, root, path, rejectLinks); err != nil {
+		return fmt.Errorf("HerdR hook %s: %w", path, err)
 	}
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {
@@ -421,7 +366,7 @@ func ensureHerdRHookPathContained(sys System, root, path string) error {
 		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: %s", errHerdRHookPathConflict, path)
+		return fmt.Errorf("HerdR hook %s: %w", path, &pathConflictError{path: path})
 	}
 	return nil
 }

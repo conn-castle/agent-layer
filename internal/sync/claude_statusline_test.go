@@ -56,7 +56,7 @@ func TestWriteClaudeStatusline_EnabledCopiesEditedSourceToNewPath(t *testing.T) 
 	const edited = "#!/usr/bin/env bash\necho my custom status\n"
 	writeSourceStatusline(t, root, edited)
 
-	if err := writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject()); err != nil {
+	if err := writeClaudeStatusline(realSystem{}, root, enabledStatuslineProject()); err != nil {
 		t.Fatalf("writeClaudeStatusline: %v", err)
 	}
 
@@ -80,7 +80,7 @@ func TestWriteClaudeStatusline_EnabledMissingNewSourceErrors(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 
-	err := writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject())
+	err := writeClaudeStatusline(realSystem{}, root, enabledStatuslineProject())
 	if err == nil || !strings.Contains(err.Error(), "the custom status bar script is enabled") {
 		t.Fatalf("expected missing-source error, got %v", err)
 	}
@@ -92,7 +92,7 @@ func TestWriteClaudeStatusline_MigratesLegacySourceWhenNewMissing(t *testing.T) 
 	const legacy = "#!/usr/bin/env bash\necho legacy edit\n"
 	writeLegacySourceStatusline(t, root, legacy)
 
-	if err := writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject()); err != nil {
+	if err := writeClaudeStatusline(realSystem{}, root, enabledStatuslineProject()); err != nil {
 		t.Fatalf("writeClaudeStatusline: %v", err)
 	}
 
@@ -120,7 +120,7 @@ func TestWriteClaudeStatusline_BothSourcesUsesNewAndLeavesLegacy(t *testing.T) {
 	writeLegacySourceStatusline(t, root, legacy)
 	writeSourceStatusline(t, root, current)
 
-	if err := writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject()); err != nil {
+	if err := writeClaudeStatusline(realSystem{}, root, enabledStatuslineProject()); err != nil {
 		t.Fatalf("writeClaudeStatusline: %v", err)
 	}
 
@@ -166,7 +166,7 @@ func TestWriteClaudeStatusline_PreservesUserStatuslineScript(t *testing.T) {
 				t.Fatalf("seed user script: %v", err)
 			}
 
-			if err := writeClaudeStatusline(RealSystem{}, root, project); err != nil {
+			if err := writeClaudeStatusline(realSystem{}, root, project); err != nil {
 				t.Fatalf("writeClaudeStatusline: %v", err)
 			}
 
@@ -196,7 +196,7 @@ func TestWriteClaudeStatusline_DisabledRemovesStaleCopyAndPreservesSource(t *tes
 	}
 
 	disabled := false
-	if err := writeClaudeStatusline(RealSystem{}, root, statuslineProject(&disabled)); err != nil {
+	if err := writeClaudeStatusline(realSystem{}, root, statuslineProject(&disabled)); err != nil {
 		t.Fatalf("writeClaudeStatusline disabled: %v", err)
 	}
 	if _, err := os.Stat(staleCopy); !os.IsNotExist(err) {
@@ -212,7 +212,7 @@ func TestWriteClaudeStatusline_DisabledNoCopyIsNoop(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	disabled := false
-	if err := writeClaudeStatusline(RealSystem{}, root, statuslineProject(&disabled)); err != nil {
+	if err := writeClaudeStatusline(realSystem{}, root, statuslineProject(&disabled)); err != nil {
 		t.Fatalf("writeClaudeStatusline disabled no-op: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".claude", "claude-statusline.sh")); !os.IsNotExist(err) {
@@ -226,7 +226,7 @@ func TestWriteClaudeStatusline_DisabledRemoveErrorSurfaces(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("remove boom")
 	sys := &MockSystem{
-		Fallback:   RealSystem{},
+		system:     realSystem{},
 		RemoveFunc: func(string) error { return boom },
 	}
 	disabled := false
@@ -244,7 +244,7 @@ func TestWriteClaudeStatusline_SourceReadErrorSurfaces(t *testing.T) {
 	writeSourceStatusline(t, root, "# custom")
 	boom := errors.New("read boom")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
+		system: realSystem{},
 		ReadFileFunc: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "claude-statusline.sh") {
 				return nil, boom

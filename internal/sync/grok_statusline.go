@@ -14,7 +14,7 @@ import (
 // config that writeGrokHomeClaudeCompat has just ensured. Grok reads the status
 // line from its user layer only. An entry that does not run the shared script
 // is the user's and is left alone.
-func writeGrokStatusline(sys System, root string, enabled bool) error {
+func writeGrokStatusline(sys system, root string, enabled bool) error {
 	path := filepath.Join(root, ".grok-config", "config.toml")
 	existing, err := sys.ReadFile(path)
 	if err != nil {

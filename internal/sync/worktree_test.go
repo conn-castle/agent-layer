@@ -309,6 +309,16 @@ func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {
 		}
 	}
 
+	// A caller environment selects the home to check instead of the process one.
+	policy := PolicyForEnv([]string{"CODEX_HOME=" + t.TempDir()})
+	require.NoError(t, policy.WithLockedProjectForWorkspace(t.Context(), mainDir, extWT, func(project *config.ProjectConfig) error {
+		res, err = policy.EnsureLockedProjectForWorkspace(t.Context(), mainDir, extWT, project)
+		return err
+	}))
+	require.True(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool {
+		return w.Code == warnings.CodeLinkedWorktreeCodexTrustRequired
+	}))
+
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", nestedWT)
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", extWT)
 	if _, err := RunContext(context.Background(), mainDir); err != nil {
@@ -573,7 +583,7 @@ func TestWriteCodexConfigKeepsWorktreeTrustOutsideMainCheckout(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
 	project := &config.ProjectConfig{Root: worktree, WorkspaceRoot: worktree}
 
-	warning, err := writeCodexConfigForWorkspace(RealSystem{}, worktree, worktree, project, true, false)
+	warning, err := writeCodexConfigForWorkspace(realSystem{}, worktree, worktree, project, true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[storedPath]["trust_level"])
@@ -591,13 +601,13 @@ func TestWriteCodexConfigPrunesMonorepoTrustButKeepsUserProjectSettings(t *testi
 	t.Setenv("CODEX_HOME", "")
 	project := &config.ProjectConfig{Root: configRoot, WorkspaceRoot: workspaceRoot}
 	project.Config.Agents.Codex.LocalConfigDir = testutil.BoolPtr(true)
-	warning, err := writeCodexConfigForWorkspace(RealSystem{}, configRoot, workspaceRoot, project, true, true)
+	warning, err := writeCodexConfigForWorkspace(realSystem{}, configRoot, workspaceRoot, project, true, true)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	configPath := filepath.Join(configRoot, ".codex", "config.toml")
 	// A main sync must recognize the subproject of a live linked worktree.
 	project.WorkspaceRoot = configRoot
-	warning, err = writeCodexConfigForWorkspace(RealSystem{}, configRoot, configRoot, project, true, false)
+	warning, err = writeCodexConfigForWorkspace(realSystem{}, configRoot, configRoot, project, true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	require.Equal(t, "trusted", readCodexTestProjects(t, configPath)[workspaceRoot]["trust_level"])
@@ -606,7 +616,7 @@ func TestWriteCodexConfigPrunesMonorepoTrustButKeepsUserProjectSettings(t *testi
 	userEdit := strings.Replace(readTestFile(t, configPath), head, head+"custom_setting = true\n", 1)
 	require.NoError(t, os.WriteFile(configPath, []byte(userEdit), 0o600))
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", worktree)
-	warning, err = writeCodexConfigForWorkspace(RealSystem{}, configRoot, configRoot, project, true, false)
+	warning, err = writeCodexConfigForWorkspace(realSystem{}, configRoot, configRoot, project, true, false)
 	require.NoError(t, err)
 	require.Nil(t, warning)
 	require.Equal(t, map[string]any{"custom_setting": true}, readCodexTestProjects(t, configPath)[workspaceRoot])
@@ -757,7 +767,7 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 		if err := os.Symlink(tc.target, filepath.Join(symRoot, ".codex")); err != nil {
 			t.Fatal(err)
 		}
-		if err := cleanCodexRules(RealSystem{}, symRoot); err != nil {
+		if err := cleanCodexRules(realSystem{}, symRoot); err != nil {
 			t.Fatalf("cleanCodexRules (%s): %v", tc.name, err)
 		}
 		_, err := os.Lstat(rules)
@@ -996,7 +1006,7 @@ func TestInspectLinkedWorktreeWarningsMatchesSyncRefusals(t *testing.T) {
 }
 
 type failWriteSystem struct {
-	RealSystem
+	realSystem
 	suffix string
 }
 
@@ -1004,7 +1014,7 @@ func (s failWriteSystem) WriteFileAtomic(name string, data []byte, perm os.FileM
 	if strings.HasSuffix(filepath.ToSlash(name), s.suffix) {
 		return fmt.Errorf("injected write failure for %s", name)
 	}
-	return s.RealSystem.WriteFileAtomic(name, data, perm)
+	return s.realSystem.WriteFileAtomic(name, data, perm)
 }
 
 func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
@@ -1043,7 +1053,7 @@ func TestInitialLinkedWorktreeSyncGitignoreCoverage(t *testing.T) {
 				testutil.RunGit(t, wt, "add", ".agent-layer/.gitignore")
 			}
 			gitignore := filepath.Join(wt, ".gitignore")
-			require.NoError(t, install.EnsureGitignore(RealSystem{}, gitignore, worktreeBlock))
+			require.NoError(t, install.EnsureGitignore(realSystem{}, gitignore, worktreeBlock))
 			testutil.RunGit(t, wt, "add", ".gitignore")
 			testutil.RunGit(t, wt, "commit", "-qm", "use worktree ignore rules")
 			require.Equal(t, tc.directoryOnly, slices.ContainsFunc(linkedworktree.InspectWarnings(mainDir, wt), func(w warnings.Warning) bool {
@@ -1101,8 +1111,8 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	instructions := filepath.Join(wt, "AGENTS.md")
-	real := RealSystem{}
-	sys := &MockSystem{Fallback: real, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+	real := realSystem{}
+	sys := &MockSystem{system: real, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
 		err := real.WriteFileAtomic(path, data, perm)
 		if path == instructions {
 			cancel()
@@ -1118,11 +1128,11 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 
 func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	ensure := func(sys System, ws string) (*Result, error) {
+	ensure := func(sys system, ws string) (*Result, error) {
 		return runForWorkspace(t.Context(), sys, mainDir, ws, true)
 	}
 	synced := func() bool {
-		ok, err := isLinkedWorktreeSynced(RealSystem{}, mainDir, extWT)
+		ok, err := isLinkedWorktreeSynced(realSystem{}, mainDir, extWT)
 		require.NoError(t, err)
 		return ok
 	}
@@ -1131,14 +1141,14 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	_, err := ensure(failWriteSystem{suffix: "/.mcp.json"}, extWT)
 	require.Error(t, err)
 	require.False(t, synced())
-	_, err = ensure(RealSystem{}, extWT)
+	_, err = ensure(realSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, synced())
 
 	// Main storage removed mid-check leaves a dangling link, which is not a completed sync.
 	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
-	duringLinkCheck := func(change func()) System {
-		return &MockSystem{Fallback: RealSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
+	duringLinkCheck := func(change func()) system {
+		return &MockSystem{system: realSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == filepath.Join(extWT, ".agent-layer", "cache") {
 				change()
 			}
@@ -1177,7 +1187,7 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	}
 
 	// Unchanged main inputs emit no staleness warning and write no state inside the worktree.
-	res, err := ensure(RealSystem{}, extWT)
+	res, err := ensure(realSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	_, statErr := os.Lstat(filepath.Join(extWT, ".agent-layer", "state"))
@@ -1199,35 +1209,35 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 	t.Setenv("AL_DEV_SOURCE_ROOT", mainDir)
 	t.Setenv("AL_DEV_EXECUTABLE", filepath.Join(t.TempDir(), "missing-al"))
-	_, err = ensure(RealSystem{}, extWT)
+	_, err = ensure(realSystem{}, extWT)
 	require.Error(t, err)
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 
-	_, err = ensure(RealSystem{}, mainDir)
+	_, err = ensure(realSystem{}, mainDir)
 	require.NoError(t, err)
 	require.Contains(t, readTestFile(t, filepath.Join(mainDir, ".gitignore")), "/upgraded-mid-flight/")
 	_, err = RunForWorkspaceContext(context.Background(), mainDir, extWT)
 	require.NoError(t, err)
 	require.Contains(t, readTestFile(t, filepath.Join(extWT, ".gitignore")), "/upgraded-mid-flight/")
 	require.Contains(t, readTestFile(t, agentsPath), "# Updated rules")
-	res, err = ensure(RealSystem{}, extWT)
+	res, err = ensure(realSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 
 	// Legacy statusline.sh and outdated gitignore warnings work on skip; stamp-write failure is non-fatal.
 	require.NoError(t, os.WriteFile(filepath.Join(mainDir, ".agent-layer", "statusline.sh"), []byte("#!/bin/sh\n"), 0o600))
-	res, err = ensure(RealSystem{}, extWT)
+	res, err = ensure(realSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	res, err = runForWorkspace(t.Context(), failWriteSystem{suffix: ".sha256"}, mainDir, extWT, false)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeSyncStale))
 	require.NoError(t, os.WriteFile(blockPath, []byte("/.agent-layer/working/\n/.agent-layer/cache/\n"), 0o600))
-	res, err = ensure(RealSystem{}, extWT)
+	res, err = ensure(realSystem{}, extWT)
 	require.NoError(t, err)
 	require.False(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
 	require.NoError(t, os.WriteFile(filepath.Join(extWT, ".gitignore"), []byte("/.agent-layer/working\n/.agent-layer/cache/\n"), 0o600))
-	res, err = ensure(RealSystem{}, extWT)
+	res, err = ensure(realSystem{}, extWT)
 	require.NoError(t, err)
 	require.True(t, hasWarn(res, warnings.CodeLinkedWorktreeGitignoreOutdated))
 }
@@ -1324,8 +1334,8 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 
 		t.Setenv(config.EnvNoUserConfig, "")
 		ctx, cancel := context.WithCancel(t.Context())
-		realSys := RealSystem{}
-		failAfterAgents := &MockSystem{Fallback: realSys, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+		realSys := realSystem{}
+		failAfterAgents := &MockSystem{system: realSys, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
 			writeErr := realSys.WriteFileAtomic(path, data, perm)
 			if path == agentsPath {
 				cancel()

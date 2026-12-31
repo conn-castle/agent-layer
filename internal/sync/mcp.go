@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -38,13 +39,13 @@ type mcpServer struct {
 }
 
 // writeMCPConfig generates the native project file shared by Claude and Muse.
-func (p Policy) writeMCPConfig(sys System, root string, project *config.ProjectConfig) error {
+func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectConfig) error {
 	cfg, err := buildMCPConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}
 
-	data, err := sys.MarshalIndent(cfg, "", "  ")
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalMCPConfigFailedFmt, err)
 	}
@@ -167,7 +168,7 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 }
 
 // cleanMCPConfig removes only Agent Layer's generated file once no client uses it.
-func cleanMCPConfig(sys System, root string) error {
+func cleanMCPConfig(sys system, root string) error {
 	path := filepath.Join(root, projection.ProjectMCPPath)
 	info, err := sys.Lstat(path)
 	if os.IsNotExist(err) {

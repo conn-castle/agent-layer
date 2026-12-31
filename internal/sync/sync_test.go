@@ -130,7 +130,7 @@ func TestSharedSkillsStayWithOriginalDirectoryDuringClaudePublication(t *testing
 			for _, dir := range []string{"skills", "skills.al-discard"} {
 				writeSkillDir(t, filepath.Join(outside, dir, "personal"), "personal", dir)
 			}
-			sys := &MockSystem{Fallback: RealSystem{}, SymlinkFunc: func(target, path string) error {
+			sys := &MockSystem{system: realSystem{}, SymlinkFunc: func(target, path string) error {
 				require.NoError(t, os.Rename(parent, parent+".old"))
 				require.NoError(t, os.Symlink(outside, parent))
 				if failure != nil {
@@ -168,7 +168,7 @@ func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 			var err error
 			if rel == ".vscode/mcp.json" {
 				// Full sync stops at settings before reaching the MCP writer.
-				err = writeVSCodeMCPConfig(RealSystem{}, workspace, project)
+				err = writeVSCodeMCPConfig(realSystem{}, workspace, project)
 			} else {
 				outputs := []string{".gitignore", "AGENTS.md", ".claude/CLAUDE.md", ".agents/skills/alpha/SKILL.md"}
 				const previous = instructionHeader + "previous output\n"
@@ -180,17 +180,17 @@ func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 				if filepath.Dir(rel) == ".agents" {
 					// An initialized worktree with no stamp refreshes User Config. Full
 					// sync then removes stale shared skills with every client disabled.
-					require.NoError(t, syncLinkedWorktreeSharedStorage(RealSystem{}, main, workspace))
+					require.NoError(t, syncLinkedWorktreeSharedStorage(realSystem{}, main, workspace))
 					_, err = EnsureForWorkspaceContext(t.Context(), main, workspace)
 					require.ErrorContains(t, err, dir)
 					project.Config.Agents = agentsForSkillsTest()
-					for _, write := range []func(System, string, []config.Skill) error{WriteAgentSkills, writeLinkedSkillRoots} {
-						require.ErrorContains(t, write(RealSystem{}, workspace, project.Skills), dir)
+					for _, write := range []func(system, string, []config.Skill) error{writeAgentSkills, writeLinkedSkillRoots} {
+						require.ErrorContains(t, write(realSystem{}, workspace, project.Skills), dir)
 					}
-					require.ErrorContains(t, cleanSharedAgentSkills(RealSystem{}, workspace), dir)
+					require.ErrorContains(t, cleanSharedAgentSkills(realSystem{}, workspace), dir)
 				}
 				project.WorkspaceRoot = workspace
-				_, err = RunWithProject(RealSystem{}, main, project)
+				_, err = RunWithProject(realSystem{}, main, project)
 				for _, output := range outputs {
 					require.Equal(t, previous, readTestFile(t, filepath.Join(workspace, output)), output)
 				}
@@ -357,7 +357,7 @@ func TestRunCodexFromCurrentDirectory(t *testing.T) {
 }
 
 func TestCodexDirectoryUnderFilesystemRoot(t *testing.T) {
-	require.NoError(t, checkCodexDir(RealSystem{}, "/", t.TempDir()))
+	require.NoError(t, checkCodexDir(realSystem{}, "/", t.TempDir()))
 }
 
 func TestRunWithAgentsDisabledIgnoresChimeFreeSymlinkedConfigDirs(t *testing.T) {
@@ -596,7 +596,7 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateGitignore(RealSystem{}, root); err != nil {
+	if err := updateGitignore(realSystem{}, root); err != nil {
 		t.Fatalf("absent .gitignore: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".gitignore")); !os.IsNotExist(err) {
@@ -607,7 +607,7 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 	if err := os.WriteFile(gitignore, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateGitignore(RealSystem{}, root); err != nil {
+	if err := updateGitignore(realSystem{}, root); err != nil {
 		t.Fatalf("tracked .gitignore without markers: %v", err)
 	}
 	got, err := os.ReadFile(gitignore) // #nosec G304 -- test temp file.

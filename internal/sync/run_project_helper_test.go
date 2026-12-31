@@ -7,15 +7,19 @@ import (
 )
 
 // RunWithProject locks the project for tests with a prebuilt snapshot.
-func RunWithProject(sys System, root string, project *config.ProjectConfig) (*Result, error) {
+func RunWithProject(sys system, root string, project *config.ProjectConfig) (*Result, error) {
 	ctx := context.Background()
 	var result *Result
-	err := withProjectSyncLock(ctx, sys, root, func() error {
+	err := withProjectSyncLock(ctx, root, func() error {
 		var runErr error
-		result, runErr = PolicyForEnv(nil).RunLockedProjectForWorkspace(ctx, sys, root, "", project)
+		result, runErr = PolicyForEnv(nil).runLockedProjectForWorkspace(ctx, sys, root, "", project)
 		return runErr
 	})
 	return result, err
+}
+
+func writeGrokTrustedFolders(sys system, root string) error {
+	return Policy{}.writeGrokTrustedFoldersForWorkspace(sys, root, root)
 }
 
 // Focused writer tests use ordinary launchers without any policy overrides.

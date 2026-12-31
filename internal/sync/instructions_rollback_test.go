@@ -54,7 +54,7 @@ func TestSyncRetiresOnlyGeneratedClaudeRulesCopy(t *testing.T) {
 				},
 				Instructions: []config.InstructionFile{{Name: "00_rules.md", Content: "Current project guidance.\n"}},
 			}
-			if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
+			if _, err := RunWithProject(realSystem{}, root, project); err != nil {
 				t.Fatal(err)
 			}
 			if test.removed {

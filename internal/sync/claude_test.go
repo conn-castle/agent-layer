@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,7 +66,7 @@ func TestWriteClaudeSettings(t *testing.T) {
 		},
 		CommandsAllow: []string{"git status"},
 	}
-	if err := writeClaudeSettings(RealSystem{}, root, project); err != nil {
+	if err := writeClaudeSettings(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeClaudeSettings error: %v", err)
 	}
 	// The writer must persist the built settings, not an empty object. Read the
@@ -1029,7 +1030,7 @@ func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
-	if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+	if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeChimeHook: %v", err)
 	}
 	updated := readFileForTest(t, settingsPath)
@@ -1044,7 +1045,7 @@ func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 			t.Fatalf("expected %q preserved, got:\n%s", want, updated)
 		}
 	}
-	if err := cleanClaudeHerdRHook(RealSystem{}, root); err != nil {
+	if err := cleanClaudeHerdRHook(realSystem{}, root); err != nil {
 		t.Fatal(err)
 	}
 	cleaned := readFileForTest(t, settingsPath)
@@ -1076,7 +1077,7 @@ func TestCleanClaudeChimeHookRemovesHookWrittenBySync(t *testing.T) {
 			},
 		},
 	}
-	if err := writeClaudeSettings(RealSystem{}, root, project); err != nil {
+	if err := writeClaudeSettings(realSystem{}, root, project); err != nil {
 		t.Fatalf("writeClaudeSettings: %v", err)
 	}
 	settingsPath := filepath.Join(root, ".claude", "settings.json")
@@ -1084,7 +1085,7 @@ func TestCleanClaudeChimeHookRemovesHookWrittenBySync(t *testing.T) {
 		t.Fatalf("expected sync to write the chime hook, got:\n%s", written)
 	}
 
-	if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+	if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeChimeHook: %v", err)
 	}
 	updated := readFileForTest(t, settingsPath)
@@ -1128,7 +1129,7 @@ func TestCleanClaudeChimeHookRemovesMixedEscapingHandler(t *testing.T) {
 				t.Fatalf("write settings: %v", err)
 			}
 
-			if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+			if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 				t.Fatalf("cleanClaudeChimeHook: %v", err)
 			}
 			updated := readFileForTest(t, settingsPath)
@@ -1157,7 +1158,7 @@ func TestCleanClaudeChimeHookRemovesEscapedLegacyHandler(t *testing.T) {
 	settings := map[string]any{"hooks": map[string]any{"Stop": []any{
 		map[string]any{"hooks": []any{chimeHandler(unmarkedLegacy)}},
 	}}}
-	content, err := RealSystem{}.MarshalIndent(settings, "", "  ")
+	content, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal settings: %v", err)
 	}
@@ -1168,7 +1169,7 @@ func TestCleanClaudeChimeHookRemovesEscapedLegacyHandler(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 
-	if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+	if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeChimeHook: %v", err)
 	}
 	if updated := readFileForTest(t, settingsPath); strings.Contains(updated, "afplay") {
@@ -1188,7 +1189,7 @@ func TestCleanClaudeChimeHookRejectsSymlinkSettingsDir(t *testing.T) {
 		t.Fatalf("seed .claude symlink: %v", err)
 	}
 
-	err := cleanClaudeChimeHook(RealSystem{}, root)
+	err := cleanClaudeChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 		t.Fatalf("expected symlink cleanup error, got %v", err)
 	}
@@ -1240,7 +1241,7 @@ func TestCleanClaudeChimeHookIgnoresSymlinkedSettingsWithoutChime(t *testing.T) 
 			outside := t.TempDir()
 			tc.seed(t, root, outside)
 
-			if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+			if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 				t.Fatalf("cleanClaudeChimeHook: %v", err)
 			}
 			outsideSettings := filepath.Join(outside, "settings.json")
@@ -1268,7 +1269,7 @@ func TestCleanClaudeChimeHookRejectsSymlinkSettingsFile(t *testing.T) {
 		t.Fatalf("seed settings symlink: %v", err)
 	}
 
-	err := cleanClaudeChimeHook(RealSystem{}, root)
+	err := cleanClaudeChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 		t.Fatalf("expected symlink cleanup error, got %v", err)
 	}
@@ -1289,7 +1290,7 @@ func TestCleanClaudeChimeHookIgnoresMalformedSettingsWithoutChime(t *testing.T) 
 		t.Fatalf("write settings: %v", err)
 	}
 
-	if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+	if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeChimeHook should ignore malformed no-chime settings: %v", err)
 	}
 	if got := readFileForTest(t, settingsPath); got != content {
@@ -1309,7 +1310,7 @@ func TestCleanClaudeChimeHookRejectsMalformedSettingsWithChime(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 
-	err := cleanClaudeChimeHook(RealSystem{}, root)
+	err := cleanClaudeChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "invalid Claude settings") {
 		t.Fatalf("expected malformed chime-bearing settings to fail, got %v", err)
 	}
@@ -1330,7 +1331,7 @@ func TestCleanClaudeChimeHookRejectsMalformedHooksWithChime(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 
-	err := cleanClaudeChimeHook(RealSystem{}, root)
+	err := cleanClaudeChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "hooks must be a table") {
 		t.Fatalf("expected malformed hooks cleanup error, got %v", err)
 	}
@@ -1351,7 +1352,7 @@ func TestCleanClaudeChimeHookRejectsMalformedStopWithChime(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 
-	err := cleanClaudeChimeHook(RealSystem{}, root)
+	err := cleanClaudeChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "hooks.Stop must be a list") {
 		t.Fatalf("expected malformed Stop cleanup error, got %v", err)
 	}
@@ -1372,7 +1373,7 @@ func TestCleanClaudeChimeHookRejectsMalformedHandlerListWithChime(t *testing.T) 
 		t.Fatalf("write settings: %v", err)
 	}
 
-	err := cleanClaudeChimeHook(RealSystem{}, root)
+	err := cleanClaudeChimeHook(realSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "hooks.Stop.hooks must be a list") {
 		t.Fatalf("expected malformed handler-list cleanup error, got %v", err)
 	}
@@ -1444,40 +1445,13 @@ func TestCleanClaudeChimeHookNoopWhenChimeTextIsOutsideHooks(t *testing.T) {
 				t.Fatalf("write settings: %v", err)
 			}
 
-			if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+			if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 				t.Fatalf("cleanClaudeChimeHook should preserve no-op %q: %v", name, err)
 			}
 			if got := readFileForTest(t, settingsPath); got != content {
 				t.Fatalf("expected no-op settings preserved for %q, got:\n%s", name, got)
 			}
 		})
-	}
-}
-
-func TestCleanClaudeChimeHookMarshalErrorPreservesSettings(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	settingsPath := filepath.Join(root, ".claude", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
-	}
-	content := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + agentLayerClaudeChimeCommand + `","timeout":5}]}]}}`
-	if err := os.WriteFile(settingsPath, []byte(content), 0o600); err != nil {
-		t.Fatalf("write settings: %v", err)
-	}
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return nil, errors.New("marshal denied")
-		},
-	}
-
-	err := cleanClaudeChimeHook(sys, root)
-	if err == nil || !strings.Contains(err.Error(), "marshal denied") {
-		t.Fatalf("expected marshal error, got %v", err)
-	}
-	if got := readFileForTest(t, settingsPath); got != content {
-		t.Fatalf("expected settings preserved after marshal error, got:\n%s", got)
 	}
 }
 
@@ -1493,12 +1467,12 @@ func TestCleanClaudeChimeHookWriteErrorPreservesSettings(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 	sys := &MockSystem{
-		Fallback: RealSystem{},
+		system: realSystem{},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			if filename == settingsPath {
 				return errors.New("write denied")
 			}
-			return RealSystem{}.WriteFileAtomic(filename, data, perm)
+			return realSystem{}.WriteFileAtomic(filename, data, perm)
 		},
 	}
 
@@ -1543,7 +1517,7 @@ func TestCleanClaudeChimeHookPreservesAugmentedMatchingHandler(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
-	if err := cleanClaudeChimeHook(RealSystem{}, root); err != nil {
+	if err := cleanClaudeChimeHook(realSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeChimeHook: %v", err)
 	}
 	updated := readFileForTest(t, settingsPath)
