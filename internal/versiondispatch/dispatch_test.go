@@ -3,12 +3,9 @@ package versiondispatch
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,232 +30,67 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// pinnedRoot returns a new repository root whose al.version holds content.
+func pinnedRoot(t *testing.T, content string) string {
+	t.Helper()
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, ".agent-layer"), 0o700))
+	require.NoError(t, os.WriteFile(pinPath(root), []byte(content), 0o600))
+	return root
+}
+
+func pinPath(root string) string {
+	return filepath.Join(root, ".agent-layer", "al.version")
+}
+
 func TestReadPinnedVersion(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "al.version")
-	if err := os.WriteFile(path, []byte("v0.5.0\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
+	for _, tc := range []struct {
+		name, content, want, wantWarning string
+	}{
+		{name: "version", content: "v0.5.0\n", want: "0.5.0"},
+		{name: "comments and blank lines", content: "\n# repo pin\n\nv0.6.1\n", want: "0.6.1"},
+		{name: "empty", content: "\n", wantWarning: "is empty"},
+		{name: "invalid", content: "not-a-version\n", wantWarning: "invalid pinned version"},
+		{name: "multiple versions", content: "0.5.0\n0.5.1\n", wantWarning: "multiple version lines"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, warning, err := readPinnedVersion(RealSystem{}, pinnedRoot(t, tc.content))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want != "", ok)
+			if tc.wantWarning == "" {
+				require.Empty(t, warning)
+			}
+			require.Contains(t, warning, tc.wantWarning)
+		})
 	}
 
-	got, ok, warning, err := readPinnedVersion(RealSystem{}, root)
-	if err != nil {
-		t.Fatalf("readPinnedVersion error: %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected pinned version")
-	}
-	if got != "0.5.0" {
-		t.Fatalf("expected 0.5.0, got %q", got)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %q", warning)
-	}
+	t.Run("permission denied", func(t *testing.T) {
+		root := pinnedRoot(t, "1.0.0")
+		require.NoError(t, os.Chmod(pinPath(root), 0))
+		_, _, warning, err := readPinnedVersion(RealSystem{}, root)
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.Empty(t, warning)
+	})
 }
 
-func TestReadPinnedVersion_CommentsAndBlankLines(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "al.version")
-	content := "\n# repo pin\n\nv0.6.1\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	got, ok, warning, err := readPinnedVersion(RealSystem{}, root)
-	if err != nil {
-		t.Fatalf("readPinnedVersion error: %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected pinned version")
-	}
-	if got != "0.6.1" {
-		t.Fatalf("expected 0.6.1, got %q", got)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %q", warning)
-	}
-}
-
-func TestReadPinnedVersionEmptyFile(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "al.version")
-	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	ver, ok, warning, err := readPinnedVersion(RealSystem{}, root)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ok {
-		t.Fatalf("expected found=false for empty pin")
-	}
-	if ver != "" {
-		t.Fatalf("expected empty version, got %q", ver)
-	}
-	if warning == "" {
-		t.Fatalf("expected warning for empty pin file")
-	}
-	if !strings.Contains(warning, "is empty") {
-		t.Fatalf("expected warning to contain 'is empty', got %q", warning)
-	}
-}
-
-func TestReadPinnedVersion_InvalidContent_ReturnsWarning(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "al.version")
-	if err := os.WriteFile(path, []byte("not-a-version\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	ver, ok, warning, err := readPinnedVersion(RealSystem{}, root)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ok {
-		t.Fatalf("expected found=false for invalid pin")
-	}
-	if ver != "" {
-		t.Fatalf("expected empty version, got %q", ver)
-	}
-	if warning == "" {
-		t.Fatalf("expected warning for invalid pin")
-	}
-	if !strings.Contains(warning, "invalid pinned version") {
-		t.Fatalf("expected warning to contain 'invalid pinned version', got %q", warning)
-	}
-}
-
-func TestReadPinnedVersion_MultipleVersionLines_ReturnsWarning(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "al.version")
-	if err := os.WriteFile(path, []byte("0.5.0\n0.5.1\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	ver, ok, warning, err := readPinnedVersion(RealSystem{}, root)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ok {
-		t.Fatalf("expected found=false for invalid pin")
-	}
-	if ver != "" {
-		t.Fatalf("expected empty version, got %q", ver)
-	}
-	if !strings.Contains(warning, "multiple version lines") {
-		t.Fatalf("expected warning to mention multiple lines, got %q", warning)
-	}
-}
-
-func TestReadPinnedVersion_PermissionDenied_ReturnsError(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("skipping permissions test on windows")
-	}
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	path := filepath.Join(dir, "al.version")
-	if err := os.WriteFile(path, []byte("1.0.0"), 0o000); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	_, _, warning, err := readPinnedVersion(RealSystem{}, root)
-	if err == nil {
-		t.Fatalf("expected hard error for permission denied")
-	}
-	if warning != "" {
-		t.Fatalf("expected no warning on permission error, got: %s", warning)
-	}
-}
-
-func TestResolveRequestedVersionPrefersOverride(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "v1.2.3")
-	t.Setenv(EnvNoNetwork, "")
-
-	got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, t.TempDir(), false, "0.5.0")
-	if err != nil {
-		t.Fatalf("resolveRequestedVersion error: %v", err)
-	}
-	if got != "1.2.3" {
-		t.Fatalf("expected 1.2.3, got %q", got)
-	}
-	if source != EnvVersionOverride {
-		t.Fatalf("expected source %s, got %s", EnvVersionOverride, source)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %q", warning)
-	}
-	if hasOverridePinned {
-		t.Fatalf("expected override pin flag false, got true with %q", overridePinned)
-	}
-}
-
-func TestResolveRequestedVersionUsesPin(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "al.version"), []byte("0.9.0\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, root, true, "0.5.0")
-	if err != nil {
-		t.Fatalf("resolveRequestedVersion error: %v", err)
-	}
-	if got != "0.9.0" {
-		t.Fatalf("expected 0.9.0, got %q", got)
-	}
-	if source != "pin" {
-		t.Fatalf("expected source pin, got %s", source)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %q", warning)
-	}
-	if hasOverridePinned {
-		t.Fatalf("expected override pin flag false, got true with %q", overridePinned)
-	}
-}
-
-func TestResolveRequestedVersionUsesCurrent(t *testing.T) {
-	got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, t.TempDir(), false, "0.5.0")
-	if err != nil {
-		t.Fatalf("resolveRequestedVersion error: %v", err)
-	}
-	if got != "0.5.0" {
-		t.Fatalf("expected 0.5.0, got %q", got)
-	}
-	if source != "current" {
-		t.Fatalf("expected source current, got %s", source)
-	}
-	if warning != "" {
-		t.Fatalf("unexpected warning: %q", warning)
-	}
-	if hasOverridePinned {
-		t.Fatalf("expected override pin flag false, got true with %q", overridePinned)
+func TestResolveRequestedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, pin, want, wantSource string
+	}{
+		{name: "prefers override", override: "v1.2.3", want: "1.2.3", wantSource: EnvVersionOverride},
+		{name: "uses pin", pin: "0.9.0\n", want: "0.9.0", wantSource: "pin"},
+		{name: "uses current", want: "0.5.0", wantSource: "current"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvVersionOverride, tc.override)
+			got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, pinnedRoot(t, tc.pin), tc.pin != "", "0.5.0")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantSource, source)
+			require.Empty(t, warning)
+			require.False(t, hasOverridePinned, "override pin %q", overridePinned)
+		})
 	}
 }
 
@@ -283,83 +115,70 @@ func TestCacheRootDir(t *testing.T) {
 	}
 }
 
-func TestMaybeExec_NoDispatchNeeded(t *testing.T) {
-	cwd := t.TempDir()
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "1.0.0", cwd)
-	if err != nil {
-		t.Fatalf("expected nil error, got %v", err)
+// TestMaybeExec_KeepsCurrentBinary covers every decision that does not hand off
+// to another binary; wantStderr counts occurrences of each diagnostic.
+func TestMaybeExec_KeepsCurrentBinary(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, override, shim, pin string
+		unreadablePin                      bool
+		wantErr                            string
+		wantStderr                         map[string]int
+	}{
+		{name: "no pin or override", current: "1.0.0"},
+		{name: "current is dev", current: "dev"},
+		{name: "invalid current version", current: "invalid-version", wantErr: "invalid build version"},
+		{name: "override matches current", current: "1.0.0", override: "1.0.0"},
+		{name: "invalid override", current: "1.0.0", override: "invalid-version", wantErr: "invalid " + EnvVersionOverride},
+		{name: "dev override", current: "1.0.0", override: "dev", wantErr: "invalid " + EnvVersionOverride},
+		{name: "dispatch already active", current: "1.0.0", override: "1.1.0", shim: "1", wantErr: "version dispatch already active"},
+		{name: "override warns about pin", current: "1.0.0", override: "1.0.0", pin: "0.9.0\n",
+			wantStderr: map[string]int{"version source: 1.0.0 (AL_VERSION)": 1, "overrides repo pin 0.9.0": 1}},
+		{name: "pin matches current", current: "1.0.0", pin: "1.0.0\n", wantStderr: map[string]int{"version source": 1}},
+		{name: "corrupt pin", current: "1.0.0", pin: "garbage\n", wantStderr: map[string]int{"invalid pinned version": 1}},
+		{name: "unreadable pin", current: "0.9.0", pin: "1.0.0", unreadablePin: true, wantErr: "permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvVersionOverride, tc.override)
+			t.Setenv(EnvShimActive, tc.shim)
+			root := t.TempDir()
+			if tc.pin != "" {
+				root = pinnedRoot(t, tc.pin)
+			}
+			if tc.unreadablePin {
+				require.NoError(t, os.Chmod(pinPath(root), 0))
+			}
+			var stderr bytes.Buffer
+			err := MaybeExec(t.Context(), RealSystem{StderrWriter: &stderr}, []string{"cmd"}, tc.current, root)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			for want, count := range tc.wantStderr {
+				require.Equal(t, count, strings.Count(stderr.String(), want), "%q in %q", want, stderr.String())
+			}
+		})
 	}
 }
 
-func TestMaybeExec_MissingArgs(t *testing.T) {
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{}, "1.0.0", ".")
-	if err == nil || err.Error() != "missing argv[0]" {
-		t.Fatalf("expected missing argv[0], got %v", err)
-	}
-}
-
-func TestMaybeExec_MissingCwd(t *testing.T) {
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "1.0.0", "")
-	if err == nil || err.Error() != "working directory is required" {
-		t.Fatalf("expected working directory required, got %v", err)
-	}
-}
-
-func TestMaybeExec_InvalidCurrentVersion(t *testing.T) {
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "invalid-version", ".")
-	if err == nil {
-		t.Fatal("expected error for invalid current version")
-	}
-}
-
-func TestMaybeExec_DispatchAlreadyActive(t *testing.T) {
-	t.Setenv(EnvShimActive, "1")
-	t.Setenv(EnvVersionOverride, "1.1.0") // Different from current
-
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "1.0.0", t.TempDir())
-	if err == nil {
-		t.Fatal("expected error when dispatch active")
-	}
+func TestMaybeExec_RequiresArgsAndCwd(t *testing.T) {
+	sys := RealSystem{StderrWriter: io.Discard}
+	require.EqualError(t, MaybeExec(t.Context(), sys, []string{}, "1.0.0", "."), "missing argv[0]")
+	require.EqualError(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "1.0.0", ""), "working directory is required")
 }
 
 func TestMaybeExec_DispatchSuccess(t *testing.T) {
-	// Setup mock server for download
 	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-
-	// We need platform strings to match ensureCachedBinary logic
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	var execCalled bool
+	serveRelease(t, version, releaseFiles("binary-content", hostAsset))
 	var execPath string
+	var stderr bytes.Buffer
 	sys := &testSystem{
 		ExecBinaryFunc: func(path string, args []string, env []string) error {
-			execCalled = true
 			execPath = path
 			return nil // Simulate success (process replaced)
 		},
+		StderrFunc: func() io.Writer { return &stderr },
 	}
-
-	// Setup env
 	t.Setenv(EnvVersionOverride, version)
 	cacheDir := t.TempDir()
 	t.Setenv(EnvCacheDir, cacheDir)
@@ -369,22 +188,13 @@ func TestMaybeExec_DispatchSuccess(t *testing.T) {
 	require.NoError(t, os.MkdirAll(stage, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(stage, skilljournal.FileName), []byte("{\"version\":3}"), 0o600))
 	before := testutil.SnapshotEvidence(t, stage)
-	// Call MaybeExec
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
-	if err != ErrDispatched {
-		t.Fatalf("expected ErrDispatched, got %v", err)
-	}
 
-	if !execCalled {
-		t.Fatal("expected ExecBinary to be called")
-	}
-
-	expectedPath := filepath.Join(cacheDir, "versions", version, osName+"-"+arch, asset)
-	if execPath != expectedPath {
-		t.Errorf("exec path: got %s, want %s", execPath, expectedPath)
-	}
+	require.ErrorIs(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "0.9.0", root), ErrDispatched)
+	require.Equal(t, cachedBinaryPath(cacheDir, version), execPath)
 	require.Equal(t, before, testutil.SnapshotEvidence(t, stage))
 	require.NoFileExists(t, filepath.Join(root, ".agent-layer", "sync.lock"))
+	// The dispatched binary prints the version source, so this one must not.
+	require.NotContains(t, stderr.String(), "version source")
 }
 
 func TestMaybeExec_CanceledWhileWaitingForCacheLockDoesNotExec(t *testing.T) {
@@ -416,17 +226,9 @@ func TestMaybeExec_CanceledWhileWaitingForCacheLockDoesNotExec(t *testing.T) {
 }
 
 func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
-	version := "1.0.0"
 	cacheDir := t.TempDir()
-	osName, arch, _ := platformStrings()
-	binPath := filepath.Join(cacheDir, "versions", version, osName+"-"+arch, assetName(osName, arch))
-	if err := os.MkdirAll(filepath.Dir(binPath), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(binPath, []byte("cached"), 0o700); err != nil { // #nosec G306 -- executable cache fixture.
-		t.Fatal(err)
-	}
-	t.Setenv(EnvVersionOverride, version)
+	writeCachedBinary(t, cacheDir, "1.0.0")
+	t.Setenv(EnvVersionOverride, "1.0.0")
 	t.Setenv(EnvCacheDir, cacheDir)
 	sys := &testSystem{
 		ExecBinaryFunc: func(string, []string, []string) error {
@@ -436,140 +238,23 @@ func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-
-	err := MaybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
-}
-
-func TestMaybeExec_OverrideSameAsCurrent(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	// If requested == current, it returns nil (no dispatch)
-	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
-	if err != nil {
-		t.Fatalf("expected nil error, got %v", err)
-	}
-}
-
-func TestMaybeExec_OverrideWarnsWhenPinExists(t *testing.T) {
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alDir, "al.version"), []byte("0.9.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	var stderr bytes.Buffer
-	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer {
-			return &stderr
-		},
-	}
-
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
-	if err != nil {
-		t.Fatalf("expected nil error, got %v", err)
-	}
-
-	output := stderr.String()
-	if !strings.Contains(output, "version source: 1.0.0 (AL_VERSION)") {
-		t.Fatalf("expected version source output, got %q", output)
-	}
-	if !strings.Contains(output, "overrides repo pin 0.9.0") {
-		t.Fatalf("expected override warning, got %q", output)
-	}
+	require.ErrorIs(t, MaybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir()), context.Canceled)
 }
 
 func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
-	root := t.TempDir()
+	t.Setenv(EnvVersionOverride, "1.0.0")
 	var stderr bytes.Buffer
 	readCount := 0
-
 	sys := &testSystem{
-		GetenvFunc: func(key string) string {
-			if key == EnvVersionOverride {
-				return "1.0.0"
-			}
-			return ""
-		},
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
 		ReadFileFunc: func(name string) ([]byte, error) {
 			readCount++
-			return []byte("0.9.0\n"), nil
+			return os.ReadFile(name) // #nosec G304 -- test-owned pin path.
 		},
-		StderrFunc: func() io.Writer {
-			return &stderr
-		},
+		StderrFunc: func() io.Writer { return &stderr },
 	}
-
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
-	if err != nil {
-		t.Fatalf("expected nil error, got %v", err)
-	}
-	if readCount != 1 {
-		t.Fatalf("expected pin to be read once, got %d reads", readCount)
-	}
-	if !strings.Contains(stderr.String(), "overrides repo pin 0.9.0") {
-		t.Fatalf("expected override warning, got %q", stderr.String())
-	}
-}
-
-func TestMaybeExec_InvalidOverride(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "invalid-version")
-	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
-	if err == nil {
-		t.Fatal("expected error for invalid override")
-	}
-}
-
-func TestMaybeExec_ReadPinnedVersionError(t *testing.T) {
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.Mkdir(alDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pinFile := filepath.Join(alDir, "al.version")
-	if err := os.WriteFile(pinFile, []byte("1.0.0"), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	// On Windows chmod 000 might not prevent reading?
-	// But ensureCachedBinary isn't called if error occurs earlier.
-
-	// Create a dummy config to ensure root is found
-	if err := os.WriteFile(filepath.Join(alDir, "config.toml"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "0.9.0", root)
-	if err == nil {
-		t.Fatal("expected error reading pinned version")
-	}
-}
-
-func TestMaybeExec_DevTarget(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "dev")
-	err := MaybeExec(context.Background(), RealSystem{}, []string{"cmd"}, "1.0.0", t.TempDir())
-	if err == nil {
-		t.Fatal("expected error when dispatching to dev")
-	}
-}
-
-func TestMaybeExec_CurrentIsDev(t *testing.T) {
-	// Use an isolated cwd so repository pin files do not influence this test.
-	cwd := t.TempDir()
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: io.Discard}, []string{"cmd"}, "dev", cwd)
-	if err != nil {
-		t.Fatalf("expected nil error for dev current version, got %v", err)
-	}
+	require.NoError(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "1.0.0", pinnedRoot(t, "0.9.0\n")))
+	require.Equal(t, 1, readCount)
+	require.Contains(t, stderr.String(), "overrides repo pin 0.9.0")
 }
 
 func TestMaybeExec_DevelopmentBypassSkipsVersionResolution(t *testing.T) {
@@ -592,286 +277,33 @@ func TestMaybeExec_DevelopmentBypassSkipsVersionResolution(t *testing.T) {
 	}
 }
 
-func TestMaybeExec_CorruptPinFallsThroughToCurrentVersion(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// Write config.toml so root is found
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(""), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	// Write corrupt pin
-	if err := os.WriteFile(filepath.Join(dir, "al.version"), []byte("garbage\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	var stderrBuf bytes.Buffer
-	sys := &testSystem{
-		StderrFunc: func() io.Writer { return &stderrBuf },
-	}
-
-	// Current version is 1.0.0, corrupt pin falls through → requested == current → no dispatch
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	// Verify warning was printed
-	if !strings.Contains(stderrBuf.String(), "invalid pinned version") {
-		t.Fatalf("expected warning about invalid pin, got %q", stderrBuf.String())
-	}
-}
-
-func TestMaybeExec_DispatchSuppressesVersionSource(t *testing.T) {
-	// When requested != current and dispatch happens, the dispatching binary
-	// must NOT print version-source diagnostics — the dispatched binary will.
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	var stderr bytes.Buffer
-	sys := &testSystem{
-		ExecBinaryFunc: func(path string, args []string, env []string) error {
-			return nil
-		},
-		StderrFunc: func() io.Writer {
-			return &stderr
-		},
-	}
-
-	t.Setenv(EnvVersionOverride, version)
-	t.Setenv(EnvCacheDir, t.TempDir())
-
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", t.TempDir())
-	if err != ErrDispatched {
-		t.Fatalf("expected ErrDispatched, got %v", err)
-	}
-
-	if strings.Contains(stderr.String(), "version source") {
-		t.Fatalf("dispatching binary should not print version source, got %q", stderr.String())
-	}
-}
-
-func TestMaybeExec_PinMatchPrintsVersionSourceOnce(t *testing.T) {
-	// When requested == current (no dispatch), version source must appear exactly once.
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alDir, "al.version"), []byte("1.0.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	var stderr bytes.Buffer
-	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer { return &stderr },
-	}
-
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "1.0.0", root)
-	if err != nil {
-		t.Fatalf("expected nil, got %v", err)
-	}
-
-	count := strings.Count(stderr.String(), "version source")
-	if count != 1 {
-		t.Fatalf("expected exactly 1 version source line, got %d in %q", count, stderr.String())
-	}
-}
-
-func TestMaybeExec_DispatchRoundTrip_PrintsVersionSourceOnce(t *testing.T) {
-	// Simulate the full dispatch round-trip: dispatching binary (current=0.9.0)
-	// hands off to dispatched binary (current=1.0.0) via the ExecBinaryFunc mock.
-	// The combined stderr must contain exactly one "version source" line.
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alDir, "al.version"), []byte("1.0.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	// Shared stderr collects output from both "binaries".
-	var stderr bytes.Buffer
-
-	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer { return &stderr },
-		ExecBinaryFunc: func(path string, args []string, env []string) error {
-			// Simulate the dispatched binary: it runs MaybeExec with
-			// current == pinned (1.0.0) and AL_SHIM_ACTIVE=1 in the env.
-			childSys := &testSystem{
-				FindAgentLayerRootFunc: func(string) (string, bool, error) {
-					return root, true, nil
-				},
-				StderrFunc: func() io.Writer { return &stderr },
-				GetenvFunc: func(key string) string {
-					if key == EnvShimActive {
-						return "1"
-					}
-					return ""
-				},
+// TestMaybeExec_DispatchRoundTrip_PrintsDiagnosticsOnce simulates the full
+// round-trip: the dispatching binary (0.9.0) hands off to the dispatched one
+// (1.0.0), and their combined stderr must hold each diagnostic exactly once.
+func TestMaybeExec_DispatchRoundTrip_PrintsDiagnosticsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, pin string
+		wantOverrides       int
+	}{
+		{name: "pin", pin: "1.0.0\n"},
+		{name: "override with a different pin", override: "1.0.0", pin: "0.8.0\n", wantOverrides: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serveRelease(t, "1.0.0", releaseFiles("binary-content", hostAsset))
+			t.Setenv(EnvVersionOverride, tc.override)
+			t.Setenv(EnvCacheDir, t.TempDir())
+			t.Setenv(EnvShimActive, "")
+			root := pinnedRoot(t, tc.pin)
+			var stderr bytes.Buffer
+			sys := &testSystem{StderrFunc: func() io.Writer { return &stderr }}
+			sys.ExecBinaryFunc = func(_ string, args []string, _ []string) error {
+				t.Setenv(EnvShimActive, "1")
+				return MaybeExec(t.Context(), &testSystem{StderrFunc: sys.StderrFunc}, args, "1.0.0", root)
 			}
-			err := MaybeExec(context.Background(), childSys, args, "1.0.0", root)
-			if err != nil {
-				t.Errorf("dispatched binary MaybeExec failed: %v", err)
-			}
-			return nil
-		},
-	}
-
-	t.Setenv(EnvCacheDir, t.TempDir())
-
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
-	if err != ErrDispatched {
-		t.Fatalf("expected ErrDispatched, got %v", err)
-	}
-
-	count := strings.Count(stderr.String(), "version source")
-	if count != 1 {
-		t.Fatalf("expected exactly 1 version source line across dispatch round-trip, got %d in %q", count, stderr.String())
-	}
-}
-
-func TestMaybeExec_DispatchRoundTrip_OverrideWithPin_PrintsOnce(t *testing.T) {
-	// Same as the pin round-trip test, but driven by AL_VERSION override
-	// with a different repo pin. The override warning and version source
-	// must each appear exactly once across both "binaries".
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alDir, "al.version"), []byte("0.8.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	version := "1.0.0"
-	content := "binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-	osName, arch, _ := platformStrings()
-	asset := assetName(osName, arch)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	oldURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	defer func() { releaseBaseURL = oldURL }()
-
-	var stderr bytes.Buffer
-
-	sys := &testSystem{
-		FindAgentLayerRootFunc: func(string) (string, bool, error) {
-			return root, true, nil
-		},
-		StderrFunc: func() io.Writer { return &stderr },
-		GetenvFunc: func(key string) string {
-			switch key {
-			case EnvVersionOverride:
-				return version
-			case EnvCacheDir:
-				return t.TempDir()
-			default:
-				return ""
-			}
-		},
-		ExecBinaryFunc: func(path string, args []string, env []string) error {
-			// Dispatched binary: current=1.0.0, AL_VERSION=1.0.0, AL_SHIM_ACTIVE=1
-			childSys := &testSystem{
-				FindAgentLayerRootFunc: func(string) (string, bool, error) {
-					return root, true, nil
-				},
-				StderrFunc: func() io.Writer { return &stderr },
-				GetenvFunc: func(key string) string {
-					switch key {
-					case EnvVersionOverride:
-						return version
-					case EnvShimActive:
-						return "1"
-					default:
-						return ""
-					}
-				},
-			}
-			err := MaybeExec(context.Background(), childSys, args, "1.0.0", root)
-			if err != nil {
-				t.Errorf("dispatched binary MaybeExec failed: %v", err)
-			}
-			return nil
-		},
-	}
-
-	err := MaybeExec(context.Background(), sys, []string{"cmd"}, "0.9.0", root)
-	if err != ErrDispatched {
-		t.Fatalf("expected ErrDispatched, got %v", err)
-	}
-
-	output := stderr.String()
-	versionSourceCount := strings.Count(output, "version source")
-	if versionSourceCount != 1 {
-		t.Fatalf("expected exactly 1 version source line, got %d in %q", versionSourceCount, output)
-	}
-	overrideCount := strings.Count(output, "overrides repo pin")
-	if overrideCount != 1 {
-		t.Fatalf("expected exactly 1 override warning, got %d in %q", overrideCount, output)
+			require.ErrorIs(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "0.9.0", root), ErrDispatched)
+			require.Equal(t, 1, strings.Count(stderr.String(), "version source"), stderr.String())
+			require.Equal(t, tc.wantOverrides, strings.Count(stderr.String(), "overrides repo pin"), stderr.String())
+		})
 	}
 }
 
@@ -937,35 +369,8 @@ func TestSupportsQuietFlag(t *testing.T) {
 	}
 }
 
-func TestMaybeExec_UsesProvidedStderr(t *testing.T) {
-	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alDir, "al.version"), []byte("1.0.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
-
-	var stderr bytes.Buffer
-	err := MaybeExec(context.Background(), RealSystem{StderrWriter: &stderr}, []string{"al"}, "1.0.0", root)
-	if err != nil {
-		t.Fatalf("expected nil error, got %v", err)
-	}
-	if !strings.Contains(stderr.String(), "version source") {
-		t.Fatalf("expected version source output, got %q", stderr.String())
-	}
-}
-
 func TestMaybeExec_UsesPinFromRealRootOfSymlinkedDescendant(t *testing.T) {
-	repo := t.TempDir()
-	agentLayerDir := filepath.Join(repo, ".agent-layer")
-	if err := os.Mkdir(agentLayerDir, 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(agentLayerDir, "al.version"), []byte("1.0.0\n"), 0o600); err != nil {
-		t.Fatalf("write pin: %v", err)
-	}
+	repo := pinnedRoot(t, "1.0.0\n")
 	descendant := filepath.Join(repo, "packages", "service")
 	if err := os.MkdirAll(descendant, 0o700); err != nil {
 		t.Fatalf("mkdir descendant: %v", err)
@@ -997,11 +402,7 @@ func TestMaybeExec_UsesPinFromRealRootOfSymlinkedDescendant(t *testing.T) {
 func TestMaybeExec_PassesInvokingEntryToCachedBinary(t *testing.T) {
 	const version = "1.0.0"
 	cacheDir := t.TempDir()
-	osName, arch, err := platformStrings()
-	require.NoError(t, err)
-	cached := filepath.Join(cacheDir, "versions", version, osName+"-"+arch, assetName(osName, arch))
-	require.NoError(t, os.MkdirAll(filepath.Dir(cached), 0o700))
-	require.NoError(t, os.WriteFile(cached, []byte("#!/bin/sh\n"), 0o700)) // #nosec G306 -- test-owned cached binary fixture.
+	cached := writeCachedBinary(t, cacheDir, version)
 	t.Setenv(EnvVersionOverride, version)
 	t.Setenv(EnvCacheDir, cacheDir)
 	t.Setenv(EnvShimActive, "")

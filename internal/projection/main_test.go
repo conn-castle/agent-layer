@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 			fmt.Print("source")
 			os.Exit(0)
 		}
-		if versiondispatch.DevelopmentExecutable(os.Getenv("AL_DEV_SOURCE_ROOT")) == "" {
+		if versiondispatch.DevelopmentExecutableForRoots(os.Getenv("AL_DEV_SOURCE_ROOT")) == "" {
 			os.Exit(2)
 		}
 		cmd := exec.Command("al", "sync")

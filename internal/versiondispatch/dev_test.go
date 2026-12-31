@@ -51,26 +51,26 @@ func TestDevelopmentSelectionIsScopedToExplicitRoot(t *testing.T) {
 	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
 	t.Setenv(EnvDevelopmentSourceRoot, a)
 	t.Setenv(EnvVersionOverride, "")
-	if got := DevelopmentExecutable(b); got != "" {
+	if got := DevelopmentExecutableForRoots(b); got != "" {
 		t.Fatalf("inherited source leaked into B: %s", got)
 	}
-	if DevelopmentExecutable(a) != source {
+	if DevelopmentExecutableForRoots(a) != source {
 		t.Fatal("matching root lost source selection")
 	}
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(a, alias); err != nil {
 		t.Fatal(err)
 	}
-	if DevelopmentExecutable(alias) != source {
+	if DevelopmentExecutableForRoots(alias) != source {
 		t.Fatal("same-root symlink lost provenance")
 	}
 	t.Setenv(EnvDevelopmentSourceRoot, "")
-	if DevelopmentExecutable(a) != "" {
+	if DevelopmentExecutableForRoots(a) != "" {
 		t.Fatal("unscoped environment inferred a project")
 	}
 	// Deliberate scratch-project testing requires an explicit matching opt-in.
 	t.Setenv(EnvDevelopmentSourceRoot, b)
-	if DevelopmentExecutable(b) != source || DevelopmentExecutable(a) != "" {
+	if DevelopmentExecutableForRoots(b) != source || DevelopmentExecutableForRoots(a) != "" {
 		t.Fatal("explicit scratch root did not scope selection")
 	}
 }
