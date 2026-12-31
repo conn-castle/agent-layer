@@ -223,7 +223,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		}
 		now := time.Now().UTC()
 		current.ProviderLaunchIntent = true
-		// Setup hosts never receive a prompt. RPC providers submit it under a separate fence.
+		// Setup hosts never receive a prompt. Fenced providers submit it separately.
 		current.PromptDelivery = statusUnknown
 		if !promptAtStart {
 			current.PromptDelivery = promptNotDelivered
@@ -341,12 +341,18 @@ func (command providerCommand) progressProvesDelivery(activity string) bool {
 	return (command.Provider == AgentCodex && activity == "turn.started") || (command.usesRPC() && activity == textDeltaActivity)
 }
 
-func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
+func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous string, event providerEvent) error {
+	// Claude hands off the prompt before it can confirm a session. RPC
+	// providers do both in the same event.
+	handoff := event.Kind == eventHandoff || command.usesRPC()
+	id := event.SessionID
 	switch {
-	case command.usesRPC() && loadErr != nil:
+	case handoff && loadErr != nil:
 		return loadErr
-	case command.usesRPC() && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
+	case handoff && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
 		return exitError(ExitUnavailable, "provider prompt handoff is no longer authorized")
+	case event.Kind == eventHandoff:
+		return nil
 	case id == "":
 		return errors.New("provider returned an empty session ID")
 	case previous != "" && previous != id:
@@ -378,10 +384,10 @@ func (p *providerPipes) close() {
 
 func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir string, prompt []byte) error {
 	var err error
-	if command.usesRPC() {
+	if command.Provider == AgentClaude || command.usesRPC() {
 		p.acpRead, p.acpWrite, err = os.Pipe()
 		if err != nil {
-			return wrapExitError(ExitTargetFailure, "open dispatch ACP stdin", err)
+			return wrapExitError(ExitTargetFailure, "open dispatch provider stdin", err)
 		}
 		p.childIn = p.acpRead
 	} else if command.Isolated == nil {
@@ -413,7 +419,7 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 	p.childOut = p.stdoutWrite
 	if command.Isolated != nil {
 		// Docker carries yamux frames. The mux owns the provider ends of
-		// stdout and (for ACP) stdin until shutdown.
+		// stdout and any fenced stdin until shutdown.
 		var writer, reader *os.File
 		p.childIn, writer, err = os.Pipe()
 		if err != nil {
@@ -431,16 +437,14 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 }
 
 func (p *providerPipes) startMux(
-	ctx context.Context, command providerCommand, prompt []byte, requestStop func(), setFailure func(error),
+	ctx context.Context, command providerCommand, requestStop func(), setFailure func(error),
 ) (*isolatedbridge.Host, error) {
-	if command.Provider == AgentMuse {
-		// stageIsolatedMuseConfig supplies the entire prompt via --prompt-file.
-		prompt = nil
-	}
 	launch := command.Isolated
 	cfg := isolatedbridge.HostConfig{
 		Handshake: launch.Handshake, Proxy: launch.Proxy,
-		Stdin: io.NopCloser(bytes.NewReader(prompt)), Stdout: p.stdoutWrite,
+		// Muse gets its entire prompt through --prompt-file. All other isolated
+		// providers replace this empty input with their fenced stdin.
+		Stdin: io.NopCloser(bytes.NewReader(nil)), Stdout: p.stdoutWrite,
 		RequestStop: requestStop, OutputError: setFailure,
 	}
 	if p.acpRead != nil {
@@ -551,7 +555,7 @@ func executeProviderWithTermination(
 	if observerErr != nil {
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
-	if err := startFencedProvider(root, run, cmd, command, !command.usesRPC()); err != nil {
+	if err := startFencedProvider(root, run, cmd, command, pipes.acpWrite == nil); err != nil {
 		// A failed isolated launch has already removed the observer's helper
 		// container by run label, so the observer's own exit is not a finding.
 		_ = approvalObserver.stop()
@@ -598,7 +602,7 @@ func executeProviderWithTermination(
 	streamErr, stderrErr := e.startReaders(prompt)
 	var host *isolatedbridge.Host
 	if command.Isolated != nil {
-		host, err = pipes.startMux(muxCtx, command, prompt, termination.request, e.setFailure)
+		host, err = pipes.startMux(muxCtx, command, termination.request, e.setFailure)
 		if err != nil {
 			e.setFailure(err)
 		}
@@ -793,10 +797,14 @@ func (e *providerExecution) consume(event providerEvent) error {
 		}
 	}
 	switch event.Kind {
-	case eventSession:
-		if err := e.command.validateSessionEvent(current, loadErr, e.result.SessionID, event.SessionID); err != nil {
+	case eventSession, eventHandoff:
+		if err := e.command.validateSessionEvent(current, loadErr, e.result.SessionID, event); err != nil {
 			e.semanticErr = err
 			return err
+		}
+		if event.Kind == eventHandoff {
+			run.Record.PromptDelivery = statusUnknown
+			break
 		}
 		if e.command.Provider == AgentClaude {
 			run.Record.PromptDelivery = promptDelivered
@@ -920,7 +928,17 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	case command.usesRPC():
 		return runCodexIsolatedDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 	default:
-		return readStructuredEventsWithSessionMCP(stdoutPipe, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)
+		var stream io.Reader = stdoutPipe
+		if command.Provider == AgentClaude {
+			// An isolated run cannot finish until this input closes.
+			defer func() { _ = e.pipes.acpWrite.Close() }()
+			handoff, err := e.startClaudeHandoff(prompt)
+			if err != nil {
+				return err
+			}
+			stream = handoff
+		}
+		return readStructuredEventsWithSessionMCP(stream, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)
 	}
 }
 

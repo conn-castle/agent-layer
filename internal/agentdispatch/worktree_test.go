@@ -73,8 +73,11 @@ func writeDispatchProviderStub(t *testing.T, binDir, name, body string) {
 	agent := map[string]string{"claude": AgentClaude, "codex": AgentCodex, "agy": AgentAntigravity, "grok": AgentGrok, "muse": AgentMuse}[name]
 	version := supportedProviderVersions[agent]
 	drain := "cat >/dev/null"
-	if name == "agy" || name == "grok" || name == "muse" {
+	switch name {
+	case "agy", "grok", "muse":
 		drain = ""
+	case "claude":
+		drain = `if [ "$1" = --print ]; then` + dispatchtest.ClaudeHandshake + "fi"
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 if [ "${1:-}" = "--version" ]; then printf '%%s\n' %q; exit 0; fi
@@ -379,7 +382,7 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: alpha\ndescription: Skill alpha\n---\nBody.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeDispatchProviderStub(t, binDir, "claude", `printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"sess-mcp","status":"connected"}]}\n'`+"\n"+stubClaudeOK)
+	writeDispatchProviderStub(t, binDir, "claude", `printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status":"connected"}]}\n'`+"\n"+stubClaudeOK)
 	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
 	logPath := filepath.Join(t.TempDir(), "dispatch.log")
 	t.Setenv("AL_TEST_LOG", logPath)
@@ -429,7 +432,7 @@ func TestWorktreeDispatchInitialSyncOnlyAndPerSession(t *testing.T) {
 	allowAlpha := []string{"alpha"}
 	runStart(wtDir, "", StartOptions{
 		Prompt: "scoped", Skill: "alpha", AllowedSkills: &allowAlpha,
-		SessionMCPServers: []SessionMCPServer{{Name: "sess-mcp", Command: "/bin/echo", Args: []string{"ok"}}},
+		SessionMCPServers: []SessionMCPServer{{Name: "fixture", Command: "/bin/echo", Args: []string{"ok"}}},
 	})
 	waitForWorkers()
 	// A second dispatch refreshes personal instructions but leaves Codex untouched.
