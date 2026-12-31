@@ -318,7 +318,7 @@ func TestHandleForRootCodexCanonicalRecordsAndNewerLiveSession(t *testing.T) {
 	want := []string{"al", providerCodex, resumeVerb, boundaryThread}
 	writeCodexStoredResume(t, root, "w1", 1, "1", want)
 	reads := map[string]int{}
-	handler := newHookHandler()
+	handler := testHook()
 	handler.readDir = func(p string) ([]os.DirEntry, error) { reads[p]++; return os.ReadDir(p) }
 	if err := handler.codexBoundaryHook(t, root, codexBoundaryPayload(boundaryThread)); err != nil {
 		t.Fatal(err)
