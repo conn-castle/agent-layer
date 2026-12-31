@@ -379,6 +379,9 @@ func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID stri
 	return &museRecoveryBaseline{SessionID: sessionID, RootID: id, ViewCursor: result.ViewCursor, ObservedAt: time.Now().UTC(), Source: museSessionRead, ActiveAtRead: result.Session.ActiveTurnID != "", TerminalRootID: result.LastTurn.TurnID, TerminalState: result.LastTurn.Terminal}, nil
 }
 
+// newMuseRPCClient completes the MSP handshake. Fork and recovery hosts reject
+// unknown server requests as unsupported. An observer only watches a session
+// that `muse exec` is running, so it leaves unknown requests unanswered.
 func newMuseRPCClient(stdin io.Writer, stdout io.Reader, observer bool) (*museRPCClient, error) {
 	client := stdiorpc.New[museRPCError](stdout, stdin, jsonRPCVersion)
 	client.Handle = func(_ string, frame museRPCFrame) error {
@@ -415,7 +418,10 @@ func newMuseRPCClient(stdin io.Writer, stdout io.Reader, observer bool) (*museRP
 	if err := json.Unmarshal(frame.Result, &initialized); err != nil || initialized.Schema.Version != 1 {
 		return nil, errors.New("initialize Muse session observer: unsupported protocol response")
 	}
-	return client, client.Notify(rpcInitializedMethod, map[string]any{})
+	if err := client.Notify(rpcInitializedMethod, map[string]any{}); err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 // The view fold can lag runtime linkage after a crash. Retained root evidence

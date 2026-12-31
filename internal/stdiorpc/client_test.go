@@ -47,7 +47,7 @@ func TestFailures(t *testing.T) {
 	if err != nil || raw.Error == nil || string(*raw.Error) != object {
 		t.Fatalf("raw rejection = %v, %v", raw.Error, err)
 	}
-	c := New[Error](strings.NewReader(`{"id":"1","error":`+object+`}`), io.Discard, "")
+	c := New[Error](strings.NewReader(`{"id":"\u0031","error":`+object+`}`), io.Discard, "")
 	c.AllowStringIDs = true
 	reply, err := c.Call("m", nil)
 	if e := reply.Error; err != nil || e == nil || e.Code != -32023 || e.Message != "no" || string(e.Data) != `{"kind":"k"}` {

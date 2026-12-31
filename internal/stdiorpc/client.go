@@ -67,8 +67,7 @@ func (c *Client[E]) Call(method string, params any) (Frame[E], error) {
 		if err := c.dec.Decode(&frame); err != nil {
 			return Frame[E]{}, err
 		}
-		id := string(frame.ID)
-		if frame.Method == "" && (id == want || c.AllowStringIDs && id == strconv.Quote(want)) {
+		if frame.Method == "" && c.matchesID(frame.ID, want) {
 			return frame, nil
 		}
 		if c.Handle != nil {
@@ -77,6 +76,14 @@ func (c *Client[E]) Call(method string, params any) (Frame[E], error) {
 			}
 		}
 	}
+}
+
+func (c *Client[E]) matchesID(raw json.RawMessage, want string) bool {
+	if string(raw) == want {
+		return true
+	}
+	var id string
+	return c.AllowStringIDs && json.Unmarshal(raw, &id) == nil && id == want
 }
 
 // Notify sends a notification, omitting nil params.
