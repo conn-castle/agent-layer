@@ -333,35 +333,25 @@ func (d *templateDiscovery) ungatedTemplatePathByRel() (map[string]string, error
 // listManagedDiffs returns relative paths for managed files that differ from templates.
 func (inst *installer) listManagedDiffs() ([]string, error) {
 	d := inst.templates()
-	diffs := make(map[string]struct{})
-	if err := inst.appendTemplateFileDiffs(diffs, d.managedTemplateFiles()); err != nil {
-		return nil, err
-	}
-	dirs, err := d.activeManagedTemplateDirs()
-	if err != nil {
-		return nil, err
-	}
-	for _, dir := range dirs {
-		if err := inst.appendTemplateDirDiffs(diffs, dir); err != nil {
-			return nil, err
-		}
-	}
-	paths := slices.Sorted(maps.Keys(diffs))
-	templatePathByRel, err := d.managedTemplatePathByRel()
-	if err != nil {
-		return nil, err
-	}
-	if err := inst.checkDiffEvidence(paths, templatePathByRel); err != nil {
-		return nil, err
-	}
-	return paths, nil
+	return inst.listTemplateDiffs(d.managedTemplateFiles(), d.activeManagedTemplateDirs, d.managedTemplatePathByRel)
 }
 
 // listMemoryDiffs returns relative paths for memory files that differ from templates.
 func (inst *installer) listMemoryDiffs() ([]string, error) {
 	d := inst.templates()
+	return inst.listTemplateDiffs(nil, d.activeMemoryTemplateDirs, d.memoryTemplatePathByRel)
+}
+
+func (inst *installer) listTemplateDiffs(
+	files []templateFile,
+	listDirs func() ([]templateDir, error),
+	templatePaths func() (map[string]string, error),
+) ([]string, error) {
 	diffs := make(map[string]struct{})
-	dirs, err := d.activeMemoryTemplateDirs()
+	if err := inst.appendTemplateFileDiffs(diffs, files); err != nil {
+		return nil, err
+	}
+	dirs, err := listDirs()
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +361,7 @@ func (inst *installer) listMemoryDiffs() ([]string, error) {
 		}
 	}
 	paths := slices.Sorted(maps.Keys(diffs))
-	templatePathByRel, err := d.memoryTemplatePathByRel()
+	templatePathByRel, err := templatePaths()
 	if err != nil {
 		return nil, err
 	}

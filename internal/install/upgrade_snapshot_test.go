@@ -20,101 +20,71 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func TestRunWithOverwrite_WritesAppliedUpgradeSnapshot(t *testing.T) {
+// seedRepoForTest installs a 1.0.0 repository to upgrade from.
+func seedRepoForTest(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	if err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"}); err != nil {
-		t.Fatalf("overwrite run: %v", err)
-	}
+	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+	return root
+}
+
+func upgradeForTest(root string, sys System) error {
+	return Run(root, Options{System: sys, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
+}
+
+// failUpgradeForTest upgrades root with a one-shot write failure at failPath,
+// requires an automatic rollback attributed to wantStep, and returns its snapshot.
+func failUpgradeForTest(t *testing.T, root string, sys System, failPath, wantStep string) upgradeSnapshot {
+	t.Helper()
+	writeErr := errors.New("injected write failure")
+	err := upgradeForTest(root, &writeFailOnceSystem{System: sys, failPath: failPath, err: writeErr})
+	require.ErrorIs(t, err, writeErr)
+	require.ErrorContains(t, err, wantStep)
+	require.NotContains(t, err.Error(), "rollback failed")
+	snapshot := latestSnapshot(t, root)
+	require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
+	require.Equal(t, wantStep, snapshot.FailureStep)
+	return snapshot
+}
+
+func TestRunWithOverwrite_WritesAppliedUpgradeSnapshot(t *testing.T) {
+	root := seedRepoForTest(t)
+	require.NoError(t, upgradeForTest(root, RealSystem{}))
 
 	snapshot := latestSnapshot(t, root)
-	if snapshot.Status != upgradeSnapshotStatusApplied {
-		t.Fatalf("snapshot status = %q, want %q", snapshot.Status, upgradeSnapshotStatusApplied)
-	}
-	if len(snapshot.Entries) == 0 {
-		t.Fatal("snapshot entries should not be empty")
-	}
-
+	require.Equal(t, upgradeSnapshotStatusApplied, snapshot.Status)
+	require.NotEmpty(t, snapshot.Entries)
 	versionEntry, ok := findSnapshotEntry(snapshot, ".agent-layer/al.version")
-	if !ok {
-		t.Fatal("snapshot missing .agent-layer/al.version entry")
-	}
-	if versionEntry.Kind != upgradeSnapshotEntryKindFile {
-		t.Fatalf("version entry kind = %q, want %q", versionEntry.Kind, upgradeSnapshotEntryKindFile)
-	}
-	versionBytes, decodeErr := base64.StdEncoding.DecodeString(versionEntry.ContentBase64)
-	if decodeErr != nil {
-		t.Fatalf("decode version entry content: %v", decodeErr)
-	}
-	if string(versionBytes) != "1.0.0\n" {
-		t.Fatalf("version entry content = %q, want %q", string(versionBytes), "1.0.0\n")
-	}
+	require.True(t, ok, "snapshot missing .agent-layer/al.version entry")
+	require.Equal(t, upgradeSnapshotEntryKindFile, versionEntry.Kind)
+	versionBytes, err := base64.StdEncoding.DecodeString(versionEntry.ContentBase64)
+	require.NoError(t, err)
+	require.Equal(t, "1.0.0\n", string(versionBytes))
 }
 
 func TestRunWithOverwrite_RollbackRestoresGitignoreOnFailure(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
-	originalGitignore := "node_modules/\n# user line\n"
-	gitignorePath := filepath.Join(root, ".gitignore")
-	if err := os.WriteFile(gitignorePath, []byte(originalGitignore), 0o600); err != nil {
-		t.Fatalf("write gitignore: %v", err)
-	}
+	root := seedRepoForTest(t)
+	const original = "node_modules/\n# user line\n"
+	writeTransitionFile(t, root, ".gitignore", []byte(original))
 
-	faultsOnce := &writeFailOnceSystem{
-		base:     RealSystem{},
-		failPath: launchers.VSCodePaths(root).Command,
-		err:      errors.New("launcher write failed"),
-	}
-
-	err := Run(root, Options{System: faultsOnce, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
-	if err == nil {
-		t.Fatal("expected upgrade failure")
-	}
-	if !strings.Contains(err.Error(), "writeVSCodeLaunchers") {
-		t.Fatalf("expected failure in writeVSCodeLaunchers, got %v", err)
-	}
-
-	restored, readErr := os.ReadFile(gitignorePath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if readErr != nil {
-		t.Fatalf("read gitignore: %v", readErr)
-	}
-	if string(restored) != originalGitignore {
-		t.Fatalf("gitignore was not restored.\nwant:\n%s\ngot:\n%s", originalGitignore, string(restored))
-	}
-
-	snapshot := latestSnapshot(t, root)
-	if snapshot.Status != upgradeSnapshotStatusAutoRolledBack {
-		t.Fatalf("snapshot status = %q, want %q", snapshot.Status, upgradeSnapshotStatusAutoRolledBack)
-	}
-	if snapshot.FailureStep != "writeVSCodeLaunchers" {
-		t.Fatalf("snapshot failure_step = %q, want writeVSCodeLaunchers", snapshot.FailureStep)
-	}
+	failUpgradeForTest(t, root, RealSystem{}, launchers.VSCodePaths(root).Command, "writeVSCodeLaunchers")
+	assertFileContent(t, filepath.Join(root, ".gitignore"), original)
 }
 
 func TestRunWithOverwrite_RollbackCommandsAllowSeedOnFailure(t *testing.T) {
 	for _, name := range []string{"missing", "existing"} {
 		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+			root := seedRepoForTest(t)
 			const relPath = ".agent-layer/commands.allow"
+			const existing = "# project-owned approvals\ngit status\n"
 			path := filepath.Join(root, filepath.FromSlash(relPath))
-			existing := []byte("# project-owned approvals\ngit status\n")
 			if name == "missing" {
 				require.NoError(t, os.Remove(path))
 			} else {
-				require.NoError(t, os.WriteFile(path, existing, 0o600))
+				writeTransitionFile(t, root, relPath, []byte(existing))
 			}
 
-			launcherErr := errors.New("launcher write failed")
-			sys := &writeFailOnceSystem{base: RealSystem{}, failPath: launchers.VSCodePaths(root).Command, err: launcherErr}
-			err := Run(root, Options{System: sys, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
-			require.ErrorIs(t, err, launcherErr)
-			snapshot := latestSnapshot(t, root)
-			require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
+			snapshot := failUpgradeForTest(t, root, RealSystem{}, launchers.VSCodePaths(root).Command, "writeVSCodeLaunchers")
 			entry, captured := findSnapshotEntry(snapshot, relPath)
 			if name == "missing" {
 				_, err := os.Lstat(path)
@@ -122,9 +92,7 @@ func TestRunWithOverwrite_RollbackCommandsAllowSeedOnFailure(t *testing.T) {
 				require.True(t, captured)
 				require.Equal(t, upgradeSnapshotEntryKindAbsent, entry.Kind)
 			} else {
-				data, err := os.ReadFile(path) // #nosec G304 -- path is inside t.TempDir.
-				require.NoError(t, err)
-				require.Equal(t, existing, data)
+				assertFileContent(t, path, existing)
 				require.False(t, captured)
 			}
 		})
@@ -132,10 +100,7 @@ func TestRunWithOverwrite_RollbackCommandsAllowSeedOnFailure(t *testing.T) {
 }
 
 func TestRunWithOverwrite_RollbackRestoresStatuslineSourceOnFailure(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
+	root := seedRepoForTest(t)
 	// A pre-existing, user-customized statusline source must survive an automatic
 	// rollback. writeStatuslineSources registers this path as a rollback target
 	// (writeStatuslineSourcesTargetPaths), so unless the path is also captured by
@@ -143,46 +108,15 @@ func TestRunWithOverwrite_RollbackRestoresStatuslineSourceOnFailure(t *testing.T
 	// to restore — silently destroying a file the user never asked to delete.
 	// Statusline is disabled here, so the write step never touches the file: the
 	// only thing that can delete it is the rollback bug this guards against.
-	sourcePath := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
-	customSource := "#!/usr/bin/env bash\n# user-customized statusline\nprintf 'hello\\n'\n"
-	if err := os.WriteFile(sourcePath, []byte(customSource), 0o600); err != nil {
-		t.Fatalf("write statusline source: %v", err)
-	}
+	const custom = "#!/usr/bin/env bash\n# user-customized statusline\nprintf 'hello\\n'\n"
+	writeTransitionFile(t, root, ".agent-layer/claude-statusline.sh", []byte(custom))
 
-	faultsOnce := &writeFailOnceSystem{
-		base:     RealSystem{},
-		failPath: launchers.VSCodePaths(root).Command,
-		err:      errors.New("launcher write failed"),
-	}
-
-	err := Run(root, Options{System: faultsOnce, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
-	if err == nil {
-		t.Fatal("expected upgrade failure")
-	}
-	if !strings.Contains(err.Error(), "writeVSCodeLaunchers") {
-		t.Fatalf("expected failure in writeVSCodeLaunchers, got %v", err)
-	}
-
-	restored, readErr := os.ReadFile(sourcePath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if readErr != nil {
-		t.Fatalf("statusline source was not restored after rollback: %v", readErr)
-	}
-	if string(restored) != customSource {
-		t.Fatalf("statusline source not restored to user content.\nwant:\n%s\ngot:\n%s", customSource, string(restored))
-	}
-
-	snapshot := latestSnapshot(t, root)
-	if snapshot.Status != upgradeSnapshotStatusAutoRolledBack {
-		t.Fatalf("snapshot status = %q, want %q", snapshot.Status, upgradeSnapshotStatusAutoRolledBack)
-	}
-	if snapshot.FailureStep != "writeVSCodeLaunchers" {
-		t.Fatalf("snapshot failure_step = %q, want writeVSCodeLaunchers", snapshot.FailureStep)
-	}
+	failUpgradeForTest(t, root, RealSystem{}, launchers.VSCodePaths(root).Command, "writeVSCodeLaunchers")
+	assertFileContent(t, filepath.Join(root, ".agent-layer", "claude-statusline.sh"), custom)
 }
 
 func TestRunWithOverwrite_RollbackRestoresDeletedUnknownPath(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}))
+	root := seedRepoForTest(t)
 	require.NoError(t, os.Mkdir(filepath.Join(root, upgradeSnapshotDirRelPath), 0o755)) // #nosec G301 -- legacy storage.
 	unknownA := filepath.Join(root, ".agent-layer", "a-unknown.txt")
 	unknownB := filepath.Join(root, ".agent-layer", "b-unknown.txt")
@@ -220,106 +154,44 @@ func TestRunWithOverwrite_RollbackRestoresDeletedUnknownPath(t *testing.T) {
 }
 
 func TestRunWithOverwrite_SnapshotMarksRollbackFailed(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
+	root := seedRepoForTest(t)
 	seedWorkflowBundleForTest(t, root)
 
 	faults := newFaultSystem(RealSystem{})
-	managedFile := filepath.Join(root, ".gitignore")
-	faults.writeErrs[normalizePath(managedFile)] = errors.New("write failure")
-	faults.removeErrs[normalizePath(managedFile)] = errors.New("rollback remove failure")
-
-	err := Run(root, Options{System: faults, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
-	if err == nil {
-		t.Fatal("expected upgrade failure")
-	}
-	if !strings.Contains(err.Error(), "rollback failed") {
-		t.Fatalf("expected rollback failure, got %v", err)
-	}
+	managedFile := normalizePath(filepath.Join(root, ".gitignore"))
+	faults.writeErrs[managedFile] = errors.New("write failure")
+	faults.removeErrs[managedFile] = errors.New("rollback remove failure")
+	require.ErrorContains(t, upgradeForTest(root, faults), "rollback failed")
 
 	snapshot := latestSnapshot(t, root)
-	if snapshot.Status != upgradeSnapshotStatusRollbackFailed {
-		t.Fatalf("snapshot status = %q, want %q", snapshot.Status, upgradeSnapshotStatusRollbackFailed)
-	}
-	if !strings.Contains(snapshot.FailureError, "write failure") || !strings.Contains(snapshot.FailureError, "rollback remove failure") {
-		t.Fatalf("snapshot failure_error = %q, want upgrade and rollback failures", snapshot.FailureError)
-	}
-	failureStep := snapshot.FailureStep
-	failureError := snapshot.FailureError
+	require.Equal(t, upgradeSnapshotStatusRollbackFailed, snapshot.Status)
+	require.Contains(t, snapshot.FailureError, "write failure")
+	require.Contains(t, snapshot.FailureError, "rollback remove failure")
+	require.NotContains(t, snapshot.RollbackTargets, ".agent-layer/open-vscode.command", "scope must exclude later steps")
+
+	const unrelatedContent = "post-failure user edit\n"
 	unrelatedPath := launchers.VSCodePaths(root).Command
-	unrelatedContent := []byte("post-failure user edit\n")
-	if err := os.MkdirAll(filepath.Dir(unrelatedPath), 0o700); err != nil {
-		t.Fatalf("mkdir unrelated path parent: %v", err)
-	}
-	if err := os.WriteFile(unrelatedPath, unrelatedContent, 0o600); err != nil {
-		t.Fatalf("write unrelated post-failure change: %v", err)
-	}
-	for _, target := range snapshot.RollbackTargets {
-		if target == ".agent-layer/open-vscode.command" {
-			t.Fatalf("automatic rollback scope unexpectedly includes later launcher step target %q", target)
-		}
-	}
-	if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
-		t.Fatalf("retry automatic rollback failure: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(unrelatedPath), 0o700))
+	require.NoError(t, os.WriteFile(unrelatedPath, []byte(unrelatedContent), 0o600))
+	require.NoError(t, RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}))
 	restored := latestSnapshot(t, root)
-	if restored.Status != upgradeSnapshotStatusManuallyRolledBack {
-		t.Fatalf("retried snapshot status = %q, want %q", restored.Status, upgradeSnapshotStatusManuallyRolledBack)
-	}
-	if restored.FailureStep != failureStep || restored.FailureError != failureError {
-		t.Fatalf("retry discarded automatic failure evidence: before=(%q, %q) after=(%q, %q)", failureStep, failureError, restored.FailureStep, restored.FailureError)
-	}
-	gotUnrelated, err := os.ReadFile(unrelatedPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read unrelated post-failure change: %v", err)
-	}
-	if !bytes.Equal(gotUnrelated, unrelatedContent) {
-		t.Fatalf("retry overwrote unrelated post-failure change: got %q, want %q", gotUnrelated, unrelatedContent)
-	}
+	require.Equal(t, upgradeSnapshotStatusManuallyRolledBack, restored.Status)
+	require.Equal(t, snapshot.FailureStep, restored.FailureStep)
+	require.Equal(t, snapshot.FailureError, restored.FailureError)
+	assertFileContent(t, unrelatedPath, unrelatedContent)
 }
 
 func TestRunWithOverwrite_RollbackScopesToExecutedStepTargets(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
+	root := seedRepoForTest(t)
 	seedWorkflowBundleForTest(t, root)
 
+	// Rollback must not touch docs, which only later steps write.
 	faults := newFaultSystem(RealSystem{})
-	versionPath := filepath.Join(root, ".agent-layer", "al.version")
-	unrelatedPath := filepath.Join(root, "docs", "agent-layer")
-	faults.removeErrs[normalizePath(unrelatedPath)] = errors.New("unexpected remove of unrelated path")
-	faultsOnce := &writeFailOnceSystem{
-		base:     faults,
-		failPath: versionPath,
-		err:      errors.New("version write failure"),
-	}
+	faults.removeErrs[normalizePath(filepath.Join(root, "docs", "agent-layer"))] = errors.New("unexpected remove of unrelated path")
+	failUpgradeForTest(t, root, faults, filepath.Join(root, ".agent-layer", "al.version"), "writeVersionFile")
 
-	err := Run(root, Options{System: faultsOnce, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
-	if err == nil {
-		t.Fatal("expected upgrade failure")
-	}
-	if !strings.Contains(err.Error(), "writeVersionFile") {
-		t.Fatalf("expected failure in writeVersionFile, got %v", err)
-	}
-	if strings.Contains(err.Error(), "rollback failed") {
-		t.Fatalf("rollback should not attempt unrelated paths, got %v", err)
-	}
-
-	snapshot := latestSnapshot(t, root)
-	if snapshot.Status != upgradeSnapshotStatusAutoRolledBack {
-		t.Fatalf("snapshot status = %q, want %q", snapshot.Status, upgradeSnapshotStatusAutoRolledBack)
-	}
-	if snapshot.FailureStep != "writeVersionFile" {
-		t.Fatalf("snapshot failure_step = %q, want writeVersionFile", snapshot.FailureStep)
-	}
-
-	manifestPath := filepath.Join(root, "docs", "agent-layer", "BACKLOG.md")
-	if _, statErr := os.Stat(manifestPath); statErr != nil {
-		t.Fatalf("expected unrelated memory file to remain: %v", statErr)
-	}
+	_, err := os.Stat(filepath.Join(root, "docs", "agent-layer", "BACKLOG.md"))
+	require.NoError(t, err)
 }
 
 func TestRunWithOverwrite_RollbackRestoresPartiallyAppliedMigrations(t *testing.T) {
@@ -333,7 +205,7 @@ func TestRunWithOverwrite_RollbackRestoresPartiallyAppliedMigrations(t *testing.
 		{"id":"b","kind":"rename_file","rationale":"Conflict","from":"second","to":"shared"}
 	]}`)
 
-	err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"})
+	err := upgradeForTest(root, RealSystem{})
 	require.ErrorContains(t, err, "rename migration target already exists: shared")
 	snapshot := latestSnapshot(t, root)
 	require.Equal(t, upgradeSnapshotStatusAutoRolledBack, snapshot.Status)
@@ -443,11 +315,8 @@ func TestRollbackUpgradeSnapshot_RestoresAppliedSnapshot(t *testing.T) {
 	if _, err := os.Stat(extraPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected extra file removed, stat err = %v", err)
 	}
-	for _, path := range []string{notes, legacyNotes} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("older snapshot removed retained work at %s: %v", path, err)
-		}
-	}
+	assertFileContent(t, notes, "keep me")
+	assertFileContent(t, legacyNotes, "keep legacy work")
 
 	restoredSnapshot := latestSnapshot(t, root)
 	if restoredSnapshot.Status != upgradeSnapshotStatusManuallyRolledBack {
@@ -513,50 +382,26 @@ func TestRollbackUpgradeSnapshot_RestoresManagedBaseline(t *testing.T) {
 		{name: "absent baseline removed", removeBaseline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-				t.Fatalf("seed repo: %v", err)
-			}
+			root := seedRepoForTest(t)
 			baselinePath := filepath.Join(root, filepath.FromSlash(baselineStateRelPath))
+			before, err := os.ReadFile(baselinePath) // #nosec G304 -- path is constructed from test-controlled inputs.
+			require.NoError(t, err)
 			if tc.removeBaseline {
-				if err := os.Remove(baselinePath); err != nil {
-					t.Fatalf("remove seeded baseline: %v", err)
-				}
-			}
-			before, beforeErr := os.ReadFile(baselinePath) // #nosec G304 -- path is constructed from test-controlled inputs.
-			if !tc.removeBaseline && beforeErr != nil {
-				t.Fatalf("read seeded baseline: %v", beforeErr)
+				require.NoError(t, os.Remove(baselinePath))
 			}
 
-			if err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.1.0"}); err != nil {
-				t.Fatalf("upgrade run: %v", err)
-			}
+			require.NoError(t, upgradeForTest(root, RealSystem{}))
 			upgraded, err := readManagedBaselineState(root, RealSystem{})
-			if err != nil {
-				t.Fatalf("read upgraded baseline: %v", err)
-			}
-			if upgraded.BaselineVersion != "1.1.0" {
-				t.Fatalf("upgraded baseline version = %q, want %q", upgraded.BaselineVersion, "1.1.0")
-			}
+			require.NoError(t, err)
+			require.Equal(t, "1.1.0", upgraded.BaselineVersion)
 
-			snapshot := latestSnapshot(t, root)
-			if err := RollbackUpgradeSnapshot(root, snapshot.SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}); err != nil {
-				t.Fatalf("manual rollback: %v", err)
-			}
-
-			after, afterErr := os.ReadFile(baselinePath) // #nosec G304 -- path is constructed from test-controlled inputs.
+			require.NoError(t, RollbackUpgradeSnapshot(root, latestSnapshot(t, root).SnapshotID, RollbackUpgradeSnapshotOptions{System: RealSystem{}}))
 			if tc.removeBaseline {
-				if !errors.Is(afterErr, os.ErrNotExist) {
-					t.Fatalf("expected rollback to remove baseline created by upgrade, read err = %v", afterErr)
-				}
+				_, err := os.ReadFile(baselinePath) // #nosec G304 -- path is constructed from test-controlled inputs.
+				require.ErrorIs(t, err, os.ErrNotExist)
 				return
 			}
-			if afterErr != nil {
-				t.Fatalf("read restored baseline: %v", afterErr)
-			}
-			if !bytes.Equal(after, before) {
-				t.Fatalf("restored baseline = %s, want pre-upgrade %s", after, before)
-			}
+			assertFileContent(t, baselinePath, string(before))
 		})
 	}
 }
@@ -1372,7 +1217,7 @@ func TestRollbackUpgradeSnapshot_FailureMarksSnapshotRollbackFailed(t *testing.T
 
 	failPath := filepath.Join(root, ".agent-layer", "al.version")
 	faults := &writeFailOnceSystem{
-		base:     RealSystem{},
+		System:   RealSystem{},
 		failPath: failPath,
 		err:      errors.New("restore write failed"),
 	}
@@ -1445,7 +1290,7 @@ func TestRollbackUpgradeSnapshot_RetriesPartialRestoreFailure(t *testing.T) {
 	}
 
 	faults := &writeFailOnceSystem{
-		base:     RealSystem{},
+		System:   RealSystem{},
 		failPath: secondPath,
 		err:      errors.New("restore second file failed"),
 	}
@@ -1484,7 +1329,7 @@ func TestRollbackUpgradeSnapshot_RetriesPartialRestoreFailure(t *testing.T) {
 	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 
 	retryFaults := &writeFailOnceSystem{
-		base:     RealSystem{},
+		System:   RealSystem{},
 		failPath: secondPath,
 		err:      errors.New("retry restore failed"),
 	}
@@ -1954,10 +1799,7 @@ func TestListUpgradeSnapshotFiles_SortsByIDWhenCreatedAtEqual(t *testing.T) {
 }
 
 func TestCreateUpgradeSnapshot_SuccessAndCaptureError(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}, PinVersion: "1.0.0"}); err != nil {
-		t.Fatalf("seed repo: %v", err)
-	}
+	root := seedRepoForTest(t)
 
 	var warn bytes.Buffer
 	inst := &installer{root: root, sys: RealSystem{}, warnWriter: &warn}
@@ -2442,7 +2284,7 @@ func findSnapshotEntry(snapshot upgradeSnapshot, path string) (upgradeSnapshotEn
 // Unlike faultSystem.writeErrs, it fails only the first matching write so tests
 // can validate rollback paths where a follow-up write must succeed.
 type writeFailOnceSystem struct {
-	base     System
+	System
 	failPath string
 	err      error
 	fired    bool
@@ -2509,64 +2351,12 @@ func (s *requireWritableDirectoriesBeforeRemoveSystem) RemoveAll(path string) er
 	return s.System.RemoveAll(path)
 }
 
-func (s *writeFailOnceSystem) Chmod(name string, mode os.FileMode) error {
-	return s.base.Chmod(name, mode)
-}
-
-func (s *writeFailOnceSystem) EnsurePrivateDir(path string) error {
-	return s.base.EnsurePrivateDir(path)
-}
-
-func (s *writeFailOnceSystem) EvalSymlinks(path string) (string, error) {
-	return s.base.EvalSymlinks(path)
-}
-
-func (s *writeFailOnceSystem) Stat(name string) (os.FileInfo, error) {
-	return s.base.Stat(name)
-}
-
-func (s *writeFailOnceSystem) Lstat(name string) (os.FileInfo, error) {
-	return s.base.Lstat(name)
-}
-
-func (s *writeFailOnceSystem) ReadFile(name string) ([]byte, error) {
-	return s.base.ReadFile(name)
-}
-
-func (s *writeFailOnceSystem) Readlink(name string) (string, error) {
-	return s.base.Readlink(name)
-}
-
-func (s *writeFailOnceSystem) LookupEnv(key string) (string, bool) {
-	return s.base.LookupEnv(key)
-}
-
-func (s *writeFailOnceSystem) MkdirAll(path string, perm os.FileMode) error {
-	return s.base.MkdirAll(path, perm)
-}
-
-func (s *writeFailOnceSystem) RemoveAll(path string) error {
-	return s.base.RemoveAll(path)
-}
-
-func (s *writeFailOnceSystem) Rename(oldpath string, newpath string) error {
-	return s.base.Rename(oldpath, newpath)
-}
-
-func (s *writeFailOnceSystem) Symlink(oldname string, newname string) error {
-	return s.base.Symlink(oldname, newname)
-}
-
-func (s *writeFailOnceSystem) WalkDir(root string, fn fs.WalkDirFunc) error {
-	return s.base.WalkDir(root, fn)
-}
-
 func (s *writeFailOnceSystem) WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	if !s.fired && normalizePath(filename) == normalizePath(s.failPath) {
 		s.fired = true
 		return s.err
 	}
-	return s.base.WriteFileAtomic(filename, data, perm)
+	return s.System.WriteFileAtomic(filename, data, perm)
 }
 
 func TestValidateUpgradeSnapshotEntry_EmptyFile(t *testing.T) {

@@ -198,7 +198,7 @@ func readUpgradeSnapshot(path string, sys System) (upgradeSnapshot, error) {
 
 func validateUpgradeSnapshot(snapshot upgradeSnapshot) error {
 	if snapshot.SchemaVersion != upgradeSnapshotSchemaVersion {
-		return fmt.Errorf("unsupported schema_version %d", snapshot.SchemaVersion)
+		return unsupportedSchemaVersionError(snapshot.SchemaVersion)
 	}
 	if strings.TrimSpace(snapshot.SnapshotID) == "" {
 		return fmt.Errorf("snapshot_id is required")
@@ -206,25 +206,17 @@ func validateUpgradeSnapshot(snapshot upgradeSnapshot) error {
 	if strings.TrimSpace(snapshot.CreatedAtUTC) == "" {
 		return fmt.Errorf("created_at_utc is required")
 	}
-	if _, err := time.Parse(time.RFC3339, snapshot.CreatedAtUTC); err != nil {
-		return fmt.Errorf("invalid created_at_utc %q: %w", snapshot.CreatedAtUTC, err)
+	if err := validateTimestampField("created_at_utc", snapshot.CreatedAtUTC); err != nil {
+		return err
 	}
 	switch snapshot.Status {
 	case upgradeSnapshotStatusCreated, upgradeSnapshotStatusApplied, upgradeSnapshotStatusAutoRolledBack, upgradeSnapshotStatusManuallyRolledBack, upgradeSnapshotStatusRollbackFailed:
 	default:
 		return fmt.Errorf("invalid status %q", snapshot.Status)
 	}
-	seen := make(map[string]struct{}, len(snapshot.Entries))
-	for _, entry := range snapshot.Entries {
-		if err := validateUpgradeSnapshotEntry(entry); err != nil {
-			return err
-		}
-		if _, ok := seen[entry.Path]; ok {
-			return fmt.Errorf("duplicate snapshot entry path %q", entry.Path)
-		}
-		seen[entry.Path] = struct{}{}
-	}
-	return nil
+	return validateUniqueEntries(snapshot.Entries, "snapshot entry path", func(entry upgradeSnapshotEntry) (string, error) {
+		return entry.Path, validateUpgradeSnapshotEntry(entry)
+	})
 }
 
 func validateUpgradeSnapshotEntry(entry upgradeSnapshotEntry) error {
