@@ -19,13 +19,15 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-// TestMain keeps dispatch tests independent of the outer development launcher.
-// Individual tests enable the bypass explicitly.
+// TestMain keeps dispatch tests independent of the outer development launcher
+// and the caller's download settings. Individual tests set these explicitly.
 func TestMain(m *testing.M) {
 	imageHelper()
-	if err := os.Unsetenv(EnvDevelopmentBypassVersionDispatch); err != nil {
-		fmt.Fprintf(os.Stderr, "clear %s: %v\n", EnvDevelopmentBypassVersionDispatch, err)
-		os.Exit(1)
+	for _, key := range []string{EnvDevelopmentBypassVersionDispatch, EnvNoNetwork, "AL_MAX_DOWNLOAD_BYTES"} {
+		if err := os.Unsetenv(key); err != nil {
+			fmt.Fprintf(os.Stderr, "clear %s: %v\n", key, err)
+			os.Exit(1)
+		}
 	}
 	os.Exit(m.Run())
 }
