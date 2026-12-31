@@ -398,7 +398,7 @@ func TestHerdRJSONCleanup(t *testing.T) {
 				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
 				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
 			}
-			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid", tc.input + " {}": "invalid"}
+			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid", tc.input + " {}": "trailing data after JSON value"}
 			if path == providerHerdRHookPath(root, herdrGrokProvider) {
 				diagnostics[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
 			}
@@ -409,6 +409,24 @@ func TestHerdRJSONCleanup(t *testing.T) {
 					t.Fatalf("cleanup of %q returned %v", content, err)
 				}
 			}
+		})
+	}
+}
+
+func TestHerdRHooksTolerateFileRemovedBeforeRead(t *testing.T) {
+	root := t.TempDir()
+	path := providerHerdRHookPath(root, herdrGrokProvider)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	for name, run := range map[string]func(system) error{
+		"clean": func(sys system) error { return cleanProviderHerdRHook(sys, root, herdrGrokProvider) },
+		"write": func(sys system) error { return writeProviderHerdRHook(sys, root, herdrGrokProvider, "true") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+			require.NoError(t, run(&MockSystem{ReadFileFunc: func(name string) ([]byte, error) {
+				require.NoError(t, os.Remove(name))
+				return os.ReadFile(name) // #nosec G304 -- test-owned path.
+			}}))
 		})
 	}
 }

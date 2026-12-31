@@ -1288,13 +1288,20 @@ func TestWriteAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	}
 }
 
-func TestRequireContainedPathRejectsSiblingPrefix(t *testing.T) {
+func TestRequireContainedPathRootBoundary(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, links := range []linkPolicy{rejectLinks, allowInternalLinks} {
 		if err := requireContainedPath(RealSystem{}, root, root+"-other", links); !errors.Is(err, errPathOutside) {
 			t.Fatalf("expected sibling prefix containment error, got %v", err)
 		}
+	}
+	link := filepath.Join(t.TempDir(), "root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireContainedPath(RealSystem{}, link, link, rejectLinks); err != nil {
+		t.Fatalf("a linked root is not below itself: %v", err)
 	}
 }
 

@@ -293,7 +293,8 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 	var target targetMeta
 	var version string
 	var prompt []byte
-	policy := sync.PolicyForEnv(opts.Env)
+	// Sync must check the home the worker uses, not a parent session's overlay.
+	policy := sync.PolicyForEnv(withoutInjectedGrokSessionEnv(opts.Env))
 	err := policy.WithLockedProjectForWorkspace(ctx, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
 		project = loaded
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {

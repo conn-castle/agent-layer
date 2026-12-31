@@ -43,6 +43,9 @@ func readJSONObjectFile(sys system, path, name string) (map[string]any, error) {
 		return nil, fmt.Errorf("%s must be a regular file, not a symlink or special file: %s", name, path)
 	}
 	data, err := sys.ReadFile(path)
+	if os.IsNotExist(err) {
+		return map[string]any{}, nil // Removed since Lstat.
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s %s: %w", name, path, err)
 	}
@@ -75,7 +78,11 @@ func readCleanupFile(sys system, root, path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil
 	}
-	return sys.ReadFile(path)
+	data, err := sys.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil // Removed since Lstat.
+	}
+	return data, err
 }
 
 func writeJSONObjectFile(sys system, path string, object map[string]any, mode os.FileMode) error {

@@ -52,6 +52,9 @@ func requireContainedPath(sys system, root, path string, links linkPolicy) error
 		}
 		return nil
 	}
+	if rel == "." {
+		return nil
+	}
 	// Check each parent before anything beneath it, so no lookup follows a link.
 	current := root
 	for component := range strings.SplitSeq(rel, string(filepath.Separator)) {

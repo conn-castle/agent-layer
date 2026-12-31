@@ -261,7 +261,7 @@ func cleanProviderHerdRHook(sys system, root, provider string) error {
 	}
 	document, err := decodeJSONObject(data)
 	if err != nil {
-		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid %s HerdR hooks %s", provider, path))
+		return herdrCleanupDiagnostic(data, fmt.Errorf("invalid %s HerdR hooks %s: %w", provider, path, err))
 	}
 	hooks, ok := document[hooksKey].(map[string]any)
 	if !ok {
