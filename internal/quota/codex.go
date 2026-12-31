@@ -89,7 +89,7 @@ func readCodex(ctx context.Context, h *httpReader, auth providerauth.Credential,
 	r.Subscription = codexSubscription(data, r.Subscription)
 	if data.AccountID != "" && auth.Account != "" && data.AccountID != auth.Account {
 		// The service reached a different workspace than the selected launch.
-		return failure{Failure: providerauth.Failure{Status: statusMismatch, Reason: providerauth.ReasonCredentialScopeMismatch, Reauth: ptr(false)}}
+		return fromAuthFailure(providerauth.Failure{Status: statusMismatch, Reason: providerauth.ReasonCredentialScopeMismatch, Reauth: ptr(false)})
 	}
 	r.ModelCoverage = coverageComplete
 	if !data.Additional.reported {

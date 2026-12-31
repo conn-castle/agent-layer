@@ -36,7 +36,7 @@ const (
 	// main-home configuration (such as Antigravity's .agy/.../mcp_config.json
 	// or main's shared .codex/config.toml when linked worktrees exist) so the
 	// session's AL_WORKSPACE_ROOT takes precedence over spawn cwd.
-	EnvMCPSharedHome = "AL_MCP_SHARED_HOME"
+	EnvMCPSharedHome = alenv.EnvMCPSharedHome
 
 	builtInDispatchCommand = "al"
 	builtInDispatchSubject = "dispatch"

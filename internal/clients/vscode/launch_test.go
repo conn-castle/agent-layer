@@ -1,12 +1,13 @@
 package vscode
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -37,22 +38,11 @@ func TestLaunchVSCodeError(t *testing.T) {
 	binDir := t.TempDir()
 	testutil.WriteStubWithExit(t, binDir, "code", 1)
 
-	cfg := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-
 	t.Setenv("PATH", binDir)
-	env := os.Environ()
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil)
-	if err == nil || err.Error() != "vscode exited with error: exit status 1" {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// The CLI prints an exec.ExitError but exits silently on an ExitCodeError.
+	err := Launch(&config.ProjectConfig{Root: root}, nil, os.Environ(), nil)
+	require.EqualError(t, err, "vscode exited with error: exit status 1")
 	var silent *clients.ExitCodeError
-	if errors.As(err, &silent) {
-		t.Fatalf("error %v would hide the VS Code failure message", err)
-	}
+	require.NotErrorAs(t, err, &silent, "the CLI suppresses ExitCodeError")
 }
 
 func TestLaunchVSCodePreflight_CodeMissing(t *testing.T) {

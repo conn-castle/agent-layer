@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 )
 
 const claudeOAuthFixture = `{"claudeAiOauth":{"accessToken":"fixture-token","refreshToken":"fixture-refresh"}}`
@@ -121,9 +121,9 @@ func TestQuotaClaudeFileSecureStorageIgnoresProjectSelectors(t *testing.T) {
 			assert.Equal(t, fmt.Sprintf("Claude Code-credentials-%x", digest[:4]), keychainService)
 			require.NotNil(t, auth.native)
 			assert.Equal(t, store, auth.native.lockDir)
-			_, hasSelector := alenv.GetEnv(auth.native.env, claudeSecureStorageEnv)
+			_, hasSelector := providerenv.GetEnv(auth.native.env, claudeSecureStorageEnv)
 			assert.Equal(t, tc.userSelector, hasSelector)
-			launchHome, _ := alenv.GetEnv(auth.native.env, "HOME")
+			launchHome, _ := providerenv.GetEnv(auth.native.env, "HOME")
 			assert.Equal(t, home, launchHome)
 		})
 	}
@@ -142,7 +142,7 @@ func TestQuotaClaudeEmptySecureStorageUsesStartupHome(t *testing.T) {
 	assert.Equal(t, fakeToken, auth.token)
 	require.NotNil(t, auth.native)
 	assert.Equal(t, store, auth.native.lockDir)
-	launchHome, _ := alenv.GetEnv(auth.native.env, "HOME")
+	launchHome, _ := providerenv.GetEnv(auth.native.env, "HOME")
 	assert.Equal(t, home, launchHome)
 }
 

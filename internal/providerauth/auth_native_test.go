@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 )
 
 const fakeToken = "fixture-token"
@@ -185,7 +185,7 @@ func TestMuseKeychainRunNative(t *testing.T) {
 	host := testCredentialHost(t, missingKeyring)
 	const usage = `{"schemaVersion":1,"allowance":{"tier":"power"}}`
 	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", museMetadata, "")
-	req.Env = alenv.SetUniqueEnv(req.Env, "HOME", filepath.Join(req.WorkDir, "missing"))
+	req.Env = providerenv.SetUniqueEnv(req.Env, "HOME", filepath.Join(req.WorkDir, "missing"))
 	req.Env = append(req.Env, "HTTPS_PROXY=fixture", "MUSE_NO_AUTO_UPDATE=0", "MUSE_LOGIN=1")
 	req.Project.Env["AL_TEST_QUOTA_ERROR"] = usage
 	auth, fail := host.load(t.Context(), req)

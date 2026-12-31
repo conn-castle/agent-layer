@@ -246,7 +246,7 @@ func readSource(ctx context.Context, req Request, source Source, http *httpReade
 	var fail failure
 	switch {
 	case read == nil:
-		fail = failure{Failure: providerauth.Failure{Status: statusUnsupported, Reason: "provider_not_supported"}}
+		fail = unsupportedAuth("provider_not_supported")
 	case source.Disabled:
 		fail = unsupportedAuth("agent_disabled")
 	case source.File == "" && req.Project != nil && config.UsesAPIKeyAuth(req.Project.Config, source.Agent):
@@ -347,19 +347,19 @@ func fromAuthFailure(f providerauth.Failure) failure {
 }
 
 func nonSubscription(reason string) failure {
-	return failure{Failure: providerauth.Failure{Status: statusNonSubscription, Reason: reason, Reauth: ptr(false)}}
+	return fromAuthFailure(providerauth.Failure{Status: statusNonSubscription, Reason: reason, Reauth: ptr(false)})
 }
 
 func unsupportedAuth(reason string) failure {
-	return failure{Failure: providerauth.Failure{Status: statusUnsupported, Reason: reason}}
+	return fromAuthFailure(providerauth.Failure{Status: statusUnsupported, Reason: reason})
 }
 
 func unavailable(reason string) failure {
-	return failure{Failure: providerauth.Failure{Status: statusUnavailable, Reason: reason}}
+	return fromAuthFailure(providerauth.Failure{Status: statusUnavailable, Reason: reason})
 }
 
 func transientFailure(reason string) failure {
-	return failure{Failure: providerauth.Failure{Status: statusUnavailable, Reason: reason, Retryable: true}}
+	return fromAuthFailure(providerauth.Failure{Status: statusUnavailable, Reason: reason, Retryable: true})
 }
 
 func (f failure) isAuth() bool {

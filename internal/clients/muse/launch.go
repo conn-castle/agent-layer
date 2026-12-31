@@ -12,6 +12,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
@@ -52,7 +53,7 @@ func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning i
 	workspaceRoot := project.EffectiveWorkspaceRoot()
 	enabled := project.Config.Agents.Muse.LocalConfigDir
 	local := enabled != nil && *enabled
-	env, selection := providerhome.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName, local, messages.ClientsMuseSessionsDirWarningFmt, warning)
+	env, selection := providerenv.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName, local, messages.ClientsMuseSessionsDirWarningFmt, warning)
 	if !local || selection.Foreign {
 		return env, nil
 	}

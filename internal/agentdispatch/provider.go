@@ -27,7 +27,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -362,7 +362,7 @@ func buildProviderCommandForSession(
 	case AgentAntigravity:
 		command.Env = clients.SetUniqueEnv(command.Env, antigravity.EnvAPIKey, apiKey)
 	case AgentGrok:
-		command.Env = grok.ApplyAPIKeyEnv(command.Env, providerhome.EffectiveGrokHome(command.Env, ""), apiKey)
+		command.Env = grok.ApplyAPIKeyEnv(command.Env, providerenv.EffectiveGrokHome(command.Env, ""), apiKey)
 	case AgentMuse:
 		command.Env = clients.SetUniqueEnv(command.Env, muse.EnvAPIKey, apiKey)
 	}
@@ -635,7 +635,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 		args = replaceGeminiDirArg(args, overlayDir)
 	}
 	command.Args = args
-	command.Env = antigravity.ConfigureEnvironment(command.Env)
+	command.Env = providerenv.ConfigureAntigravity(command.Env)
 	command.SessionID = sessionID
 	command.ACP = buildACPLaunchConfig(target, project, workDir, staged, overrides.MCP, run.Dir)
 	return command, nil

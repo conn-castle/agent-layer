@@ -262,13 +262,6 @@ func (c *Config) StatuslineEnabled(override *bool) bool {
 	return IsAgentEnabled(c.Statusline.Enabled)
 }
 
-// ClaudeLocalConfigDirEnabled reports whether Agent Layer should set
-// CLAUDE_CONFIG_DIR to the repo-local .claude-config directory. It is explicit
-// opt-in: only true enables it.
-func ClaudeLocalConfigDirEnabled(c ClaudeConfig) bool {
-	return c.LocalConfigDir != nil && *c.LocalConfigDir
-}
-
 // CodexLocalConfigDirEnabled reports whether Agent Layer should set CODEX_HOME
 // to the repo-local .codex directory. It is explicit opt-in: only true enables
 // it.

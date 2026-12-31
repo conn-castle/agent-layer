@@ -9,14 +9,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
 
-const (
-	// EnvAPIKey is Antigravity's native Gemini Developer API key variable.
-	EnvAPIKey = "GEMINI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
-)
+// EnvAPIKey is Antigravity's native Gemini Developer API key variable.
+const EnvAPIKey = "GEMINI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 
 // APIKeySettingsOverride returns the Antigravity settings overlay required for
 // GEMINI_API_KEY to take effect without falling back to a stored OAuth login.
@@ -64,7 +63,7 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 			return fmt.Errorf("prepare Antigravity HerdR recovery: %w", err)
 		}
 	}
-	env = ConfigureEnvironment(env)
+	env = providerenv.ConfigureAntigravity(env)
 	if apiKey != "" {
 		env = clients.SetUniqueEnv(env, EnvAPIKey, apiKey)
 	}
@@ -90,9 +89,4 @@ func BaseArgs(root string, cfg config.Config) ([]string, error) {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	return args, nil
-}
-
-// ConfigureEnvironment applies Antigravity's documented auto-update guard.
-func ConfigureEnvironment(env []string) []string {
-	return clients.SetEnv(env, providerhome.AntigravityNoUpdateEnv, "1")
 }

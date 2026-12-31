@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 )
 
 const (
@@ -268,8 +268,8 @@ func museCredential(s credentialSource) (Credential, Failure) {
 	auth := Credential{Identity: localIdentity(agentMuse, meta.Email, "")}
 	xdg := filepath.Dir(filepath.Dir(path))
 	// Native Muse calls must neither update the client nor start a sign-in.
-	s.env = alenv.SetUniqueEnv(s.env, "MUSE_NO_AUTO_UPDATE", "1")
-	s.env = alenv.SetUniqueEnv(s.env, "MUSE_LOGIN", "0")
+	s.env = providerenv.SetUniqueEnv(s.env, "MUSE_NO_AUTO_UPDATE", "1")
+	s.env = providerenv.SetUniqueEnv(s.env, "MUSE_LOGIN", "0")
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
 		auth.native = s.native(s.host.osUserLockDir(), "XDG_CONFIG_HOME", xdg)

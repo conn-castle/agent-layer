@@ -1,8 +1,7 @@
 // Package providerhome resolves provider home directories (CODEX_HOME and
-// similar) and applies them to child environments the same way for launchers and
-// for credential and read-only checks that must agree with them. It depends only
-// on the alenv and messages leaves, so both the client launchers and sync can
-// import it.
+// similar) the same way for launchers and for read-only checks that must agree
+// with them. It has no Agent Layer dependencies, so both the client launchers
+// and sync can import it.
 package providerhome
 
 import (

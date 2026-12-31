@@ -27,8 +27,11 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 
 func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	workspaceRoot := cfg.EffectiveWorkspaceRoot()
-	codePath, err := runPreflight(workspaceRoot, deps)
+	codePath, err := deps.LookupExecutable(executableName)
 	if err != nil {
+		return fmt.Errorf(messages.ClientsVSCodeCodeNotFoundFmt, err)
+	}
+	if err := checkManagedSettingsConflict(workspaceRoot); err != nil {
 		return err
 	}
 
@@ -57,7 +60,8 @@ func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passAr
 		env = grok.ClearStaleHomeForWorkspace(cfg.Root, workspaceRoot, env)
 	}
 
-	if config.IsAgentEnabled(cfg.Config.Agents.ClaudeVSCode.Enabled) && config.ClaudeLocalConfigDirEnabled(cfg.Config.Agents.Claude) {
+	localConfigDir := cfg.Config.Agents.Claude.LocalConfigDir != nil && *cfg.Config.Agents.Claude.LocalConfigDir
+	if config.IsAgentEnabled(cfg.Config.Agents.ClaudeVSCode.Enabled) && localConfigDir {
 		claudeConfigDir := filepath.Join(cfg.Root, claude.HomeDirName)
 		env = clients.SetUniqueEnv(env, claude.EnvConfigDir, claudeConfigDir)
 	} else {
@@ -68,7 +72,9 @@ func launchWithDeps(cfg *config.ProjectConfig, _ *run.Info, env []string, passAr
 	if !hasPositionalArg(passArgs) {
 		argv = append(argv, ".")
 	}
-	if err := clients.RunChild(workspaceRoot, codePath, argv, env); err != nil {
+	cmd := clients.ChildCommand(codePath, argv, env)
+	cmd.Dir = workspaceRoot
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf(messages.ClientsVSCodeExitErrorFmt, err)
 	}
 
@@ -99,15 +105,6 @@ func hasPositionalArg(args []string) bool {
 		}
 	}
 	return false
-}
-
-// runPreflight returns the resolved VS Code executable path.
-func runPreflight(root string, deps clients.HandoffDeps) (string, error) {
-	path, err := deps.LookupExecutable(executableName)
-	if err != nil {
-		return "", fmt.Errorf(messages.ClientsVSCodeCodeNotFoundFmt, err)
-	}
-	return path, checkManagedSettingsConflict(root)
 }
 
 func checkManagedSettingsConflict(root string) error {

@@ -269,13 +269,13 @@ func httpAuthFailure(response *http.Response, host string, auth providerauth.Cre
 		if json.Unmarshal(body.Error, &code) != nil {
 			_ = json.Unmarshal(body.Error, &nested)
 		}
-		if response.StatusCode == http.StatusForbidden && host == "api.anthropic.com" &&
-			(strings.Contains(nested.Message, "OAuth token has been revoked") || strings.Contains(body.Message, "OAuth token has been revoked")) {
-			return failure{Failure: providerauth.Failure{Status: statusLoginExpired, Reason: credentialRevoked, Reauth: ptr(true)}}
+		revoked := response.StatusCode == http.StatusForbidden && host == "api.anthropic.com" &&
+			(strings.Contains(nested.Message, "OAuth token has been revoked") || strings.Contains(body.Message, "OAuth token has been revoked"))
+		code = cmp.Or(nested.Code, nested.Type, code, body.Code, body.Type)
+		if revoked || code == "session_revoked" || code == "refresh_token_revoked" {
+			return fromAuthFailure(providerauth.Failure{Status: statusLoginExpired, Reason: credentialRevoked, Reauth: ptr(true)})
 		}
-		switch cmp.Or(nested.Code, nested.Type, code, body.Code, body.Type) {
-		case "session_revoked", "refresh_token_revoked":
-			return failure{Failure: providerauth.Failure{Status: statusLoginExpired, Reason: credentialRevoked, Reauth: ptr(true)}}
+		switch code {
 		case "token_revoked", "revoked_token":
 			return fromAuthFailure(auth.AuthenticationFailure(credentialRevoked, now))
 		case "token_expired", "expired_token":

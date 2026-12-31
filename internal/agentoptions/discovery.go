@@ -26,7 +26,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
@@ -271,7 +271,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	}
 	switch agent {
 	case agentAntigravity:
-		env = antigravity.ConfigureEnvironment(env)
+		env = providerenv.ConfigureAntigravity(env)
 		if apiKey != "" {
 			if args, _, err = clients.MergeJSONSettingsArg(args, antigravity.APIKeySettingsOverride()); err != nil {
 				return nil, "", err
@@ -293,7 +293,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentGrok:
 		args = []string{"--no-auto-update", modelsCommand}
 		if apiKey != "" {
-			env = grok.ApplyAPIKeyEnv(env, providerhome.EffectiveGrokHome(env, ""), apiKey)
+			env = grok.ApplyAPIKeyEnv(env, providerenv.EffectiveGrokHome(env, ""), apiKey)
 		}
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}
