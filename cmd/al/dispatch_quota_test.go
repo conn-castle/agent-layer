@@ -22,7 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-func quotaCmd(query func(context.Context, quota.Request) quota.Response) *cobra.Command {
+func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) quota.Response) *cobra.Command {
 	deps := defaultCLIDeps()
 	deps.quotaQuery = query
 	return newDispatchQuotaCmd(deps)
@@ -39,7 +39,7 @@ func TestDispatchQuotaCLIProfilesAndOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			t.Setenv("AL_NO_NETWORK", "1")
-			cmd := quotaCmd(func(ctx context.Context, req quota.Request) quota.Response {
+			cmd := dispatchQuotaCommandWithReader(func(ctx context.Context, req quota.Request) quota.Response {
 				deadline, ok := ctx.Deadline()
 				assert.True(t, ok)
 				assert.Greater(t, time.Until(deadline), time.Duration(0))
@@ -109,7 +109,7 @@ func TestDispatchQuotaRejectsInvalidProjectInputs(t *testing.T) {
 			writeTestRepo(t, root)
 			t.Chdir(root)
 			require.NoError(t, os.WriteFile(filepath.Join(".agent-layer", file), []byte("invalid input"), 0o600))
-			cmd := quotaCmd(func(context.Context, quota.Request) quota.Response {
+			cmd := dispatchQuotaCommandWithReader(func(context.Context, quota.Request) quota.Response {
 				t.Fatal("unexpected quota query")
 				return quota.Response{}
 			})
@@ -134,7 +134,7 @@ func TestDispatchQuotaCLIProjectAndMixedSelection(t *testing.T) {
 		{[]string{"--agent", "Claude", "--expect-account", "Claude=claude:id", "--model", " CLAUDE =opus"}, []string{"claude"}},
 	} {
 		var out, stderr bytes.Buffer
-		cmd := quotaCmd(func(_ context.Context, req quota.Request) quota.Response {
+		cmd := dispatchQuotaCommandWithReader(func(_ context.Context, req quota.Request) quota.Response {
 			require.NotNil(t, req.Project)
 			assert.Equal(t, 3, req.MaxRetries)
 			assert.Equal(t, root, req.Project.Root)
@@ -178,7 +178,7 @@ func TestDispatchQuotaCLIFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			cmd := quotaCmd(func(_ context.Context, req quota.Request) quota.Response {
+			cmd := dispatchQuotaCommandWithReader(func(_ context.Context, req quota.Request) quota.Response {
 				calls++
 				assert.Equal(t, 3, req.MaxRetries)
 				return response
@@ -215,7 +215,7 @@ func TestDispatchQuotaCLIFormats(t *testing.T) {
 
 func TestDispatchQuotaCLIReportsCanceledOutput(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
-	cmd := quotaCmd(func(context.Context, quota.Request) quota.Response {
+	cmd := dispatchQuotaCommandWithReader(func(context.Context, quota.Request) quota.Response {
 		cancel(errors.New(syscall.SIGTERM.String() + " signal received"))
 		return quota.Response{Status: quota.ResponsePartial, Results: []quota.Result{{Selector: "done"}}}
 	})
@@ -254,7 +254,7 @@ func TestDispatchQuotaUsesEffectiveProjectNoNetwork(t *testing.T) {
 	for _, ambient := range []string{"", " ", "1"} {
 		t.Setenv(versiondispatch.EnvNoNetwork, ambient)
 		var stdout bytes.Buffer
-		cmd := quotaCmd(func(_ context.Context, req quota.Request) quota.Response {
+		cmd := dispatchQuotaCommandWithReader(func(_ context.Context, req quota.Request) quota.Response {
 			assert.Equal(t, ambient == "" || strings.TrimSpace(ambient) != "", req.Offline)
 			return quota.Response{Status: quota.ResponseComplete}
 		})

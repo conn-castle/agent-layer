@@ -16,7 +16,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/version"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -50,16 +49,7 @@ func newInitCmd(deps cliDeps) *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Initialized User Config at %s\n", userDir)
 				return err
 			}
-			wd, err := deps.getwd()
-			if err != nil {
-				return err
-			}
-			if wtRoots, isLinked, err := projectroot.DetectLinkedWorktree(wd); err != nil {
-				return err
-			} else if isLinked {
-				return refuseLinkedWorktreeMutation(messages.InitUse, wtRoots)
-			}
-			root, cwd, err := resolveInitRoot(deps, here)
+			root, cwd, err := resolveInitRoot(deps, messages.InitUse, here)
 			if err != nil {
 				return err
 			}
@@ -75,17 +65,9 @@ func newInitCmd(deps cliDeps) *cobra.Command {
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf(messages.InstallFailedStatFmt, agentLayerPath, err)
 			}
-			pinned, err := resolvePinVersionForInit(cmd.Context(), deps, pinVersion)
+			pinned, err := resolveInstallPin(cmd.Context(), deps, pinVersion, messages.InitTargetRequiresNewerCLIFmt, messages.InitTargetOlderThanCLIFmt)
 			if err != nil {
 				return err
-			}
-			if err := requireTargetCLI(deps.version, pinned, messages.InitTargetRequiresNewerCLIFmt, messages.InitTargetOlderThanCLIFmt); err != nil {
-				return err
-			}
-			if strings.TrimSpace(pinVersion) != "" && !strings.EqualFold(strings.TrimSpace(pinVersion), "latest") {
-				if err := deps.validatePinnedRelease(cmd.Context(), pinned); err != nil {
-					return err
-				}
 			}
 			warnInitUpdate(deps, cmd, pinVersion)
 			opts := install.Options{
@@ -150,46 +132,47 @@ func warnInitUpdate(deps cliDeps, cmd *cobra.Command, flagVersion string) {
 // resolvePinVersion returns the normalized pin version for init, or empty when dev builds should not pin.
 func resolvePinVersion(flagValue string, buildVersion string) (string, error) {
 	if strings.TrimSpace(flagValue) != "" {
-		normalized, err := version.Normalize(flagValue)
-		if err != nil {
-			return "", err
-		}
-		return normalized, nil
+		return version.Normalize(flagValue)
 	}
 	if version.IsDev(buildVersion) {
 		return "", nil
 	}
-	normalized, err := version.Normalize(buildVersion)
-	if err != nil {
-		return "", err
-	}
-	return normalized, nil
+	return version.Normalize(buildVersion)
 }
 
 // resolvePinVersionForInit resolves the init pin target, including --version latest.
 func resolvePinVersionForInit(ctx context.Context, deps cliDeps, flagValue string) (string, error) {
 	flag := strings.TrimSpace(flagValue)
-	if strings.EqualFold(flag, "latest") {
-		latest, err := resolveLatestPinVersion(ctx, deps)
-		if err != nil {
-			return "", fmt.Errorf(messages.InitResolveLatestVersionFmt, err)
-		}
-		return latest, nil
+	if !strings.EqualFold(flag, "latest") {
+		return resolvePinVersion(flag, deps.version)
 	}
-	return resolvePinVersion(flag, deps.version)
-}
-
-// resolveLatestPinVersion returns the newest published release version.
-func resolveLatestPinVersion(ctx context.Context, deps cliDeps) (string, error) {
 	result, err := deps.checkForUpdate(ctx, deps.version)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf(messages.InitResolveLatestVersionFmt, err)
 	}
 	latest := strings.TrimSpace(result.Latest)
 	if latest == "" {
-		return "", fmt.Errorf(messages.InitLatestVersionMissing)
+		return "", fmt.Errorf(messages.InitResolveLatestVersionFmt, errors.New(messages.InitLatestVersionMissing))
 	}
 	return latest, nil
+}
+
+// resolveInstallPin checks compatibility before contacting the release server for an explicit pin.
+func resolveInstallPin(ctx context.Context, deps cliDeps, flag, newerFmt, olderFmt string) (string, error) {
+	flag = strings.TrimSpace(flag)
+	pin, err := resolvePinVersionForInit(ctx, deps, flag)
+	if err != nil {
+		return "", err
+	}
+	if err := requireTargetCLI(deps.version, pin, newerFmt, olderFmt); err != nil {
+		return "", err
+	}
+	if flag != "" && !strings.EqualFold(flag, "latest") {
+		if err := deps.validatePinnedRelease(ctx, pin); err != nil {
+			return "", err
+		}
+	}
+	return pin, nil
 }
 
 // requireTargetCLI rejects a release-build target version other than the running

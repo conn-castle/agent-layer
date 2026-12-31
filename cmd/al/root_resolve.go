@@ -71,10 +71,15 @@ func refuseLinkedWorktreeMutation(command string, roots root.ProjectRoots) error
 // When here is true the absolute cwd is returned verbatim so users can install in a subfolder of an
 // existing agent-layer or git repo; otherwise the closest ancestor with .agent-layer/ (preferred) or
 // .git is returned, falling back to cwd.
-func resolveInitRoot(deps cliDeps, here bool) (initRoot string, cwd string, err error) {
+func resolveInitRoot(deps cliDeps, command string, here bool) (initRoot string, cwd string, err error) {
 	wd, err := deps.getwd()
 	if err != nil {
 		return "", "", err
+	}
+	if roots, linked, err := root.DetectLinkedWorktree(wd); err != nil {
+		return "", "", err
+	} else if linked {
+		return "", "", refuseLinkedWorktreeMutation(command, roots)
 	}
 	absCwd, err := filepath.Abs(wd)
 	if err != nil {

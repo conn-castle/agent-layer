@@ -72,9 +72,6 @@ func TestRunMainError(t *testing.T) {
 }
 
 func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
-	deps := defaultCLIDeps()
-	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
-
 	tests := []struct {
 		name string
 		sig  os.Signal
@@ -84,6 +81,8 @@ func TestRunWithSignalContextCancelsAndRestoresSignals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			deps := defaultCLIDeps()
+			deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error { return nil }
 			started := make(chan struct{})
 			deps.execute = func(ctx context.Context, _ cliDeps, _ []string, _ io.Writer, _ io.Writer) error {
 				close(started)
@@ -513,10 +512,7 @@ func TestVersionString(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deps := defaultCLIDeps()
-			deps.version = tt.version
-			deps.commit = tt.commit
-			deps.buildDate = tt.buildDate
+			deps := cliDeps{version: tt.version, commit: tt.commit, buildDate: tt.buildDate}
 			if got := versionString(deps); got != tt.want {
 				t.Errorf("versionString() = %v, want %v", got, tt.want)
 			}

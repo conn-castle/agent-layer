@@ -1,14 +1,25 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
-	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/wizard"
 )
+
+func runWizardAnswers(ctx context.Context, root string, pinVersion string, answersPath string, out io.Writer) error {
+	ui, err := wizard.NewScriptedUIFromFile(answersPath)
+	if err != nil {
+		return err
+	}
+	return wizard.RunWithWriter(ctx, root, ui, alsync.RunContext, pinVersion, out)
+}
 
 func newWizardCmd(deps cliDeps) *cobra.Command {
 	var profilePath string
@@ -22,16 +33,7 @@ func newWizardCmd(deps cliDeps) *cobra.Command {
 		Long:  messages.WizardLong,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			wd, err := deps.getwd()
-			if err != nil {
-				return err
-			}
-			if wtRoots, isLinked, err := projectroot.DetectLinkedWorktree(wd); err != nil {
-				return err
-			} else if isLinked {
-				return refuseLinkedWorktreeMutation(messages.WizardUse, wtRoots)
-			}
-			root, _, err := resolveInitRoot(deps, false)
+			root, _, err := resolveInitRoot(deps, messages.WizardUse, false)
 			if err != nil {
 				return err
 			}

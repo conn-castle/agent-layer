@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fatih/color"
+
 	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -30,19 +32,15 @@ import (
 type cliDeps struct {
 	version, commit, buildDate string
 
-	// Startup.
-	maybeExec func(context.Context, versiondispatch.System, []string, string, string) error
-	// maybeExecMCPServer dispatches `al dispatch mcp-server`, which also moves a
-	// selected dev or pinned server to an immutable image so replacement does
-	// not make it stale.
-	maybeExecMCPServer func(context.Context, versiondispatch.System, []string, string, string) error
-	execute            func(context.Context, cliDeps, []string, io.Writer, io.Writer) error
-	// spawnDetachedRefresh detaches the refresh helper in the fork intermediate.
-	spawnDetachedRefresh func()
+	// MCP servers dispatch to an immutable image so binary replacement cannot make them stale.
+	maybeExec, maybeExecMCPServer func(context.Context, versiondispatch.System, []string, string, string) error
+	execute                       func(context.Context, cliDeps, []string, io.Writer, io.Writer) error
+	spawnDetachedRefresh          func()
 
 	// Process and project environment.
 	getwd            func() (string, error)
 	isTerminal       func() bool
+	noColor          bool
 	lookPath         func(string) (string, error)
 	findProjectRoots func(string) (root.ProjectRoots, bool, error)
 	checkForUpdate   func(context.Context, string) (update.CheckResult, error)
@@ -56,8 +54,7 @@ type cliDeps struct {
 	syncRun                        func(context.Context, string) (*alsync.Result, error)
 	prefetchVersion                func(context.Context, string, io.Writer) error
 	newUpgradeKeepListUI           func(context.Context) upgradeKeepListUI
-	runWizard                      func(ctx context.Context, root, pinVersion string) error
-	runWizardAfterInit             func(ctx context.Context, root, pinVersion string) error
+	runWizard, runWizardAfterInit  func(ctx context.Context, root, pinVersion string) error
 	runWizardProfile               func(ctx context.Context, root, pinVersion, profilePath string, apply bool, out io.Writer) error
 	runWizardAnswers               func(ctx context.Context, root, pinVersion, answersPath string, out io.Writer) error
 	cleanupWizardBackups           func(string) ([]string, error)
@@ -90,6 +87,7 @@ func defaultCLIDeps() cliDeps {
 
 		getwd:            os.Getwd,
 		isTerminal:       terminal.IsInteractive,
+		noColor:          color.NoColor,
 		lookPath:         exec.LookPath,
 		findProjectRoots: root.FindProjectRoots,
 		checkForUpdate:   update.Check,
@@ -113,13 +111,7 @@ func defaultCLIDeps() cliDeps {
 		runWizardProfile: func(ctx context.Context, root, pinVersion, profilePath string, apply bool, out io.Writer) error {
 			return wizard.RunProfile(ctx, root, alsync.RunContext, pinVersion, profilePath, apply, out)
 		},
-		runWizardAnswers: func(ctx context.Context, root, pinVersion, answersPath string, out io.Writer) error {
-			ui, err := wizard.NewScriptedUIFromFile(answersPath)
-			if err != nil {
-				return err
-			}
-			return wizard.RunWithWriter(ctx, root, ui, alsync.RunContext, pinVersion, out)
-		},
+		runWizardAnswers:     runWizardAnswers,
 		cleanupWizardBackups: wizard.CleanupBackups,
 
 		doctor:               defaultDoctorChecks(),

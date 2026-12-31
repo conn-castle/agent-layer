@@ -99,8 +99,6 @@ func TestBenchmarkHandoffPreservesProcessIOAndExit(t *testing.T) {
 }
 
 func TestBenchmarkRequiresMatchingActiveVersion(t *testing.T) {
-	deps := defaultCLIDeps()
-	deps.version = "v1.1.0"
 	for _, test := range []struct {
 		name, response string
 		match          bool
@@ -113,6 +111,9 @@ func TestBenchmarkRequiresMatchingActiveVersion(t *testing.T) {
 		{"failed probe", "exit 2", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			deps := defaultCLIDeps()
+			deps.version = "v1.1.0"
 			path := filepath.Join(t.TempDir(), "al-benchmark")
 			if err := os.WriteFile(path, []byte("#!/bin/sh\n"+test.response+"\n"), 0o700); err != nil { // #nosec G306 -- executable version-only test fixture.
 				t.Fatal(err)

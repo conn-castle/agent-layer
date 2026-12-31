@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +67,9 @@ func TestCompletionInstallPathZshFallback(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", xdg)
 	t.Setenv("FPATH", filepath.Join(xdg, "missing"))
 
-	path, note, err := completionInstallPath(defaultCLIDeps(), "zsh")
+	deps := defaultCLIDeps()
+	deps.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	path, note, err := completionInstallPath(deps, "zsh")
 	if err != nil {
 		t.Fatalf("completionInstallPath error: %v", err)
 	}
@@ -226,62 +227,26 @@ func TestFirstWritableFpath(t *testing.T) {
 	}
 }
 
-// Test helper process for mocking exec.Command
-func TestHelperProcess(t *testing.T) {
-	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
-		return
-	}
-	// Print a fake fpath from FAKE_FPATH_OUTPUT env var (set by the test).
-	if p := os.Getenv("FAKE_FPATH_OUTPUT"); p != "" {
-		fmt.Println(p)
-	}
-	os.Exit(0)
-}
-
 func TestFirstWritableFpath_ExecFail(t *testing.T) {
 	t.Setenv("FPATH", "")
-
 	deps := defaultCLIDeps()
-	// Case 1: LookPath fails
-	deps.lookPath = func(file string) (string, error) {
-		return "", fmt.Errorf("not found")
-	}
-	_, ok := firstWritableFpath(deps)
-	if ok {
+	deps.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	if _, ok := firstWritableFpath(deps); ok {
 		t.Error("expected failure when LookPath fails")
 	}
-
-	// Case 2: Exec fails
-	deps.lookPath = func(file string) (string, error) {
-		return "zsh", nil
-	}
-	deps.completionExec = func(name string, arg ...string) *exec.Cmd {
-		// Run a command that fails
-		cmd := exec.Command("false")
-		return cmd
-	}
-	_, ok = firstWritableFpath(deps)
-	if ok {
+	deps.lookPath = func(string) (string, error) { return "false", nil }
+	if _, ok := firstWritableFpath(deps); ok {
 		t.Error("expected failure when exec fails")
 	}
 }
 
 func TestFirstWritableFpath_ExecZshSkipsEmpty(t *testing.T) {
 	t.Setenv("FPATH", "")
-
-	deps := defaultCLIDeps()
-	deps.lookPath = func(string) (string, error) {
-		return "zsh", nil
-	}
-
 	tempDir := t.TempDir()
-	output := fmt.Sprintf("\n\n%s\n", tempDir)
-	deps.completionExec = func(name string, arg ...string) *exec.Cmd {
-		cs := []string{"-test.run=TestHelperProcess", "--", name}
-		cs = append(cs, arg...)
-		cmd := exec.Command(os.Args[0], cs...) //nolint:gosec // standard test re-exec pattern
-		cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", fmt.Sprintf("FAKE_FPATH_OUTPUT=%s", output))
-		return cmd
+	deps := defaultCLIDeps()
+	deps.lookPath = func(string) (string, error) { return "zsh", nil }
+	deps.completionExec = func(string, ...string) *exec.Cmd {
+		return exec.CommandContext(t.Context(), "printf", "\n\n%s\n", tempDir)
 	}
 
 	got, ok := firstWritableFpath(deps)

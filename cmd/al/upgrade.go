@@ -54,17 +54,9 @@ func newUpgradeCmd(deps cliDeps) *cobra.Command {
 				return err
 			}
 
-			targetPin, err := resolvePinVersionForInit(commandContext(cmd), deps, pinVersion)
+			targetPin, err := resolveInstallPin(commandContext(cmd), deps, pinVersion, messages.UpgradeTargetRequiresNewerCLIFmt, messages.UpgradeTargetOlderThanCLIFmt)
 			if err != nil {
 				return err
-			}
-			if err := requireUpgradeTargetCLI(deps.version, targetPin); err != nil {
-				return err
-			}
-			if strings.TrimSpace(pinVersion) != "" && !strings.EqualFold(strings.TrimSpace(pinVersion), "latest") {
-				if err := deps.validatePinnedRelease(commandContext(cmd), targetPin); err != nil {
-					return err
-				}
 			}
 			if err := writeUpgradeVersionBanner(cmd.OutOrStdout(), root, deps.version, targetPin); err != nil {
 				return err
@@ -482,17 +474,9 @@ func newUpgradePlanCmd(deps cliDeps, diffLines *int) *cobra.Command {
 			}
 			root := roots.ConfigRoot
 
-			targetPin, err := resolvePinVersionForInit(commandContext(cmd), deps, pinVersion)
+			targetPin, err := resolveInstallPin(commandContext(cmd), deps, pinVersion, messages.UpgradeTargetRequiresNewerCLIFmt, messages.UpgradeTargetOlderThanCLIFmt)
 			if err != nil {
 				return err
-			}
-			if err := requireUpgradeTargetCLI(deps.version, targetPin); err != nil {
-				return err
-			}
-			if strings.TrimSpace(pinVersion) != "" && !strings.EqualFold(strings.TrimSpace(pinVersion), "latest") {
-				if err := deps.validatePinnedRelease(commandContext(cmd), targetPin); err != nil {
-					return err
-				}
 			}
 			plan, err := install.BuildUpgradePlan(root, install.UpgradePlanOptions{
 				TargetPinVersion: targetPin,
@@ -539,28 +523,22 @@ func currentRepoPinVersion(root string) (string, error) {
 	return pinned, nil
 }
 
-// requireUpgradeTargetCLI rejects a release-build upgrade target other than the
-// running CLI version, because only this version's templates are embedded.
-func requireUpgradeTargetCLI(cliVersion, targetVersion string) error {
-	return requireTargetCLI(cliVersion, targetVersion, messages.UpgradeTargetRequiresNewerCLIFmt, messages.UpgradeTargetOlderThanCLIFmt)
-}
-
 func renderUpgradePlanText(out io.Writer, plan install.UpgradePlan, previews map[string]install.DiffPreview, colorize bool) error {
-	ew := &errWriter{w: out}
+	ew := &errWriter{w: out, colorize: colorize}
 	ew.println(messages.UpgradePlanDryRunNoFiles)
 	writeUpgradeSummary(ew, plan)
 	allUpdates := make([]install.UpgradeChange, 0, len(plan.TemplateUpdates)+len(plan.SectionAwareUpdates))
 	allUpdates = append(allUpdates, plan.TemplateUpdates...)
 	allUpdates = append(allUpdates, plan.SectionAwareUpdates...)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToAdd, plan.TemplateAdditions, previews, colorize)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionStatuslineFilesToAdd, plan.StatuslineSourceAdditions, previews, colorize)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToUpdate, allUpdates, previews, colorize)
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionStatuslineToReview, plan.StatuslineSourceUpdates, previews, colorize)
+	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToAdd, plan.TemplateAdditions, previews)
+	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionStatuslineFilesToAdd, plan.StatuslineSourceAdditions, previews)
+	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToUpdate, allUpdates, previews)
+	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionStatuslineToReview, plan.StatuslineSourceUpdates, previews)
 	ew.printf(messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionFilesToRename)
 	writeUpgradePlanItems(ew, plan.TemplateRenames, func(rename install.UpgradeRename) {
 		ew.printf(messages.UpgradePlanRenameItemFmt, rename.From, rename.To)
 	})
-	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToReviewRemoval, plan.TemplateRemovalsOrOrphans, previews, colorize)
+	writeUpgradeChangeSection(ew, messages.UpgradePlanSectionFilesToReviewRemoval, plan.TemplateRemovalsOrOrphans, previews)
 	ew.printf(messages.UpgradePlanSectionTitleFmt, messages.UpgradePlanSectionConfigUpdates)
 	writeUpgradePlanItems(ew, plan.ConfigKeyMigrations, func(migration install.ConfigKeyMigration) {
 		ew.printf(messages.UpgradePlanConfigItemFmt, migration.Key, migration.From, migration.To)
@@ -591,19 +569,20 @@ func writeUpgradePlanItems[T any](ew *errWriter, items []T, writeItem func(T)) {
 	}
 }
 
-func writeUpgradeChangeSection(ew *errWriter, title string, changes []install.UpgradeChange, previews map[string]install.DiffPreview, colorize bool) {
+func writeUpgradeChangeSection(ew *errWriter, title string, changes []install.UpgradeChange, previews map[string]install.DiffPreview) {
 	ew.printf(messages.UpgradePlanSectionTitleFmt, title)
 	writeUpgradePlanItems(ew, changes, func(change install.UpgradeChange) {
 		ew.printf(messages.UpgradePlanItemFmt, change.Path)
-		writeSinglePreviewBlock(ew, previews[change.Path], colorize)
+		writeSinglePreviewBlock(ew, previews[change.Path])
 	})
 }
 
 // errWriter wraps an io.Writer and accumulates the first error encountered,
 // allowing sequential writes without per-call error checks.
 type errWriter struct {
-	w   io.Writer
-	err error
+	w        io.Writer
+	err      error
+	colorize bool
 }
 
 func (ew *errWriter) printf(format string, args ...any) {
@@ -655,7 +634,7 @@ func writePinVersionSection(ew *errWriter, pin install.UpgradePinVersionDiff) {
 	ew.printf(messages.UpgradePlanPinActionFmt, pin.Action)
 }
 
-func writeSinglePreviewBlock(ew *errWriter, preview install.DiffPreview, colorize bool) {
+func writeSinglePreviewBlock(ew *errWriter, preview install.DiffPreview) {
 	if strings.TrimSpace(preview.UnifiedDiff) == "" {
 		return
 	}
@@ -664,7 +643,7 @@ func writeSinglePreviewBlock(ew *errWriter, preview install.DiffPreview, coloriz
 	if ew.err != nil {
 		return
 	}
-	ew.err = writeUnifiedDiff(ew.w, preview.UnifiedDiff, colorize, "      ")
+	ew.err = writeUnifiedDiff(ew.w, preview.UnifiedDiff, ew.colorize, "      ")
 }
 
 // printDiffPreviews renders the file-list summary (with +/- stats) followed
@@ -705,8 +684,8 @@ func printDiffPreviewSummary(out io.Writer, header string, previews []install.Di
 		}
 	}
 	for _, preview := range previews {
-		added := formatDiffStat(preview.LinesAdded, "+", diffColor(color.FgGreen), colorize)
-		removed := formatDiffStat(preview.LinesRemoved, "-", diffColor(color.FgRed), colorize)
+		added := formatDiffStat(preview.LinesAdded, "+", color.FgGreen, colorize)
+		removed := formatDiffStat(preview.LinesRemoved, "-", color.FgRed, colorize)
 		if _, err := fmt.Fprintf(out, "  - %-*s  %s %s\n", maxPath, preview.Path, added, removed); err != nil {
 			return err
 		}
@@ -738,16 +717,16 @@ func printDiffPreviewBodies(out io.Writer, previews []install.DiffPreview, color
 // formatDiffStat formats a stat token like "+5" or "-3", colorized when both
 // colorize is true and the count is non-zero. Zero counts stay plain so the
 // absence of changes does not draw the eye.
-func formatDiffStat(count int, sign string, c *color.Color, colorize bool) string {
+func formatDiffStat(count int, sign string, attr color.Attribute, colorize bool) string {
 	text := fmt.Sprintf("%s%d", sign, count)
 	if colorize && count > 0 {
-		return c.Sprint(text)
+		return diffColor(attr).Sprint(text)
 	}
 	return text
 }
 
 func shouldColorizeDiffOutput(deps cliDeps) bool {
-	return deps.isTerminal() && !color.NoColor
+	return deps.isTerminal() && !deps.noColor
 }
 
 // diffColor returns a color that always renders. Callers decide whether to

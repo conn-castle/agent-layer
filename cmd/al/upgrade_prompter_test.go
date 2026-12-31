@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fatih/color"
-
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/wizard"
@@ -204,15 +202,13 @@ func TestPrintDiffPreviews(t *testing.T) {
 }
 
 func TestBuildUpgradePrompter_ColorizesDiffsOnlyForColorTerminals(t *testing.T) {
-	originalNoColor := color.NoColor
-	t.Cleanup(func() { color.NoColor = originalNoColor })
 	for _, tc := range []struct{ terminal, noColor, want bool }{
 		{terminal: true, want: true},
 		{terminal: true, noColor: true},
 		{},
 	} {
-		color.NoColor = tc.noColor
 		deps := defaultCLIDeps()
+		deps.noColor = tc.noColor
 		deps.isTerminal = func() bool { return tc.terminal }
 		cmd := newUpgradeCmd(deps)
 		var out bytes.Buffer
@@ -235,8 +231,8 @@ func TestBuildUpgradePrompter_ColorizesDiffsOnlyForColorTerminals(t *testing.T) 
 func TestWriteSinglePreviewBlock_ColorizedWhenInteractive(t *testing.T) {
 	var buf bytes.Buffer
 	preview := install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"}
-	ew := &errWriter{w: &buf}
-	writeSinglePreviewBlock(ew, preview, true)
+	ew := &errWriter{w: &buf, colorize: true}
+	writeSinglePreviewBlock(ew, preview)
 	if ew.err != nil {
 		t.Fatalf("writeSinglePreviewBlock colorized: %v", ew.err)
 	}

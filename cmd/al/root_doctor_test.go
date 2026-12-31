@@ -46,13 +46,8 @@ func doctorTestDeps(result update.CheckResult, err error) (cliDeps, *int) {
 // runDoctor runs `al [flags] doctor` in dir.
 func runDoctor(t *testing.T, dir string, deps cliDeps, flags ...string) (string, error) {
 	t.Helper()
-	cmd := newRootCmd(deps)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs(append(flags, "doctor"))
-	var err error
-	testutil.WithWorkingDir(t, dir, func() { err = cmd.Execute() })
-	return out.String(), err
+	out, _, err := runCLICmdWithDeps(t, deps, dir, append(flags, "doctor")...)
+	return out, err
 }
 
 func TestDoctorCommand(t *testing.T) {
@@ -130,31 +125,8 @@ func TestDoctorCommand_UpdateCheckRateLimitedIsMinimized(t *testing.T) {
 	writeDoctorTestRepo(t, root)
 	deps, calls := doctorTestDeps(update.CheckResult{}, &update.RateLimitError{StatusCode: 429, Status: "429 Too Many Requests"})
 
-	origStdout := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = w.Close()
-		_ = r.Close()
-		os.Stdout = origStdout
-	})
-	os.Stdout = w
-
-	testutil.WithWorkingDir(t, root, func() {
-		cmd := newDoctorCmd(deps)
-		if err := cmd.RunE(cmd, nil); err != nil {
-			t.Fatalf("doctor failed on rate limit: %v", err)
-		}
-	})
-
-	_ = w.Close()
-	outBytes, readErr := io.ReadAll(r)
-	if readErr != nil {
-		t.Fatalf("read stdout: %v", readErr)
-	}
-	output := string(outBytes)
+	output, err := runDoctor(t, root, deps)
+	require.NoError(t, err)
 	if !strings.Contains(output, messages.DoctorUpdateRateLimited) {
 		t.Fatalf("expected rate-limit message in output, got:\n%s", output)
 	}
