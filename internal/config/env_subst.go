@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -129,7 +130,12 @@ func ExpandPath(value string, repoRoot string) (string, error) {
 		}
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", err
+			// Services and containers may run without HOME.
+			account, err := user.Current()
+			if err != nil {
+				return "", err
+			}
+			home = account.HomeDir
 		}
 		value = filepath.Join(home, value[1:])
 	}

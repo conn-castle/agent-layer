@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,5 +116,14 @@ func TestExpandPathHome(t *testing.T) {
 	}
 	if _, err := ExpandPath("~user/a", "/repo"); err == nil {
 		t.Error("ExpandPath accepted a user-specific home directory")
+	}
+
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	if got, err := ExpandPath("~/a", "/repo"); err != nil || got != filepath.Join(account.HomeDir, "a") {
+		t.Errorf("ExpandPath without HOME = %q, %v; want a path under %q", got, err, account.HomeDir)
 	}
 }
