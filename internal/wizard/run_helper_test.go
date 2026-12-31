@@ -15,7 +15,7 @@ func Run(root string, ui UI, runSync SyncFunc, pinVersion string) error {
 }
 
 func promptWizardFlow(root string, ui UI, choices *Choices) error {
-	return runPrompts(context.Background(), &config.ProjectConfig{Root: root}, ui, choices, io.Discard)
+	return newRunner().runPrompts(context.Background(), &config.ProjectConfig{Root: root}, ui, choices, io.Discard)
 }
 
 // Mock wizard runs must never launch installed providers.

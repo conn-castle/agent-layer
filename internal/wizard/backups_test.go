@@ -88,14 +88,12 @@ func TestMigrateBackupsRetriesAfterDirectorySyncFailure(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(legacy), 0700))
 	require.NoError(t, os.WriteFile(legacy, []byte("recovery"), 0600))
 
-	originalSync := syncBackupDir
-	syncBackupDir = func(string) error { return errors.New("sync failed") }
-	t.Cleanup(func() { syncBackupDir = originalSync })
-	require.ErrorContains(t, MigrateBackups(root), "sync failed")
+	r := newRunner()
+	r.syncDir = func(string) error { return errors.New("sync failed") }
+	require.ErrorContains(t, r.migrateBackups(root), "sync failed")
 	require.FileExists(t, legacy)
 	require.NoFileExists(t, backupPath(root, configBackupName))
 
-	syncBackupDir = originalSync
 	require.NoError(t, MigrateBackups(root))
 	require.NoFileExists(t, legacy)
 	require.FileExists(t, backupPath(root, configBackupName))
@@ -122,7 +120,7 @@ func TestBackupsRejectNonRegularFiles(t *testing.T) {
 				var err error
 				switch operation {
 				case "write":
-					_, err = writeBackup(root, configBackupName, []byte("new"), 0600)
+					_, err = newRunner().writeBackup(root, configBackupName, []byte("new"), 0600)
 				case "migrate":
 					err = MigrateBackups(root)
 				default:
@@ -144,7 +142,7 @@ func TestWriteBackupReplacesPermissionsAndPreservesLinkedFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
 	linked := filepath.Join(root, "original")
 	require.NoError(t, os.Link(path, linked))
-	_, err := writeBackup(root, envBackupName, []byte("secret"), 0600)
+	_, err := newRunner().writeBackup(root, envBackupName, []byte("secret"), 0600)
 	require.NoError(t, err)
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -160,7 +158,7 @@ func TestWriteBackupReplacesPermissionsAndPreservesLinkedFile(t *testing.T) {
 func TestBackupOperationsRejectLinkedStorage(t *testing.T) {
 	operations := map[string]func(root string) error{
 		"write": func(root string) error {
-			_, err := writeBackup(root, configBackupName, []byte("new"), 0600)
+			_, err := newRunner().writeBackup(root, configBackupName, []byte("new"), 0600)
 			return err
 		},
 		"migrate": MigrateBackups,
@@ -222,7 +220,7 @@ func TestApplyRejectsLinkedState(t *testing.T) {
 		choices.ApprovalModeTouched = true
 		syncCalled = false
 
-		require.ErrorContains(t, applyChanges(context.Background(), root, configPath, envPath, choices, runSync, io.Discard), "real directory")
+		require.ErrorContains(t, newRunner().applyChanges(context.Background(), root, configPath, envPath, choices, runSync, io.Discard), "real directory")
 		require.False(t, syncCalled)
 		require.Empty(t, snapshotFiles(t, external))
 		data, err := os.ReadFile(configPath)
@@ -230,7 +228,7 @@ func TestApplyRejectsLinkedState(t *testing.T) {
 		require.Equal(t, initialConfig, string(data))
 
 		require.NoError(t, os.Remove(state))
-		require.NoError(t, applyChanges(context.Background(), root, configPath, envPath, choices, runSync, io.Discard))
+		require.NoError(t, newRunner().applyChanges(context.Background(), root, configPath, envPath, choices, runSync, io.Discard))
 		require.FileExists(t, backupPath(root, configBackupName))
 	})
 
@@ -285,7 +283,7 @@ func TestBackupOperationsTightenDirectoryPermissions(t *testing.T) {
 			require.NoError(t, os.MkdirAll(backupDir, 0755))
 			require.NoError(t, os.Chmod(backupDir, 0755)) // #nosec G302 -- deliberately broad permissions verify they are tightened.
 			if operation == "write" {
-				_, err := writeBackup(root, configBackupName, []byte("new"), 0600)
+				_, err := newRunner().writeBackup(root, configBackupName, []byte("new"), 0600)
 				require.NoError(t, err)
 			} else {
 				legacy := filepath.Join(root, ".agent-layer", configBackupName)

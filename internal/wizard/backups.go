@@ -16,8 +16,6 @@ const (
 	envBackupName    = ".env.bak"
 )
 
-var syncBackupDir = fsutil.SyncDir
-
 func backupPath(root, name string) string {
 	return filepath.Join(root, ".agent-layer", "state", "wizard-backups", name)
 }
@@ -63,6 +61,10 @@ func isBackupName(name string) bool {
 // recovery files. Copying exclusively works across filesystems; the source is
 // removed only after the destination has been written, synced, and closed.
 func MigrateBackups(root string) error {
+	return newRunner().migrateBackups(root)
+}
+
+func (r *runner) migrateBackups(root string) error {
 	if err := validateBackupStorage(root); err != nil {
 		return err
 	}
@@ -92,7 +94,7 @@ func MigrateBackups(root string) error {
 			if n > 0 {
 				destination = fmt.Sprintf("%s.legacy-%d", target, n)
 			}
-			if err := copyBackupExclusive(destination, data, info.Mode().Perm()); err != nil {
+			if err := r.copyBackupExclusive(destination, data, info.Mode().Perm()); err != nil {
 				if os.IsExist(err) {
 					continue
 				}
@@ -109,7 +111,7 @@ func MigrateBackups(root string) error {
 
 // copyBackupExclusive never replaces an existing destination. A failed copy
 // removes only the file it created, leaving the source available for retry.
-func copyBackupExclusive(destination string, data []byte, perm os.FileMode) (err error) {
+func (r *runner) copyBackupExclusive(destination string, data []byte, perm os.FileMode) (err error) {
 	// #nosec G304 -- destination is a generated backup path within the repository.
 	file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
@@ -133,7 +135,7 @@ func copyBackupExclusive(destination string, data []byte, perm os.FileMode) (err
 	if err != nil {
 		return err
 	}
-	if err := syncBackupDir(filepath.Dir(destination)); err != nil {
+	if err := r.syncDir(filepath.Dir(destination)); err != nil {
 		return err
 	}
 	complete = true

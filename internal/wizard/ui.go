@@ -41,13 +41,12 @@ type Script interface {
 type HuhUI struct {
 	ctx        context.Context
 	isTerminal func() bool
+	run        func(*huh.Form) error
 	ctrlCAbort bool // set by key filter during form.Run(); reset before each form
 }
 
 // Script returns nil because terminal prompts are interactive.
 func (*HuhUI) Script() Script { return nil }
-
-var runFormFunc = func(form *huh.Form) error { return form.Run() }
 
 // NewHuhUI creates a new HuhUI using the default terminal check.
 // The default implementation uses terminal.IsInteractive().
@@ -188,9 +187,12 @@ func (ui *HuhUI) runForm(form *huh.Form) error {
 		}
 	}
 	var err error
-	if ui.ctx == nil {
-		err = runFormFunc(form)
-	} else {
+	switch {
+	case ui.run != nil:
+		err = ui.run(form)
+	case ui.ctx == nil:
+		err = form.Run()
+	default:
 		err = form.RunWithContext(ui.ctx)
 	}
 	if ui.ctx != nil && ui.ctx.Err() != nil {

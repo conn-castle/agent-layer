@@ -128,7 +128,7 @@ func (inst *installer) writeStatuslineSource(source StatuslineSourceTemplate) er
 	if !overwrite {
 		return nil
 	}
-	return inst.writeStatuslineSourceTemplate(source, path)
+	return inst.copyTemplateFile(path, source.TemplatePath, source.Perm, 0o755)
 }
 
 func (inst *installer) seedMissingStatuslineSource(source StatuslineSourceTemplate, path string) error {
@@ -136,25 +136,7 @@ func (inst *installer) seedMissingStatuslineSource(source StatuslineSourceTempla
 	if err != nil {
 		return err
 	}
-	return inst.writeStatuslineSourceBytes(path, data, source.Perm)
-}
-
-func (inst *installer) writeStatuslineSourceTemplate(source StatuslineSourceTemplate, path string) error {
-	data, err := templates.Read(source.TemplatePath)
-	if err != nil {
-		return fmt.Errorf(messages.InstallFailedReadTemplateFmt, source.TemplatePath, err)
-	}
-	return inst.writeStatuslineSourceBytes(path, data, source.Perm)
-}
-
-func (inst *installer) writeStatuslineSourceBytes(path string, data []byte, perm os.FileMode) error {
-	if err := inst.sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, path, err)
-	}
-	if err := inst.sys.WriteFileAtomic(path, data, perm); err != nil {
-		return fmt.Errorf(messages.InstallFailedWriteFmt, path, err)
-	}
-	return nil
+	return writeFileWithParents(inst.sys, path, data, source.Perm, 0o755)
 }
 
 func (inst *installer) buildStatuslineSourceDiffPreview(source StatuslineSourceTemplate) (DiffPreview, error) {
@@ -247,14 +229,17 @@ func (inst *installer) statuslineSourceSeedBytes(source StatuslineSourceTemplate
 	return statuslineSeedBytes(inst.root, inst.readStatuslineSource, source)
 }
 
-// StatuslineSourceSeedBytes returns the bytes to seed a missing status line
-// source under root, preferring a present legacy source file over the embedded
-// template so a reseed never clobbers the user's migrated legacy customizations.
-// Callers outside the install package (e.g. the wizard) use this to share the
-// canonical seed logic rather than reading TemplatePath directly.
-func StatuslineSourceSeedBytes(root string, source StatuslineSourceTemplate) ([]byte, error) {
+// SeedStatuslineSource writes source under root, preferring legacy
+// customizations over the template. It replaces an existing file, so callers
+// must first confirm the source is absent. The legacy file is read directly
+// from disk, not through sys, so that a FIFO there cannot block the read.
+func SeedStatuslineSource(root string, source StatuslineSourceTemplate, sys System) error {
 	data, _, err := statuslineSeedBytes(root, fsutil.ReadRegularFile, source)
-	return data, err
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(root, filepath.FromSlash(source.RelPath))
+	return writeFileWithParents(sys, path, data, source.Perm, 0o750)
 }
 
 // statuslineSeedBytes resolves seed bytes for a status line source, preferring

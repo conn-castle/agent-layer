@@ -15,14 +15,14 @@ type statuslineSourceChangeSet struct {
 	sourcesToCreate []install.StatuslineSourceTemplate
 }
 
-func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statuslineSourceChangeSet, error) {
+func (r *runner) computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statuslineSourceChangeSet, error) {
 	var out statuslineSourceChangeSet
 	for _, file := range install.StatuslineSourceTemplates() {
 		if !install.StatuslineSourceEnabled(cfg, file.RelPath) {
 			continue
 		}
 		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
-		info, err := os.Stat(path)
+		info, err := r.sys.Stat(path)
 		if err == nil {
 			if info.IsDir() {
 				return statuslineSourceChangeSet{}, fmt.Errorf("%s is a directory", file.RelPath)
@@ -40,17 +40,9 @@ func computeStatuslineSourceChangeSet(root string, cfg *config.Config) (statusli
 	return out, nil
 }
 
-func applyStatuslineSourceChanges(root string, changes statuslineSourceChangeSet) error {
+func (r *runner) applyStatuslineSourceChanges(root string, changes statuslineSourceChangeSet) error {
 	for _, file := range changes.sourcesToCreate {
-		data, err := install.StatuslineSourceSeedBytes(root, file)
-		if err != nil {
-			return err
-		}
-		path := filepath.Join(root, filepath.FromSlash(file.RelPath))
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			return err
-		}
-		if err := writeFileAtomic(path, data, file.Perm); err != nil {
+		if err := install.SeedStatuslineSource(root, file, r.sys); err != nil {
 			return err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -236,13 +237,65 @@ func (d *templateDiscovery) catalogSkillTemplateDirs() ([]templateDir, error) {
 	sortedIDs := slices.Sorted(maps.Keys(ids))
 	out := make([]templateDir, 0, len(sortedIDs))
 	for _, id := range sortedIDs {
-		destRoot := filepath.Join(d.root, ".agent-layer", "skills", id)
-		out = append(out, templateDir{
-			templateRoot: "skills-catalog/" + id,
-			destRoot:     destRoot,
-		})
+		out = append(out, d.catalogSkillTemplateDir(id))
 	}
 	return out, nil
+}
+
+func (d *templateDiscovery) catalogSkillTemplateDir(id string) templateDir {
+	return templateDir{
+		templateRoot: "skills-catalog/" + id,
+		destRoot:     filepath.Join(d.root, ".agent-layer", "skills", id),
+	}
+}
+
+// CatalogSkillHasMissingFiles reports whether any embedded file of catalog
+// skill id is absent under root's .agent-layer/skills/<id>/.
+func CatalogSkillHasMissingFiles(root, id string, sys System) (bool, error) {
+	found := false
+	err := (&installer{root: root, sys: sys}).forEachMissingCatalogSkillFile(id, func(templateEntry) error {
+		found = true
+		return nil
+	})
+	return found, err
+}
+
+// SeedCatalogSkill writes the absent embedded files of catalog skill id under
+// root's .agent-layer/skills/<id>/, leaving existing files untouched.
+func SeedCatalogSkill(root, id string, sys System) error {
+	inst := &installer{root: root, sys: sys}
+	return inst.forEachMissingCatalogSkillFile(id, func(entry templateEntry) error {
+		return inst.copyTemplateFile(entry.destPath, entry.templatePath, 0o600, 0o750)
+	})
+}
+
+// forEachMissingCatalogSkillFile checks each file immediately before visiting
+// it, so seeding keeps a file that appears while earlier ones are written.
+func (inst *installer) forEachMissingCatalogSkillFile(id string, visit func(templateEntry) error) error {
+	if !templates.IsSafeCLISkillCatalogID(id) {
+		return fmt.Errorf(messages.InstallInvalidCatalogSkillIDFmt, id)
+	}
+	d := inst.templates()
+	entries, err := d.templateDirEntries(d.catalogSkillTemplateDir(id))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		info, err := inst.sys.Stat(entry.destPath)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := visit(entry); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf(messages.InstallFailedStatFmt, entry.destPath, err)
+		}
+		if err := fsutil.RequireRegularFile(info, entry.destPath); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // installedCatalogSkillTemplateDirs filters retained catalog trees to installed skills.
@@ -598,30 +651,43 @@ func (inst *installer) writeTemplateFile(path string, templatePath string, perm 
 		mergeTracking = templatePath == templateGitignoreBlock
 	}
 
-	var data []byte
 	if mergeTracking {
 		existing, readErr := inst.sys.ReadFile(path)
 		if readErr != nil {
 			return fmt.Errorf(messages.InstallFailedReadFmt, path, readErr)
 		}
-		data, err = templateTarget(path, templatePath, existing)
+		data, err := templateTarget(path, templatePath, existing)
 		if err != nil {
 			return err
 		}
-	} else {
-		data, err = templates.Read(templatePath)
-		if err != nil {
-			return fmt.Errorf(messages.InstallFailedReadTemplateFmt, templatePath, err)
+		if err := writeFileWithParents(inst.sys, path, data, perm, 0o755); err != nil {
+			return err
 		}
-	}
-	if err := inst.sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, path, err)
-	}
-	if err := inst.sys.WriteFileAtomic(path, data, perm); err != nil {
-		return fmt.Errorf(messages.InstallFailedWriteFmt, path, err)
+	} else if err := inst.copyTemplateFile(path, templatePath, perm, 0o755); err != nil {
+		return err
 	}
 	// Replacement may preserve size and mtime, so discard the pre-write match.
 	delete(inst.templateMatchCache, inst.matchCacheKey(path, templatePath))
+	return nil
+}
+
+func (inst *installer) copyTemplateFile(path, templatePath string, perm, dirPerm fs.FileMode) error {
+	data, err := templates.Read(templatePath)
+	if err != nil {
+		return fmt.Errorf(messages.InstallFailedReadTemplateFmt, templatePath, err)
+	}
+	return writeFileWithParents(inst.sys, path, data, perm, dirPerm)
+}
+
+// writeFileWithParents atomically writes path, creating missing parent
+// directories with dirPerm.
+func writeFileWithParents(sys System, path string, data []byte, perm, dirPerm fs.FileMode) error {
+	if err := sys.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, path, err)
+	}
+	if err := sys.WriteFileAtomic(path, data, perm); err != nil {
+		return fmt.Errorf(messages.InstallFailedWriteFmt, path, err)
+	}
 	return nil
 }
 

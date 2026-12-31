@@ -43,7 +43,7 @@ func TestWizardAndProfileRefuseBeforeAnyMutationOrPrompt(t *testing.T) {
 				case "wizard":
 					err = RunWithWriter(t.Context(), root, &ScriptedUI{}, runSync, "1.1.0", io.Discard)
 				case "locked apply":
-					err = applyChanges(t.Context(), root, config.DefaultPaths(root).ConfigPath, filepath.Join(root, ".agent-layer/.env"), &Choices{}, runSync, io.Discard)
+					err = newRunner().applyChanges(t.Context(), root, config.DefaultPaths(root).ConfigPath, filepath.Join(root, ".agent-layer/.env"), &Choices{}, runSync, io.Discard)
 				default:
 					err = RunProfile(t.Context(), root, runSync, "1.1.0", filepath.Join(root, "missing-profile.toml"), kind == "profile apply", io.Discard)
 				}

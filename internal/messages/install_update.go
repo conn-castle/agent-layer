@@ -23,6 +23,7 @@ const (
 	InstallGitignoreUnsupportedInlineCommentFmt      = "managed gitignore block has an unsupported inline comment after %s; Git does not treat # as a comment after a pattern. Use %s to ignore, or # %s to track"
 	InstallGitignoreMergeTrackingFmt                 = "merge gitignore tracking settings for %s: %w"
 	InstallUnexpectedTemplatePathFmt                 = "unexpected template path %s"
+	InstallInvalidCatalogSkillIDFmt                  = "invalid catalog skill id %q"
 	InstallDiffHeader                                = "Found existing files that differ from the templates:"
 	InstallDiffLineFmt                               = "  - %s\n"
 	InstallDiffFooter                                = "Run `al upgrade` to review each file. Non-interactive managed apply: `al upgrade --yes --apply-managed-updates`."
