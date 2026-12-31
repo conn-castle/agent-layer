@@ -138,7 +138,7 @@ func TestSharedSkillsStayWithOriginalDirectoryDuringClaudePublication(t *testing
 				}
 				return os.Symlink(target, path)
 			}}
-			err := writeLinkedSkillRoots(sys, root, []config.Skill{projectionSkill(t, "new", projectionManifest("new"))})
+			err := writeLinkedSkillRoots(sys, root, []config.Skill{projectionSkill(t, "new")})
 			if failure != nil {
 				require.ErrorIs(t, err, failure)
 				require.FileExists(t, filepath.Join(parent+".old", "skills", "old", "SKILL.md"))

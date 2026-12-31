@@ -138,8 +138,8 @@ func TestSkillProjectionDoesNotDuplicateEnabledClientDiscovery(t *testing.T) {
 				},
 				Instructions: []config.InstructionFile{{Name: "00_rules.md", Content: "rules"}},
 				Skills: []config.Skill{
-					projectionSkill(t, "alpha", projectionManifest("alpha")),
-					projectionSkill(t, "beta", projectionManifest("beta")),
+					projectionSkill(t, "alpha"),
+					projectionSkill(t, "beta"),
 				},
 			}
 			if _, err := RunWithProject(RealSystem{}, root, project); err != nil {

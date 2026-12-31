@@ -1,11 +1,9 @@
 package sync
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -16,77 +14,47 @@ import (
 	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 const agentLayerHerdRMarker = "agent-layer-herdr"
 
-func TestHerdRCommandPinsDevelopmentExecutableAtSync(t *testing.T) {
-	root := t.TempDir()
-	candidate := filepath.Join(root, "candidate", "al")
-	if err := os.MkdirAll(filepath.Dir(candidate), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(candidate, []byte("fixture"), 0o700); err != nil { // #nosec G306 -- executable development fixture.
-		t.Fatal(err)
-	}
-	live := filepath.Join(root, "live", "bin", "al")
-	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(candidate, live); err != nil {
-		t.Fatal(err)
-	}
-	canonicalCandidate, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
+// linkDevelopmentExecutable points a live link at a new executable, selects the
+// link as the development executable, and returns both paths.
+func linkDevelopmentExecutable(t *testing.T, root string) (candidate, live string) {
+	t.Helper()
+	candidate, live = filepath.Join(root, "candidate", "al"), filepath.Join(root, "live", "bin", "al")
+	require.NoError(t, os.MkdirAll(filepath.Dir(candidate), 0o700))
+	require.NoError(t, os.WriteFile(candidate, []byte("fixture"), 0o700)) // #nosec G306 -- executable development fixture.
+	require.NoError(t, os.MkdirAll(filepath.Dir(live), 0o700))
+	require.NoError(t, os.Symlink(candidate, live))
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 	t.Setenv("AL_DEV_EXECUTABLE", live)
+	return testutil.PhysicalPath(t, candidate), live
+}
+
+func TestHerdRCommandPinsDevelopmentExecutableAtSync(t *testing.T) {
+	candidate, _ := linkDevelopmentExecutable(t, t.TempDir())
 	t.Setenv("AL_DEV_SOURCE_ROOT", "/scratch/project")
 	command := mustHerdRCommand(t, "muse", "/scratch/project")
-	if !strings.Contains(command, "AL_DEV_BYPASS_VERSION_DISPATCH=1") || !strings.Contains(command, "AL_DEV_EXECUTABLE='"+canonicalCandidate+"'") || !strings.Contains(command, "exec '"+canonicalCandidate+"' hook herdr muse '/scratch/project'") {
-		t.Fatalf("development command did not pin its source executable: %q", command)
-	}
-	if strings.Contains(command, "$AL_DEV_EXECUTABLE") || !nativehook.IsHerdRHandler(herdrHandler(command)) {
-		t.Fatalf("command relies on hook environment: %q", command)
-	}
+	require.Contains(t, command, "AL_DEV_BYPASS_VERSION_DISPATCH=1")
+	require.Contains(t, command, "AL_DEV_EXECUTABLE='"+candidate+"'")
+	require.Contains(t, command, "exec '"+candidate+"' hook herdr muse '/scratch/project'")
+	require.NotContains(t, command, "$AL_DEV_EXECUTABLE", "command relies on hook environment")
+	require.True(t, nativehook.IsHerdRHandler(herdrHandler(command)), command)
 }
 
 func TestHerdRCommandKeepsCanonicalCandidateWhenLiveSymlinkChanges(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"candidate/al-review", "candidate/al-corrected", "live/bin/al"} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first := filepath.Join(root, "candidate", "al-review")
-	second := filepath.Join(root, "candidate", "al-corrected")
-	for _, path := range []string{first, second} {
-		if err := os.WriteFile(path, []byte("fixture"), 0o700); err != nil { // #nosec G306 -- executable development fixture.
-			t.Fatal(err)
-		}
-	}
-	live := filepath.Join(root, "live", "bin", "al")
-	if err := os.Symlink(first, live); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
-	t.Setenv("AL_DEV_EXECUTABLE", live)
+	candidate, live := linkDevelopmentExecutable(t, root)
 	t.Setenv("AL_DEV_SOURCE_ROOT", root)
-	firstCommand := mustHerdRCommand(t, "codex", root)
-	canonicalFirst, err := filepath.EvalSymlinks(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(live); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(second, live); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(firstCommand, "'"+canonicalFirst+"'") || strings.Contains(firstCommand, live) {
-		t.Fatalf("generated hook did not retain canonical executable: %q", firstCommand)
-	}
+	command := mustHerdRCommand(t, "codex", root)
+	corrected := filepath.Join(root, "candidate", "al-corrected")
+	require.NoError(t, os.WriteFile(corrected, []byte("fixture"), 0o700)) // #nosec G306 -- executable development fixture.
+	require.NoError(t, os.Remove(live))
+	require.NoError(t, os.Symlink(corrected, live))
+	require.Contains(t, command, "'"+candidate+"'")
+	require.NotContains(t, command, live)
 }
 
 func TestHerdRCommandUsesReleaseResolutionWithoutDevelopmentContext(t *testing.T) {
@@ -103,26 +71,16 @@ func TestMuseHerdRHooksRegisterFirstPromptAndPreserveBothEventGroups(t *testing.
 		herdrMuseEvent:          []any{map[string]any{hooksKey: []any{map[string]any{"type": "command", "command": "echo start-user agent-layer-herdr"}}}},
 		herdrMuseFirstTurnEvent: []any{map[string]any{hooksKey: []any{map[string]any{"type": "prompt", "command": "echo prompt-user # agent-layer-herdr"}}}},
 	}}
-	if err := injectMuseHerdRHook(RealSystem{}, document, true, root); err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
-		entries := document[hooksKey].(map[string]any)[event].([]any)
-		if len(entries) != 2 || !nativehook.IsHerdRHandler(entries[1].(map[string]any)[hooksKey].([]any)[0]) {
-			t.Fatalf("Muse %s hooks = %#v", event, entries)
-		}
-	}
-	if err := injectMuseHerdRHook(RealSystem{}, document, true, root); err != nil {
-		t.Fatal(err)
-	}
-	if err := injectMuseHerdRHook(RealSystem{}, document, false, root); err != nil {
-		t.Fatal(err)
-	}
-	hooks := document[hooksKey].(map[string]any)
-	for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
-		entries := hooks[event].([]any)
-		if len(entries) != 1 || nativehook.IsHerdRHandler(entries[0].(map[string]any)[hooksKey].([]any)[0]) {
-			t.Fatalf("Muse %s cleanup = %#v", event, entries)
+	for _, step := range []struct {
+		enabled bool
+		groups  int
+	}{{true, 2}, {true, 2}, {false, 1}} {
+		require.NoError(t, injectMuseHerdRHook(RealSystem{}, document, step.enabled, root))
+		for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
+			entries := document[hooksKey].(map[string]any)[event].([]any)
+			require.Len(t, entries, step.groups, event)
+			last := entries[len(entries)-1].(map[string]any)[hooksKey].([]any)[0]
+			require.Equal(t, step.enabled, nativehook.IsHerdRHandler(last), "%s: %#v", event, entries)
 		}
 	}
 }
@@ -162,48 +120,25 @@ func TestHookPathsReportUnusableParentsAsConflicts(t *testing.T) {
 }
 
 func TestProviderRecoveryProjectionPreservesUserHooksOnResyncAndDisable(t *testing.T) {
+	const document = `{"hooks":{
+		"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"echo keep-user > agent-layer-herdr-observer.log"}]}],
+		"Stop":[{"matcher":"startup","hooks":[{"type":"command","command":"echo keep-user > agent-layer-herdr-observer.log"}]}]
+	},"user_metadata":"keep-metadata"}`
 	for _, provider := range []string{"grok", "copilot"} {
 		t.Run(provider, func(t *testing.T) {
 			root := t.TempDir()
 			path := providerHerdRHookPath(root, provider)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			event := "SessionStart"
-			user := map[string]any{"matcher": "startup", hooksKey: []any{map[string]any{"type": "command", "command": "echo keep-user > agent-layer-herdr-observer.log"}}}
-			document := map[string]any{"hooks": map[string]any{event: []any{user}, "Stop": []any{user}}, "user_metadata": "keep-metadata"}
-			data, err := json.Marshal(document)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, path, document)
 			for range 2 {
-				if err := writeProviderHerdRHook(RealSystem{}, root, provider, mustHerdRCommand(t, provider)); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, writeProviderHerdRHook(RealSystem{}, root, provider, mustHerdRCommand(t, provider)))
 			}
-			data, err = os.ReadFile(path) // #nosec G304 -- test-owned hook path.
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Count(string(data), "keep-user") != 2 || strings.Count(string(data), agentLayerHerdRMarker) != 3 {
-				t.Fatalf("resync lost or duplicated hooks: %s", data)
-			}
+			synced := readTestFile(t, path)
+			require.Equal(t, 2, strings.Count(synced, "keep-user"), synced)
+			require.Equal(t, 3, strings.Count(synced, agentLayerHerdRMarker), synced)
 			for range 2 {
-				if err := cleanProviderHerdRHook(RealSystem{}, root, provider); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, cleanProviderHerdRHook(RealSystem{}, root, provider))
 			}
-			data, err = os.ReadFile(path) // #nosec G304 -- test-owned hook path.
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cleaned map[string]any
-			if err := json.Unmarshal(data, &cleaned); err != nil || !reflect.DeepEqual(cleaned, document) {
-				t.Fatalf("disable changed user hooks: %s", data)
-			}
+			require.JSONEq(t, document, readTestFile(t, path))
 		})
 	}
 }
@@ -213,36 +148,19 @@ func TestRunHerdRCleanupPreservesExistingProviderSymlinkPolicy(t *testing.T) {
 		t.Run(directory, func(t *testing.T) {
 			root := t.TempDir()
 			outside := t.TempDir()
-			if err := copyFixtureRepo(filepath.Join("testdata", "fixture-repo"), root); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, copyFixtureRepo(filepath.Join("testdata", "fixture-repo"), root))
 			configPath := filepath.Join(root, ".agent-layer", "config.toml")
-			data, err := os.ReadFile(configPath) // #nosec G304 -- path is within the test-owned fixture.
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(configPath, []byte(strings.ReplaceAll(string(data), "enabled = true", "enabled = false")), 0o600); err != nil { // #nosec G703 -- fixed config path inside the test-owned fixture.
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, directory)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(outside, filepath.Join(root, directory)); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, configPath, strings.ReplaceAll(readTestFile(t, configPath), "enabled = true", "enabled = false"))
+			link := filepath.Join(root, directory)
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+			require.NoError(t, os.Symlink(outside, link))
 			sentinel := filepath.Join(outside, "user-hook.json")
-			if err := os.WriteFile(sentinel, []byte("preserve"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, sentinel, "preserve")
 			// Chime cleanup skips a linked provider directory that holds no
 			// managed hook; recovery cleanup must not introduce a failure.
-			if _, err := RunContext(t.Context(), root); err != nil {
-				t.Fatalf("recovery cleanup changed the existing symlink policy: %v", err)
-			}
-			got, err := os.ReadFile(sentinel) // #nosec G304 -- fixed sentinel inside the test-owned fixture.
-			if err != nil || string(got) != "preserve" {
-				t.Fatalf("unrelated provider state changed: %q %v", got, err)
-			}
+			_, err := RunContext(t.Context(), root)
+			require.NoError(t, err)
+			require.Equal(t, "preserve", readTestFile(t, sentinel))
 		})
 	}
 }
@@ -250,12 +168,8 @@ func TestRunHerdRCleanupPreservesExistingProviderSymlinkPolicy(t *testing.T) {
 func TestHerdRHookCanonicalRootMatchesLogicalAndPhysicalLaunch(t *testing.T) {
 	root := t.TempDir()
 	link := filepath.Join(t.TempDir(), "project")
-	if err := os.Symlink(root, link); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := mustHerdRCommand(t, "codex", link), mustHerdRCommand(t, "codex", root); got != want {
-		t.Fatalf("logical root changes trusted hook: got %q want %q", got, want)
-	}
+	require.NoError(t, os.Symlink(root, link))
+	require.Equal(t, mustHerdRCommand(t, "codex", root), mustHerdRCommand(t, "codex", link))
 }
 
 func TestHerdRHookFiles(t *testing.T) {
@@ -283,46 +197,26 @@ func TestHerdRHookFiles(t *testing.T) {
 		t.Run(tc.name+"/insert", func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, tc.path)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(`{"user":{"id":9007199254740993}}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := tc.write(root); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, path, `{"user":{"id":9007199254740993}}`)
+			require.NoError(t, tc.write(root))
 			updated := readTestFile(t, path)
-			if !strings.Contains(updated, `"id": 9007199254740993`) || !strings.Contains(updated, agentLayerHerdRMarker) {
-				t.Fatalf("insertion lost user ID or managed hook: %s", updated)
-			}
+			require.Contains(t, updated, `"id": 9007199254740993`)
+			require.Contains(t, updated, agentLayerHerdRMarker)
 		})
 		t.Run(tc.name+"/symlink", func(t *testing.T) {
 			root := t.TempDir()
 			target := filepath.Join(t.TempDir(), "user-hooks.json")
 			content := `{"` + agentLayerHerdRMarker + `":{"enabled":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"exec al hook herdr # ` + agentLayerHerdRMarker + `"}]}]}}`
-			if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, target, content)
 			link := filepath.Join(root, tc.path)
-			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(target, link); err != nil {
-				t.Fatal(err)
-			}
-			if err := tc.write(root); err == nil {
-				t.Fatal("HerdR hook writer accepted a symlinked hook file")
-			}
-			if err := tc.clean(root); err != nil {
-				t.Fatalf("HerdR cleanup failed on a symlinked hook file: %v", err)
-			}
-			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-				t.Fatalf("symlinked hook file was replaced or removed: info=%v err=%v", info, err)
-			}
-			if got, err := os.ReadFile(target); err != nil || string(got) != content { // #nosec G304 -- test-owned path.
-				t.Fatalf("linked hook file changed: %q %v", got, err)
-			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+			require.NoError(t, os.Symlink(target, link))
+			require.Error(t, tc.write(root), "writer accepted a symlinked hook file")
+			require.NoError(t, tc.clean(root))
+			info, err := os.Lstat(link)
+			require.NoError(t, err)
+			require.NotZero(t, info.Mode()&os.ModeSymlink, "symlinked hook file was replaced")
+			require.Equal(t, content, readTestFile(t, target))
 		})
 	}
 }
@@ -345,25 +239,12 @@ func TestHerdRJSONCleanup(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, tc.path)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
 			escaped := strings.ReplaceAll(tc.input, "agent-layer-herdr", `agent-layer-\u0068erdr`)
-			if err := os.WriteFile(path, []byte(escaped), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := tc.clean(RealSystem{}, root); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, path, escaped)
+			require.NoError(t, tc.clean(RealSystem{}, root))
 			cleaned := readTestFile(t, path)
-			if !strings.Contains(cleaned, "9007199254740993") {
-				t.Fatalf("cleanup changed user ID: %s", cleaned)
-			}
-			var got, want any
-			if json.Unmarshal([]byte(cleaned), &got) != nil ||
-				json.Unmarshal([]byte(strings.Replace(tc.input, tc.owned, "", 1)), &want) != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("got %#v, want %#v", got, want)
-			}
+			require.Contains(t, cleaned, "9007199254740993")
+			require.JSONEq(t, strings.Replace(tc.input, tc.owned, "", 1), cleaned)
 			sys := &MockSystem{
 				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
 				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
@@ -375,8 +256,10 @@ func TestHerdRJSONCleanup(t *testing.T) {
 			for content, diagnostic := range diagnostics {
 				sys.ReadFileFunc = func(string) ([]byte, error) { return []byte(content), nil }
 				err := tc.clean(sys, root)
-				if (err != nil) != (diagnostic != "") || err != nil && !strings.Contains(err.Error(), diagnostic) {
-					t.Fatalf("cleanup of %q returned %v", content, err)
+				if diagnostic == "" {
+					require.NoError(t, err, content)
+				} else {
+					require.ErrorContains(t, err, diagnostic, content)
 				}
 			}
 		})
@@ -386,13 +269,12 @@ func TestHerdRJSONCleanup(t *testing.T) {
 func TestHerdRHooksTolerateFileRemovedBeforeRead(t *testing.T) {
 	root := t.TempDir()
 	path := providerHerdRHookPath(root, herdrGrokProvider)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	for name, run := range map[string]func(system) error{
 		"clean": func(sys system) error { return cleanProviderHerdRHook(sys, root, herdrGrokProvider) },
 		"write": func(sys system) error { return writeProviderHerdRHook(sys, root, herdrGrokProvider, "true") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+			writeTestFile(t, path, "{}")
 			require.NoError(t, run(&MockSystem{ReadFileFunc: func(name string) ([]byte, error) {
 				require.NoError(t, os.Remove(name))
 				return os.ReadFile(name) // #nosec G304 -- test-owned path.
@@ -401,48 +283,37 @@ func TestHerdRHooksTolerateFileRemovedBeforeRead(t *testing.T) {
 	}
 }
 
-func TestCodexHerdRExpandsExistingSessionStartAssignment(t *testing.T) {
-	root := t.TempDir()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Agents:        config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled}},
-			Notifications: config.NotificationsConfig{Chime: &enabled},
-		},
-		Env: map[string]string{},
-	}
-	writeExistingCodexConfig(t, root, codexPartialHeader+`
-[hooks]
-SessionStart = [{ matcher = "startup", hooks = [{ type = "command", command = "echo user-start", timeout = 3 }] }]
-`)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeCodexConfig: %v", err)
-	}
-	first := readCodexConfig(t, root)
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-		t.Fatalf("second writeCodexConfig: %v", err)
-	}
-	if second := readCodexConfig(t, root); second != first {
-		t.Fatalf("expected idempotent merge\nfirst:\n%s\nsecond:\n%s", first, second)
-	}
-	sessionStart, ok := parseCodexConfig(t, first)[hooksKey].(map[string]any)["SessionStart"].([]any)
-	if !ok || len(sessionStart) != 2 {
-		t.Fatalf("expected user and HerdR SessionStart groups:\n%s", first)
-	}
-	user := sessionStart[0].(map[string]any)
-	userHook := user[hooksKey].([]any)[0].(map[string]any)
-	if user["matcher"] != "startup" || userHook["command"] != "echo user-start" || userHook["timeout"] != int64(3) {
-		t.Fatalf("user SessionStart group changed: %#v", user)
-	}
-	if !nativehook.IsHerdRHandler(sessionStart[1].(map[string]any)[hooksKey].([]any)[0]) {
-		t.Fatalf("managed HerdR SessionStart group missing: %#v", sessionStart[1])
+// codexHookProject returns a Codex-enabled project with agent-specific hooks.
+func codexHookProject(chimeEnabled bool, hooks map[string]any) *config.ProjectConfig {
+	project := chimeProject(chimeEnabled)
+	project.Config.Agents.Codex.Enabled = new(true)
+	project.Config.Agents.Codex.AgentSpecific = map[string]any{hooksKey: hooks}
+	return project
+}
+
+func TestCodexHerdRExpandsExistingUserAssignments(t *testing.T) {
+	for event, assignment := range map[string]string{
+		codexSessionStartKey: `SessionStart = [{ matcher = "startup", hooks = [{ type = "command", command = "echo user-start", timeout = 3 }] }]`,
+		codexUserPromptKey:   `UserPromptSubmit = [{ matcher = "prompt", hooks = [{ type = "command", command = "echo user-prompt" }] }]`,
+	} {
+		t.Run(event, func(t *testing.T) {
+			existing := codexPartialHeader + "\n[hooks]\n" + assignment + "\n"
+			project := codexProject("", config.CodexConfig{Enabled: new(true)})
+			if event == codexSessionStartKey {
+				project.Config.Notifications.Chime = new(true)
+			}
+			merged := runCodexMerge(t, existing, project)
+			groups := parseCodexConfig(t, merged)[hooksKey].(map[string]any)[event].([]any)
+			require.Len(t, groups, 2, merged)
+			require.Equal(t, parseCodexConfig(t, existing)[hooksKey].(map[string]any)[event], groups[:1])
+			require.True(t, nativehook.IsHerdRHandler(groups[1].(map[string]any)[hooksKey].([]any)[0]), merged)
+		})
 	}
 }
 
 // TestWriteCodexConfigHerdRTitleBoundary exercises the public config writer,
 // rather than the title helper, for the ownership-bearing native settings.
 func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
-	enabled := true
 	cases := []struct {
 		name, existing string
 		agentSpecific  map[string]any
@@ -511,56 +382,20 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			writeExistingCodexConfig(t, root, tc.existing)
-			project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled, AgentSpecific: tc.agentSpecific}}}, Env: map[string]string{}}
-			err := writeCodexConfig(RealSystem{}, root, project)
+			project := codexProject("", config.CodexConfig{Enabled: new(true), AgentSpecific: tc.agentSpecific})
 			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("writeCodexConfig error = %v, want %q", err, tc.wantError)
-				}
-				if got := readCodexConfig(t, root); got != tc.existing {
-					t.Fatalf("failed merge overwrote user config:\n%s", got)
-				}
+				root := t.TempDir()
+				writeExistingCodexConfig(t, root, tc.existing)
+				require.ErrorContains(t, writeCodexConfig(RealSystem{}, root, project), tc.wantError)
+				require.Equal(t, tc.existing, readCodexConfig(t, root))
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			first := readCodexConfig(t, root)
-			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-				t.Fatal(err)
-			}
-			if second := readCodexConfig(t, root); second != first {
-				t.Fatalf("second sync was not byte-idempotent\nfirst:\n%s\nsecond:\n%s", first, second)
-			}
-			parsed := parseCodexConfig(t, first)
-			tui := parsed[codexmerge.TUIKey].(map[string]any)
-			if got := tui[herdr.CodexTitleKey]; !reflect.DeepEqual(got, tc.wantTitle) {
-				t.Fatalf("terminal_title = %#v, want %#v", got, tc.wantTitle)
-			}
-			if tc.agentSpecific != nil && strings.Count(first, "[tui]") != 1 {
-				t.Fatalf("expected one tui table:\n%s", first)
+			merged := runCodexMerge(t, tc.existing, project)
+			assertCodexValues(t, merged, map[string]any{codexmerge.TUIKey + "." + herdr.CodexTitleKey: tc.wantTitle})
+			if tc.agentSpecific != nil {
+				require.Equal(t, 1, strings.Count(merged, "[tui]"), merged)
 			}
 		})
-	}
-
-	root := t.TempDir()
-	user := codexPartialHeader + `
-[hooks]
-UserPromptSubmit = [{ matcher = "prompt", hooks = [{ type = "command", command = "echo user-prompt" }] }]
-`
-	writeExistingCodexConfig(t, root, user)
-	project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{Codex: config.CodexConfig{Enabled: &enabled}}}, Env: map[string]string{}}
-	for range 2 {
-		if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-			t.Fatal(err)
-		}
-	}
-	content := readCodexConfig(t, root)
-	hooks := parseCodexConfig(t, content)[hooksKey].(map[string]any)[codexUserPromptKey].([]any)
-	if len(hooks) != 2 || hooks[0].(map[string]any)["matcher"] != "prompt" || !nativehook.IsHerdRHandler(hooks[1].(map[string]any)[hooksKey].([]any)[0]) {
-		t.Fatalf("UserPromptSubmit order/dedupe = %#v\n%s", hooks, content)
 	}
 }
 
@@ -568,114 +403,28 @@ func TestCodexHerdRPreservesAgentSpecificSessionStartAcrossResyncs(t *testing.T)
 	for _, chime := range []bool{false, true} {
 		t.Run(fmt.Sprintf("chime %t", chime), func(t *testing.T) {
 			root := t.TempDir()
-			enabled := true
-			userSessionStart := func(command string) map[string]any {
-				return map[string]any{hooksKey: map[string]any{"SessionStart": []any{map[string]any{
-					"matcher": "startup",
-					hooksKey:  []any{map[string]any{"type": "command", "command": command, "timeout": int64(3)}},
-				}}}}
-			}
-			project := &config.ProjectConfig{
-				Config: config.Config{
-					Agents: config.AgentsConfig{Codex: config.CodexConfig{
-						Enabled:       &enabled,
-						AgentSpecific: userSessionStart("echo user-start"),
-					}},
-					Notifications: config.NotificationsConfig{Chime: &chime},
-				},
-				Env: map[string]string{},
-			}
-			assertSessionStart := func(t *testing.T, content, userCommand string) {
+			syncStart := func(command string, count int) string {
 				t.Helper()
-				sessionStart, ok := parseCodexConfig(t, content)[hooksKey].(map[string]any)["SessionStart"].([]any)
-				if !ok {
-					t.Fatalf("expected SessionStart groups:\n%s", content)
-				}
-				herdRHandlers := 0
-				var userGroups []map[string]any
-				for _, raw := range sessionStart {
-					group := raw.(map[string]any)
-					managed := false
-					for _, handler := range group[hooksKey].([]any) {
-						if nativehook.IsHerdRHandler(handler) {
-							herdRHandlers++
-							managed = true
-						}
-					}
-					if !managed {
-						userGroups = append(userGroups, group)
-					}
-				}
-				if herdRHandlers != 1 {
-					t.Fatalf("expected exactly one HerdR handler, got %d:\n%s", herdRHandlers, content)
-				}
-				if len(userGroups) != 1 {
-					t.Fatalf("expected exactly one user SessionStart group, got %d:\n%s", len(userGroups), content)
-				}
-				userHook := userGroups[0][hooksKey].([]any)[0].(map[string]any)
-				if userGroups[0]["matcher"] != "startup" || userHook["command"] != userCommand || userHook["timeout"] != int64(3) {
-					t.Fatalf("user SessionStart group changed: %#v\n%s", userGroups[0], content)
-				}
-				if got := strings.Count(content, codexHerdRBeginMarker); got != 1 {
-					t.Fatalf("expected one HerdR begin marker, got %d:\n%s", got, content)
-				}
-				if got := strings.Count(content, codexHerdREndMarker); got != 1 {
-					t.Fatalf("expected one HerdR end marker, got %d:\n%s", got, content)
-				}
+				group := codexHookGroup(command, int64(3))
+				group["matcher"] = "startup"
+				user := []any{group}
+				project := codexHookProject(chime, map[string]any{codexSessionStartKey: user})
+				content := syncCodexConfig(t, root, project, count)
+				assertCodexManagedHookEvents(t, content, true, chime, map[string][]any{codexSessionStartKey: user})
+				require.Equal(t, 1, strings.Count(content, codexHerdREndMarker), content)
+				return content
 			}
-
-			var previous string
-			for i := range 3 {
-				if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-					t.Fatalf("sync %d: %v", i, err)
-				}
-				content := readCodexConfig(t, root)
-				assertValidTOML(t, content)
-				assertSessionStart(t, content, "echo user-start")
-				if i > 0 && content != previous {
-					t.Fatalf("sync %d changed converged content\nprevious:\n%s\ncurrent:\n%s", i, previous, content)
-				}
-				previous = content
-			}
-
-			project.Config.Agents.Codex.AgentSpecific = userSessionStart("echo user-edited")
-			for i := range 2 {
-				if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-					t.Fatalf("edited sync %d: %v", i, err)
-				}
-				content := readCodexConfig(t, root)
-				assertValidTOML(t, content)
-				assertSessionStart(t, content, "echo user-edited")
-				if strings.Contains(content, "echo user-start") {
-					t.Fatalf("stale user command remained after edit:\n%s", content)
-				}
-				if i > 0 && content != previous {
-					t.Fatalf("edited sync %d changed converged content\nprevious:\n%s\ncurrent:\n%s", i, previous, content)
-				}
-				previous = content
-			}
+			syncStart("echo user-start", 3)
+			require.NotContains(t, syncStart("echo user-edited", 2), "echo user-start")
 		})
 	}
 }
 
 func TestCodexEmptySessionStartReleaseRegression(t *testing.T) {
 	root := t.TempDir()
-	enabled := true
-	project := &config.ProjectConfig{
-		Root: root,
-		Env:  map[string]string{},
-		Config: config.Config{
-			Agents: config.AgentsConfig{Codex: config.CodexConfig{
-				Enabled: &enabled,
-				AgentSpecific: map[string]any{
-					hooksKey: map[string]any{codexSessionStartKey: []any{}},
-				},
-			}},
-		},
-	}
-	if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-		t.Fatalf("valid empty SessionStart prevents sync: %v", err)
-	}
+	project := codexHookProject(false, map[string]any{codexSessionStartKey: []any{}})
+	project.Config.Notifications.Chime = nil
+	require.NoError(t, writeCodexConfig(RealSystem{}, root, project))
 	assertCodexManagedHookEvents(t, readCodexConfig(t, root), true, false, nil)
 }
 
@@ -718,65 +467,36 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 		for _, chime := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s chime %t", name, chime), func(t *testing.T) {
 				root := t.TempDir()
-				codexEnabled := true
-				chimeEnabled := chime
-				project := &config.ProjectConfig{
-					Root: root,
-					Env:  map[string]string{},
-					Config: config.Config{
-						Agents: config.AgentsConfig{Codex: config.CodexConfig{
-							Enabled:       &codexEnabled,
-							AgentSpecific: map[string]any{hooksKey: tc.hooks},
-						}},
-						Notifications: config.NotificationsConfig{Chime: &chimeEnabled},
-					},
-				}
-				syncUntilStable := func(t *testing.T, step string, herdR bool) {
+				project := codexHookProject(chime, tc.hooks)
+				syncUntilStable := func(step string, codexEnabled, chimeEnabled bool) {
 					t.Helper()
-					var previous string
+					project.Config.Agents.Codex.Enabled = &codexEnabled
+					project.Config.Notifications.Chime = &chimeEnabled
+					var first string
 					for i := range 3 {
-						var err error
-						if herdR {
-							err = writeCodexConfig(RealSystem{}, root, project)
-						} else {
-							// Codex disabled with VS Code enabled still projects shared settings.
-							err = writeCodexConfigWithCLISettings(RealSystem{}, root, project, false)
-						}
-						if err != nil {
-							t.Fatalf("%s sync %d: %v", step, i, err)
-						}
+						// Codex disabled with VS Code enabled still projects shared settings.
+						require.NoError(t, writeCodexConfigWithCLISettings(RealSystem{}, root, project, codexEnabled), "%s sync %d", step, i)
 						content := readCodexConfig(t, root)
-						assertCodexManagedHookEvents(t, content, herdR, chimeEnabled, tc.user)
-						if i > 0 && content != previous {
-							t.Fatalf("%s sync %d changed converged content\nprevious:\n%s\ncurrent:\n%s", step, i, previous, content)
+						assertCodexManagedHookEvents(t, content, codexEnabled, chimeEnabled, tc.user)
+						if i == 0 {
+							first = content
 						}
-						previous = content
+						require.Equal(t, first, content, "%s sync %d changed converged content", step, i)
 					}
 				}
 
-				syncUntilStable(t, "fresh", true)
+				syncUntilStable("fresh", true, chime)
+				syncUntilStable("chime toggled", true, !chime)
+				syncUntilStable("chime restored", true, chime)
+				syncUntilStable("codex disabled with vscode", false, chime)
+				syncUntilStable("codex re-enabled", true, chime)
 
-				chimeEnabled = !chime
-				syncUntilStable(t, "chime toggled", true)
-				chimeEnabled = chime
-				syncUntilStable(t, "chime restored", true)
-
-				codexEnabled = false
-				syncUntilStable(t, "codex disabled with vscode", false)
-				codexEnabled = true
-				syncUntilStable(t, "codex re-enabled", true)
-
-				codexEnabled = false
-				if err := cleanCodexChimeHook(RealSystem{}, root); err != nil {
-					t.Fatalf("clean disabled codex hooks: %v", err)
-				}
+				require.NoError(t, cleanCodexChimeHook(RealSystem{}, root))
 				content := readCodexConfig(t, root)
-				assertValidTOML(t, content)
-				if strings.Contains(content, codexHerdRBeginMarker) || strings.Contains(content, codexChimeBeginMarker) {
-					t.Fatalf("managed hooks remained after Codex was disabled:\n%s", content)
-				}
-				codexEnabled = true
-				syncUntilStable(t, "codex re-enabled after cleanup", true)
+				parseCodexConfig(t, content)
+				require.NotContains(t, content, codexHerdRBeginMarker)
+				require.NotContains(t, content, codexChimeBeginMarker)
+				syncUntilStable("codex re-enabled after cleanup", true, chime)
 			})
 		}
 	}
@@ -805,39 +525,10 @@ Stop = [{ hooks = [{ type = "command", command = "echo old-stop" }] }]
 	for name, content := range existing {
 		for _, chime := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s chime %t", name, chime), func(t *testing.T) {
-				root := t.TempDir()
-				enabled := true
-				project := &config.ProjectConfig{
-					Root: root,
-					Env:  map[string]string{},
-					Config: config.Config{
-						Agents: config.AgentsConfig{Codex: config.CodexConfig{
-							Enabled: &enabled,
-							AgentSpecific: map[string]any{hooksKey: map[string]any{
-								codexSessionStartKey: []any{},
-								codexUserPromptKey:   []any{},
-								codexStopKey:         []any{},
-							}},
-						}},
-						Notifications: config.NotificationsConfig{Chime: &chime},
-					},
-				}
-				writeExistingCodexConfig(t, root, content)
-				var previous string
-				for i := range 2 {
-					if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
-						t.Fatalf("sync %d: %v", i, err)
-					}
-					output := readCodexConfig(t, root)
-					assertCodexManagedHookEvents(t, output, true, chime, nil)
-					if strings.Contains(output, "echo old-") {
-						t.Fatalf("stale user hook remained after agent_specific emptied it:\n%s", output)
-					}
-					if i > 0 && output != previous {
-						t.Fatalf("sync %d changed converged content\nprevious:\n%s\ncurrent:\n%s", i, previous, output)
-					}
-					previous = output
-				}
+				project := codexHookProject(chime, map[string]any{codexSessionStartKey: []any{}, codexUserPromptKey: []any{}, codexStopKey: []any{}})
+				output := runCodexMerge(t, content, project)
+				assertCodexManagedHookEvents(t, output, true, chime, nil)
+				require.NotContains(t, output, "echo old-")
 			})
 		}
 	}
@@ -856,9 +547,7 @@ func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chim
 			continue
 		}
 		entries, ok := raw.([]any)
-		if !ok {
-			t.Fatalf("hooks.%s is not an array:\n%s", event, content)
-		}
+		require.True(t, ok, "hooks.%s is not an array:\n%s", event, content)
 		var user []any
 		for _, entry := range entries {
 			group, _ := entry.(map[string]any)
@@ -876,14 +565,10 @@ func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chim
 		if len(user) == 0 && len(want[event]) == 0 {
 			continue
 		}
-		if !reflect.DeepEqual(user, want[event]) {
-			t.Fatalf("hooks.%s user entries = %#v, want %#v:\n%s", event, user, want[event], content)
-		}
+		require.Equal(t, want[event], user, "hooks.%s user entries in:\n%s", event, content)
 	}
 	for event := range want {
-		if _, ok := hooks[event]; !ok {
-			t.Fatalf("hooks.%s user entries missing:\n%s", event, content)
-		}
+		require.Contains(t, hooks, event, content)
 	}
 	wantManaged := map[string]bool{codexSessionStartKey: herdR, codexUserPromptKey: herdR, codexStopKey: chimeEnabled}
 	markers := map[string]string{codexSessionStartKey: codexHerdRBeginMarker, codexUserPromptKey: codexHerdRBeginMarker, codexStopKey: codexChimeBeginMarker}
@@ -892,18 +577,14 @@ func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chim
 		if enabled {
 			want = 1
 		}
-		if managedCounts[event] != want || strings.Count(content, markers[event]) != want {
-			t.Fatalf("expected %d managed hooks.%s handlers and markers, got %d handlers and %d markers:\n%s",
-				want, event, managedCounts[event], strings.Count(content, markers[event]), content)
-		}
+		require.Equal(t, want, managedCounts[event], "managed hooks.%s handlers in:\n%s", event, content)
+		require.Equal(t, want, strings.Count(content, markers[event]), "managed hooks.%s markers in:\n%s", event, content)
 	}
 }
 
 func mustHerdRCommand(t *testing.T, provider string, arguments ...string) string {
 	t.Helper()
 	command, err := herdrCommand(RealSystem{}, provider, arguments...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return command
 }
