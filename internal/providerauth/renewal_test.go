@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 const renewalHarness = `#!/bin/sh
@@ -76,7 +78,7 @@ esac
 
 func renewalTestRequest(t *testing.T, agent, binary, relative string, old, fresh string) (Request, string) {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.PhysicalPath(t, t.TempDir()) // The harness compares store paths exactly.
 	bin := filepath.Join(root, binary)
 	require.NoError(t, os.WriteFile(bin, []byte(renewalHarness), 0o700)) // #nosec G306 -- executable test harness in a private temp directory.
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -553,19 +555,35 @@ func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
 	grokLogin := func(token string, expires time.Time) string {
 		return fmt.Sprintf(`{"https://auth.x.ai::public-client":{"key":%q,"auth_mode":"oidc","refresh_token":"fixture-refresh","expires_at":%q,"principal_id":"seat1","team_id":"team1"}}`, token, expires.Format(time.RFC3339))
 	}
-	external := filepath.Join(t.TempDir(), "external-auth.json")
+	external := filepath.Join(testutil.PhysicalPath(t, t.TempDir()), "external-auth.json")
 	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, "unused-store.json", grokLogin("stale", old), grokLogin(fakeToken, fresh))
 	writeFixture(t, external, grokLogin("stale", old))
 	req.Project.Env["AL_TEST_QUOTA_STORE"] = external
-	req.Project.Env["GROK_AUTH_PATH"] = external
+	require.NoError(t, os.Symlink(external, filepath.Join(req.WorkDir, "login.json")))
 	grokHome := filepath.Join(req.Project.Root, ".grok-config")
 	_, err := os.Stat(grokHome)
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	auth, fail := host.loadAndRenew(t.Context(), req)
-	require.Empty(t, fail.Status, fail)
-	assert.Equal(t, fakeToken, auth.Token())
-	assert.FileExists(t, attempts)
+	// Every route to one store waits for that store's lock and renews the store itself.
+	store := nativeCredential{lockDir: filepath.Dir(external)}
+	for _, route := range []string{external, "login.json", filepath.Join(req.WorkDir, "login.json")} {
+		routed := req
+		routed.Env = append(slices.Clone(req.Env), "GROK_AUTH_PATH="+route)
+		writeFixture(t, external, grokLogin("stale", old))
+		release, err := store.lock(t.Context())
+		require.NoError(t, err)
+		blocked, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		_, fail := host.loadAndRenew(blocked, routed)
+		cancel()
+		release()
+		assert.Equal(t, ReasonTimeout, fail.Reason, "%s must wait for the store's lock", route)
+		auth, fail := host.loadAndRenew(t.Context(), routed)
+		require.Empty(t, fail.Status, route)
+		assert.Equal(t, fakeToken, auth.Token(), route)
+	}
+	count, err := os.ReadFile(attempts) // #nosec G304 -- fixture path in t.TempDir.
+	require.NoError(t, err)
+	assert.Equal(t, "xxx", string(count))
 	info, err := os.Stat(grokHome)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())

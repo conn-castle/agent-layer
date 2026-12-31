@@ -8,6 +8,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 // GrokBase is the official Grok subscription endpoint.
@@ -112,10 +113,11 @@ func grokCredential(s credentialSource, strict bool) (Credential, grokLogin, Fai
 			return Credential{}, grokLogin{}, unsupportedAuth(reasonCustomAuth)
 		}
 	} else {
-		path := GrokAuthFile(s.env, s.workDir)
-		login, fail = grokFileLogin(path, client, strict)
-		lockDir, _ := filepath.Split(path)
-		native = s.native(lockDir, grok.EnvAuthPath, path)
+		// Follow a symlinked entry to the real store, so that every route to one
+		// login shares its renewal lock and the client replaces the store itself.
+		store := providerhome.ResolvePath(GrokAuthFile(s.env, s.workDir))
+		login, fail = grokFileLogin(store, client, strict)
+		native = s.native(filepath.Dir(store), grok.EnvAuthPath, store)
 	}
 	var auth Credential
 	if fail.Status == "" {
