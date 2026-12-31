@@ -72,15 +72,17 @@ func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	}
 }
 
-// TestDispatchWorkerCommandAdoptsLeaseFD re-executes itself from an image path.
-// The unauthorized worker never leases its own image, so a held lease can only
-// come from the descriptor named by --lease-fd.
+// TestDispatchWorkerCommandAdoptsLeaseFD re-executes itself from an image path
+// in a linked-worktree layout, where development startup runs git. The fake git
+// fails startup before the worker could lease its own image, so a held lease can
+// only come from --lease-fd, and git must not have inherited it.
 func TestDispatchWorkerCommandAdoptsLeaseFD(t *testing.T) {
 	if os.Getenv("AL_TEST_WORKER_LEASE") != "" {
-		args := []string{"al", "__dispatch-worker", "--root", t.TempDir(), "--run", "unprepared", "--lease-fd", "4"}
-		err := execute(context.Background(), defaultCLIDeps(), args, io.Discard, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "not authorized") || imagelease.Current() == nil {
-			t.Fatalf("worker error = %v, lease = %v", err, imagelease.Current())
+		args := []string{"al", dispatchWorkerCommand, "--root", t.TempDir(), "--run", "unprepared", "--lease-fd", "4"}
+		code := 0
+		runMain(context.Background(), defaultCLIDeps(), args, io.Discard, os.Stderr, func(c int) { code = c })
+		if code != 1 || imagelease.Current() == nil {
+			t.Fatalf("worker exit = %d, lease = %v", code, imagelease.Current())
 		}
 		return
 	}
@@ -98,11 +100,20 @@ func TestDispatchWorkerCommandAdoptsLeaseFD(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = gate.Close() }()
 	require.NoError(t, writer.Close())
-	cmd := exec.Command(path, "-test.run=^TestDispatchWorkerCommandAdoptsLeaseFD$") // #nosec G204 -- test binary re-exec.
-	cmd.Env = append(os.Environ(), "AL_TEST_WORKER_LEASE=1")
+	worktree, bin := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
+	fakeGit := "#!/bin/sh\nif (: <&4) 2>/dev/null; then echo leaked; else echo closed; fi >>git-lease\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(fakeGit), 0o700)) // #nosec G306 -- disposable fake executable.
+	cmd := exec.Command(path, "-test.run=^TestDispatchWorkerCommandAdoptsLeaseFD$")     // #nosec G204 -- test binary re-exec.
+	cmd.Dir = worktree
+	cmd.Env = append(os.Environ(), "AL_TEST_WORKER_LEASE=1", "PATH="+bin+":/usr/bin:/bin",
+		versiondispatch.EnvDevelopmentBypassVersionDispatch+"=1", versiondispatch.EnvDevelopmentSourceRoot+"="+worktree)
 	cmd.ExtraFiles = []*os.File{gate, lease}
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+	seen, err := os.ReadFile(filepath.Join(worktree, "git-lease")) // #nosec G304 -- written by the fake git.
+	require.NoError(t, err)
+	require.Equal(t, "closed\n", string(seen))
 }
 
 // processImage returns the executable path a running process was started from.

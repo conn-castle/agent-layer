@@ -17,12 +17,14 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const (
 	dispatchStartCommand     = "start"
 	dispatchSandboxFlag      = "sandbox"
 	dispatchMCPServerCommand = "mcp-server"
+	dispatchWorkerCommand    = "__dispatch-worker"
 	dispatchMCPWorkingDirEnv = "AL_MCP_WORKING_DIR"        //nolint:gosec // Internal working-directory metadata, not a credential.
 	dispatchMCPSharedHomeEnv = projection.EnvMCPSharedHome //nolint:gosec // Internal MCP routing marker, not a credential.
 )
@@ -400,12 +402,15 @@ func newDispatchWorkerCmd(deps cliDeps) *cobra.Command {
 	var root, runID string
 	var leaseFD int
 	cmd := &cobra.Command{
-		Use:    "__dispatch-worker",
+		Use:    dispatchWorkerCommand,
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			// Adopt first: until then, child processes would inherit the lease.
 			imagelease.AdoptFD(leaseFD)
+			if err := versiondispatch.ConfigureDevelopmentEnvironment(versiondispatch.RealSystem{}); err != nil {
+				return err
+			}
 			gate := os.NewFile(3, "dispatch-worker-gate")
 			if gate == nil {
 				return errors.New("dispatch worker gate is unavailable")
