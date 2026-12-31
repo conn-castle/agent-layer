@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -57,8 +56,73 @@ func (m *MockConnector) ConnectAndDiscover(ctx context.Context, server projectio
 // config. It also adds the built-in Agent Dispatch server, which MockConnector
 // reports as reachable with no tools.
 func receivingAgents() config.AgentsConfig {
-	on := true
-	return config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: &on}}
+	return config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: new(true)}}
+}
+
+func stdioServer(id string) config.MCPServer {
+	return config.MCPServer{ID: id, Enabled: new(true), Transport: config.TransportStdio, Command: "echo"}
+}
+
+func httpServer(id, url string) config.MCPServer {
+	return config.MCPServer{ID: id, Enabled: new(true), Transport: config.TransportHTTP, URL: url}
+}
+
+// mcpProject returns a project whose servers reach a receiving agent.
+func mcpProject(servers ...config.MCPServer) *config.ProjectConfig {
+	return &config.ProjectConfig{
+		Config: config.Config{Agents: receivingAgents(), MCP: config.MCPConfig{Servers: servers}},
+		Env:    map[string]string{},
+	}
+}
+
+func toolResult(id string, schemaTokens int, toolNames ...string) DiscoveryResult {
+	result := DiscoveryResult{ServerID: id, SchemaTokens: schemaTokens}
+	for _, name := range toolNames {
+		result.Tools = append(result.Tools, ToolDef{Name: name})
+	}
+	return result
+}
+
+func mockResults(results ...DiscoveryResult) *MockConnector {
+	mock := &MockConnector{Results: map[string]DiscoveryResult{}}
+	for _, result := range results {
+		mock.Results[result.ServerID] = result
+	}
+	return mock
+}
+
+func warningCodes(warnings []Warning) map[string]bool {
+	codes := make(map[string]bool)
+	for _, w := range warnings {
+		codes[w.Code] = true
+	}
+	return codes
+}
+
+// checkRecordingEvents runs CheckMCPServers and also returns its progress
+// events, which arrive from concurrent workers.
+func checkRecordingEvents(cfg *config.ProjectConfig, connector Connector) ([]Warning, MCPSummary, []MCPDiscoveryEvent) {
+	var mu sync.Mutex
+	var events []MCPDiscoveryEvent
+	warnings, summary := CheckMCPServers(context.Background(), cfg, connector, func(event MCPDiscoveryEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	})
+	return warnings, summary, events
+}
+
+// checkRecordingErrors runs CheckMCPServers and also returns the error each
+// server's progress event reported.
+func checkRecordingErrors(cfg *config.ProjectConfig, connector Connector) ([]Warning, map[string]error) {
+	warnings, _, events := checkRecordingEvents(cfg, connector)
+	errs := make(map[string]error)
+	for _, event := range events {
+		if event.Status == MCPDiscoveryStatusError {
+			errs[event.ServerID] = event.Err
+		}
+	}
+	return warnings, errs
 }
 
 // TestCheckMCPServers_NoEnabledServers verifies that a config whose servers are
@@ -68,311 +132,123 @@ func receivingAgents() config.AgentsConfig {
 // doctor size summary against reporting "size unavailable" when there is simply
 // nothing to discover.
 func TestCheckMCPServers_NoEnabledServers(t *testing.T) {
-	disabled := false
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "s1", Enabled: &disabled, Transport: "stdio", Command: "echo"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
+	cfg := mcpProject(stdioServer("s1"))
+	cfg.Config.Agents = config.AgentsConfig{} // Also drops the built-in server.
+	cfg.Config.MCP.Servers[0].Enabled = new(false)
 
 	warnings, summary := CheckMCPServers(context.Background(), cfg, &MockConnector{}, nil)
 	assert.Empty(t, warnings)
-	assert.True(t, summary.Available, "no enabled servers is not a discovery failure")
-	assert.Equal(t, 0, summary.EnabledServers)
-	assert.Equal(t, 0, summary.TotalTools)
-	assert.Equal(t, 0, summary.TotalSchemaTokens)
+	assert.Equal(t, MCPSummary{Available: true}, summary, "no enabled servers is not a discovery failure")
 }
 
-func TestCheckMCPServers(t *testing.T) {
-	// Setup config
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "s1", Enabled: &enabled, Transport: "stdio", Command: "echo", Args: []string{"hello"}},
-					{ID: "s2", Enabled: &enabled, Transport: "http", URL: "http://localhost"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	// Setup mock results
-	mock := &MockConnector{
-		Results: map[string]DiscoveryResult{
-			"s1": {
-				ServerID: "s1",
-				Tools: []ToolDef{
-					{Name: "tool1"},
-				},
-				SchemaTokens: 100,
-			},
-			"s2": {
-				ServerID: "s2",
-				Tools: []ToolDef{
-					{Name: "tool2"}, // no collision
-				},
-				SchemaTokens: 100,
-			},
-		},
-	}
-
-	warnings, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
-	assert.Empty(t, warnings)
-
-	assert.True(t, summary.Available)
-	assert.Equal(t, 3, summary.EnabledServers, "s1, s2, and the built-in server")
-	assert.Equal(t, 3, summary.ReachableServers)
-	assert.Equal(t, 2, summary.TotalTools)
-	assert.Equal(t, 200, summary.TotalSchemaTokens)
-}
-
-func TestCheckMCPServers_SummaryExcludesUnreachableServers(t *testing.T) {
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "s1", Enabled: &enabled, Transport: "stdio", Command: "echo"},
-					{ID: "s2", Enabled: &enabled, Transport: "stdio", Command: "echo"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-	mock := &MockConnector{
-		Results: map[string]DiscoveryResult{
-			"s1": {ServerID: "s1", Tools: []ToolDef{{Name: "tool1"}}, SchemaTokens: 100},
-			"s2": {ServerID: "s2", Error: fmt.Errorf("connection refused")},
-		},
-	}
-
-	_, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
-	assert.True(t, summary.Available)
-	assert.Equal(t, 3, summary.EnabledServers, "s1, s2, and the built-in server")
-	assert.Equal(t, 2, summary.ReachableServers)
-	assert.Equal(t, 1, summary.TotalTools)
-	assert.Equal(t, 100, summary.TotalSchemaTokens)
-}
-
-func TestCheckMCPServers_Warnings(t *testing.T) {
-	enabled := true
-	serverThreshold := 6
-	serverToolsThreshold := 25
-	serverSchemaThreshold := 7500
-	toolsTotalThreshold := 28
-	schemaTotalThreshold := 8000
-
-	// Create many servers to trigger TOO_MANY_SERVERS
-	var servers []config.MCPServer
-	for i := 0; i < 7; i++ {
-		id := fmt.Sprintf("s%d", i)
-		servers = append(servers, config.MCPServer{
-			ID: id, Enabled: &enabled, Transport: "stdio", Command: "echo",
+func TestCheckMCPServers_Summary(t *testing.T) {
+	cfg := mcpProject(stdioServer("s1"), httpServer("s2", "http://localhost"))
+	for _, tc := range []struct {
+		name      string
+		s2        DiscoveryResult
+		wantCodes map[string]bool
+		want      MCPSummary
+	}{
+		// Counts include the built-in server.
+		{"all reachable", toolResult("s2", 100, "tool2"), map[string]bool{},
+			MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 2, TotalSchemaTokens: 200}},
+		{"excludes unreachable", DiscoveryResult{ServerID: "s2", Error: fmt.Errorf("connection refused")}, map[string]bool{CodeMCPServerUnreachable: true},
+			MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 2, TotalTools: 1, TotalSchemaTokens: 100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			warnings, summary := CheckMCPServers(context.Background(), cfg, mockResults(toolResult("s1", 100, "tool1"), tc.s2), nil)
+			assert.Equal(t, tc.wantCodes, warningCodes(warnings))
+			assert.Equal(t, tc.want, summary)
 		})
 	}
+}
 
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP:    config.MCPConfig{Servers: servers},
-			Warnings: config.WarningsConfig{
-				MCPServerThreshold:             &serverThreshold,
-				MCPServerToolsThreshold:        &serverToolsThreshold,
-				MCPSchemaTokensServerThreshold: &serverSchemaThreshold,
-				MCPToolsTotalThreshold:         &toolsTotalThreshold,
-				MCPSchemaTokensTotalThreshold:  &schemaTotalThreshold,
+func TestCheckMCPServers_Thresholds(t *testing.T) {
+	manyTools := make([]string, 26)
+	for i := range manyTools {
+		manyTools[i] = fmt.Sprintf("t%d", i)
+	}
+	for _, tc := range []struct {
+		name       string
+		thresholds config.WarningsConfig
+		results    []DiscoveryResult
+		want       map[string]bool
+	}{
+		{
+			name: "every threshold exceeded",
+			thresholds: config.WarningsConfig{
+				MCPServerThreshold:             new(6),
+				MCPServerToolsThreshold:        new(25),
+				MCPSchemaTokensServerThreshold: new(7500),
+				MCPToolsTotalThreshold:         new(28),
+				MCPSchemaTokensTotalThreshold:  new(8000),
+			},
+			results: []DiscoveryResult{
+				{ServerID: "s0", Error: fmt.Errorf("connection refused")},
+				toolResult("s1", 100, manyTools...),
+				{ServerID: "s2", Tools: []ToolDef{{Name: "t", Tokens: 7501}}, SchemaTokens: 8000},
+				toolResult("s3", 0, "collision"),
+				toolResult("s4", 0, "collision"),
+				toolResult("s5", 0),
+				toolResult("s6", 0),
+			},
+			want: map[string]bool{
+				CodeMCPTooManyServers:        true, // 7 > 6
+				CodeMCPServerUnreachable:     true, // s0
+				CodeMCPServerTooManyTools:    true, // s1
+				CodeMCPToolSchemaBloatServer: true, // s2
+				CodeMCPToolNameCollision:     true, // s3, s4
+				CodeMCPTooManyToolsTotal:     true, // 29 > 28
+				CodeMCPToolSchemaBloatTotal:  true, // 8100 > 8000
 			},
 		},
-		Env: map[string]string{},
+		{
+			name:    "thresholds unset",
+			results: []DiscoveryResult{toolResult("s1", 9000, "collision"), toolResult("s2", 9000, "collision")},
+			want:    map[string]bool{CodeMCPToolNameCollision: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := mcpProject()
+			cfg.Config.Warnings = tc.thresholds
+			for _, result := range tc.results {
+				cfg.Config.MCP.Servers = append(cfg.Config.MCP.Servers, stdioServer(result.ServerID))
+			}
+			warnings, _ := CheckMCPServers(context.Background(), cfg, mockResults(tc.results...), nil)
+			assert.Equal(t, tc.want, warningCodes(warnings))
+			for _, w := range warnings {
+				switch w.Code {
+				case CodeMCPServerUnreachable:
+					assert.Equal(t, "s0", w.Subject)
+					assert.Equal(t, SourceExternalDependency, w.Source)
+					assert.Equal(t, SeverityCritical, w.Severity)
+				case CodeMCPToolSchemaBloatServer:
+					require.GreaterOrEqual(t, len(w.Details), 2)
+					assert.Contains(t, w.Details[0], "Top contributors")
+					assert.Contains(t, w.Details[1], "t: 7501 tokens")
+				}
+			}
+		})
 	}
-
-	mock := &MockConnector{Results: make(map[string]DiscoveryResult)}
-
-	// Server 0: Unreachable
-	mock.Results["s0"] = DiscoveryResult{ServerID: "s0", Error: fmt.Errorf("connection refused")}
-
-	// Server 1: Too many tools
-	var toolsS1 []ToolDef
-	for i := 0; i < 26; i++ {
-		toolsS1 = append(toolsS1, ToolDef{Name: fmt.Sprintf("t%d", i)})
-	}
-	mock.Results["s1"] = DiscoveryResult{ServerID: "s1", Tools: toolsS1, SchemaTokens: 100}
-
-	// Server 2: Schema bloat
-	mock.Results["s2"] = DiscoveryResult{ServerID: "s2", Tools: []ToolDef{{Name: "t", Tokens: 7501}}, SchemaTokens: 8000}
-
-	// Server 3 & 4: Name collision
-	mock.Results["s3"] = DiscoveryResult{ServerID: "s3", Tools: []ToolDef{{Name: "collision"}}}
-	mock.Results["s4"] = DiscoveryResult{ServerID: "s4", Tools: []ToolDef{{Name: "collision"}}}
-
-	// Fill the rest
-	for i := 5; i < 7; i++ {
-		id := fmt.Sprintf("s%d", i)
-		mock.Results[id] = DiscoveryResult{ServerID: id}
-	}
-
-	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
-
-	// We expect multiple warnings.
-	// 1. TOO_MANY_SERVERS_ENABLED (7 > 6)
-	// 2. SERVER_UNREACHABLE (s0)
-	// 3. SERVER_TOO_MANY_TOOLS (s1)
-	// 4. TOOL_SCHEMA_BLOAT_SERVER (s2)
-	// 5. TOOL_NAME_COLLISION (collision)
-	// 6. TOO_MANY_TOOLS_TOTAL (29 > 28)
-	// 7. TOOL_SCHEMA_BLOAT_TOTAL (8100 > 8000)
-
-	codes := make(map[string]bool)
-	var bloatWarning Warning
-	for _, w := range warnings {
-		codes[w.Code] = true
-		if w.Code == CodeMCPToolSchemaBloatServer {
-			bloatWarning = w
-		}
-	}
-
-	assert.True(t, codes[CodeMCPTooManyServers], "Expected TOO_MANY_SERVERS")
-	assert.True(t, codes[CodeMCPServerUnreachable], "Expected SERVER_UNREACHABLE")
-	assert.True(t, codes[CodeMCPServerTooManyTools], "Expected SERVER_TOO_MANY_TOOLS")
-	assert.True(t, codes[CodeMCPToolSchemaBloatServer], "Expected TOOL_SCHEMA_BLOAT_SERVER")
-	assert.True(t, codes[CodeMCPToolNameCollision], "Expected TOOL_NAME_COLLISION")
-	assert.True(t, codes[CodeMCPTooManyToolsTotal], "Expected TOO_MANY_TOOLS_TOTAL")
-	assert.True(t, codes[CodeMCPToolSchemaBloatTotal], "Expected TOOL_SCHEMA_BLOAT_TOTAL")
-	for _, w := range warnings {
-		if w.Code == CodeMCPServerUnreachable && w.Subject == "s0" {
-			assert.Equal(t, SourceExternalDependency, w.Source)
-			assert.Equal(t, SeverityCritical, w.Severity)
-		}
-	}
-
-	// Verify bloat details
-	assert.NotEmpty(t, bloatWarning.Details)
-	assert.Contains(t, bloatWarning.Details[0], "Top contributors")
-	assert.Contains(t, bloatWarning.Details[1], "t: 7501 tokens")
 }
 
 func TestCheckMCPServers_ToolNameCollisionWarningsDeterministicOrder(t *testing.T) {
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "s2", Enabled: &enabled, Transport: "stdio", Command: "echo"},
-					{ID: "s1", Enabled: &enabled, Transport: "stdio", Command: "echo"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	mock := &MockConnector{
-		Results: map[string]DiscoveryResult{
-			"s1": {
-				ServerID: "s1",
-				Tools: []ToolDef{
-					{Name: "zeta"},
-					{Name: "alpha"},
-				},
-			},
-			"s2": {
-				ServerID: "s2",
-				Tools: []ToolDef{
-					{Name: "zeta"},
-					{Name: "alpha"},
-				},
-			},
-		},
-	}
-
+	cfg := mcpProject(stdioServer("s2"), stdioServer("s1"))
+	mock := mockResults(toolResult("s1", 0, "zeta", "alpha"), toolResult("s2", 0, "zeta", "alpha"))
 	for range 25 {
 		warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
 		require.Len(t, warnings, 2)
-
-		assert.Equal(t, CodeMCPToolNameCollision, warnings[0].Code)
-		assert.Equal(t, "alpha", warnings[0].Subject)
-		assert.Contains(t, warnings[0].Message, "[s1 s2]")
-
-		assert.Equal(t, CodeMCPToolNameCollision, warnings[1].Code)
-		assert.Equal(t, "zeta", warnings[1].Subject)
-		assert.Contains(t, warnings[1].Message, "[s1 s2]")
+		for i, tool := range []string{"alpha", "zeta"} {
+			assert.Equal(t, CodeMCPToolNameCollision, warnings[i].Code)
+			assert.Equal(t, tool, warnings[i].Subject)
+			assert.Contains(t, warnings[i].Message, "[s1 s2]")
+		}
 	}
-}
-
-func TestCheckMCPServers_ThresholdsDisabled(t *testing.T) {
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "s1", Enabled: &enabled, Transport: "stdio", Command: "echo"},
-					{ID: "s2", Enabled: &enabled, Transport: "stdio", Command: "echo"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	mock := &MockConnector{
-		Results: map[string]DiscoveryResult{
-			"s1": {
-				ServerID: "s1",
-				Tools: []ToolDef{
-					{Name: "collision"},
-				},
-				SchemaTokens: 9000,
-			},
-			"s2": {
-				ServerID: "s2",
-				Tools: []ToolDef{
-					{Name: "collision"},
-				},
-				SchemaTokens: 9000,
-			},
-		},
-	}
-
-	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
-
-	codes := make(map[string]bool)
-	for _, w := range warnings {
-		codes[w.Code] = true
-	}
-
-	assert.True(t, codes[CodeMCPToolNameCollision], "Expected TOOL_NAME_COLLISION")
-	assert.False(t, codes[CodeMCPTooManyServers], "Did not expect TOO_MANY_SERVERS")
-	assert.False(t, codes[CodeMCPServerTooManyTools], "Did not expect SERVER_TOO_MANY_TOOLS")
-	assert.False(t, codes[CodeMCPToolSchemaBloatServer], "Did not expect TOOL_SCHEMA_BLOAT_SERVER")
-	assert.False(t, codes[CodeMCPTooManyToolsTotal], "Did not expect TOO_MANY_TOOLS_TOTAL")
-	assert.False(t, codes[CodeMCPToolSchemaBloatTotal], "Did not expect TOOL_SCHEMA_BLOAT_TOTAL")
 }
 
 func TestCheckMCPServers_ResolveServerError(t *testing.T) {
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "bad-server", Enabled: &enabled, Transport: "http", URL: "${XYZZY_NONEXISTENT_VAR_12345}"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	mock := &MockConnector{Results: map[string]DiscoveryResult{}}
-	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, nil)
+	cfg := mcpProject(httpServer("bad-server", "${XYZZY_NONEXISTENT_VAR_12345}"))
+	warnings, _ := CheckMCPServers(context.Background(), cfg, mockResults(), nil)
 	require.Len(t, warnings, 1)
 	assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
 	assert.Equal(t, "bad-server", warnings[0].Subject)
@@ -383,103 +259,34 @@ func TestCheckMCPServers_ResolveServerError(t *testing.T) {
 
 func TestCheckMCPServers_ResolvesProcessEnv(t *testing.T) {
 	t.Setenv("AL_PROCESS_TOKEN", "from-shell")
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "remote", Enabled: &enabled, Transport: "http", URL: "https://example.com/mcp?token=${AL_PROCESS_TOKEN}"},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	mock := &MockConnector{Results: map[string]DiscoveryResult{"remote": {ServerID: "remote"}}}
-	warnings, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
+	cfg := mcpProject(httpServer("remote", "https://example.com/mcp?token=${AL_PROCESS_TOKEN}"))
+	warnings, summary := CheckMCPServers(context.Background(), cfg, mockResults(toolResult("remote", 0)), nil)
 	assert.Empty(t, warnings)
 	assert.True(t, summary.Available)
 }
 
 func TestDiscoverTools(t *testing.T) {
-	servers := []projection.ResolvedMCPServer{
-		{ID: "s1"},
-		{ID: "s2"},
-		{ID: "s3"},
-	}
-
-	mock := &MockConnector{
-		Results: map[string]DiscoveryResult{
-			"s1": {ServerID: "s1", Tools: []ToolDef{{Name: "tool1"}}},
-			"s2": {ServerID: "s2", Tools: []ToolDef{{Name: "tool2"}}},
-			"s3": {ServerID: "s3", Error: fmt.Errorf("connection failed")},
-		},
-	}
-
-	results := discoverTools(context.Background(), servers, mock, nil, nil)
-	require.Len(t, results, 3)
-
-	// Results should be in order
-	assert.Equal(t, "s1", results[0].ServerID)
-	assert.Len(t, results[0].Tools, 1)
-	assert.Equal(t, "s2", results[1].ServerID)
-	assert.Len(t, results[1].Tools, 1)
-	assert.Equal(t, "s3", results[2].ServerID)
-	assert.Error(t, results[2].Error)
-}
-
-func TestDiscoverTools_EmitsDiscoveryEvents(t *testing.T) {
-	servers := []projection.ResolvedMCPServer{
-		{ID: "s1"},
-		{ID: "s2"},
-	}
-
-	mock := &MockConnector{
-		Results: map[string]DiscoveryResult{
-			"s1": {ServerID: "s1"},
-			"s2": {ServerID: "s2", Error: fmt.Errorf("boom")},
-		},
-	}
+	boom := fmt.Errorf("connection failed")
+	want := []DiscoveryResult{toolResult("s1", 0, "tool1"), toolResult("s2", 0, "tool2"), {ServerID: "s3", Error: boom}}
+	servers := []projection.ResolvedMCPServer{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}}
 
 	var mu sync.Mutex
-	events := make([]MCPDiscoveryEvent, 0, 4)
-	statusFn := func(event MCPDiscoveryEvent) {
+	var events []MCPDiscoveryEvent
+	results := discoverTools(context.Background(), servers, mockResults(want...), func(event MCPDiscoveryEvent) {
 		mu.Lock()
+		defer mu.Unlock()
 		events = append(events, event)
-		mu.Unlock()
-	}
+	}, nil)
 
-	_ = discoverTools(context.Background(), servers, mock, statusFn, nil)
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	if len(events) != 4 {
-		t.Fatalf("expected 4 events, got %d", len(events))
-	}
-
-	counts := make(map[string]map[MCPDiscoveryStatus]int)
-	for _, event := range events {
-		if counts[event.ServerID] == nil {
-			counts[event.ServerID] = make(map[MCPDiscoveryStatus]int)
-		}
-		counts[event.ServerID][event.Status]++
-
-		if event.Status == MCPDiscoveryStatusError && event.Err == nil {
-			t.Fatalf("expected error event to include error for server %s", event.ServerID)
-		}
-		if event.Status == MCPDiscoveryStatusDone && event.Err != nil {
-			t.Fatalf("did not expect error on done event for server %s", event.ServerID)
-		}
-	}
-
-	if counts["s1"][MCPDiscoveryStatusStart] != 1 || counts["s1"][MCPDiscoveryStatusDone] != 1 {
-		t.Fatalf("expected start+done for s1, got %#v", counts["s1"])
-	}
-	if counts["s2"][MCPDiscoveryStatusStart] != 1 || counts["s2"][MCPDiscoveryStatusError] != 1 {
-		t.Fatalf("expected start+error for s2, got %#v", counts["s2"])
-	}
+	assert.Equal(t, want, results, "results keep server order")
+	assert.ElementsMatch(t, []MCPDiscoveryEvent{
+		{ServerID: "s1", Status: MCPDiscoveryStatusStart},
+		{ServerID: "s1", Status: MCPDiscoveryStatusDone},
+		{ServerID: "s2", Status: MCPDiscoveryStatusStart},
+		{ServerID: "s2", Status: MCPDiscoveryStatusDone},
+		{ServerID: "s3", Status: MCPDiscoveryStatusStart},
+		{ServerID: "s3", Status: MCPDiscoveryStatusError, Err: boom},
+	}, events)
 }
 
 type blockingConnector struct {
@@ -649,17 +456,13 @@ func TestCheckMCPServers_OriginRefusal(t *testing.T) {
 				<-r.Context().Done()
 			}))
 			defer origin.Close()
-			enabled := true
-			server := config.MCPServer{ID: mode, Enabled: &enabled, Transport: config.TransportHTTP, URL: origin.URL, Headers: map[string]string{"X-Api-Key": "configured-secret"}}
+			server := httpServer(mode, origin.URL)
+			server.Headers = map[string]string{"X-Api-Key": "configured-secret"}
 			if mode == "streamable" {
 				server.HTTPTransport = config.HTTPTransportStreamable
 			}
-			cfg := &config.ProjectConfig{Config: config.Config{Agents: receivingAgents(), MCP: config.MCPConfig{Servers: []config.MCPServer{server}}}}
-			warnings, _ := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, func(e MCPDiscoveryEvent) {
-				if e.ServerID == mode && e.Status == MCPDiscoveryStatusError {
-					assert.EqualError(t, e.Err, messages.WarningsMCPOriginRefused)
-				}
-			})
+			warnings, eventErrs := checkRecordingErrors(mcpProject(server), &MockConnector{Next: &RealConnector{}})
+			assert.EqualError(t, eventErrs[mode], messages.WarningsMCPOriginRefused)
 			require.Len(t, warnings, 1)
 			assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
 			assert.Equal(t, fmt.Sprintf(messages.WarningsMCPConnectFailedFmt, errMCPOriginRefused), warnings[0].Message)
@@ -669,113 +472,80 @@ func TestCheckMCPServers_OriginRefusal(t *testing.T) {
 	}
 }
 
-func TestBuildMCPCommandEnv_AllowlistsBaseEnv(t *testing.T) {
-	base := []string{
-		"PATH=/usr/bin",
-		"HOME=/tmp/home",
-		"XDG_CACHE_HOME=/tmp/cache",
-		"AL_TAVILY_API_KEY=abc123",
-		"AL_SHIM_ACTIVE=1",
-		"GITHUB_TOKEN=should-not-pass",
-		"AWS_SECRET_ACCESS_KEY=should-not-pass",
+func TestBuildMCPCommandEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		base      []string
+		serverEnv map[string]string
+		want      []string
+	}{
+		{
+			name: "allowlists base env",
+			base: []string{
+				"PATH=/usr/bin", "HOME=/tmp/home", "XDG_CACHE_HOME=/tmp/cache", "AL_TAVILY_API_KEY=abc123", "AL_SHIM_ACTIVE=1",
+				"GITHUB_TOKEN=should-not-pass", "AWS_SECRET_ACCESS_KEY=should-not-pass",
+			},
+			serverEnv: map[string]string{"CUSTOM_TOKEN": "server-value", "PATH": "/custom/bin", "AL_SHIM_ACTIVE": "server-value"},
+			want:      []string{"AL_TAVILY_API_KEY=abc123", "CUSTOM_TOKEN=server-value", "HOME=/tmp/home", "PATH=/custom/bin", "XDG_CACHE_HOME=/tmp/cache"},
+		},
+		{
+			name:      "normalizes allowlisted key casing",
+			base:      []string{"path=/usr/bin"},
+			serverEnv: map[string]string{"PATH": "/custom/bin"},
+			want:      []string{"PATH=/custom/bin"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ElementsMatch(t, tc.want, buildMCPCommandEnv(tc.base, tc.serverEnv))
+		})
 	}
-	serverEnv := map[string]string{
-		"CUSTOM_TOKEN":   "server-value",
-		"PATH":           "/custom/bin",
-		"AL_SHIM_ACTIVE": "server-value",
-	}
-
-	env := buildMCPCommandEnv(base, serverEnv)
-	joined := strings.Join(env, "\n")
-
-	assert.Contains(t, joined, "PATH=/custom/bin")
-	assert.Contains(t, joined, "HOME=/tmp/home")
-	assert.Contains(t, joined, "XDG_CACHE_HOME=/tmp/cache")
-	assert.Contains(t, joined, "AL_TAVILY_API_KEY=abc123")
-	assert.NotContains(t, joined, "AL_SHIM_ACTIVE")
-	assert.Contains(t, joined, "CUSTOM_TOKEN=server-value")
-	assert.NotContains(t, joined, "GITHUB_TOKEN=should-not-pass")
-	assert.NotContains(t, joined, "AWS_SECRET_ACCESS_KEY=should-not-pass")
 }
 
-func TestBuildMCPCommandEnv_NormalizesAllowlistedKeyCasing(t *testing.T) {
-	base := []string{
-		"path=/usr/bin",
+func TestRealConnector_Errors(t *testing.T) {
+	for _, tc := range []struct {
+		server  projection.ResolvedMCPServer
+		wantErr string
+	}{
+		{projection.ResolvedMCPServer{ID: "unsupported", Transport: "unsupported"}, "unsupported transport"},
+		{projection.ResolvedMCPServer{ID: "unsupported-http", Transport: config.TransportHTTP, HTTPTransport: "grpc", URL: "http://example.com"}, "unsupported http transport"},
+		{projection.ResolvedMCPServer{ID: "stdio", Transport: config.TransportStdio, Command: "nonexistent-command-xyzzy-12345"}, "connection failed"},
+		// The port is unlikely to be listening.
+		{projection.ResolvedMCPServer{ID: "http", Transport: config.TransportHTTP, URL: "http://127.0.0.1:59999/nonexistent"}, "connection failed"},
+		// Doctor's lenient-config fallback skips validation, so a malformed stdio
+		// server can still carry auth = "oauth". Discovery must use the stdio path
+		// rather than treating leftover OAuth as unvalidated HTTP auth.
+		{projection.ResolvedMCPServer{ID: "stdio-oauth", Transport: config.TransportStdio, Command: "nonexistent-command-xyzzy-oauth", Auth: config.MCPAuthOAuth}, "connection failed"},
+	} {
+		t.Run(tc.server.ID, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result := (&RealConnector{}).ConnectAndDiscover(ctx, tc.server)
+			assert.Equal(t, tc.server.ID, result.ServerID)
+			assert.False(t, result.OAuthUnvalidated)
+			require.ErrorContains(t, result.Error, tc.wantErr)
+		})
 	}
-	serverEnv := map[string]string{
-		"PATH": "/custom/bin",
-	}
-
-	env := buildMCPCommandEnv(base, serverEnv)
-	joined := strings.Join(env, "\n")
-
-	assert.Contains(t, joined, "PATH=/custom/bin")
-	assert.NotContains(t, joined, "path=/usr/bin")
-}
-
-func TestRealConnector_UnsupportedTransport(t *testing.T) {
-	connector := &RealConnector{}
-	server := projection.ResolvedMCPServer{
-		ID:        "test-server",
-		Transport: "unsupported",
-	}
-
-	result := connector.ConnectAndDiscover(context.Background(), server)
-	assert.Equal(t, "test-server", result.ServerID)
-	assert.Error(t, result.Error)
-	assert.Contains(t, result.Error.Error(), "unsupported transport")
 }
 
 func TestWarningString(t *testing.T) {
-	w := Warning{
-		Code:    CodeMCPTooManyServers,
-		Subject: "mcp.servers",
-		Message: "too many servers enabled",
-		Fix:     "disable some servers",
+	for _, tc := range []struct {
+		warning Warning
+		want    []string
+	}{
+		{
+			Warning{Code: CodeMCPTooManyServers, Subject: "mcp.servers", Message: "too many servers enabled", Fix: "disable some servers"},
+			[]string{"WARNING MCP_TOO_MANY_SERVERS_ENABLED", "too many servers enabled", "source: internal", "severity: warning", "subject: mcp.servers", "fix: disable some servers"},
+		},
+		{
+			Warning{Code: CodeMCPToolNameCollision, Subject: "tool1", Message: "name collision", Fix: "rename tools",
+				Details: []string{"server1", "server2"}, Source: SourceNetwork, Severity: SeverityCritical},
+			[]string{"WARNING MCP_TOOL_NAME_COLLISION", "source: network", "severity: critical", "details: server1", "details: server2"},
+		},
+	} {
+		for _, text := range tc.want {
+			assert.Contains(t, tc.warning.String(), text)
+		}
 	}
-
-	s := w.String()
-	assert.Contains(t, s, "WARNING MCP_TOO_MANY_SERVERS_ENABLED")
-	assert.Contains(t, s, "too many servers enabled")
-	assert.Contains(t, s, "source: internal")
-	assert.Contains(t, s, "severity: warning")
-	assert.Contains(t, s, "subject: mcp.servers")
-	assert.Contains(t, s, "fix: disable some servers")
-}
-
-func TestWarningString_WithDetails(t *testing.T) {
-	w := Warning{
-		Code:     CodeMCPToolNameCollision,
-		Subject:  "tool1",
-		Message:  "name collision",
-		Fix:      "rename tools",
-		Details:  []string{"server1", "server2"},
-		Source:   SourceNetwork,
-		Severity: SeverityCritical,
-	}
-
-	s := w.String()
-	assert.Contains(t, s, "WARNING MCP_TOOL_NAME_COLLISION")
-	assert.Contains(t, s, "source: network")
-	assert.Contains(t, s, "severity: critical")
-	assert.Contains(t, s, "details: server1")
-	assert.Contains(t, s, "details: server2")
-}
-
-func TestRealConnector_StdioConnectionError(t *testing.T) {
-	connector := &RealConnector{}
-	server := projection.ResolvedMCPServer{
-		ID:        "test-stdio",
-		Transport: "stdio",
-		Command:   "nonexistent-command-xyzzy-12345",
-		Args:      []string{},
-	}
-
-	// This should fail when trying to execute the nonexistent command
-	result := connector.ConnectAndDiscover(context.Background(), server)
-	assert.Equal(t, "test-stdio", result.ServerID)
-	assert.Error(t, result.Error)
-	assert.Contains(t, result.Error.Error(), "connection failed")
 }
 
 func TestMCPDiscoveryTransport_Stdio(t *testing.T) {
@@ -960,38 +730,6 @@ func TestMCPDiscovery_StdioContextCancellationKillsAndReapsChild(t *testing.T) {
 	assert.ErrorIs(t, cmd.Process.Signal(os.Kill), os.ErrProcessDone)
 }
 
-func TestRealConnector_HTTPConnectionError(t *testing.T) {
-	connector := &RealConnector{}
-	server := projection.ResolvedMCPServer{
-		ID:        "test-http",
-		Transport: "http",
-		URL:       "http://127.0.0.1:59999/nonexistent", // Port unlikely to be listening
-	}
-
-	// Use a short timeout context
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	result := connector.ConnectAndDiscover(ctx, server)
-	assert.Equal(t, "test-http", result.ServerID)
-	assert.Error(t, result.Error)
-	assert.Contains(t, result.Error.Error(), "connection failed")
-}
-
-func TestRealConnector_UnsupportedHTTPTransport(t *testing.T) {
-	connector := &RealConnector{}
-	server := projection.ResolvedMCPServer{
-		ID:            "test-http-unsupported",
-		Transport:     "http",
-		HTTPTransport: "grpc",
-		URL:           "http://example.com",
-	}
-
-	result := connector.ConnectAndDiscover(context.Background(), server)
-	assert.Error(t, result.Error)
-	assert.Contains(t, result.Error.Error(), "unsupported http transport")
-}
-
 // newToolServer returns an in-memory-capable SDK server exposing the named
 // tools, paginating tools/list at pageSize (0 uses the SDK default).
 func newToolServer(pageSize int, names ...string) *mcp.Server {
@@ -1037,30 +775,28 @@ func discoverFromServer(t *testing.T, server *mcp.Server) DiscoveryResult {
 }
 
 func TestDiscoverMCPTools_ListsToolsAndEstimatesTokens(t *testing.T) {
-	result := discoverFromServer(t, newToolServer(0, "tool1", "tool2"))
-	require.NoError(t, result.Error)
-	assert.Equal(t, "test-server", result.ServerID)
-	require.Len(t, result.Tools, 2)
-	assert.Equal(t, "tool1", result.Tools[0].Name)
-	assert.Equal(t, "tool2", result.Tools[1].Name)
-	assert.Greater(t, result.Tools[0].Tokens, 0)
-	assert.Greater(t, result.SchemaTokens, 0)
-}
-
-func TestDiscoverMCPTools_FollowsPagination(t *testing.T) {
-	result := discoverFromServer(t, newToolServer(1, "tool1", "tool2", "tool3"))
-	require.NoError(t, result.Error)
-	require.Len(t, result.Tools, 3)
-	for i, tool := range result.Tools {
-		assert.Equal(t, fmt.Sprintf("tool%d", i+1), tool.Name)
+	for _, tc := range []struct {
+		name     string
+		pageSize int
+		tools    []string
+	}{
+		{"single page", 0, []string{"tool1", "tool2"}},
+		{"follows pagination", 1, []string{"tool1", "tool2", "tool3"}},
+		{"no tools", 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := discoverFromServer(t, newToolServer(tc.pageSize, tc.tools...))
+			require.NoError(t, result.Error)
+			assert.Equal(t, "test-server", result.ServerID)
+			var names []string
+			for _, tool := range result.Tools {
+				names = append(names, tool.Name)
+				assert.Greater(t, tool.Tokens, 0)
+			}
+			assert.Equal(t, tc.tools, names)
+			assert.Equal(t, len(tc.tools) > 0, result.SchemaTokens > 0, "schema tokens = %d", result.SchemaTokens)
+		})
 	}
-}
-
-func TestDiscoverMCPTools_EmptyTools(t *testing.T) {
-	result := discoverFromServer(t, newToolServer(0))
-	require.NoError(t, result.Error)
-	assert.Empty(t, result.Tools)
-	assert.Equal(t, 0, result.SchemaTokens, "empty tools should have 0 schema tokens")
 }
 
 func TestDiscoverMCPTools_ListToolsError(t *testing.T) {
@@ -1164,88 +900,29 @@ func TestDiscoverMCPTools_FollowsAdvancingEmptyPages(t *testing.T) {
 
 func TestRealConnector_OAuthNotVerifiable(t *testing.T) {
 	var requests atomic.Int32
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
-	defer httpServer.Close()
+	defer server.Close()
 
-	connector := &RealConnector{}
-	server := projection.ResolvedMCPServer{
-		ID:            "figma",
-		Transport:     config.TransportHTTP,
-		HTTPTransport: "streamable",
-		URL:           httpServer.URL,
-		Auth:          config.MCPAuthOAuth,
-	}
-
-	result := connector.ConnectAndDiscover(context.Background(), server)
+	result := (&RealConnector{}).ConnectAndDiscover(context.Background(), projection.ResolvedMCPServer{
+		ID: "figma", Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: server.URL, Auth: config.MCPAuthOAuth,
+	})
 	assert.NoError(t, result.Error)
 	assert.True(t, result.OAuthUnvalidated)
 	assert.Zero(t, requests.Load(), "OAuth discovery must not connect without the client-managed credentials")
 }
 
-func TestRealConnector_StdioOAuthDoesNotSkipDiscovery(t *testing.T) {
-	// Doctor's lenient-config fallback skips validation, so a malformed stdio
-	// server can still carry auth = "oauth". Discovery must use the stdio path
-	// rather than treating leftover OAuth as unvalidated HTTP auth.
-	connector := &RealConnector{}
-	server := projection.ResolvedMCPServer{
-		ID:        "malformed-stdio",
-		Transport: config.TransportStdio,
-		Command:   "nonexistent-command-xyzzy-oauth",
-		Auth:      config.MCPAuthOAuth,
-	}
-
-	result := connector.ConnectAndDiscover(context.Background(), server)
-	assert.False(t, result.OAuthUnvalidated)
-	require.Error(t, result.Error, "stdio servers with leftover auth=oauth must still be discovered")
-	assert.Contains(t, result.Error.Error(), "connection failed")
-}
-
 func TestCheckMCPServers_OAuthServerNotValidated(t *testing.T) {
-	trueVal := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{
-						ID:            "figma",
-						Enabled:       &trueVal,
-						Transport:     config.TransportHTTP,
-						HTTPTransport: "streamable",
-						URL:           "https://mcp.figma.com/mcp",
-						Auth:          config.MCPAuthOAuth,
-					},
-				},
-			},
-		},
-	}
+	server := httpServer("figma", "https://mcp.figma.com/mcp")
+	server.HTTPTransport, server.Auth = config.HTTPTransportStreamable, config.MCPAuthOAuth
 
-	var events []MCPDiscoveryEvent
-	var mu sync.Mutex
-	statusFn := func(e MCPDiscoveryEvent) {
-		mu.Lock()
-		events = append(events, e)
-		mu.Unlock()
-	}
-
-	warnings, summary := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, statusFn)
+	warnings, summary, events := checkRecordingEvents(mcpProject(server), &MockConnector{Next: &RealConnector{}})
 	assert.Empty(t, warnings, "OAuth server with AuthStatusNotVerifiable should not produce warnings")
-	assert.True(t, summary.Available)
-	assert.Equal(t, 2, summary.EnabledServers, "figma and the built-in server")
-	assert.Equal(t, 1, summary.ReachableServers, "only the built-in server")
-	assert.Equal(t, 1, summary.OAuthUnvalidatedServers)
-	assert.Equal(t, 0, summary.TotalTools)
-
-	var hasAuthNotValidatedEvent bool
-	for _, e := range events {
-		if e.ServerID == "figma" && e.Status == MCPDiscoveryStatusAuthNotValidated {
-			hasAuthNotValidatedEvent = true
-		}
-	}
-	assert.True(t, hasAuthNotValidatedEvent, "expected MCPDiscoveryStatusAuthNotValidated event")
+	// figma and the built-in server are enabled; only the built-in one is reachable.
+	assert.Equal(t, MCPSummary{Available: true, EnabledServers: 2, ReachableServers: 1, OAuthUnvalidatedServers: 1}, summary)
+	assert.Contains(t, events, MCPDiscoveryEvent{ServerID: "figma", Status: MCPDiscoveryStatusAuthNotValidated})
 }
 
 // echoingConnector fails every user-configured server with an error that quotes
@@ -1265,50 +942,24 @@ func (echoingConnector) ConnectAndDiscover(_ context.Context, server projection.
 // MCP_SERVER_UNREACHABLE warning show the configured placeholder instead.
 func TestCheckMCPServers_RedactsResolvedSecretsFromDiscoveryErrors(t *testing.T) {
 	t.Setenv("AL_SHELL_TOKEN", "shell-secret-value")
-	enabled := true
 	repoRoot := t.TempDir()
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{
-						ID: "remote", Enabled: &enabled, Transport: config.TransportHTTP,
-						URL:     "https://mcp.example.test/mcp?apiKey=${AL_URL_KEY}&shell=${AL_SHELL_TOKEN}",
-						Headers: map[string]string{"Authorization": "Bearer ${AL_HEADER_TOKEN}"},
-					},
-					{
-						ID: "local", Enabled: &enabled, Transport: config.TransportStdio,
-						Command: "${AL_REPO_ROOT}/bin/server",
-						Args:    []string{"--key=${AL_ARG_KEY}"},
-						Env:     map[string]string{"TOKEN": "${AL_ENV_TOKEN}"}, // #nosec G101 -- placeholder reference in a redaction test.
-					},
-				},
-			},
-		},
-		Env: map[string]string{
-			"AL_URL_KEY":      "url-secret-value",
-			"AL_HEADER_TOKEN": "header-secret-value",
-			"AL_ARG_KEY":      "arg-secret",
-			// Contains AL_ARG_KEY's value, so the longer value must win.
-			"AL_ENV_TOKEN":               "arg-secret-and-more",
-			config.BuiltinRepoRootEnvVar: repoRoot,
-		},
+	remote := httpServer("remote", "https://mcp.example.test/mcp?apiKey=${AL_URL_KEY}&shell=${AL_SHELL_TOKEN}")
+	remote.Headers = map[string]string{"Authorization": "Bearer ${AL_HEADER_TOKEN}"}
+	local := stdioServer("local")
+	local.Command, local.Args = "${AL_REPO_ROOT}/bin/server", []string{"--key=${AL_ARG_KEY}"}
+	local.Env = map[string]string{"TOKEN": "${AL_ENV_TOKEN}"} // #nosec G101 -- placeholder reference in a redaction test.
+	cfg := mcpProject(remote, local)
+	cfg.Env = map[string]string{
+		"AL_URL_KEY":      "url-secret-value",
+		"AL_HEADER_TOKEN": "header-secret-value",
+		"AL_ARG_KEY":      "arg-secret",
+		// Contains AL_ARG_KEY's value, so the longer value must win.
+		"AL_ENV_TOKEN":               "arg-secret-and-more",
+		config.BuiltinRepoRootEnvVar: repoRoot,
 	}
 
-	var mu sync.Mutex
-	eventErrs := map[string]string{}
-	statusFn := func(event MCPDiscoveryEvent) {
-		if event.Err == nil {
-			return
-		}
-		mu.Lock()
-		eventErrs[event.ServerID] = event.Err.Error()
-		mu.Unlock()
-	}
-
-	warnings, _ := CheckMCPServers(context.Background(), cfg, echoingConnector{}, statusFn)
-
+	warnings, eventErrs := checkRecordingErrors(cfg, echoingConnector{})
+	require.Len(t, eventErrs, 2)
 	messages := map[string]string{}
 	for _, w := range warnings {
 		if w.Code == CodeMCPServerUnreachable {
@@ -1317,26 +968,26 @@ func TestCheckMCPServers_RedactsResolvedSecretsFromDiscoveryErrors(t *testing.T)
 	}
 	require.Len(t, messages, 2)
 
-	secrets := []string{"url-secret-value", "shell-secret-value", "header-secret-value", "arg-secret", "and-more"}
-	for _, id := range []string{"remote", "local"} {
-		for _, text := range []string{eventErrs[id], messages[id]} {
-			for _, secret := range secrets {
+	for id, placeholders := range map[string][]string{
+		"remote": {"apiKey=${AL_URL_KEY}&shell=${AL_SHELL_TOKEN}", "Bearer ${AL_HEADER_TOKEN}"},
+		// The repo root is a built-in, non-secret path and stays readable.
+		"local": {"--key=${AL_ARG_KEY}", "TOKEN:${AL_ENV_TOKEN}", repoRoot + "/bin/server"},
+	} {
+		for _, text := range []string{eventErrs[id].Error(), messages[id]} {
+			for _, secret := range []string{"url-secret-value", "shell-secret-value", "header-secret-value", "arg-secret", "and-more"} {
 				assert.NotContains(t, text, secret, "server %s", id)
+			}
+			for _, placeholder := range placeholders {
+				assert.Contains(t, text, placeholder, "server %s", id)
 			}
 		}
 	}
-	assert.Contains(t, messages["remote"], "apiKey=${AL_URL_KEY}&shell=${AL_SHELL_TOKEN}")
-	assert.Contains(t, messages["remote"], "Bearer ${AL_HEADER_TOKEN}")
-	assert.Contains(t, eventErrs["remote"], "apiKey=${AL_URL_KEY}")
-	assert.Contains(t, messages["local"], "--key=${AL_ARG_KEY}")
-	assert.Contains(t, messages["local"], "TOKEN:${AL_ENV_TOKEN}")
-	// The repo root is a built-in, non-secret path and stays readable.
-	assert.Contains(t, messages["local"], repoRoot+"/bin/server")
 }
 
 // TestCheckMCPServers_RedactsNormalizedSecretPaths covers the command and args
 // after projection expands and cleans them, including a real exec failure.
 func TestCheckMCPServers_RedactsNormalizedSecretPaths(t *testing.T) {
+	const repoPath, homePath, traversal = "${AL_REPO_ROOT}/${AL_PATH_TOKEN}", "~/${AL_PATH_TOKEN}", "private/../topsecret"
 	for _, tc := range []struct {
 		name      string
 		path      string
@@ -1344,38 +995,27 @@ func TestCheckMCPServers_RedactsNormalizedSecretPaths(t *testing.T) {
 		argument  bool
 		connector Connector
 	}{
-		{name: "repo command exec failure", path: "${AL_REPO_ROOT}/${AL_PATH_TOKEN}", pathValue: "private/../topsecret", connector: &MockConnector{Next: &RealConnector{}}},
-		{name: "home command", path: "~/${AL_PATH_TOKEN}", pathValue: "private/../topsecret", connector: echoingConnector{}},
-		{name: "repo argument", path: "${AL_REPO_ROOT}/${AL_PATH_TOKEN}", pathValue: "private/../topsecret", argument: true, connector: echoingConnector{}},
-		{name: "home argument", path: "~/${AL_PATH_TOKEN}", pathValue: "private/../topsecret", argument: true, connector: echoingConnector{}},
-		{name: "parent traversal argument", path: "${AL_REPO_ROOT}/prefix/${AL_PATH_TOKEN}", pathValue: "private/../../topsecret", argument: true, connector: echoingConnector{}},
-		{name: "quoted command", path: "${AL_REPO_ROOT}/${AL_PATH_TOKEN}", pathValue: "private/../topsecret\"suffix", connector: echoingConnector{}},
+		{"repo command exec failure", repoPath, traversal, false, &MockConnector{Next: &RealConnector{}}},
+		{"home command", homePath, traversal, false, echoingConnector{}},
+		{"repo argument", repoPath, traversal, true, echoingConnector{}},
+		{"home argument", homePath, traversal, true, echoingConnector{}},
+		{"parent traversal argument", "${AL_REPO_ROOT}/prefix/${AL_PATH_TOKEN}", "private/../../topsecret", true, echoingConnector{}},
+		{"quoted command", repoPath, traversal + `"suffix`, false, echoingConnector{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			enabled := true
-			server := config.MCPServer{ID: "local", Enabled: &enabled, Transport: config.TransportStdio, Command: tc.path}
+			server := stdioServer("local")
 			if tc.argument {
-				server.Command = "server"
 				server.Args = []string{tc.path}
+			} else {
+				server.Command = tc.path
 			}
-			cfg := &config.ProjectConfig{
-				Config: config.Config{Agents: receivingAgents(), MCP: config.MCPConfig{Servers: []config.MCPServer{server}}},
-				Env: map[string]string{
-					config.BuiltinRepoRootEnvVar: t.TempDir(),
-					"AL_PATH_TOKEN":              tc.pathValue,
-				},
-			}
-			var eventErr error
-			statusFn := func(event MCPDiscoveryEvent) {
-				if event.ServerID == server.ID && event.Status == MCPDiscoveryStatusError {
-					eventErr = event.Err
-				}
-			}
-			warnings, _ := CheckMCPServers(context.Background(), cfg, tc.connector, statusFn)
+			cfg := mcpProject(server)
+			cfg.Env = map[string]string{config.BuiltinRepoRootEnvVar: t.TempDir(), "AL_PATH_TOKEN": tc.pathValue}
+			warnings, eventErrs := checkRecordingErrors(cfg, tc.connector)
 			require.Len(t, warnings, 1)
 			assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
-			require.Error(t, eventErr)
-			for _, text := range []string{eventErr.Error(), warnings[0].Message} {
+			require.Error(t, eventErrs["local"])
+			for _, text := range []string{eventErrs["local"].Error(), warnings[0].Message} {
 				assert.NotContains(t, text, "topsecret")
 				assert.Contains(t, text, "${AL_PATH_TOKEN}")
 			}
@@ -1386,34 +1026,14 @@ func TestCheckMCPServers_RedactsNormalizedSecretPaths(t *testing.T) {
 // TestCheckMCPServers_KeepsErrorsWithoutResolvedValues proves redaction leaves
 // an error that echoes no resolved value untouched, chain included.
 func TestCheckMCPServers_KeepsErrorsWithoutResolvedValues(t *testing.T) {
-	enabled := true
 	cause := fmt.Errorf("dial: %w", context.DeadlineExceeded)
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "remote", Enabled: &enabled, Transport: config.TransportHTTP, URL: "https://mcp.example.test/mcp?token=${AL_TOKEN}"},
-				},
-			},
-		},
-		Env: map[string]string{"AL_TOKEN": "secret-token"},
-	}
+	cfg := mcpProject(httpServer("remote", "https://mcp.example.test/mcp?token=${AL_TOKEN}"))
+	cfg.Env["AL_TOKEN"] = "secret-token"
 
-	var mu sync.Mutex
-	var eventErr error
-	statusFn := func(event MCPDiscoveryEvent) {
-		if event.Err != nil {
-			mu.Lock()
-			eventErr = event.Err
-			mu.Unlock()
-		}
-	}
-	mock := &MockConnector{Results: map[string]DiscoveryResult{"remote": {ServerID: "remote", Error: cause}}}
-	warnings, _ := CheckMCPServers(context.Background(), cfg, mock, statusFn)
+	warnings, eventErrs := checkRecordingErrors(cfg, mockResults(DiscoveryResult{ServerID: "remote", Error: cause}))
 	require.Len(t, warnings, 1)
 	assert.Equal(t, fmt.Sprintf("cannot connect, initialize, or list tools: %v", cause), warnings[0].Message)
-	assert.Same(t, cause, eventErr)
+	assert.Same(t, cause, eventErrs["remote"])
 }
 
 // TestCheckMCPServers_RedactsRealHTTPConnectionError drives the real SDK
@@ -1421,44 +1041,25 @@ func TestCheckMCPServers_KeepsErrorsWithoutResolvedValues(t *testing.T) {
 // URL in its error, and the query-string secret must not survive into output.
 func TestCheckMCPServers_RedactsRealHTTPConnectionError(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
-	baseURL := closed.URL
 	closed.Close()
-
-	enabled := true
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: receivingAgents(),
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{ID: "streamable", Enabled: &enabled, Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: baseURL + "/mcp/?tavilyApiKey=${AL_TAVILY_API_KEY}"},
-					{ID: "sse", Enabled: &enabled, Transport: config.TransportHTTP, URL: baseURL + "/sse?tavilyApiKey=${AL_TAVILY_API_KEY}"},
-				},
-			},
-		},
-		Env: map[string]string{"AL_TAVILY_API_KEY": "tvly-SUPERSECRET123"},
-	}
+	streamable := httpServer("streamable", closed.URL+"/mcp/?tavilyApiKey=${AL_TAVILY_API_KEY}")
+	streamable.HTTPTransport = config.HTTPTransportStreamable
+	cfg := mcpProject(streamable, httpServer("sse", closed.URL+"/sse?tavilyApiKey=${AL_TAVILY_API_KEY}"))
+	cfg.Env["AL_TAVILY_API_KEY"] = "tvly-SUPERSECRET123"
 
 	warnings, _ := CheckMCPServers(context.Background(), cfg, &MockConnector{Next: &RealConnector{}}, nil)
-	var unreachable int
+	require.Len(t, warnings, 2)
 	for _, w := range warnings {
-		if w.Code != CodeMCPServerUnreachable {
-			continue
-		}
-		unreachable++
+		assert.Equal(t, CodeMCPServerUnreachable, w.Code)
 		assert.NotContains(t, w.Message, "tvly-SUPERSECRET123", "server %s", w.Subject)
 		assert.Contains(t, w.Message, "tavilyApiKey=${AL_TAVILY_API_KEY}", "server %s", w.Subject)
 	}
-	assert.Equal(t, 2, unreachable)
 }
 
 // TestMCPSecretPlaceholdersCoversEncodedForms proves a secret still redacts
 // when a transport error quotes it or re-encodes it inside a URL.
 func TestMCPSecretPlaceholdersCoversEncodedForms(t *testing.T) {
-	enabled := true
-	servers := []config.MCPServer{{
-		ID: "remote", Enabled: &enabled, Transport: config.TransportHTTP,
-		URL: "https://${AL_USER}@mcp.example.test/mcp?k=${AL_KEY}&empty=${AL_EMPTY}",
-	}}
+	servers := []config.MCPServer{httpServer("remote", "https://${AL_USER}@mcp.example.test/mcp?k=${AL_KEY}&empty=${AL_EMPTY}")}
 	placeholders := mcpSecretPlaceholders(servers, map[string]string{
 		"AL_USER":  "us%40er",
 		"AL_KEY":   " \t" + `a"b\c d` + " \t",
