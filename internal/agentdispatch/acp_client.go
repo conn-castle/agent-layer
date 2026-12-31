@@ -164,23 +164,6 @@ type acpGrokMCPStatus struct {
 	Reason string
 }
 
-func buildACPMCPServerSpecs(runDir string, staged stagedSessionMCP, servers []SessionMCPServer) []acpMCPServerSpec {
-	normalized := normalizeSessionMCPServers(servers)
-	if len(normalized) == 0 {
-		return []acpMCPServerSpec{}
-	}
-	specs := make([]acpMCPServerSpec, 0, len(normalized))
-	for _, srv := range normalized {
-		specs = append(specs, acpMCPServerSpec{
-			Name:    srv.Name,
-			Command: staged.Executable,
-			Args:    sessionMCPWrapperArgsWithSpec(runDir, srv.Name, staged.SpecPath, staged.Digest, true),
-			Env:     []acpEnvVar{},
-		})
-	}
-	return specs
-}
-
 // runACPDispatch executes one full ACP v1 dispatch invocation over stdin/stdout,
 // translating ACP lifecycle, streaming updates, permission callbacks, and token
 // usage into Agent Dispatch's providerEvent contract.
@@ -842,7 +825,7 @@ func (c *acpClient) verifySessionMCPReady(sessionID string) error {
 				}
 			}
 		}
-		handshakesReady, pending, err := checkSessionMCPHandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
+		handshakesReady, pending, err := sessionRuntime.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
 		if err != nil {
 			return err
 		}
@@ -871,7 +854,7 @@ func (c *acpClient) verifySessionMCPReady(sessionID string) error {
 			}
 			// Re-verify handshake status and live process ownership after draining
 			// queued ACP frames so a server that crashed during drain cannot slip through.
-			recheckReady, _, err := checkSessionMCPHandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
+			recheckReady, _, err := sessionRuntime.HandshakesReady(c.runDir, c.cfg.SessionMCPServers, c.cfg.HandshakeNonce)
 			if err != nil {
 				return err
 			}

@@ -612,7 +612,7 @@ func executeProviderWithTermination(
 		sessionMCPOnce.Do(func() {
 			go func() {
 				defer close(sessionMCPDone)
-				sessionMCPErr = closeAndTerminateSessionMCPProcesses(run.Dir, providerTerminationGrace)
+				sessionMCPErr = sessionRuntime.CloseAndTerminate(run.Dir, providerTerminationGrace)
 			}()
 		})
 	}

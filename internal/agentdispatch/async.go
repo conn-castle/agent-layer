@@ -13,8 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
@@ -186,7 +188,7 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	if opts.Reservation != nil {
 		return startReservation(opts, requested, promptText, allowedSkills, stderr, env, depthState, requestedMaxDepth, publish)
 	}
-	sessionMCP, err := resolveSessionMCPServers(opts.MCPConfigs, opts.SessionMCPServers)
+	sessionMCP, err := sessionmcp.ResolveServers(opts.MCPConfigs, opts.SessionMCPServers)
 	if err != nil {
 		return err
 	}
@@ -713,7 +715,7 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 		}
 		return failWorkerBeforeExecution(root, runID, &preStartFailure{err: cause})
 	}
-	if err := parseUUID(runID); err != nil {
+	if err := dispatchcontract.ValidateUUID(runID); err != nil {
 		return exitError(ExitUsage, "invalid dispatch worker run ID")
 	}
 	versiondispatch.RetryRunningImageLease()

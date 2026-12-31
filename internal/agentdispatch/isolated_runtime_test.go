@@ -488,7 +488,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 		t.Fatalf("SessionSubdir = %q", cmd.Isolated.Handshake.SessionSubdir)
 	}
 	// Verify staged config contains zero host secrets and points to --mcp-socket.
-	rtDir, err := sessionMCPRuntimeDirPath(run.Dir)
+	rtDir, err := sessionRuntime.Dir(run.Dir)
 	mustNoErr(t, err)
 	mcpJSON := readTestFile(t, filepath.Join(rtDir, isolatedConfigSubdir, isolatedClaudeMCPFile))
 	if strings.Contains(mcpJSON, "top-secret") || !strings.Contains(mcpJSON, "--mcp-socket") {
@@ -563,7 +563,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 		target, _ := lookupTarget(agent)
 		cmd, err := buildIsolatedProviderCommand(target, project, root, os.Environ(), os.Environ(), []byte("hello"), "", "", false, mode, sessionID,
 			overrides, run, isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"}, providerauth.IsolatedCredential{RelativePath: "login.json"})
-		rtDir, dirErr := sessionMCPRuntimeDirPath(run.Dir)
+		rtDir, dirErr := sessionRuntime.Dir(run.Dir)
 		mustNoErr(t, dirErr)
 		return cmd, filepath.Join(rtDir, isolatedConfigSubdir), err
 	}
@@ -897,7 +897,7 @@ while IFS= read -r msg; do
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
 `)
-	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: server}})
+	staged, err := sessionRuntime.Stage(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: server}})
 	mustNoErr(t, err)
 	cmd := providerCommand{Provider: AgentCodex, SessionMCPServers: []string{"demo"}, Isolated: &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}}
 	const frames = `{"id":1,"result":{}}
@@ -967,7 +967,7 @@ done
 	require.Less(t, time.Since(now), 2*time.Second)
 
 	// A session MCP server that cannot start fails setup with a recorded reason.
-	staged, err = stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: "/bin/false"}})
+	staged, err = sessionRuntime.Stage(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: "/bin/false"}})
 	mustNoErr(t, err)
 	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
 	var failure string
@@ -1072,10 +1072,10 @@ func TestIsolatedTerminationProof(t *testing.T) {
 		run.Record.State = dispatchStateStarting
 		run.Record.ProviderLaunchIntent = true
 		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-		rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
+		rtDir, err := sessionRuntime.EnsureDir(run.Dir)
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-		// Corrupt procs JSON forces closeAndTerminateSessionMCPProcesses to return an error.
+		// Corrupt procs JSON forces sessionRuntime.CloseAndTerminate to return an error.
 		writeTestFile(t, filepath.Join(rtDir, sessionMCPProcsFile), "{bad-json", 0o600)
 		var out bytes.Buffer
 		if err := Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out, Env: os.Environ()}); err == nil {
@@ -1935,7 +1935,7 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 					require.Equal(t, methods, acp.authMethods(tc.agent))
 				}
 			}
-			rtDir, err := sessionMCPRuntimeDirPath(isolatedRun.Dir)
+			rtDir, err := sessionRuntime.Dir(isolatedRun.Dir)
 			require.NoError(t, err)
 			for path, data := range testutil.SnapshotEvidence(t, filepath.Join(rtDir, isolatedConfigSubdir)) {
 				require.NotContains(t, data, testKey, path)

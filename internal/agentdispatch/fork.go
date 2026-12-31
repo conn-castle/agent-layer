@@ -16,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerenv"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
@@ -134,7 +135,7 @@ func resolveForkRecord(root string, s Session, from *string) (RunRecord, error) 
 	id := s.RunID
 	if from != nil {
 		id = strings.TrimSpace(*from)
-		if parseUUID(id) != nil {
+		if dispatchcontract.ValidateUUID(id) != nil {
 			return RunRecord{}, exitError(ExitUsage, "from_invocation_id must be a completed invocation UUID")
 		}
 	}
@@ -219,7 +220,7 @@ func recordCheckpoint(command providerCommand, run *dispatchRun) {
 // Grok counts user prompts, not model turns or Agent Layer invocations.
 // Reading the native index also handles histories inherited by another fork.
 func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
-	if parseUUID(id) != nil {
+	if dispatchcontract.ValidateUUID(id) != nil {
 		return 0, fmt.Errorf("invalid Grok home or session ID")
 	}
 	var (

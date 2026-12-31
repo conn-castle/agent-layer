@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -250,22 +251,21 @@ func TestACPIsolatedPermissionPolicy(t *testing.T) {
 	}
 }
 
+// writeTestHandshake writes the status file a session MCP wrapper publishes.
+func writeTestHandshake(t *testing.T, rtDir, server string, status map[string]any) {
+	t.Helper()
+	mustNoErr(t, writeJSONAtomic(filepath.Join(rtDir, sessionmcp.HandshakeDir, server+".json"), status))
+}
+
 func writeTestHandshakeReady(t *testing.T, runDir string, server string, nonce string) {
 	t.Helper()
 	pid := os.Getpid()
 	startID := ownedprocess.StartIdentity(pid)
 	rtDir := registerTestSessionMCPProcess(t, runDir, server, pid, startID)
-	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
-		Server:               server,
-		Nonce:                nonce,
-		PID:                  pid,
-		ProcessStartIdentity: startID,
-		ChildPID:             pid,
-		ChildStartIdentity:   startID,
-		Ready:                true,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	writeTestHandshake(t, rtDir, server, map[string]any{
+		"server": server, "nonce": nonce, "ready": true,
+		"pid": pid, "process_start_identity": startID, "child_pid": pid, "child_start_identity": startID,
+	})
 }
 
 func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testing.T) {
@@ -412,16 +412,14 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
+		rtDir, err := sessionRuntime.EnsureDir(run.Dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
-		if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
-			Server: "broken", Failed: true, Error: "server exited before completing startup handshake",
-		}); err != nil {
-			t.Fatal(err)
-		}
+		writeTestHandshake(t, rtDir, "broken", map[string]any{
+			"server": "broken", "ready": false, "failed": true, "error": "server exited before completing startup handshake",
+		})
 
 		clientInR, clientInW := io.Pipe()
 		serverOutR, serverOutW := io.Pipe()
@@ -526,63 +524,6 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 			t.Fatalf("expected denied-tool failure error, got %v", err)
 		}
 	})
-}
-
-func TestSessionMCPHandshakeRelayRecordsSuccessAndFailure(t *testing.T) {
-	t.Parallel()
-	runDir := t.TempDir()
-	const nonce = "hs-nonce-abc"
-	writeTestHandshakeReady(t, runDir, "ok", nonce)
-
-	if ready, pending, err := checkSessionMCPHandshakesReady(runDir, []string{"ok"}, nonce); err != nil || !ready || len(pending) != 0 {
-		t.Fatalf("checkSessionMCPHandshakesReady valid: ready=%t pending=%v err=%v", ready, pending, err)
-	}
-	// Wrong nonce must NOT report ready.
-	if ready, pending, err := checkSessionMCPHandshakesReady(runDir, []string{"ok"}, "wrong-nonce"); err != nil || ready || len(pending) != 1 {
-		t.Fatalf("checkSessionMCPHandshakesReady wrong nonce: ready=%t pending=%v err=%v", ready, pending, err)
-	}
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Missing PID/start identity must fail closed.
-	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
-		Server: "nopid", Nonce: nonce, Ready: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := checkSessionMCPHandshakesReady(runDir, []string{"nopid"}, nonce); err == nil {
-		t.Fatal("expected error for handshake status missing process identity")
-	}
-	// Ready=false remains pending until startup handshake succeeds.
-	pid := os.Getpid()
-	startID := ownedprocess.StartIdentity(pid)
-	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
-		Server: "ok", Nonce: nonce, PID: pid, ProcessStartIdentity: startID, Ready: false,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if ready, pending, err := checkSessionMCPHandshakesReady(runDir, []string{"ok"}, nonce); err != nil || ready || len(pending) != 1 || pending[0] != "ok" {
-		t.Fatalf("checkSessionMCPHandshakesReady pending: ready=%t pending=%v err=%v", ready, pending, err)
-	}
-	// Ready=true with ChildPID==0 must fail closed instead of bypassing child liveness verification.
-	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
-		Server: "ok", Nonce: nonce, PID: pid, ProcessStartIdentity: startID, Ready: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := checkSessionMCPHandshakesReady(runDir, []string{"ok"}, nonce); err == nil || !strings.Contains(err.Error(), "missing child process identity") {
-		t.Fatalf("expected missing child process identity error for Ready=true without ChildPID, got %v", err)
-	}
-	writeTestHandshakeReady(t, runDir, "ok", nonce)
-	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
-		Server: "bad", Failed: true, Error: "boom",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := checkSessionMCPHandshakesReady(runDir, []string{"ok", "bad"}, nonce); err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("expected failure for bad server, got %v", err)
-	}
 }
 
 func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {

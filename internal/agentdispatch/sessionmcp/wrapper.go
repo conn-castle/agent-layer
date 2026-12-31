@@ -1,4 +1,4 @@
-package agentdispatch
+package sessionmcp
 
 import (
 	"context"
@@ -21,16 +21,21 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcprelay"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
+// HandshakeDir holds each server's startup status under the runtime directory.
+const HandshakeDir = "session-mcp-handshake"
+
 const (
-	sessionMCPHandshakeDir   = "session-mcp-handshake"
-	sessionMCPEnvStripPrefix = "AL_SESSION_MCP_"
+	envStripPrefix = "AL_SESSION_MCP_"
+	// maxStartupFrameBytes bounds one relayed startup JSON-RPC message.
+	maxStartupFrameBytes = 16 * 1024 * 1024
 )
 
-type sessionMCPHandshakeStatus struct {
+type handshakeStatus struct {
 	Server               string `json:"server"`
 	Nonce                string `json:"nonce,omitempty"`
 	PID                  int    `json:"pid,omitempty"`
@@ -42,33 +47,27 @@ type sessionMCPHandshakeStatus struct {
 	Error                string `json:"error,omitempty"`
 }
 
-// RunSessionMCPServerWithOptions runs the hidden `al __dispatch-session-mcp`
-// wrapper. It verifies the out-of-workspace spec digest before isolating the
-// process group, recording ownership in the private runtime directory,
-// restoring caller environment and working directory, and executing or relaying
-// the target stdio MCP server.
-func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath string, digest string, verifyHandshake bool) error {
-	return runSessionMCPServer(runDir, serverName, specPath, digest, verifyHandshake, syscall.Exec)
+// RunServer runs the hidden session MCP wrapper, verifying the staged spec
+// before registering the process group and executing or relaying the server.
+func (root RuntimeRoot) RunServer(runDir, serverName, specPath, digest string, verifyHandshake bool) error {
+	return root.runServer(runDir, serverName, specPath, digest, verifyHandshake, syscall.Exec)
 }
 
-func runSessionMCPServer(runDir string, serverName string, specPath string, digest string, verifyHandshake bool, execServer func(argv0 string, argv []string, envv []string) error) error {
+func (root RuntimeRoot) runServer(runDir, serverName, specPath, digest string, verifyHandshake bool, execServer func(string, []string, []string) error) error {
 	if strings.TrimSpace(runDir) == "" || strings.TrimSpace(serverName) == "" || strings.TrimSpace(specPath) == "" || strings.TrimSpace(digest) == "" {
-		return exitError(ExitUsage, "session MCP wrapper requires --run-dir, --server, --spec, and --digest")
+		return exitError(dispatchcontract.ExitUsage, "session MCP wrapper requires --run-dir, --server, --spec, and --digest")
 	}
-	if err := validateSessionMCPServerName(serverName); err != nil {
+	if err := validateServerName(serverName); err != nil {
 		return err
 	}
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
+	rtDir, err := root.EnsureDir(runDir)
 	if err != nil {
 		return err
 	}
 	var specNonce string
 	recordFail := func(err error, safeReason string) error {
-		if verifyHandshake && err != nil {
-			if safeReason == "" {
-				safeReason = "session MCP startup failed"
-			}
-			_ = writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
+		if verifyHandshake {
+			_ = writeHandshakeStatus(rtDir, handshakeStatus{
 				Server:               serverName,
 				Nonce:                specNonce,
 				PID:                  os.Getpid(),
@@ -79,12 +78,12 @@ func runSessionMCPServer(runDir string, serverName string, specPath string, dige
 		}
 		return err
 	}
-	var spec sessionMCPSpec
+	var spec invocationSpec
 	if err := readPrivateVerifiedJSON(specPath, digest, &spec); err != nil {
-		return recordFail(wrapExitError(ExitConfig, "read session MCP server specification", err), "failed to read verified session MCP specification")
+		return recordFail(wrapExitError(dispatchcontract.ExitConfig, "read session MCP server specification", err), "failed to read verified session MCP specification")
 	}
 	specNonce = spec.Nonce
-	var target *SessionMCPServer
+	var target *Server
 	for i := range spec.Servers {
 		if spec.Servers[i].Name == serverName {
 			target = &spec.Servers[i]
@@ -92,16 +91,16 @@ func runSessionMCPServer(runDir string, serverName string, specPath string, dige
 		}
 	}
 	if target == nil {
-		return recordFail(exitError(ExitConfig, fmt.Sprintf("session MCP server %q not found in run specification", serverName)), "server not found in run specification")
+		return recordFail(exitError(dispatchcontract.ExitConfig, fmt.Sprintf("session MCP server %q not found in run specification", serverName)), "server not found in run specification")
 	}
-	if err := validateSessionMCPServer(*target); err != nil {
+	if err := validateServer(*target); err != nil {
 		return recordFail(err, "invalid session MCP server definition")
 	}
 	if strings.TrimSpace(spec.WorkDir) == "" || !filepath.IsAbs(spec.WorkDir) {
-		return recordFail(exitError(ExitConfig, fmt.Sprintf("session MCP server %q has invalid working directory %q", serverName, spec.WorkDir)), "invalid session MCP working directory")
+		return recordFail(exitError(dispatchcontract.ExitConfig, fmt.Sprintf("session MCP server %q has invalid working directory %q", serverName, spec.WorkDir)), "invalid session MCP working directory")
 	}
 
-	if err := registerSessionMCPProcess(rtDir, serverName); err != nil {
+	if err := registerProcess(rtDir, serverName); err != nil {
 		return recordFail(err, "session MCP wrapper registration rejected")
 	}
 
@@ -109,72 +108,74 @@ func runSessionMCPServer(runDir string, serverName string, specPath string, dige
 	if len(baseEnv) == 0 {
 		baseEnv = os.Environ()
 	}
-	execEnv := buildSessionMCPProcessEnv(baseEnv, target.Env)
+	execEnv := buildProcessEnv(baseEnv, target.Env)
 	if err := os.Chdir(spec.WorkDir); err != nil {
-		return recordFail(wrapExitError(ExitTargetFailure, fmt.Sprintf("enter session MCP working directory %q", spec.WorkDir), err), "failed to enter working directory")
+		return recordFail(wrapExitError(dispatchcontract.ExitTargetFailure, fmt.Sprintf("enter session MCP working directory %q", spec.WorkDir), err), "failed to enter working directory")
 	}
-	resolvedBinary, err := resolveSessionMCPCommand(target.Command, execEnv)
+	resolvedBinary, err := resolveCommand(target.Command, execEnv)
 	if err != nil {
-		return recordFail(wrapExitError(ExitTargetFailure, fmt.Sprintf("resolve session MCP server %q command %q", serverName, target.Command), err), fmt.Sprintf("command %q not executable or not found in PATH", target.Command))
+		return recordFail(wrapExitError(dispatchcontract.ExitTargetFailure, fmt.Sprintf("resolve session MCP server %q command %q", serverName, target.Command), err), fmt.Sprintf("command %q not executable or not found in PATH", target.Command))
 	}
 	if verifyHandshake {
-		return runSessionMCPServerWithHandshake(rtDir, serverName, spec.Nonce, resolvedBinary, target.Args, spec.WorkDir, execEnv)
+		return runWithHandshake(rtDir, serverName, spec.Nonce, resolvedBinary, target.Args, spec.WorkDir, execEnv)
 	}
 	argv := append([]string{target.Command}, target.Args...)
 	if err := execServer(resolvedBinary, argv, execEnv); err != nil {
-		return wrapExitError(ExitTargetFailure, fmt.Sprintf("exec session MCP server %q (%q)", serverName, resolvedBinary), err)
+		return wrapExitError(dispatchcontract.ExitTargetFailure, fmt.Sprintf("exec session MCP server %q (%q)", serverName, resolvedBinary), err)
 	}
 	return nil
 }
 
-func sessionMCPHandshakePath(rtDir string, serverName string) string {
-	return filepath.Join(rtDir, sessionMCPHandshakeDir, serverName+".json")
+func handshakePath(rtDir string, serverName string) string {
+	return filepath.Join(rtDir, HandshakeDir, serverName+".json")
 }
 
-func writeSessionMCPHandshakeStatus(rtDir string, status sessionMCPHandshakeStatus) error {
-	path := sessionMCPHandshakePath(rtDir, status.Server)
+func writeHandshakeStatus(rtDir string, status handshakeStatus) error {
+	path := handshakePath(rtDir, status.Server)
 	if err := fsutil.EnsureOwnedPrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	return writeJSONAtomic(path, status)
+	return writeJSON(path, status)
 }
 
-func readSessionMCPHandshakeStatus(rtDir string, serverName string) (sessionMCPHandshakeStatus, bool, error) {
-	path := sessionMCPHandshakePath(rtDir, serverName)
+func readHandshakeStatus(rtDir string, serverName string) (handshakeStatus, bool, error) {
+	path := handshakePath(rtDir, serverName)
 	file, err := fsutil.OpenRegularFileNoFollow(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return sessionMCPHandshakeStatus{}, false, nil
+			return handshakeStatus{}, false, nil
 		}
-		return sessionMCPHandshakeStatus{}, false, err
+		return handshakeStatus{}, false, err
 	}
 	defer func() { _ = file.Close() }()
-	var status sessionMCPHandshakeStatus
+	var status handshakeStatus
 	dec := json.NewDecoder(file)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&status); err != nil {
-		return sessionMCPHandshakeStatus{}, false, err
+		return handshakeStatus{}, false, err
 	}
 	return status, true, nil
 }
 
-func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNonce string) (bool, []string, error) {
+// HandshakesReady reports whether every named server completed its startup
+// handshake for expectedNonce and is still live, along with those pending.
+func (root RuntimeRoot) HandshakesReady(runDir string, servers []string, expectedNonce string) (bool, []string, error) {
 	if len(servers) == 0 {
 		return true, nil, nil
 	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	rtDir, err := root.Dir(runDir)
 	if err != nil {
 		return false, nil, err
 	}
 	registered, err := mcpprocs.Snapshot(rtDir)
 	if err != nil {
-		return false, nil, wrapExitError(ExitConfig, err.Error(), err)
+		return false, nil, wrapExitError(dispatchcontract.ExitConfig, err.Error(), err)
 	}
 	var pending []string
 	for _, name := range servers {
-		status, ok, err := readSessionMCPHandshakeStatus(rtDir, name)
+		status, ok, err := readHandshakeStatus(rtDir, name)
 		if err != nil {
-			return false, nil, wrapExitError(ExitConfig, fmt.Sprintf("read session MCP handshake status for %q", name), err)
+			return false, nil, wrapExitError(dispatchcontract.ExitConfig, fmt.Sprintf("read session MCP handshake status for %q", name), err)
 		}
 		if !ok {
 			pending = append(pending, name)
@@ -190,18 +191,18 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 		if status.PID <= 0 || status.ProcessStartIdentity == "" {
 			return false, nil, fmt.Errorf("session MCP server %q handshake status missing process identity", name)
 		}
-		if err := verifySessionMCPProcessLive(status.PID, status.ProcessStartIdentity, name, ""); err != nil {
+		if err := verifyProcessLive(status.PID, status.ProcessStartIdentity, name, ""); err != nil {
 			return false, nil, err
 		}
 		if status.ChildPID > 0 || status.Ready {
 			if status.ChildPID <= 0 || status.ChildStartIdentity == "" {
 				return false, nil, fmt.Errorf("session MCP server %q handshake status missing child process identity", name)
 			}
-			if err := verifySessionMCPProcessLive(status.ChildPID, status.ChildStartIdentity, name, "child process"); err != nil {
+			if err := verifyProcessLive(status.ChildPID, status.ChildStartIdentity, name, "child process"); err != nil {
 				return false, nil, err
 			}
 		}
-		if !sessionMCPProcessRegistered(registered, name, status.PID, status.ProcessStartIdentity) {
+		if !processRegistered(registered, name, status.PID, status.ProcessStartIdentity) {
 			pending = append(pending, name)
 			continue
 		}
@@ -212,7 +213,7 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 	return len(pending) == 0, pending, nil
 }
 
-func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string) error {
+func verifyProcessLive(pid int, startIdentity, serverName, role string) error {
 	state, err := ownedprocess.ObserveIdentity(pid, startIdentity)
 	if state == ownedprocess.PIDAlive {
 		// The process may have exited while its start identity was read.
@@ -234,7 +235,7 @@ func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string
 	return fmt.Errorf("cannot verify live ownership of %s before inference", subject)
 }
 
-func sessionMCPProcessRegistered(procs []mcpprocs.Process, server string, pid int, startIdentity string) bool {
+func processRegistered(procs []mcpprocs.Process, server string, pid int, startIdentity string) bool {
 	for _, proc := range procs {
 		if proc.Server == server && proc.PID == pid && proc.ProcessGroupID == pid && proc.ProcessStartIdentity == startIdentity {
 			return true
@@ -243,47 +244,47 @@ func sessionMCPProcessRegistered(procs []mcpprocs.Process, server string, pid in
 	return false
 }
 
-type sessionMCPHandshakeReadiness struct {
+type handshakeReadiness struct {
 	rtDir  string
-	status sessionMCPHandshakeStatus
+	status handshakeStatus
 }
 
-func (r *sessionMCPHandshakeReadiness) Ready() {
+func (r *handshakeReadiness) Ready() {
 	r.status.Ready = true
-	_ = writeSessionMCPHandshakeStatus(r.rtDir, r.status)
+	_ = writeHandshakeStatus(r.rtDir, r.status)
 }
 
-func (r *sessionMCPHandshakeReadiness) Failed(reason string) {
+func (r *handshakeReadiness) Failed(reason string) {
 	r.status.Failed = true
 	r.status.Error = reason
-	_ = writeSessionMCPHandshakeStatus(r.rtDir, r.status)
+	_ = writeHandshakeStatus(r.rtDir, r.status)
 }
 
-// runSessionMCPServerWithHandshake spawns the target stdio MCP server as a
+// runWithHandshake spawns the target stdio MCP server as a
 // child in this wrapper's already-isolated process group and transparently
 // relays stdin/stdout, recording the first successful startup JSON-RPC
 // request/response exchange before switching both streams to raw passthrough.
-func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary string, args []string, workDir string, env []string) error {
+func runWithHandshake(rtDir, serverName, nonce, resolvedBinary string, args []string, workDir string, env []string) error {
 	// Ignore SIGPIPE so writing to a closed stdout pipe returns EPIPE instead
 	// of killing the wrapper before it signals and reaps the child server.
 	signal.Ignore(syscall.SIGPIPE)
 	defer signal.Reset(syscall.SIGPIPE)
 
 	pid := os.Getpid()
-	status := sessionMCPHandshakeStatus{
+	status := handshakeStatus{
 		Server:               serverName,
 		Nonce:                nonce,
 		PID:                  pid,
 		ProcessStartIdentity: ownedprocess.StartIdentity(pid),
 	}
 	// Reset any stale handshake file for this server immediately on startup.
-	_ = writeSessionMCPHandshakeStatus(rtDir, status)
+	_ = writeHandshakeStatus(rtDir, status)
 
 	failStartup := func(err error, msg, safeReason string) error {
 		status.Failed = true
 		status.Error = safeReason
-		_ = writeSessionMCPHandshakeStatus(rtDir, status)
-		return wrapExitError(ExitTargetFailure, msg, err)
+		_ = writeHandshakeStatus(rtDir, status)
+		return wrapExitError(dispatchcontract.ExitTargetFailure, msg, err)
 	}
 
 	cmd := exec.CommandContext(context.Background(), resolvedBinary, args...) // #nosec G204 -- caller-configured session MCP server executable.
@@ -307,7 +308,7 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 	_ = childStdoutW.Close()
 	status.ChildPID = cmd.Process.Pid
 	status.ChildStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
-	_ = writeSessionMCPHandshakeStatus(rtDir, status)
+	_ = writeHandshakeStatus(rtDir, status)
 
 	const childShutdownGrace = 2 * time.Second
 	var shutdownOnce sync.Once
@@ -360,8 +361,8 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 	}()
 
 	relay := mcprelay.New(mcprelay.Config{
-		MaxStartupFrameBytes: acpMaxFrameBytes,
-		Readiness: &sessionMCPHandshakeReadiness{
+		MaxStartupFrameBytes: maxStartupFrameBytes,
+		Readiness: &handshakeReadiness{
 			rtDir:  rtDir,
 			status: status,
 		},
@@ -388,8 +389,8 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 	return waitErr
 }
 
-func buildSessionMCPProcessEnv(base []string, overrides map[string]string) []string {
-	env := sessionMCPBaseEnvironment(base)
+func buildProcessEnv(base []string, overrides map[string]string) []string {
+	env := BaseEnvironment(base)
 	if len(overrides) == 0 {
 		return env
 	}
@@ -399,24 +400,25 @@ func buildSessionMCPProcessEnv(base []string, overrides map[string]string) []str
 	return env
 }
 
-func withoutSessionMCPEnvironment(environment []string) []string {
+// StripEnvironment removes internal session MCP wrapper variables.
+func StripEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment))
 	for _, entry := range environment {
-		if !strings.HasPrefix(entry, sessionMCPEnvStripPrefix) {
+		if !strings.HasPrefix(entry, envStripPrefix) {
 			result = append(result, entry)
 		}
 	}
 	return result
 }
 
-// sessionMCPBaseEnvironment removes both internal wrapper markers and agent API
+// BaseEnvironment removes both internal wrapper markers and agent API
 // key variables (AL_* and provider-native names) so session MCP servers never
 // inherit agent billing keys unless explicitly configured in their own env.
-func sessionMCPBaseEnvironment(environment []string) []string {
-	return config.WithoutAPIKeyEnvVars(withoutSessionMCPEnvironment(environment))
+func BaseEnvironment(environment []string) []string {
+	return config.WithoutAPIKeyEnvVars(StripEnvironment(environment))
 }
 
-func resolveSessionMCPCommand(command string, env []string) (string, error) {
+func resolveCommand(command string, env []string) (string, error) {
 	if strings.ContainsRune(command, filepath.Separator) || strings.ContainsRune(command, '/') {
 		abs, err := filepath.Abs(command)
 		if err != nil {
@@ -449,20 +451,20 @@ func resolveSessionMCPCommand(command string, env []string) (string, error) {
 	return "", fmt.Errorf("executable %q not found in PATH", command)
 }
 
-// registerSessionMCPProcess isolates this wrapper in its own process group and
+// registerProcess isolates this wrapper in its own process group and
 // records it, unless the invocation is already terminating.
-func registerSessionMCPProcess(rtDir string, serverName string) error {
+func registerProcess(rtDir string, serverName string) error {
 	err := mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
 		pid := os.Getpid()
 		if err := syscall.Setpgid(0, 0); err != nil {
 			pgid, pgErr := syscall.Getpgid(0)
 			if pgErr != nil || pgid != pid {
-				return mcpprocs.Process{}, wrapExitError(ExitTargetFailure, "isolate session MCP process group", err)
+				return mcpprocs.Process{}, wrapExitError(dispatchcontract.ExitTargetFailure, "isolate session MCP process group", err)
 			}
 		}
 		startIdentity := ownedprocess.StartIdentity(pid)
 		if startIdentity == "" {
-			return mcpprocs.Process{}, exitError(ExitTargetFailure, "capture session MCP process start identity")
+			return mcpprocs.Process{}, exitError(dispatchcontract.ExitTargetFailure, "capture session MCP process start identity")
 		}
 		return mcpprocs.Process{
 			Server:               serverName,
@@ -471,48 +473,48 @@ func registerSessionMCPProcess(rtDir string, serverName string) error {
 			ProcessStartIdentity: startIdentity,
 		}, nil
 	})
-	var isolateErr *ExitError
+	var isolateErr *dispatchcontract.ExitError
 	switch {
 	case err == nil || errors.As(err, &isolateErr):
 		return err
 	case errors.Is(err, mcpprocs.ErrClosed):
-		return exitError(ExitUnavailable, "dispatch invocation is terminating; refusing to start session MCP server")
+		return exitError(dispatchcontract.ExitUnavailable, "dispatch invocation is terminating; refusing to start session MCP server")
 	default:
-		return wrapExitError(ExitConfig, "register session MCP process", err)
+		return wrapExitError(dispatchcontract.ExitConfig, "register session MCP process", err)
 	}
 }
 
-// closeAndTerminateSessionMCPProcesses fences any new session MCP wrapper
-// starts for runDir and terminates every tracked session MCP process group,
+// CloseAndTerminate fences any new session MCP wrapper starts for runDir and
+// terminates every tracked session MCP process group,
 // returning non-nil if any tracked group could not be proven stopped.
-func closeAndTerminateSessionMCPProcesses(runDir string, grace time.Duration) error {
+func (root RuntimeRoot) CloseAndTerminate(runDir string, grace time.Duration) error {
 	if runDir == "" {
 		return nil
 	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	rtDir, err := root.Dir(runDir)
 	if err != nil {
 		return err
 	}
 	procs, err := mcpprocs.Close(rtDir)
 	if err != nil {
-		return wrapExitError(ExitConfig, "close session MCP process list", err)
+		return wrapExitError(dispatchcontract.ExitConfig, "close session MCP process list", err)
 	}
 	var errs []error
 	for _, proc := range procs {
-		if err := terminateSessionMCPProcess(proc, grace); err != nil {
+		if err := terminateProcess(proc, grace); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func sessionMCPGroup(proc mcpprocs.Process) (ownedprocess.Group, bool) {
+func processGroup(proc mcpprocs.Process) (ownedprocess.Group, bool) {
 	group := ownedprocess.Group{PID: proc.PID, PGID: proc.ProcessGroupID, Start: proc.ProcessStartIdentity}
 	return group, group.Validate() == nil
 }
 
-func terminateSessionMCPProcess(proc mcpprocs.Process, grace time.Duration) error {
-	group, valid := sessionMCPGroup(proc)
+func terminateProcess(proc mcpprocs.Process, grace time.Duration) error {
+	group, valid := processGroup(proc)
 	if !valid {
 		return fmt.Errorf("session MCP server %q has invalid process group ownership identity", proc.Server)
 	}
@@ -531,18 +533,14 @@ func terminateSessionMCPProcess(proc mcpprocs.Process, grace time.Duration) erro
 	return nil
 }
 
-// sessionMCPProcessesStopped reports whether every tracked session MCP process
-// group for runDir is provably dead (or its PID/PGID has been reused by an
-// unrelated process).
-func sessionMCPProcessesStopped(runDir string) bool {
-	return trySessionMCPProcessesStoppedAndFenced(runDir, false)
-}
-
-func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
+// Stopped reports whether every tracked session MCP process group for runDir is
+// provably dead (or its PID/PGID has been reused by an unrelated process).
+// fence also refuses later wrapper starts.
+func (root RuntimeRoot) Stopped(runDir string, fence bool) bool {
 	if runDir == "" {
 		return true
 	}
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	rtDir, err := root.Dir(runDir)
 	if err != nil {
 		return false
 	}
@@ -552,7 +550,7 @@ func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
 		return false
 	}
 	for _, proc := range procs {
-		group, valid := sessionMCPGroup(proc)
+		group, valid := processGroup(proc)
 		if !valid || !group.ProvenDead() {
 			return false
 		}

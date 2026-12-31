@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -419,9 +420,8 @@ func buildACPLaunchConfig(
 	target targetMeta,
 	project *config.ProjectConfig,
 	workDir string,
-	staged stagedSessionMCP,
-	sessionMCP []SessionMCPServer,
-	runDir string,
+	staged sessionmcp.Staged,
+	sessionMCP []string,
 ) *acpLaunchConfig {
 	approvals := projection.BuildApprovals(project.Config, project.CommandsAllow)
 	clientID := projection.ClientGrok
@@ -429,9 +429,14 @@ func buildACPLaunchConfig(
 	if target.Name == AgentAntigravity {
 		clientID = projection.ClientAntigravity
 	}
-	var mcpSpecs []acpMCPServerSpec
-	if len(sessionMCP) > 0 {
-		mcpSpecs = buildACPMCPServerSpecs(runDir, staged, sessionMCP)
+	mcpSpecs := make([]acpMCPServerSpec, 0, len(sessionMCP))
+	for _, name := range sessionMCP {
+		mcpSpecs = append(mcpSpecs, acpMCPServerSpec{
+			Name:    name,
+			Command: staged.Executable,
+			Args:    staged.WrapperArgs(name, true),
+			Env:     []acpEnvVar{},
+		})
 	}
 	absWorkDir := workDir
 	if abs, err := filepath.Abs(workDir); err == nil {
@@ -444,7 +449,7 @@ func buildACPLaunchConfig(
 		AllowMCP:          approvals.AllowMCP,
 		CommandsAllow:     slices.Clone(approvals.Commands),
 		ProjectMCPServers: projection.EffectiveServerIDs(project.Config, clientID),
-		SessionMCPServers: sessionMCPServerNames(sessionMCP),
+		SessionMCPServers: sessionMCP,
 		MCPServers:        mcpSpecs,
 		HandshakeNonce:    staged.Nonce,
 		Authenticate:      target.Name == AgentGrok || apiKeyAuth,

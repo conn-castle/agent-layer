@@ -20,11 +20,13 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -116,7 +118,7 @@ type isolatedProviderLaunch struct {
 	DaemonID   string
 	CreateArgs []string
 	Handshake  isolatedbridge.Handshake
-	StagedMCP  stagedSessionMCP
+	StagedMCP  sessionmcp.Staged
 	HostMCPEnv []string
 	RunDir     string
 	Proxy      *connectproxy.Proxy
@@ -132,7 +134,7 @@ type isolatedProviderLaunch struct {
 }
 
 func (launch *isolatedProviderLaunch) mcpCommand(serverName string) *exec.Cmd {
-	args := sessionMCPWrapperArgsWithSpec(launch.RunDir, serverName, launch.StagedMCP.SpecPath, launch.StagedMCP.Digest, launch.VerifyMCPHandshake)
+	args := launch.StagedMCP.WrapperArgs(serverName, launch.VerifyMCPHandshake)
 	cmd := exec.CommandContext(context.Background(), launch.StagedMCP.Executable, args...) // #nosec G204 -- Agent Layer session MCP wrapper executable.
 	cmd.Env = launch.HostMCPEnv
 	return cmd
@@ -320,7 +322,7 @@ func (launch *isolatedProviderLaunch) containerArgs(name string) []string {
 }
 
 func isolatedSessionDirPath(root, homeID string) (string, error) {
-	if err := parseUUID(homeID); err != nil {
+	if err := dispatchcontract.ValidateUUID(homeID); err != nil {
 		return "", exitError(ExitConfig, fmt.Sprintf("invalid isolated home identifier %q", homeID))
 	}
 	return filepath.Join(root, ".agent-layer", "state", isolatedSessionsDir, homeID), nil
@@ -533,11 +535,11 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	staged, err := stageSessionMCPSpec(run.Dir, workDir, childEnv, overrides.MCP)
+	staged, err := sessionRuntime.Stage(run.Dir, workDir, childEnv, overrides.MCP)
 	if err != nil {
 		return providerCommand{}, err
 	}
-	rtDir, err := ensureSessionMCPRuntimeDir(run.Dir)
+	rtDir, err := sessionRuntime.EnsureDir(run.Dir)
 	if err != nil {
 		return providerCommand{}, err
 	}
@@ -552,14 +554,14 @@ func buildIsolatedProviderCommand(
 
 	command := providerCommand{
 		Provider: target.Name, RunMode: mode, SessionID: sessionID, UseACP: usesACP(target.Name),
-		SessionMCPServers: sessionMCPServerNames(overrides.MCP),
+		SessionMCPServers: sessionmcp.ServerNames(overrides.MCP),
 	}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
 	}
 	launch := &isolatedProviderLaunch{
 		DaemonID: image.DaemonID, ImageID: image.ImageID, RunID: run.Record.ID, RunDir: run.Dir,
-		Proxy: connectproxy.New(allowedHost), StagedMCP: staged, HostMCPEnv: sessionMCPBaseEnvironment(childEnv),
+		Proxy: connectproxy.New(allowedHost), StagedMCP: staged, HostMCPEnv: sessionmcp.BaseEnvironment(childEnv),
 		VerifyMCPHandshake: command.UseACP,
 	}
 	h := &launch.Handshake
@@ -713,9 +715,9 @@ func isolatedACPConfig(servers []string, nonce string, authenticate bool) *acpLa
 
 func stageIsolatedClaudeConfig(cfgDir string, h *isolatedbridge.Handshake, args []string, hasSkills bool) error {
 	servers := h.AllowedMCPServers
-	mcpDoc := claudeSessionMCPConfigDoc{MCPServers: make(map[string]claudeSessionMCPEntry, len(servers))}
+	mcpDoc := sessionmcp.ClaudeConfig{MCPServers: make(map[string]sessionmcp.ClaudeConfigServer, len(servers))}
 	for _, name := range servers {
-		mcpDoc.MCPServers[name] = claudeSessionMCPEntry{Type: config.TransportStdio, Command: isolatedbridge.BinaryPath, Args: isolatedbridge.MCPArgs(name)}
+		mcpDoc.MCPServers[name] = sessionmcp.ClaudeConfigServer{Type: config.TransportStdio, Command: isolatedbridge.BinaryPath, Args: isolatedbridge.MCPArgs(name)}
 	}
 	if err := writeJSONAtomic(filepath.Join(cfgDir, isolatedClaudeMCPFile), mcpDoc); err != nil {
 		return wrapExitError(ExitConfig, "write isolated Claude MCP config", err)
@@ -830,7 +832,7 @@ func stageIsolatedMuseConfig(cfgDir string, h *isolatedbridge.Handshake, command
 	args = appendFlag(args, "--reasoning-effort", command.Effort)
 	servers := h.AllowedMCPServers
 	for _, name := range servers {
-		entry, err := museSessionMCPConfigArg(name, isolatedbridge.BinaryPath, isolatedbridge.MCPArgs(name))
+		entry, err := sessionmcp.MuseConfigArg(name, isolatedbridge.BinaryPath, isolatedbridge.MCPArgs(name))
 		if err != nil {
 			return err
 		}

@@ -1,4 +1,7 @@
-package agentdispatch
+// Package sessionmcp defines, stages, and runs the stdio MCP servers scoped to
+// one dispatched conversation. Dispatch selects the runtime root and owns
+// run locking and cleanup of the shared per-run directory.
+package sessionmcp
 
 import (
 	"bytes"
@@ -16,53 +19,72 @@ import (
 	"unicode/utf8"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
 const (
-	maxSessionMCPConfigBytes   = 1 << 20 // 1 MiB
-	maxSessionMCPMergedBytes   = 2 * maxSessionMCPConfigBytes
-	maxSessionMCPServerNameLen = 128
+	maxConfigBytes   = 1 << 20 // 1 MiB
+	maxMergedBytes   = 2 * maxConfigBytes
+	maxServerNameLen = 128
 )
 
 var (
-	sessionMCPNamePattern   = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	sessionMCPEnvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	serverNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	envKeyPattern     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-type rawSessionMCPConfigDoc struct {
-	MCPServers map[string]rawSessionMCPServer `json:"mcpServers"`
+// Server defines one stdio MCP server scoped to a single dispatched
+// conversation. It is persisted on the conversation mapping so every subsequent
+// continuation receives the identical server names and definitions.
+type Server struct {
+	Name    string            `json:"name"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 
-type rawSessionMCPServer struct {
+type rawConfigDoc struct {
+	MCPServers map[string]rawServer `json:"mcpServers"`
+}
+
+type rawServer struct {
 	Type    *string           `json:"type"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
 }
 
-// resolveSessionMCPServers loads and merges --mcp-config files with any
-// programmatically supplied SessionMCPServers, validating syntax and rejecting
-// duplicate names before launch.
-func resolveSessionMCPServers(configPaths []string, direct []SessionMCPServer) ([]SessionMCPServer, error) {
+func exitError(code int, message string) *dispatchcontract.ExitError {
+	return &dispatchcontract.ExitError{Code: code, Message: message}
+}
+
+func wrapExitError(code int, message string, err error) *dispatchcontract.ExitError {
+	return &dispatchcontract.ExitError{Code: code, Message: message, Err: err}
+}
+
+// ResolveServers loads and merges --mcp-config files with any programmatically
+// supplied servers, validating syntax and rejecting duplicate names before
+// launch.
+func ResolveServers(configPaths []string, direct []Server) ([]Server, error) {
 	if len(configPaths) == 0 && len(direct) == 0 {
 		return nil, nil
 	}
 	seen := make(map[string]struct{})
-	var merged []SessionMCPServer
+	var merged []Server
 	cumulativeBytes := 2 // JSON array brackets "[]"
-	appendBounded := func(server SessionMCPServer) error {
+	appendBounded := func(server Server) error {
 		encoded, err := json.Marshal(server)
 		if err != nil {
-			return wrapExitError(ExitUsage, "encode session MCP server", err)
+			return wrapExitError(dispatchcontract.ExitUsage, "encode session MCP server", err)
 		}
 		entrySize := len(encoded)
 		if len(merged) > 0 {
 			entrySize++ // comma separator
 		}
-		if cumulativeBytes+entrySize > maxSessionMCPMergedBytes {
-			return exitError(ExitUsage, fmt.Sprintf("merged session MCP configuration exceeds maximum size of %d bytes", maxSessionMCPMergedBytes))
+		if cumulativeBytes+entrySize > maxMergedBytes {
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("merged session MCP configuration exceeds maximum size of %d bytes", maxMergedBytes))
 		}
 		cumulativeBytes += entrySize
 		merged = append(merged, server)
@@ -70,15 +92,15 @@ func resolveSessionMCPServers(configPaths []string, direct []SessionMCPServer) (
 	}
 	for _, rawPath := range configPaths {
 		if strings.TrimSpace(rawPath) == "" {
-			return nil, exitError(ExitUsage, "--mcp-config path must not be empty")
+			return nil, exitError(dispatchcontract.ExitUsage, "--mcp-config path must not be empty")
 		}
-		parsed, err := loadSessionMCPConfigFile(fsutil.ResolvePaddedPath(rawPath))
+		parsed, err := loadConfigFile(fsutil.ResolvePaddedPath(rawPath))
 		if err != nil {
 			return nil, err
 		}
 		for _, server := range parsed {
 			if _, exists := seen[server.Name]; exists {
-				return nil, exitError(ExitUsage, fmt.Sprintf("duplicate session MCP server %q across --mcp-config files", server.Name))
+				return nil, exitError(dispatchcontract.ExitUsage, fmt.Sprintf("duplicate session MCP server %q across --mcp-config files", server.Name))
 			}
 			seen[server.Name] = struct{}{}
 			if err := appendBounded(server); err != nil {
@@ -87,47 +109,47 @@ func resolveSessionMCPServers(configPaths []string, direct []SessionMCPServer) (
 		}
 	}
 	for _, server := range direct {
-		if err := validateSessionMCPServer(server); err != nil {
+		if err := validateServer(server); err != nil {
 			return nil, err
 		}
 		if _, exists := seen[server.Name]; exists {
-			return nil, exitError(ExitUsage, fmt.Sprintf("duplicate session MCP server %q", server.Name))
+			return nil, exitError(dispatchcontract.ExitUsage, fmt.Sprintf("duplicate session MCP server %q", server.Name))
 		}
 		seen[server.Name] = struct{}{}
 		if err := appendBounded(server); err != nil {
 			return nil, err
 		}
 	}
-	normalized := normalizeSessionMCPServers(merged)
+	normalized := NormalizeServers(merged)
 	if encoded, err := json.Marshal(normalized); err != nil {
-		return nil, wrapExitError(ExitUsage, "encode merged session MCP configuration", err)
-	} else if len(encoded) > maxSessionMCPMergedBytes {
-		return nil, exitError(ExitUsage, fmt.Sprintf("merged session MCP configuration exceeds maximum size of %d bytes", maxSessionMCPMergedBytes))
+		return nil, wrapExitError(dispatchcontract.ExitUsage, "encode merged session MCP configuration", err)
+	} else if len(encoded) > maxMergedBytes {
+		return nil, exitError(dispatchcontract.ExitUsage, fmt.Sprintf("merged session MCP configuration exceeds maximum size of %d bytes", maxMergedBytes))
 	}
 	return normalized, nil
 }
 
-func loadSessionMCPConfigFile(path string) ([]SessionMCPServer, error) {
+func loadConfigFile(path string) ([]Server, error) {
 	file, err := fsutil.OpenRegularFile(path)
 	if err != nil {
-		return nil, wrapExitError(ExitUsage, fmt.Sprintf("read --mcp-config %q", path), err)
+		return nil, wrapExitError(dispatchcontract.ExitUsage, fmt.Sprintf("read --mcp-config %q", path), err)
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxSessionMCPConfigBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
 	if err != nil {
-		return nil, wrapExitError(ExitUsage, fmt.Sprintf("read --mcp-config %q", path), err)
+		return nil, wrapExitError(dispatchcontract.ExitUsage, fmt.Sprintf("read --mcp-config %q", path), err)
 	}
-	if len(data) > maxSessionMCPConfigBytes {
-		return nil, exitError(ExitUsage, fmt.Sprintf("--mcp-config %q exceeds maximum size of %d bytes", path, maxSessionMCPConfigBytes))
+	if len(data) > maxConfigBytes {
+		return nil, exitError(dispatchcontract.ExitUsage, fmt.Sprintf("--mcp-config %q exceeds maximum size of %d bytes", path, maxConfigBytes))
 	}
-	servers, err := parseSessionMCPConfigJSON(data)
+	servers, err := parseConfigJSON(data)
 	if err != nil {
-		return nil, wrapExitError(ExitUsage, fmt.Sprintf("invalid --mcp-config %q", path), err)
+		return nil, wrapExitError(dispatchcontract.ExitUsage, fmt.Sprintf("invalid --mcp-config %q", path), err)
 	}
 	return servers, nil
 }
 
-func parseSessionMCPConfigJSON(data []byte) ([]SessionMCPServer, error) {
+func parseConfigJSON(data []byte) ([]Server, error) {
 	if !utf8.Valid(data) {
 		return nil, errors.New("--mcp-config must be valid UTF-8")
 	}
@@ -139,30 +161,30 @@ func parseSessionMCPConfigJSON(data []byte) ([]SessionMCPServer, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var doc rawSessionMCPConfigDoc
+	var doc rawConfigDoc
 	if err := dec.Decode(&doc); err != nil {
 		return nil, err
 	}
 	if len(doc.MCPServers) == 0 {
 		return nil, errors.New(`"mcpServers" must be a non-empty object of stdio MCP server definitions`)
 	}
-	servers := make([]SessionMCPServer, 0, len(doc.MCPServers))
+	servers := make([]Server, 0, len(doc.MCPServers))
 	for name, raw := range doc.MCPServers {
 		if raw.Type != nil && *raw.Type != config.TransportStdio {
 			return nil, fmt.Errorf("server %q: unsupported transport %q (session-scoped MCP servers support only %q)", name, *raw.Type, config.TransportStdio)
 		}
-		server := SessionMCPServer{
+		server := Server{
 			Name:    name,
 			Command: raw.Command,
 			Args:    raw.Args,
 			Env:     raw.Env,
 		}
-		if err := validateSessionMCPServer(server); err != nil {
+		if err := validateServer(server); err != nil {
 			return nil, err
 		}
 		servers = append(servers, server)
 	}
-	return normalizeSessionMCPServers(servers), nil
+	return NormalizeServers(servers), nil
 }
 
 // validateStrictJSONObject ensures data contains a single JSON object with no
@@ -208,12 +230,12 @@ func validateStrictJSONValue(dec *json.Decoder, first json.Token, depth int) err
 			}
 			switch depth {
 			case 0:
-				if key != jsonMCPServersKey {
-					return fmt.Errorf("unknown top-level key %q (expected %q)", key, jsonMCPServersKey)
+				if key != "mcpServers" {
+					return fmt.Errorf("unknown top-level key %q (expected %q)", key, "mcpServers")
 				}
 			case 2:
 				switch key {
-				case jsonTypeKey, jsonCommandKey, "args", "env":
+				case "type", "command", "args", "env":
 				default:
 					return fmt.Errorf("unknown server key %q (expected type, command, args, or env)", key)
 				}
@@ -258,16 +280,18 @@ func validateStrictJSONValue(dec *json.Decoder, first json.Token, depth int) err
 	return nil
 }
 
-func validateSessionMCPServerName(name string) error {
+// validateServerName rejects names that are unsafe in file paths, provider
+// config keys, or MCP tool namespaces.
+func validateServerName(name string) error {
 	if name == "" {
-		return exitError(ExitUsage, "session MCP server name must not be empty")
+		return exitError(dispatchcontract.ExitUsage, "session MCP server name must not be empty")
 	}
-	if len(name) > maxSessionMCPServerNameLen {
-		return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q exceeds maximum length of %d characters", name, maxSessionMCPServerNameLen))
+	if len(name) > maxServerNameLen {
+		return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server name %q exceeds maximum length of %d characters", name, maxServerNameLen))
 	}
 	normalized := strings.ReplaceAll(name, "-", "_")
-	if !sessionMCPNamePattern.MatchString(name) || strings.HasPrefix(normalized, "_") || strings.HasSuffix(normalized, "_") || strings.Contains(normalized, "__") {
-		return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q must contain only ASCII letters, digits, hyphens, or underscores without leading, trailing, or adjacent hyphens/underscores", name))
+	if !serverNamePattern.MatchString(name) || strings.HasPrefix(normalized, "_") || strings.HasSuffix(normalized, "_") || strings.Contains(normalized, "__") {
+		return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server name %q must contain only ASCII letters, digits, hyphens, or underscores without leading, trailing, or adjacent hyphens/underscores", name))
 	}
 	return nil
 }
@@ -321,48 +345,50 @@ func hasUnpairedJSONSurrogate(data []byte) bool {
 	return false
 }
 
-func validateSessionMCPServer(server SessionMCPServer) error {
-	if err := validateSessionMCPServerName(server.Name); err != nil {
+func validateServer(server Server) error {
+	if err := validateServerName(server.Name); err != nil {
 		return err
 	}
 	if !utf8.ValidString(server.Command) {
-		return exitError(ExitUsage, fmt.Sprintf("session MCP server %q command must be valid UTF-8", server.Name))
+		return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q command must be valid UTF-8", server.Name))
 	}
 	if strings.TrimSpace(server.Command) == "" {
-		return exitError(ExitUsage, fmt.Sprintf("session MCP server %q requires a non-empty command", server.Name))
+		return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q requires a non-empty command", server.Name))
 	}
 	if strings.ContainsRune(server.Command, 0) || strings.IndexFunc(server.Command, unicode.IsControl) >= 0 {
-		return exitError(ExitUsage, fmt.Sprintf("session MCP server %q command must not contain control or NUL characters", server.Name))
+		return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q command must not contain control or NUL characters", server.Name))
 	}
 	for i, arg := range server.Args {
 		if !utf8.ValidString(arg) {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q arg[%d] must be valid UTF-8", server.Name, i))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q arg[%d] must be valid UTF-8", server.Name, i))
 		}
 		if strings.ContainsRune(arg, 0) {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q arg[%d] must not contain NUL bytes", server.Name, i))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q arg[%d] must not contain NUL bytes", server.Name, i))
 		}
 	}
 	for key, value := range server.Env {
-		if !sessionMCPEnvKeyPattern.MatchString(key) {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q has invalid environment variable name %q", server.Name, key))
+		if !envKeyPattern.MatchString(key) {
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q has invalid environment variable name %q", server.Name, key))
 		}
 		if !utf8.ValidString(value) {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q env[%q] must be valid UTF-8", server.Name, key))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q env[%q] must be valid UTF-8", server.Name, key))
 		}
 		if strings.ContainsRune(value, 0) {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q env[%q] must not contain NUL bytes", server.Name, key))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q env[%q] must not contain NUL bytes", server.Name, key))
 		}
 	}
 	return nil
 }
 
-func normalizeSessionMCPServers(servers []SessionMCPServer) []SessionMCPServer {
+// NormalizeServers returns an independent copy of servers sorted by name, with
+// empty Args and Env cleared.
+func NormalizeServers(servers []Server) []Server {
 	if len(servers) == 0 {
 		return nil
 	}
-	out := make([]SessionMCPServer, len(servers))
+	out := make([]Server, len(servers))
 	for i, server := range servers {
-		cloned := SessionMCPServer{
+		cloned := Server{
 			Name:    server.Name,
 			Command: server.Command,
 		}
@@ -378,7 +404,8 @@ func normalizeSessionMCPServers(servers []SessionMCPServer) []SessionMCPServer {
 	return out
 }
 
-func sessionMCPServerNames(servers []SessionMCPServer) []string {
+// ServerNames returns the sorted names of servers.
+func ServerNames(servers []Server) []string {
 	if len(servers) == 0 {
 		return nil
 	}
@@ -390,33 +417,25 @@ func sessionMCPServerNames(servers []SessionMCPServer) []string {
 	return names
 }
 
-// validateSessionMCPServersForProject enforces capability discovery, server
-// schema invariants, reserved/project collisions, and provider approval policy
-// compatibility before launching a provider or claiming a reservation.
-func validateSessionMCPServersForProject(project *config.ProjectConfig, target targetMeta, servers []SessionMCPServer) error {
+// ValidateForProject enforces server schema invariants, reserved/project
+// collisions, and provider approval policy compatibility for client, a
+// projection.Client* name, before launching a provider or claiming a
+// reservation.
+func ValidateForProject(project *config.ProjectConfig, client string, servers []Server) error {
 	if len(servers) == 0 {
 		return nil
 	}
-	if !target.SessionMCPServersSupported {
-		reason := target.SessionMCPServersReason
-		if reason == "" {
-			reason = "provider does not support isolated session-scoped MCP servers"
-		}
-		return exitError(ExitUsage, fmt.Sprintf("%s does not support session-scoped MCP servers: %s", target.Name, reason))
-	}
-	seenExact := make(map[string]struct{}, len(servers))
 	seenNormalized := make(map[string]string, len(servers))
 	for _, server := range servers {
-		if err := validateSessionMCPServer(server); err != nil {
+		if err := validateServer(server); err != nil {
 			return err
 		}
-		if _, dup := seenExact[server.Name]; dup {
-			return exitError(ExitUsage, fmt.Sprintf("duplicate session MCP server %q", server.Name))
-		}
-		seenExact[server.Name] = struct{}{}
 		norm := strings.ReplaceAll(server.Name, "-", "_")
 		if other, dup := seenNormalized[norm]; dup {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP servers %q and %q share normalized namespace %q; rename one server", other, server.Name, norm))
+			if other == server.Name {
+				return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("duplicate session MCP server %q", server.Name))
+			}
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP servers %q and %q share normalized namespace %q; rename one server", other, server.Name, norm))
 		}
 		seenNormalized[norm] = server.Name
 	}
@@ -427,7 +446,7 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 		projectIDs[srv.ID] = struct{}{}
 	}
 	codexPassthroughIDs := make(map[string]struct{})
-	if target.Name == AgentCodex {
+	if client == projection.ClientCodex {
 		if raw, ok := project.Config.Agents.Codex.AgentSpecific[config.CodexMCPServersKey].(map[string]any); ok {
 			for id := range raw {
 				codexPassthroughIDs[id] = struct{}{}
@@ -435,13 +454,13 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 		}
 	}
 	claudeProjectRules := make(map[string]string)
-	if target.Name == AgentClaude {
+	if client == projection.ClientClaude {
 		for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientClaude) {
 			claudeProjectRules[projection.ClaudeMCPRule(id)] = id
 		}
 	}
 	museProjectNormalized := make(map[string]string)
-	if target.Name == AgentMuse {
+	if client == projection.ClientMuse {
 		for _, id := range projection.EffectiveServerIDs(project.Config, projection.ClientMuse) {
 			museProjectNormalized[strings.ReplaceAll(id, "-", "_")] = id
 		}
@@ -449,57 +468,57 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 
 	for _, server := range servers {
 		if server.Name == projection.BuiltInDispatchServerID {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q is reserved for Agent Dispatch", server.Name))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server name %q is reserved for Agent Dispatch", server.Name))
 		}
 		if strings.ReplaceAll(server.Name, "-", "_") == builtInNormalized {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server name %q collides with reserved server %q", server.Name, projection.BuiltInDispatchServerID))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server name %q collides with reserved server %q", server.Name, projection.BuiltInDispatchServerID))
 		}
 		if _, exists := projectIDs[server.Name]; exists {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q collides with existing project-configured MCP server %q", server.Name, server.Name))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q collides with existing project-configured MCP server %q", server.Name, server.Name))
 		}
 		if _, exists := codexPassthroughIDs[server.Name]; exists {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q collides with agents.codex.agent_specific.mcp_servers.%s", server.Name, server.Name))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q collides with agents.codex.agent_specific.mcp_servers.%s", server.Name, server.Name))
 		}
-		switch target.Name {
-		case AgentClaude:
+		switch client {
+		case projection.ClientClaude:
 			rule := projection.ClaudeMCPRule(server.Name)
 			if existing, exists := claudeProjectRules[rule]; exists {
-				return exitError(ExitUsage, fmt.Sprintf("session MCP server %q collides with Claude tool namespace of project MCP server %q (%s)", server.Name, existing, rule))
+				return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q collides with Claude tool namespace of project MCP server %q (%s)", server.Name, existing, rule))
 			}
-			if denyRule, blocked := claudePermissionListBlocksSessionMCP(project.Config.Agents.Claude.AgentSpecific, "deny", server.Name); blocked {
-				return exitError(ExitConfig, fmt.Sprintf("cannot attach session MCP server %q on claude: agents.claude.agent_specific.permissions.deny contains %q which blocks its tools", server.Name, denyRule))
+			if denyRule, blocked := claudePermissionListBlocks(project.Config.Agents.Claude.AgentSpecific, "deny", server.Name); blocked {
+				return exitError(dispatchcontract.ExitConfig, fmt.Sprintf("cannot attach session MCP server %q on claude: agents.claude.agent_specific.permissions.deny contains %q which blocks its tools", server.Name, denyRule))
 			}
 			if project.Config.Approvals.Mode != config.ApprovalModeYOLO {
-				if askRule, blocked := claudePermissionListBlocksSessionMCP(project.Config.Agents.Claude.AgentSpecific, "ask", server.Name); blocked {
-					return exitError(ExitConfig, fmt.Sprintf("cannot attach session MCP server %q on claude: agents.claude.agent_specific.permissions.ask contains %q which blocks non-interactive tool approval", server.Name, askRule))
+				if askRule, blocked := claudePermissionListBlocks(project.Config.Agents.Claude.AgentSpecific, "ask", server.Name); blocked {
+					return exitError(dispatchcontract.ExitConfig, fmt.Sprintf("cannot attach session MCP server %q on claude: agents.claude.agent_specific.permissions.ask contains %q which blocks non-interactive tool approval", server.Name, askRule))
 				}
 			}
-		case AgentMuse:
+		case projection.ClientMuse:
 			norm := strings.ReplaceAll(server.Name, "-", "_")
 			if existing, exists := museProjectNormalized[norm]; exists {
-				return exitError(ExitUsage, fmt.Sprintf("session MCP server %q collides with Muse tool namespace of project MCP server %q (mcp__%s__*)", server.Name, existing, norm))
+				return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q collides with Muse tool namespace of project MCP server %q (mcp__%s__*)", server.Name, existing, norm))
 			}
-		case AgentGrok:
+		case projection.ClientGrok:
 			// Grok prefixes MCP tools as "<server>__<tool>". Reject a session
 			// server whose rendered prefix overlaps a project server prefix.
 			for existing := range projectIDs {
 				if strings.HasPrefix(existing+"__", server.Name+"__") || strings.HasPrefix(server.Name+"__", existing+"__") {
-					return exitError(ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Grok MCP tool prefix with project MCP server %q; rename the session server", server.Name, existing))
+					return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Grok MCP tool prefix with project MCP server %q; rename the session server", server.Name, existing))
 				}
 			}
 		}
 	}
-	if target.Name == AgentAntigravity {
+	if client == projection.ClientAntigravity {
 		// Antigravity eager MCP tools use a single-underscore separator
 		// ("mcp_<server>_<tool>"), normalized with hyphens replaced by
 		// underscores. Validate in O(N * nameLen) via an index of normalized
 		// names rather than an O(N^2) pair scan.
-		return validateAntigravitySessionMCPNamespaces(project, projectIDs, servers)
+		return validateAntigravityNamespaces(project, projectIDs, servers, seenNormalized)
 	}
 	return nil
 }
 
-func validateAntigravitySessionMCPNamespaces(project *config.ProjectConfig, projectIDs map[string]struct{}, servers []SessionMCPServer) error {
+func validateAntigravityNamespaces(project *config.ProjectConfig, projectIDs map[string]struct{}, servers []Server, sessionNorm map[string]string) error {
 	projectNorm := make(map[string]string, len(projectIDs)+2)
 	for existing := range projectIDs {
 		projectNorm[strings.ReplaceAll(existing, "-", "_")] = existing
@@ -508,12 +527,6 @@ func validateAntigravitySessionMCPNamespaces(project *config.ProjectConfig, proj
 		projectNorm[strings.ReplaceAll(id, "-", "_")] = id
 	}
 	reservedNorm := strings.ReplaceAll(projection.BuiltInDispatchServerID, "-", "_")
-
-	sessionNorm := make(map[string]string, len(servers))
-	for _, server := range servers {
-		norm := strings.ReplaceAll(server.Name, "-", "_")
-		sessionNorm[norm] = server.Name
-	}
 
 	// Check every project/reserved server's underscore prefixes against sessionNorm,
 	// and every session server's underscore prefixes against projectNorm, reservedNorm, and sessionNorm.
@@ -534,29 +547,29 @@ func validateAntigravitySessionMCPNamespaces(project *config.ProjectConfig, proj
 	for _, server := range servers {
 		norm := strings.ReplaceAll(server.Name, "-", "_")
 		if existing, ok := findPrefixMatch(norm, projectNorm); ok {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Antigravity MCP tool prefix with project MCP server %q; rename the session server", server.Name, existing))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Antigravity MCP tool prefix with project MCP server %q; rename the session server", server.Name, existing))
 		}
 		if norm == reservedNorm || strings.HasPrefix(norm, reservedNorm+"_") || strings.HasPrefix(reservedNorm, norm+"_") {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Antigravity MCP tool prefix with reserved server %q; rename the session server", server.Name, projection.BuiltInDispatchServerID))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Antigravity MCP tool prefix with reserved server %q; rename the session server", server.Name, projection.BuiltInDispatchServerID))
 		}
 		for i := 0; i < len(norm); i++ {
 			if norm[i] == '_' {
 				if other, ok := sessionNorm[norm[:i]]; ok && other != server.Name {
-					return exitError(ExitUsage, fmt.Sprintf("session MCP servers %q and %q have ambiguous Antigravity MCP tool prefixes; rename one server", server.Name, other))
+					return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP servers %q and %q have ambiguous Antigravity MCP tool prefixes; rename one server", server.Name, other))
 				}
 			}
 		}
 	}
 	for normProj, existing := range projectNorm {
 		if srvName, ok := findPrefixMatch(normProj, sessionNorm); ok {
-			return exitError(ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Antigravity MCP tool prefix with project MCP server %q; rename the session server", srvName, existing))
+			return exitError(dispatchcontract.ExitUsage, fmt.Sprintf("session MCP server %q has an ambiguous Antigravity MCP tool prefix with project MCP server %q; rename the session server", srvName, existing))
 		}
 	}
 	return nil
 }
 
-func claudePermissionListBlocksSessionMCP(passthrough config.ProviderPassthrough, listKey string, serverName string) (string, bool) {
-	permissions, ok := passthrough[claudePermissionsPassthroughKey].(map[string]any)
+func claudePermissionListBlocks(passthrough config.ProviderPassthrough, listKey string, serverName string) (string, bool) {
+	permissions, ok := passthrough["permissions"].(map[string]any)
 	if !ok {
 		return "", false
 	}

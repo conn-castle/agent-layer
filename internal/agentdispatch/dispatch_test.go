@@ -13,6 +13,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -630,7 +631,7 @@ done
 	if session.Agent != AgentGrok || session.State != sessionStateDurable {
 		t.Fatalf("persisted Grok session = %#v", session)
 	}
-	if err := parseUUID(session.ProviderSessionID); err != nil {
+	if err := dispatchcontract.ValidateUUID(session.ProviderSessionID); err != nil {
 		t.Fatalf("provider session ID %q: %v", session.ProviderSessionID, err)
 	}
 	assertFileContains(t, logPath, "ARG_0=--no-auto-update")

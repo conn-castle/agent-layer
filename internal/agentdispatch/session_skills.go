@@ -255,7 +255,7 @@ type claudeSessionSkillsSettingsDoc struct {
 }
 
 func stageClaudeSessionSkillsSettings(runDir string, allSkills []string, allowed map[string]bool) (string, error) {
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
+	rtDir, err := sessionRuntime.EnsureDir(runDir)
 	if err != nil {
 		return "", err
 	}
@@ -629,7 +629,7 @@ func readCanonicalConfigDoc(path, label string, unmarshal func([]byte, any) erro
 }
 
 func resetOverlayDir(runDir, subDir, extraSubDir, label string) (string, error) {
-	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
+	rtDir, err := sessionRuntime.EnsureDir(runDir)
 	if err != nil {
 		return "", err
 	}
