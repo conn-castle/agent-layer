@@ -298,13 +298,17 @@ func buildCurrentTemplateManifest(inst *installer, generatedAt time.Time) (templ
 	if err != nil {
 		return templateManifest{}, err
 	}
+	catalogPrefixes, err := catalogSkillRelPathPrefixes()
+	if err != nil {
+		return templateManifest{}, err
+	}
 	files := make([]manifestFileEntry, 0, len(entries))
 	for _, entry := range entries {
 		templateBytes, err := templates.Read(entry.templatePath)
 		if err != nil {
 			return templateManifest{}, fmt.Errorf(messages.InstallFailedReadTemplateFmt, entry.templatePath, err)
 		}
-		file, err := templateManifestEntry(entry.relPath, templateBytes, catalogSkillRelPathPrefixes)
+		file, err := templateManifestEntry(entry.relPath, templateBytes, catalogPrefixes)
 		if err != nil {
 			return templateManifest{}, err
 		}

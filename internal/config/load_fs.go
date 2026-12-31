@@ -164,7 +164,7 @@ func LoadEnvFS(fsys fs.FS, root string, path string) (map[string]string, error) 
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigInvalidEnvFileFmt, path, err)
 	}
-	return filterAgentLayerEnv(env), nil
+	return FilterAgentLayerEnv(env), nil
 }
 
 // LoadSkillsFS reads .agent-layer/skills from fsys.

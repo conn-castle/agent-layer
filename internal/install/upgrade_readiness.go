@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -109,15 +107,16 @@ func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCh
 	}
 
 	checks := make([]UpgradeReadinessCheck, 0, 9)
-	if strictErr := decodeConfigStrict(configBytes); strictErr != nil {
+	cfg, strictErr := config.DecodeConfig(configBytes, true)
+	if strictErr != nil {
 		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{strictErr.Error()}))
-	}
-
-	cfg, parseErrDetail := decodeConfigLoose(configBytes)
-	if parseErrDetail != "" {
-		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErrDetail}))
-		sortReadinessChecks(checks)
-		return checks, nil
+		var parseErr error
+		cfg, parseErr = config.DecodeConfig(configBytes, false)
+		if parseErr != nil {
+			checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErr.Error()}))
+			sortReadinessChecks(checks)
+			return checks, nil
+		}
 	}
 
 	if validateErr := cfg.Validate(configRelPath); validateErr != nil {
@@ -129,35 +128,35 @@ func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCh
 		return nil, err
 	}
 
-	if check := detectUnresolvedConfigPlaceholders(&cfg, envValues, project.root, project.sys); check != nil {
+	if check := detectUnresolvedConfigPlaceholders(cfg, envValues, project.root, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectProcessEnvOverridesDotenv(&cfg, envValues, project.sys); check != nil {
+	if check := detectProcessEnvOverridesDotenv(cfg, envValues, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectIgnoredEmptyDotenvAssignments(&cfg, envValues, project.sys); check != nil {
+	if check := detectIgnoredEmptyDotenvAssignments(cfg, envValues, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectPathExpansionAnomalies(project, &cfg, envValues); err != nil {
+	if check, err := detectPathExpansionAnomalies(project, cfg, envValues); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectVSCodeNoSyncStaleness(project, &cfg, configInfo.ModTime()); err != nil {
+	if check, err := detectVSCodeNoSyncStaleness(project, cfg, configInfo.ModTime()); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectFloatingDependencies(&cfg); check != nil {
+	if check := detectFloatingDependencies(cfg); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectDisabledAgentArtifacts(project, &cfg); err != nil {
+	if check, err := detectDisabledAgentArtifacts(project, cfg); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
@@ -180,20 +179,7 @@ func readAgentLayerEnvForReadiness(project readinessProject) (map[string]string,
 	if parseErr != nil {
 		return nil, readinessErr("parse", envPath, parseErr)
 	}
-	return filterAgentLayerEnvForReadiness(parsed), nil
-}
-
-func filterAgentLayerEnvForReadiness(env map[string]string) map[string]string {
-	if len(env) == 0 {
-		return map[string]string{}
-	}
-	filtered := make(map[string]string, len(env))
-	for key, value := range env {
-		if strings.HasPrefix(key, "AL_") {
-			filtered[key] = value
-		}
-	}
-	return filtered
+	return config.FilterAgentLayerEnv(parsed), nil
 }
 
 func detectUnresolvedConfigPlaceholders(cfg *config.Config, env map[string]string, repoRoot string, sys readinessSystem) *UpgradeReadinessCheck {
@@ -355,21 +341,6 @@ func processEnvValue(sys readinessSystem, key string) (string, bool) {
 		return "", false
 	}
 	return value, true
-}
-
-func decodeConfigStrict(data []byte) error {
-	var cfg config.Config
-	decoder := toml.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(&cfg)
-}
-
-func decodeConfigLoose(data []byte) (config.Config, string) {
-	var cfg config.Config
-	if err := toml.Unmarshal(data, &cfg); err != nil {
-		return config.Config{}, err.Error()
-	}
-	return cfg, ""
 }
 
 func detectVSCodeNoSyncStaleness(project readinessProject, cfg *config.Config, configMTime time.Time) (*UpgradeReadinessCheck, error) {

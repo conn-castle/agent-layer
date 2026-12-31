@@ -4,7 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 const (
@@ -18,21 +21,29 @@ const (
 	pinVersionRelPath = ".agent-layer/al.version"
 )
 
-// catalogSkillRelPathPrefixes lists the .agent-layer/skills/<id>/ prefixes that
-// are managed by current or historical skill catalogs. Paths under these prefixes are
-// assigned ownershipPolicyCatalogSkills for manifest hashing and validation.
-// Pre-rename ids (playwright-cli, agent-dispatch) stay listed so a repo that
-// has not yet run the renaming upgrade still receives the catalog policy.
-var catalogSkillRelPathPrefixes = []string{
-	".agent-layer/skills/tavily-web/",
-	".agent-layer/skills/playwright/",
-	".agent-layer/skills/playwright-cli/",
-	".agent-layer/skills/find-docs/",
-	".agent-layer/skills/agent-dispatch/",
-	".agent-layer/skills/dispatch-agent/",
-	".agent-layer/skills/skill-sync/",
-	".agent-layer/skills/instruction-sync/",
-	".agent-layer/skills/benchmark/",
+// catalogSkillRelPathPrefixes returns the .agent-layer/skills/<id>/ prefixes
+// that are managed by current or historical skill catalogs. Paths under these
+// prefixes are assigned ownershipPolicyCatalogSkills for manifest hashing and
+// validation. Current ids come from the embedded catalog. Retired and
+// pre-rename ids stay listed so a repo that has not yet run the converting or
+// renaming upgrade still receives the catalog policy.
+func catalogSkillRelPathPrefixes() ([]string, error) {
+	catalog, err := templates.LoadCLISkillCatalog()
+	if err != nil {
+		return nil, err
+	}
+	prefixes := []string{
+		".agent-layer/skills/tavily-web/",
+		".agent-layer/skills/playwright/",
+		".agent-layer/skills/playwright-cli/",
+		".agent-layer/skills/find-docs/",
+		".agent-layer/skills/agent-dispatch/",
+	}
+	prefixes = slices.Grow(prefixes, len(catalog))
+	for _, entry := range catalog {
+		prefixes = append(prefixes, ".agent-layer/skills/"+entry.ID+"/")
+	}
+	return prefixes, nil
 }
 
 const (
@@ -72,18 +83,35 @@ func (e ownershipComparableError) Unwrap() error {
 	return e.err
 }
 
-func ownershipPolicyForPath(relPath string) string {
-	return ownershipPolicyForCatalog(relPath, catalogSkillRelPathPrefixes)
-}
-
-// ownershipPolicyForCatalog classifies relPath, treating catalogSkillPrefixes
-// as the complete set of catalog-skill path prefixes.
-func ownershipPolicyForCatalog(relPath string, catalogSkillPrefixes []string) string {
+func memoryOwnershipPolicyForPath(relPath string) string {
 	if relPath == roadmapPath {
 		return ownershipPolicyMemoryRoadmap
 	}
 	if _, ok := memoryEntriesPaths[relPath]; ok {
 		return ownershipPolicyMemoryEntries
+	}
+	return ""
+}
+
+func ownershipPolicyForPath(relPath string) (string, error) {
+	if policy := memoryOwnershipPolicyForPath(relPath); policy != "" {
+		return policy, nil
+	}
+	if !strings.HasPrefix(relPath, ".agent-layer/skills/") {
+		return "", nil
+	}
+	prefixes, err := catalogSkillRelPathPrefixes()
+	if err != nil {
+		return "", err
+	}
+	return ownershipPolicyForCatalog(relPath, prefixes), nil
+}
+
+// ownershipPolicyForCatalog classifies relPath, treating catalogSkillPrefixes
+// as the complete set of catalog-skill path prefixes.
+func ownershipPolicyForCatalog(relPath string, catalogSkillPrefixes []string) string {
+	if policy := memoryOwnershipPolicyForPath(relPath); policy != "" {
+		return policy
 	}
 	for _, prefix := range catalogSkillPrefixes {
 		if strings.HasPrefix(relPath, prefix) {
@@ -94,7 +122,11 @@ func ownershipPolicyForCatalog(relPath string, catalogSkillPrefixes []string) st
 }
 
 func buildOwnershipComparable(relPath string, content []byte) (ownershipComparable, error) {
-	return ownershipComparableForPolicy(ownershipPolicyForPath(relPath), content)
+	policy, err := ownershipPolicyForPath(relPath)
+	if err != nil {
+		return ownershipComparable{}, err
+	}
+	return ownershipComparableForPolicy(policy, content)
 }
 
 func ownershipComparableForPolicy(policyID string, content []byte) (ownershipComparable, error) {

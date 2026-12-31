@@ -93,3 +93,9 @@ func TestLoadEnvMissingKey(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestFilterAgentLayerEnv_EmptyInputReturnsNonNilMap(t *testing.T) {
+	if got := FilterAgentLayerEnv(nil); got == nil || len(got) != 0 {
+		t.Fatalf("FilterAgentLayerEnv(nil) = %#v, want non-nil empty map", got)
+	}
+}

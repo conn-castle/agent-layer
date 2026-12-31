@@ -65,14 +65,11 @@ func LoadEnv(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigInvalidEnvFileFmt, path, err)
 	}
-	return filterAgentLayerEnv(env), nil
+	return FilterAgentLayerEnv(env), nil
 }
 
-// filterAgentLayerEnv restricts .env values to the AL_ namespace.
-func filterAgentLayerEnv(env map[string]string) map[string]string {
-	if len(env) == 0 {
-		return env
-	}
+// FilterAgentLayerEnv restricts .env values to the AL_ namespace.
+func FilterAgentLayerEnv(env map[string]string) map[string]string {
 	filtered := make(map[string]string, len(env))
 	for key, value := range env {
 		if strings.HasPrefix(key, "AL_") {
@@ -87,14 +84,9 @@ func filterAgentLayerEnv(env map[string]string) map[string]string {
 func ParseConfig(data []byte, source string) (*Config, error) {
 	raw := decodeRawConfig(data)
 	retired := hasRetiredAliases(raw)
-	var cfg Config
-	decoder := toml.NewDecoder(bytes.NewReader(data))
 	// Syntax and type errors take precedence, but a retired alias supersedes
 	// unknown keys. Avoid building diagnostics for keys we won't report.
-	if !retired {
-		decoder.DisallowUnknownFields()
-	}
-	err := decoder.Decode(&cfg)
+	cfg, err := DecodeConfig(data, !retired)
 	if _, unknown := errors.AsType[*toml.StrictMissingError](err); err != nil && !unknown {
 		return nil, fmt.Errorf(messages.ConfigInvalidConfigFmt, source, err)
 	}
@@ -119,6 +111,20 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 			return nil, fmt.Errorf("%w: %w", ErrConfigValidation, err)
 		}
 		return nil, fmt.Errorf("%w: %w "+messages.ConfigValidationGuidance, ErrConfigValidation, err)
+	}
+	return cfg, nil
+}
+
+// DecodeConfig decodes config TOML data without validating it. strict rejects
+// unknown keys.
+func DecodeConfig(data []byte, strict bool) (*Config, error) {
+	var cfg Config
+	decoder := toml.NewDecoder(bytes.NewReader(data))
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
+	if err := decoder.Decode(&cfg); err != nil {
+		return nil, err
 	}
 	return &cfg, nil
 }

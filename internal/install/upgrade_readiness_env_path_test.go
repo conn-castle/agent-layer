@@ -109,20 +109,6 @@ func TestReadAgentLayerEnvForReadiness_Branches(t *testing.T) {
 }
 
 func TestReadinessEnvHelpers_Branches(t *testing.T) {
-	filtered := filterAgentLayerEnvForReadiness(map[string]string{
-		"AL_ONE": "1",
-		"OTHER":  "2",
-	})
-	if _, ok := filtered["AL_ONE"]; !ok {
-		t.Fatalf("expected AL_ONE in filtered env, got %#v", filtered)
-	}
-	if _, ok := filtered["OTHER"]; ok {
-		t.Fatalf("did not expect OTHER in filtered env, got %#v", filtered)
-	}
-	if len(filterAgentLayerEnvForReadiness(nil)) != 0 {
-		t.Fatal("expected empty filtered map for nil input")
-	}
-
 	if _, ok := readinessEnvValue("AL_REPO_ROOT", map[string]string{}, "", RealSystem{}); ok {
 		t.Fatal("expected built-in AL_REPO_ROOT lookup to fail when repo root is empty")
 	}

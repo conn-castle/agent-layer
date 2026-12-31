@@ -1,6 +1,7 @@
 package install
 
 import (
+	"errors"
 	"sort"
 	"testing"
 
@@ -69,7 +70,9 @@ func TestOwnershipPolicyForPath_CatalogSkills(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, ownershipPolicyForPath(c.path))
+			got, err := ownershipPolicyForPath(c.path)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got)
 		})
 	}
 }
@@ -91,8 +94,10 @@ func TestCatalogSkillRelPathPrefixesMatchEmbeddedCatalog(t *testing.T) {
 		".agent-layer/skills/playwright-cli/": {},
 		".agent-layer/skills/agent-dispatch/": {},
 	}
-	got := make([]string, 0, len(catalogSkillRelPathPrefixes))
-	for _, prefix := range catalogSkillRelPathPrefixes {
+	prefixes, err := catalogSkillRelPathPrefixes()
+	require.NoError(t, err)
+	got := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
 		if _, ok := legacy[prefix]; !ok {
 			got = append(got, prefix)
 		}
@@ -101,10 +106,18 @@ func TestCatalogSkillRelPathPrefixesMatchEmbeddedCatalog(t *testing.T) {
 	sort.Strings(got)
 
 	assert.Equal(t, want, got)
-	for _, prefix := range catalogSkillRelPathPrefixes {
-		assert.Equal(t, ownershipPolicyCatalogSkills, ownershipPolicyForPath(prefix+"SKILL.md"))
+	for _, prefix := range prefixes {
+		policy, err := ownershipPolicyForPath(prefix + "SKILL.md")
+		require.NoError(t, err)
+		assert.Equal(t, ownershipPolicyCatalogSkills, policy)
 	}
 	for prefix := range legacy {
-		assert.Contains(t, catalogSkillRelPathPrefixes, prefix)
+		assert.Contains(t, prefixes, prefix)
 	}
+
+	origRead := templates.ReadFunc
+	t.Cleanup(func() { templates.ReadFunc = origRead })
+	templates.ReadFunc = func(string) ([]byte, error) { return nil, errors.New("boom") }
+	_, err = ownershipPolicyForPath(".agent-layer/skills/dispatch-agent/SKILL.md")
+	require.ErrorContains(t, err, "boom")
 }

@@ -435,7 +435,7 @@ func hasUnifiedDiffChangeLine(lines []string) bool {
 }
 
 func sectionAwareMarkerForPath(relPath string) (string, bool) {
-	return memorySectionMarker(ownershipPolicyForPath(relPath))
+	return memorySectionMarker(memoryOwnershipPolicyForPath(relPath))
 }
 
 func splitSectionAwareContent(relPath string, marker string, content []byte) (managed string, user string, err error) {
