@@ -65,13 +65,8 @@ func TestRun_HappyPath(t *testing.T) {
 		}),
 	}
 
-	syncCalled := false
-	mockSync := func(_ context.Context, r string) (*alsync.Result, error) {
-		syncCalled = true
-		return &alsync.Result{}, nil
-	}
-
-	err := r.runWithWriter(context.Background(), root, ui, mockSync, "", io.Discard, false)
+	var syncCalled bool
+	err := r.runWithWriter(context.Background(), root, ui, recordSync(&syncCalled), "", io.Discard, false)
 	require.NoError(t, err)
 	assert.True(t, syncCalled)
 
@@ -95,7 +90,7 @@ func TestRun_SlimSeedDoesNotPromptToRestoreMissingCatalogDefaults(t *testing.T) 
 	ui := &MockUI{
 		ConfirmFunc: func(title string, value *bool) error {
 			require.NotContains(t, title, "Default MCP server entries are missing")
-			return acceptOnly(messages.WizardApplyChangesPrompt)(title, value)
+			return confirmApply(title, value)
 		},
 	}
 
@@ -112,7 +107,7 @@ func TestRun_CLISkillCatalogSelectionCopiesAndRemovesSkill(t *testing.T) {
 				messages.WizardEnableCLISkillsTitle:         selectedSkills,
 				messages.WizardEnableDefaultMCPServersTitle: {},
 			}),
-			ConfirmFunc: acceptOnly(messages.WizardApplyChangesPrompt),
+			ConfirmFunc: confirmApply,
 		}
 		require.NoError(t, Run(root, ui, syncOK, ""))
 	}
@@ -139,13 +134,8 @@ func TestRun_ApplyCancel(t *testing.T) {
 		},
 	}
 
-	syncCalled := false
-	mockSync := func(context.Context, string) (*alsync.Result, error) {
-		syncCalled = true
-		return &alsync.Result{}, nil
-	}
-
-	require.NoError(t, Run(root, ui, mockSync, ""))
+	var syncCalled bool
+	require.NoError(t, Run(root, ui, recordSync(&syncCalled), ""))
 	assert.False(t, syncCalled)
 }
 
@@ -171,14 +161,10 @@ transport = "stdio"
 command = "npx"
 `, "")
 
-	restorePromptShown := false
 	ui := &MockUI{
 		ConfirmFunc: func(title string, value *bool) error {
-			if strings.Contains(title, "missing from config.toml") {
-				restorePromptShown = true
-			}
-			*value = true
-			return nil
+			assert.NotContains(t, title, "missing from config.toml", "wizard must not show a blocking restore prompt")
+			return acceptAll(title, value)
 		},
 		// Select the absent default "fetch" (added from catalog) and leave
 		// context7 unselected (kept, disabled in place — never deleted).
@@ -186,13 +172,12 @@ command = "npx"
 	}
 
 	require.NoError(t, Run(root, ui, syncOK, ""))
-	assert.False(t, restorePromptShown, "wizard must not show a blocking restore-missing-defaults prompt")
 
 	data := readRepoFile(t, root, "config.toml")
 	// Selected missing default is added from the catalog and enabled.
-	assert.True(t, mcpServerEnabled(t, data, "fetch"))
+	assertMCPServerEnabled(t, data, "fetch", true)
 	// Existing unselected default is kept (not deleted) and disabled in place.
-	assert.False(t, mcpServerEnabled(t, data, "context7"))
+	assertMCPServerEnabled(t, data, "context7", false)
 }
 
 // approveAllConfig is basicAgentConfig with the "all" approval mode.
@@ -200,9 +185,16 @@ func approveAllConfig() string {
 	return strings.Replace(basicAgentConfig(), `mode = "none"`, `mode = "all"`, 1)
 }
 
+func confirmApply(title string, value *bool) error {
+	if title == messages.WizardApplyChangesPrompt {
+		*value = true
+	}
+	return nil
+}
+
 // localConfigDirConfig enables agent and adds a commented local_config_dir to
 // the table of owner, the agent whose settings hold it.
-func localConfigDirConfig(agent string, owner string) string {
+func localConfigDirConfig(agent, owner string) string {
 	ownerTable := "[agents." + owner + "]\nenabled = false\n"
 	agentTable := "[agents." + agent + "]\nenabled = "
 	content := strings.Replace(approveAllConfig(), ownerTable, ownerTable+"# local_config_dir = false\n", 1)
@@ -234,7 +226,12 @@ func TestRun_LocalConfigDir(t *testing.T) {
 					messages.WizardEnableAgentsTitle:            {tc.agent},
 					messages.WizardEnableDefaultMCPServersTitle: {},
 				}),
-				ConfirmFunc: acceptOnly(tc.prompt, messages.WizardApplyChangesPrompt),
+				ConfirmFunc: func(title string, value *bool) error {
+					if title == tc.prompt {
+						*value = true
+					}
+					return confirmApply(title, value)
+				},
 			}
 
 			require.NoError(t, Run(root, ui, syncOK, ""))
@@ -284,10 +281,7 @@ func TestRun_CodexVSCodeOnlyConfiguresSharedRuntimeFeatures(t *testing.T) {
 				sawCodexLocalConfigDirPrompt = true
 				*value = true
 			}
-			if title == messages.WizardApplyChangesPrompt {
-				*value = true
-			}
-			return nil
+			return confirmApply(title, value)
 		},
 	}
 
@@ -470,12 +464,15 @@ func TestPromptModels_VSCodeOnlyPromptsCodexRuntimeFeatures(t *testing.T) {
 }
 
 func TestWizardUnifiedStatuslinePreviewAndApply(t *testing.T) {
+	root := t.TempDir()
+	setupRepo(t, root)
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	cfg := strings.NewReplacer(
 		"[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true",
 		"[agents.claude]\nenabled = false", "[agents.claude]\nenabled = true\nstatusline = true",
 		"[agents.codex]\nenabled = false", "[agents.codex]\nenabled = true\nstatusline = false",
 	).Replace(basicAgentConfig()) + "\n[agents.muse]\nenabled = true\nstatusline = false\n"
-	root := setupRunRepo(t, cfg, "")
+	require.NoError(t, os.WriteFile(configPath, []byte(cfg), 0o600))
 	sh := filepath.Join(root, ".agent-layer", "claude-statusline.sh")
 	toml := filepath.Join(root, ".agent-layer", "codex-statusline.toml")
 
@@ -520,7 +517,9 @@ func TestWizardUnifiedStatuslinePreviewAndApply(t *testing.T) {
 	assert.Contains(t, preview, "+enabled = true")
 	assert.Contains(t, preview, "+ .agent-layer/claude-statusline.sh")
 	assert.NotContains(t, preview, "+ .agent-layer/codex-statusline.toml")
-	parsed, err := config.ParseConfig([]byte(readRepoFile(t, root, "config.toml")), "config.toml")
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	parsed, err := config.ParseConfig(data, configPath)
 	require.NoError(t, err)
 	assert.True(t, parsed.StatuslineEnabled(parsed.Agents.Grok.Statusline))
 	require.NotNil(t, parsed.Agents.Claude.Statusline)

@@ -70,12 +70,11 @@ env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
 			choices := NewChoices()
 			choices.DefaultMCPServers = defaults
 			choices.EnabledMCPServersTouched = !tc.untouched
-			choices.EnabledMCPServers = map[string]bool{tc.id: tc.enable}
+			choices.EnabledMCPServers[tc.id] = tc.enable
 
 			out, err := PatchConfig(content, choices)
 			require.NoError(t, err)
-			assert.Equal(t, 1, strings.Count(out, idLine), "exactly one block must remain")
-			assert.Equal(t, tc.enable, mcpServerEnabled(t, out, tc.id))
+			assertMCPServerEnabled(t, out, tc.id, tc.enable)
 			for _, want := range tc.want {
 				assert.Contains(t, out, want)
 			}
@@ -188,6 +187,5 @@ env = { CONTEXT7_API_KEY = "${AL_CONTEXT7_API_KEY}" }
 	}
 	require.NoError(t, Run(root, ui, syncOK, ""))
 
-	assert.False(t, mcpServerEnabled(t, readRepoFile(t, root, "config.toml"), "context7"),
-		"disabled default-catalog server should be kept with enabled = false")
+	assertMCPServerEnabled(t, readRepoFile(t, root, "config.toml"), "context7", false)
 }

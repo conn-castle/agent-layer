@@ -1,7 +1,6 @@
 package wizard
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
-	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
 // selectTavily enables the tavily default, which requires AL_TAVILY_API_KEY.
@@ -20,39 +18,40 @@ var selectTavily = selectByTitle(map[string][]string{messages.WizardEnableDefaul
 
 func TestRun_Secrets(t *testing.T) {
 	const key = "AL_TAVILY_API_KEY"
+	basic := basicAgentConfig()
 	for _, tc := range []struct {
-		name   string
-		env    string   // inherited process value of key
-		inputs []string // answers to successive secret prompts; all must be consumed
+		name, config string
+		env          string   // inherited process value of key
+		inputs       []string // answers to successive secret prompts; all must be consumed
 		// decline is the one confirm answered no; it must be shown.
 		decline   string
 		wantValue string // empty means the secret and server must not be written
 		cancelled bool   // stops without syncing or changing config.toml
 	}{
-		{name: "entered", inputs: []string{"my-token"}, wantValue: "my-token"},
-		{name: "from env", env: "env-token", wantValue: "env-token"},
+		{name: "entered", config: approveAllConfig(), inputs: []string{"my-token"}, wantValue: "my-token"},
+		{name: "from env", config: basic, env: "env-token", wantValue: "env-token"},
 		{
-			name:      "from env declined",
+			name: "from env declined", config: basic,
 			env:       "env-token",
 			inputs:    []string{"manual-token"},
 			decline:   fmt.Sprintf(messages.WizardEnvSecretFoundPromptFmt, key),
 			wantValue: "manual-token",
 		},
-		{name: "blank disables server", inputs: []string{""}},
+		{name: "blank disables server", config: basic, inputs: []string{""}},
 		{
-			name:      "blank then retry",
+			name: "blank then retry", config: basic,
 			inputs:    []string{"", "retry-token"},
 			decline:   fmt.Sprintf(messages.WizardSecretMissingDisablePromptFmt, key, "tavily"),
 			wantValue: "retry-token",
 		},
 		// A disabled *missing* default is never added, so skipping writes no tavily
 		// block and must not leak the key or the "skip" sentinel into .env.
-		{name: "skip disables server", inputs: []string{"skip"}},
-		{name: "cancel stops without apply", inputs: []string{"cancel"}, cancelled: true},
+		{name: "skip disables server", config: basic, inputs: []string{"skip"}},
+		{name: "cancel stops without apply", config: basic, inputs: []string{"cancel"}, cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(key, tc.env)
-			root := setupRunRepo(t, basicAgentConfig(), "")
+			root := setupRunRepo(t, tc.config, "")
 
 			inputCalls, declined, syncCalled := 0, false, false
 			ui := &MockUI{
@@ -70,12 +69,8 @@ func TestRun_Secrets(t *testing.T) {
 					return nil
 				},
 			}
-			mockSync := func(context.Context, string) (*alsync.Result, error) {
-				syncCalled = true
-				return &alsync.Result{}, nil
-			}
 
-			require.NoError(t, Run(root, ui, mockSync, ""))
+			require.NoError(t, Run(root, ui, recordSync(&syncCalled), ""))
 			assert.Equal(t, len(tc.inputs), inputCalls)
 			assert.Equal(t, tc.decline != "", declined)
 			assert.Equal(t, !tc.cancelled, syncCalled)
@@ -89,7 +84,7 @@ func TestRun_Secrets(t *testing.T) {
 				assert.NotContains(t, env, "skip")
 			}
 			if tc.cancelled {
-				assert.Equal(t, basicAgentConfig(), configTOML)
+				assert.Equal(t, tc.config, configTOML)
 			}
 		})
 	}

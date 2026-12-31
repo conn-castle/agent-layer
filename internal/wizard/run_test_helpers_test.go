@@ -77,9 +77,9 @@ enabled = false
 }
 
 // setupRunRepo creates a wizard-ready repo with the given config.toml and .env.
-func setupRunRepo(t *testing.T, configTOML string, env string) (root string) {
+func setupRunRepo(t *testing.T, configTOML, env string) string {
 	t.Helper()
-	root = t.TempDir()
+	root := t.TempDir()
 	setupRepo(t, root)
 	configDir := filepath.Join(root, ".agent-layer")
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(configTOML), 0o600))
@@ -88,7 +88,7 @@ func setupRunRepo(t *testing.T, configTOML string, env string) (root string) {
 }
 
 // readRepoFile returns the content of a file in the repo's .agent-layer directory.
-func readRepoFile(t *testing.T, root string, name string) string {
+func readRepoFile(t *testing.T, root, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, ".agent-layer", name)) // #nosec G304 -- test-owned path.
 	require.NoError(t, err)
@@ -97,20 +97,17 @@ func readRepoFile(t *testing.T, root string, name string) string {
 
 func syncOK(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }
 
+func recordSync(called *bool) SyncFunc {
+	return func(ctx context.Context, root string) (*alsync.Result, error) {
+		*called = true
+		return syncOK(ctx, root)
+	}
+}
+
 // acceptAll answers yes to every confirm.
 func acceptAll(_ string, value *bool) error {
 	*value = true
 	return nil
-}
-
-// acceptOnly answers yes to the named confirms and keeps the default for others.
-func acceptOnly(titles ...string) func(string, *bool) error {
-	return func(title string, value *bool) error {
-		if slices.Contains(titles, title) {
-			*value = true
-		}
-		return nil
-	}
 }
 
 // selectByTitle answers the named multi-selects, ignoring any status summary

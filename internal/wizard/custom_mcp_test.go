@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,24 +14,19 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-// mcpServerEnabled parses rendered config.toml content and returns the enabled
-// state of the server with the given id. It fails the test when the server is
-// absent so that assertions reflect the actual parsed state, not substring luck.
-func mcpServerEnabled(t *testing.T, content string, id string) bool {
+// Check both the rendered ID line and the enabled state of that specific server.
+func assertMCPServerEnabled(t *testing.T, content, id string, want bool) {
 	t.Helper()
-	var doc struct {
-		MCP struct {
-			Servers []config.MCPServer `toml:"servers"`
-		} `toml:"mcp"`
-	}
-	require.NoError(t, toml.Unmarshal([]byte(content), &doc))
-	for _, srv := range doc.MCP.Servers {
+	assert.Equal(t, 1, strings.Count(content, fmt.Sprintf("id = %q", id)), "expected one block for %q", id)
+	var cfg config.Config
+	require.NoError(t, toml.Unmarshal([]byte(content), &cfg))
+	for _, srv := range cfg.MCP.Servers {
 		if srv.ID == id {
-			return config.IsAgentEnabled(srv.Enabled)
+			assert.Equal(t, want, config.IsAgentEnabled(srv.Enabled), "server %q", id)
+			return
 		}
 	}
 	t.Fatalf("server %q not found in rendered config", id)
-	return false
 }
 
 // TestPromptDefaultMCPServers_ReEnableClearsDisabledFlag guards the
@@ -47,12 +43,7 @@ func TestPromptDefaultMCPServers_ReEnableClearsDisabledFlag(t *testing.T) {
 	choices.EnabledMCPServers["tavily"] = false
 	choices.DisabledMCPServers["tavily"] = true
 
-	ui := &MockUI{
-		MultiSelectFunc: func(_ string, _ []string, selected *[]string) error {
-			*selected = []string{"tavily"} // user re-selects it
-			return nil
-		},
-	}
+	ui := &MockUI{MultiSelectFunc: selectTavily}
 	require.NoError(t, promptDefaultMCPServers(ui, choices))
 
 	assert.True(t, choices.EnabledMCPServers["tavily"], "re-selected server must be enabled")
@@ -73,21 +64,21 @@ func TestPromptDefaultMCPServers_ReEnableClearsDisabledFlag(t *testing.T) {
 func TestCustomMCPServers(t *testing.T) {
 	defaults := []DefaultMCPServer{{ID: "context7"}, {ID: "tavily"}}
 	for _, tc := range []struct {
-		name string
-		ids  []string
+		name    string
+		servers []config.MCPServer
 	}{
-		{"excludes catalog defaults and empty ids in config order", []string{"context7", "", "my-server", "tavily", "another"}},
+		{"excludes catalog defaults and empty ids in config order", []config.MCPServer{
+			{ID: "context7"}, {}, {ID: "my-server"}, {ID: "tavily"}, {ID: "another"},
+		}},
 		// Duplicates are possible under lenient load; the id-keyed prompt must not
 		// show indistinguishable options.
-		{"collapses duplicate ids to first seen", []string{"my-server", "my-server", "another"}},
+		{"collapses duplicate ids to first seen", []config.MCPServer{
+			{ID: "my-server"}, {ID: "my-server"}, {ID: "another"},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var servers []config.MCPServer
-			for _, id := range tc.ids {
-				servers = append(servers, config.MCPServer{ID: id})
-			}
 			var got []string
-			for _, srv := range customMCPServers(defaults, servers) {
+			for _, srv := range customMCPServers(defaults, tc.servers) {
 				got = append(got, srv.ID)
 			}
 			assert.Equal(t, []string{"my-server", "another"}, got)
@@ -95,14 +86,18 @@ func TestCustomMCPServers(t *testing.T) {
 	}
 }
 
-// customServerConfig is a config.toml with one catalog default and one custom
-// (non-catalog) server, used by the patch-level keep/disable tests.
-func customServerConfig(customEnabled bool) string {
-	enabled := "true"
-	if !customEnabled {
-		enabled = "false"
-	}
-	return `[mcp]
+const customServer = `[[mcp.servers]]
+id = "my-custom-server"
+enabled = %t
+transport = "stdio"
+command = "my-custom-cli"
+args = ["--something"]
+`
+
+// TestPatchConfig_CustomMCP covers keep/disable of custom servers. Disabling keeps
+// the entry with enabled = false because no catalog template can restore it.
+func TestPatchConfig_CustomMCP(t *testing.T) {
+	const configWithDefault = `[mcp]
 
 [[mcp.servers]]
 id = "context7"
@@ -111,18 +106,8 @@ transport = "stdio"
 command = "npx"
 args = ["-y", "@upstash/context7-mcp@2.1.1"]
 
-[[mcp.servers]]
-id = "my-custom-server"
-enabled = ` + enabled + `
-transport = "stdio"
-command = "my-custom-cli"
-args = ["--something"]
 `
-}
-
-// TestPatchConfig_CustomMCP covers keep/disable of custom servers. Disabling keeps
-// the entry with enabled = false because no catalog template can restore it.
-func TestPatchConfig_CustomMCP(t *testing.T) {
+	defaults := catalogTestDefaults(t)
 	for _, tc := range []struct {
 		name                         string
 		before, touched, value, want bool
@@ -135,15 +120,15 @@ func TestPatchConfig_CustomMCP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			choices := NewChoices()
-			choices.DefaultMCPServers = catalogTestDefaults(t)
+			choices.DefaultMCPServers = defaults
 			choices.CustomMCPServers = []string{"my-custom-server"}
 			choices.CustomMCPServersTouched = tc.touched
-			choices.CustomMCPServersEnabled = map[string]bool{"my-custom-server": tc.value}
+			choices.CustomMCPServersEnabled["my-custom-server"] = tc.value
 
-			out, err := PatchConfig(customServerConfig(tc.before), choices)
+			out, err := PatchConfig(configWithDefault+fmt.Sprintf(customServer, tc.before), choices)
 			require.NoError(t, err)
 
-			assert.Equal(t, tc.want, mcpServerEnabled(t, out, "my-custom-server"))
+			assertMCPServerEnabled(t, out, "my-custom-server", tc.want)
 			assert.Contains(t, out, `command = "my-custom-cli"`, "the server definition must be preserved")
 		})
 	}
@@ -268,15 +253,7 @@ func TestPromptWizardFlow_BackFromSecretsSkipsEmptyCustomStep(t *testing.T) {
 // a config with one custom server, the user unchecks it in the custom-server
 // step, and the rendered config keeps the entry with enabled = false.
 func TestRun_CustomMCP_DisableKeepsEntryEndToEnd(t *testing.T) {
-	root := setupRunRepo(t, basicAgentConfig()+`[mcp]
-
-[[mcp.servers]]
-id = "my-custom-server"
-enabled = true
-transport = "stdio"
-command = "my-custom-cli"
-args = ["--something"]
-`, "")
+	root := setupRunRepo(t, basicAgentConfig()+"[mcp]\n\n"+fmt.Sprintf(customServer, true), "")
 
 	sawCustomStep := false
 	ui := &MockUI{
@@ -296,5 +273,5 @@ args = ["--something"]
 	assert.True(t, sawCustomStep, "wizard must present the custom MCP server step when a custom server exists")
 
 	data := readRepoFile(t, root, "config.toml")
-	assert.False(t, mcpServerEnabled(t, data, "my-custom-server"), "disabling must keep the entry with enabled = false")
+	assertMCPServerEnabled(t, data, "my-custom-server", false)
 }
