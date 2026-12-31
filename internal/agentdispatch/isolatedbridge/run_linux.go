@@ -12,19 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// CheckExecutable restricts container entrypoints to the image's al binary.
-func CheckExecutable() error {
-	// On Linux /proc/self/exe already resolves symlinks.
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if exe != BinaryPath {
-		return fmt.Errorf("isolated commands may only run from %s", BinaryPath)
-	}
-	return nil
-}
-
 // Run executes the hidden container bridge entrypoint on Linux.
 // It refuses to run unless invoked from /opt/al/bin/al.
 func Run(ctx context.Context, args []string, stderr io.Writer) int {

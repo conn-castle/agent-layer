@@ -218,10 +218,16 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 	// #nosec G204 -- path is resolved from the static provider registry.
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(path, "--version")
-	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
+	// Muse's launcher updates in the background, and Run would kill that update
+	// when the probe exits. Leave updates to real Muse runs.
+	cmd.Env = append(config.WithoutAPIKeyEnvVars(os.Environ()), "MUSE_NO_AUTO_UPDATE=1")
 	var output strings.Builder
 	cmd.Stdout, cmd.Stderr = &output, &output
-	if err := ownedprocess.Run(ctx, cmd); err != nil {
+	err := ownedprocess.Run(ctx, cmd)
+	if err == nil {
+		err = ctx.Err() // Run can succeed when ctx ends during its cleanup.
+	}
+	if err != nil {
 		return "", fmt.Errorf("read %s version: %w", agent, err)
 	}
 	return parseProviderVersion(agent, output.String())

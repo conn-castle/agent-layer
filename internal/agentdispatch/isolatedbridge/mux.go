@@ -64,6 +64,19 @@ const (
 	isolatedChildKillGrace       = 500 * time.Millisecond
 )
 
+// CheckExecutable restricts container entrypoints to the image's al binary.
+func CheckExecutable() error {
+	// On Linux /proc/self/exe already resolves symlinks.
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe != BinaryPath {
+		return fmt.Errorf("isolated commands may only run from %s", BinaryPath)
+	}
+	return nil
+}
+
 // Config locates the container directories the bridge stages.
 type Config struct {
 	HomeDir         string

@@ -1425,12 +1425,18 @@ echo '{"type":"turn.completed"}'`, false)
 func TestVersionProbeStopsDescendants(t *testing.T) {
 	dir := t.TempDir()
 	pidFile, probe := filepath.Join(dir, "helper.pid"), filepath.Join(dir, "codex")
+	requireStopped := func(pid int) {
+		t.Helper()
+		status, err := processAlive(pid)
+		require.NoError(t, err)
+		require.Equal(t, processStatusDead, status)
+	}
 	script := fmt.Sprintf("#!/bin/sh\nsleep 60 &\necho $! > %q\necho codex 1.2.3\n", pidFile)
 	writeExecutable(t, probe, script)
 	got, err := providerVersion(probe, AgentCodex)
 	require.NoError(t, err)
 	require.Equal(t, "1.2.3", got)
-	waitForProviderProcessExit(t, waitForProviderChildPID(t, pidFile))
+	requireStopped(waitForProviderChildPID(t, pidFile))
 
 	writeExecutable(t, probe, script+"wait\n")
 	mustNoErr(t, os.Remove(pidFile))
@@ -1444,22 +1450,23 @@ func TestVersionProbeStopsDescendants(t *testing.T) {
 	pid := waitForProviderChildPID(t, pidFile)
 	cancel()
 	require.ErrorIs(t, <-failed, context.Canceled)
-	waitForProviderProcessExit(t, pid)
+	requireStopped(pid)
 }
 
 func TestAPIKeyVersionProbe(t *testing.T) {
 	const otherKey = "fixture-version-key"
-	// Version probes must strip billing keys and never echo unparseable output verbatim.
+	// Version probes must strip billing keys, never start a Muse update and
+	// never echo unparseable output verbatim.
 	t.Setenv("AL_CODEX_API_KEY", otherKey)
 	t.Setenv("OPENAI_API_KEY", otherKey)
 	probeDir := t.TempDir()
 	probeEnvFile := filepath.Join(probeDir, "seen.env")
 	probeStub := filepath.Join(probeDir, "codex-probe")
-	writeExecutable(t, probeStub, fmt.Sprintf("#!/bin/sh\nprintf '%%s,%%s' \"$AL_CODEX_API_KEY\" \"$OPENAI_API_KEY\" > %q\necho \"raw=sentinel-probe-secret\"\n", probeEnvFile))
+	writeExecutable(t, probeStub, fmt.Sprintf("#!/bin/sh\nprintf '%%s,%%s,%%s' \"$AL_CODEX_API_KEY\" \"$OPENAI_API_KEY\" \"$MUSE_NO_AUTO_UPDATE\" > %q\necho \"raw=sentinel-probe-secret\"\n", probeEnvFile))
 	if _, verErr := providerVersion(probeStub, AgentCodex); verErr == nil || strings.Contains(verErr.Error(), otherKey) || strings.Contains(verErr.Error(), "sentinel-probe-secret") {
 		t.Fatalf("providerVersion leaked probe output or key: %v", verErr)
 	}
-	if seen, readErr := os.ReadFile(probeEnvFile); readErr != nil || string(seen) != "," { // #nosec G304 -- test-owned fixture output.
-		t.Fatalf("providerVersion child saw billing env = %q (err=%v)", seen, readErr)
+	if seen, readErr := os.ReadFile(probeEnvFile); readErr != nil || string(seen) != ",,1" { // #nosec G304 -- test-owned fixture output.
+		t.Fatalf("providerVersion child environment = %q (err=%v)", seen, readErr)
 	}
 }
