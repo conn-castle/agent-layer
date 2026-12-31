@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -66,18 +65,10 @@ func writeAntigravitySettings(sys system, root string, project *config.ProjectCo
 	if err != nil {
 		return fmt.Errorf("merge Antigravity settings %s: %w", path, err)
 	}
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return fmt.Errorf(messages.SyncMarshalAntigravitySettingsFailedFmt, err)
-	}
-	data = append(data, '\n')
 	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(path), err)
 	}
-	if err := sys.WriteFileAtomic(path, data, antigravitySettingsFileMode(sys, path)); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
-	return nil
+	return writeGeneratedJSON(sys, path, settings, antigravitySettingsFileMode(sys, path), messages.SyncMarshalAntigravitySettingsFailedFmt)
 }
 
 // mergeAntigravitySettings overlays the Agent Layer-managed projection (model,
@@ -180,12 +171,6 @@ func (p Policy) writeAntigravityMCPConfig(sys system, root string, project *conf
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf(messages.SyncMarshalAntigravityMCPConfigFailedFmt, err)
-	}
-	data = append(data, '\n')
-
 	path, err := antigravityMCPConfigWritePath(sys, root)
 	if err != nil {
 		return err
@@ -199,10 +184,7 @@ func (p Policy) writeAntigravityMCPConfig(sys system, root string, project *conf
 	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(path), err)
 	}
-	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
-	return nil
+	return writeGeneratedJSON(sys, path, cfg, 0o644, messages.SyncMarshalAntigravityMCPConfigFailedFmt)
 }
 
 // ensureAntigravityHome creates or tightens the repo-local --gemini_dir to

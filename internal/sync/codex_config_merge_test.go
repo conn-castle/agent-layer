@@ -278,7 +278,7 @@ notifications = true
 	if !ok {
 		t.Fatalf("expected tui table, got %#v", parsed["tui"])
 	}
-	assertStringList(t, tui["status_line"], []string{"new"})
+	require.Equal(t, []any{"new"}, tui["status_line"])
 	if got := tui["notifications"]; got != true {
 		t.Fatalf("expected tui.notifications preserved, got %#v", got)
 	}

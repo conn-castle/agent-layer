@@ -4,6 +4,15 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 )
 
+func writeCodexConfigWithCLISettings(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) error {
+	_, err := PolicyForEnv(nil).writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+	return err
+}
+
+func buildCodexManagedConfigWithSystem(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
+	return PolicyForEnv(nil).buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
+}
+
 // writeCodexConfig patches Agent Layer-owned entries in .codex/config.toml.
 func writeCodexConfig(sys system, root string, project *config.ProjectConfig) error {
 	return writeCodexConfigWithCLISettings(sys, root, project, true)

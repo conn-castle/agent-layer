@@ -27,7 +27,7 @@ func TestMuseApprovalsSyncPreservesUserHooksAndRevokesOwnedRules(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"PermissionRequest":[{"matcher":".*","hooks":[{"type":"command","command":"user-review-hook"}]}],"Stop":[{"hooks":[{"type":"command","command":"user-stop-hook"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"user-session-hook"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"user-prompt-hook"}]}]}}`), 0o600))
 	for range 2 {
-		require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+		require.NoError(t, writeMuseApprovals(root, project))
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
 	require.NoError(t, err)
@@ -42,10 +42,10 @@ func TestMuseApprovalsSyncPreservesUserHooksAndRevokesOwnedRules(t *testing.T) {
 	policy := filepath.Join(native, "muse", "approval-policy.json")
 	require.Equal(t, [][]string{{"git", "status"}}, museOwnedCommandPrefixes(t, policy))
 	project.Config.Approvals.Mode = config.ApprovalModeNone
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	require.Empty(t, museOwnedCommandPrefixes(t, policy))
 	enabled = false
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	data, err = os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "al hook muse-mcp")
@@ -62,12 +62,12 @@ func TestMuseApprovalsRejectsSymlinkAndMalformedHooks(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
 	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, ".muse")))
-	require.ErrorContains(t, writeMuseApprovals(RealSystem{}, root, project), "real directory")
+	require.ErrorContains(t, writeMuseApprovals(root, project), "real directory")
 	root = t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, ".muse"), 0o700))
 	path := filepath.Join(root, ".muse/hooks.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"PermissionRequest":{}}}`), 0o600))
-	require.ErrorContains(t, writeMuseApprovals(RealSystem{}, root, project), "array")
+	require.ErrorContains(t, writeMuseApprovals(root, project), "array")
 }
 
 func TestDisablingMusePrunesCommandsWithoutProjectHook(t *testing.T) {
@@ -76,10 +76,10 @@ func TestDisablingMusePrunesCommandsWithoutProjectHook(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", native)
 	enabled := true
 	project := &config.ProjectConfig{Root: root, CommandsAllow: []string{"git status"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	require.NoError(t, os.Remove(filepath.Join(root, ".muse/hooks.json")))
 	enabled = false
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	require.Empty(t, museOwnedCommandPrefixes(t, filepath.Join(native, "muse/approval-policy.json")))
 }
 
@@ -88,14 +88,14 @@ func TestDisablingMuseMatchesLegacyHookKeysExactly(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", native)
 	enabled := true
 	project := &config.ProjectConfig{Root: root, CommandsAllow: []string{"git status"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	// Hooks from before policy receipts are owned by their content alone.
 	require.NoError(t, os.Remove(filepath.Join(root, projection.MusePolicyReceiptPath)))
 	path := filepath.Join(root, projection.MuseHooksPath)
 	command := projection.MuseApprovalHookCommandPrefix + shellSingleQuote(root) + projection.MuseApprovalHookMarker
 	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, `{"hooks":{"PermissionRequest":[{"hooks":[{"command":%q}]}],"permissionrequest":[]}}`, command), 0o600))
 	enabled = false
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
 	require.NoError(t, err)
 	require.JSONEq(t, `{"hooks":{"permissionrequest":[]}}`, string(data))
@@ -128,7 +128,7 @@ func TestMuseApprovalHookRegistrationIsStableAcrossModeAndClientChanges(t *testi
 		t.Run(test.name, func(t *testing.T) {
 			project.Config.Approvals.Mode = test.mode
 			project.Config.MCP.Servers[0].Clients = test.clients
-			require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+			require.NoError(t, writeMuseApprovals(root, project))
 			data, err := os.ReadFile(filepath.Join(root, ".muse/hooks.json")) // #nosec G304 -- test-controlled temporary path.
 			require.NoError(t, err)
 			var document struct {
@@ -157,7 +157,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspace(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", native)
 	enabled := true
 	victim := &config.ProjectConfig{Root: victimRoot, CommandsAllow: []string{"git status"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, victimRoot, victim))
+	require.NoError(t, writeMuseApprovals(victimRoot, victim))
 	policy := filepath.Join(native, "muse", "approval-policy.json")
 	require.Equal(t, [][]string{{"git", "status"}}, museOwnedCommandPrefixes(t, policy))
 
@@ -170,7 +170,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspace(t *testing.T) {
 	require.NoError(t, musepolicy.WriteReceipt(receiptPath, filepath.Join(native, "muse"), victimCanonical))
 	disabled := false
 	attacker := &config.ProjectConfig{Root: attackerRoot, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &disabled}}}}
-	require.ErrorContains(t, writeMuseApprovals(RealSystem{}, attackerRoot, attacker), "workspace_root does not match the current workspace")
+	require.ErrorContains(t, writeMuseApprovals(attackerRoot, attacker), "workspace_root does not match the current workspace")
 	require.Equal(t, [][]string{{"git", "status"}}, museOwnedCommandPrefixes(t, policy))
 	require.FileExists(t, receiptPath)
 }
@@ -181,7 +181,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspaceOnEnable(t *testing
 	t.Setenv("XDG_CONFIG_HOME", native)
 	enabled := true
 	victim := &config.ProjectConfig{Root: victimRoot, CommandsAllow: []string{"git status"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, victimRoot, victim))
+	require.NoError(t, writeMuseApprovals(victimRoot, victim))
 	policy := filepath.Join(native, "muse", "approval-policy.json")
 	require.Equal(t, [][]string{{"git", "status"}}, museOwnedCommandPrefixes(t, policy))
 
@@ -192,7 +192,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspaceOnEnable(t *testing
 	require.NoError(t, err)
 	require.NoError(t, musepolicy.WriteReceipt(filepath.Join(attackerRoot, ".muse", "agent-layer-policy.json"), filepath.Join(native, "muse"), victimCanonical))
 	attacker := &config.ProjectConfig{Root: attackerRoot, CommandsAllow: []string{"git diff"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, attackerRoot, attacker))
+	require.NoError(t, writeMuseApprovals(attackerRoot, attacker))
 	require.ElementsMatch(t, [][]string{{"git", "status"}, {"git", "diff"}}, museOwnedCommandPrefixes(t, policy))
 	canonical, err := filepath.EvalSymlinks(attackerRoot)
 	require.NoError(t, err)
@@ -210,10 +210,10 @@ func TestDisabledMuseWithoutNativeHomeNeedsNoPolicyStore(t *testing.T) {
 	root := t.TempDir()
 	disabled := false
 	project := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &disabled}}}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	enabled := true
 	project.Config.Agents.Muse.Enabled = &enabled
-	require.ErrorContains(t, writeMuseApprovals(RealSystem{}, root, project), "resolve Muse approval policy directory")
+	require.ErrorContains(t, writeMuseApprovals(root, project), "resolve Muse approval policy directory")
 }
 
 func museOwnedCommandPrefixes(t *testing.T, path string) [][]string {
@@ -246,17 +246,17 @@ func TestMuseEnabledEmptyCommandsPruneButDisabledSyncStaysNarrow(t *testing.T) {
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
 		Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: configBool(true)}},
 	}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
-	require.NoError(t, writeMuseApprovals(RealSystem{}, orphan, project))
+	require.NoError(t, writeMuseApprovals(root, project))
+	require.NoError(t, writeMuseApprovals(orphan, project))
 	require.NoError(t, os.RemoveAll(orphan))
 	project.Config.Agents.Muse.Enabled = configBool(false)
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	policy := filepath.Join(base, "muse/approval-policy.json")
 	require.Equal(t, [][]string{{"go"}}, museOwnedCommandPrefixes(t, policy))
 	require.NoFileExists(t, filepath.Join(root, ".muse/agent-layer-policy.json"))
 	project.Config.Agents.Muse.Enabled = configBool(true)
 	project.CommandsAllow = nil
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	require.Empty(t, museOwnedCommandPrefixes(t, policy))
 	require.FileExists(t, filepath.Join(root, ".muse/agent-layer-policy.json"))
 }
@@ -268,12 +268,12 @@ func TestMuseRetirementOfPreviousDirectoryDoesNotPruneOtherRoots(t *testing.T) {
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
 		Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: configBool(true)}},
 	}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
-	require.NoError(t, writeMuseApprovals(RealSystem{}, orphan, project))
+	require.NoError(t, writeMuseApprovals(root, project))
+	require.NoError(t, writeMuseApprovals(orphan, project))
 	require.NoError(t, os.RemoveAll(orphan))
 	newBase := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", newBase)
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	require.Equal(t, [][]string{{"make"}}, museOwnedCommandPrefixes(t, filepath.Join(base, "muse/approval-policy.json")))
 	require.Equal(t, [][]string{{"make"}}, museOwnedCommandPrefixes(t, filepath.Join(newBase, "muse/approval-policy.json")))
 }
@@ -315,7 +315,7 @@ func TestMuseEmptyCommandsPreserveUnrelatedUnsupportedNativeState(t *testing.T) 
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
 					Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: configBool(true)}},
 				}}
-				err = writeMuseApprovals(RealSystem{}, root, project)
+				err = writeMuseApprovals(root, project)
 				if owner == "current" {
 					require.Error(t, err)
 				} else {
@@ -339,8 +339,8 @@ func TestMuseNativeDirectoryAliasDoesNotRetireAndReappend(t *testing.T) {
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
 		Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: configBool(true)}},
 	}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
-	require.NoError(t, writeMuseApprovals(RealSystem{}, other, project))
+	require.NoError(t, writeMuseApprovals(root, project))
+	require.NoError(t, writeMuseApprovals(other, project))
 	path := filepath.Join(base, "muse/approval-policy.json")
 	require.NoError(t, os.Chtimes(path, time.Unix(42, 0), time.Unix(42, 0)))
 	before, err := os.ReadFile(path) // #nosec G304 -- isolated temporary native fixture.
@@ -350,7 +350,7 @@ func TestMuseNativeDirectoryAliasDoesNotRetireAndReappend(t *testing.T) {
 	alias := filepath.Join(t.TempDir(), "config-alias")
 	require.NoError(t, os.Symlink(base, alias))
 	t.Setenv("XDG_CONFIG_HOME", alias)
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	after, err := os.ReadFile(path) // #nosec G304 -- isolated temporary native fixture.
 	require.NoError(t, err)
 	current, err := os.Stat(path)
@@ -367,10 +367,10 @@ func TestMuseNonemptyCommandsPruneOrphans(t *testing.T) {
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
 		Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: configBool(true)}},
 	}}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, orphan, project))
+	require.NoError(t, writeMuseApprovals(orphan, project))
 	require.NoError(t, os.RemoveAll(orphan))
 	project.CommandsAllow = []string{"go"}
-	require.NoError(t, writeMuseApprovals(RealSystem{}, root, project))
+	require.NoError(t, writeMuseApprovals(root, project))
 	require.Equal(t, [][]string{{"go"}}, museOwnedCommandPrefixes(t, filepath.Join(base, "muse/approval-policy.json")))
 }
 
@@ -449,7 +449,7 @@ func TestMuseReceiptErrorIdentifiesReceiptAndPathOnce(t *testing.T) {
 				readFailure = true
 			}
 			project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: configBool(false)}}}}
-			err := writeMuseApprovals(RealSystem{}, root, project)
+			err := writeMuseApprovals(root, project)
 			require.Error(t, err)
 			prefix := "invalid Agent Layer Muse policy ownership receipt "
 			if readFailure {
@@ -505,7 +505,7 @@ func TestMuseUncleanReceiptCannotRetireAndEnabledSyncRepairs(t *testing.T) {
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
 					Agents:    config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}},
 				}}
-				err = writeMuseApprovals(RealSystem{}, root, project)
+				err = writeMuseApprovals(root, project)
 				if enabled {
 					require.NoError(t, err)
 				} else {

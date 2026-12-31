@@ -18,6 +18,40 @@ func RunWithProject(sys system, root string, project *config.ProjectConfig) (*Re
 	return result, err
 }
 
+// Single-root forms of the workspace writers, for tests without a linked worktree.
+
+func writeClaudeSettings(sys system, root string, project *config.ProjectConfig) error {
+	return writeClaudeSettingsForWorkspace(sys, root, root, project)
+}
+
+func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string]any, error) {
+	return buildClaudeSettingsForWorkspace(root, root, project)
+}
+
+func writeClaudeStatusline(sys system, root string, project *config.ProjectConfig) error {
+	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
+}
+
+func writeInstructionShims(sys system, root string, instructions []config.InstructionFile) error {
+	return writeInstructionShimsForWorkspace(sys, root, root, instructions)
+}
+
+func buildInstructionShim(instructions []config.InstructionFile) string {
+	return buildInstructionShimWithHeader(instructionHeader, instructions)
+}
+
+func writeMuseApprovals(root string, project *config.ProjectConfig) error {
+	return writeMuseApprovalsForWorkspace(RealSystem{}, root, root, project)
+}
+
+func updateGitignore(root string) error {
+	block, err := readGitignoreBlock(RealSystem{}, root)
+	if err != nil {
+		return err
+	}
+	return updateGitignoreForWorkspace(RealSystem{}, root, block)
+}
+
 func writeGrokTrustedFolders(sys system, root string) error {
 	return Policy{}.writeGrokTrustedFoldersForWorkspace(sys, root, root)
 }
@@ -31,3 +65,11 @@ var (
 	writeMCPConfig               = Policy{}.writeMCPConfig
 	writeVSCodeMCPConfig         = Policy{}.writeVSCodeMCPConfig
 )
+
+// mcpProject returns a project whose servers are all enabled.
+func mcpProject(env map[string]string, servers ...config.MCPServer) *config.ProjectConfig {
+	for i := range servers {
+		servers[i].Enabled = new(true)
+	}
+	return &config.ProjectConfig{Config: config.Config{MCP: config.MCPConfig{Servers: servers}}, Env: env}
+}

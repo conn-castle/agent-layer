@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,198 +8,41 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/projection"
 )
-
-func TestBuildCopilotMCPConfigStdio(t *testing.T) {
-	t.Parallel()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{
-						ID:        "ripgrep",
-						Enabled:   &enabled,
-						Clients:   []string{"copilot"},
-						Transport: "stdio",
-						Command:   "npx",
-						Args:      []string{"-y", "mcp-ripgrep@0.4.0"},
-					},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	cfg, err := buildCopilotMCPConfig(project, projection.DispatchLauncherOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	entry, ok := cfg.Servers["ripgrep"]
-	if !ok {
-		t.Fatalf("expected ripgrep server entry")
-	}
-	if entry.Type != "stdio" {
-		t.Fatalf("expected type stdio, got %q", entry.Type)
-	}
-	if entry.Command != "npx" {
-		t.Fatalf("expected command npx, got %q", entry.Command)
-	}
-	if len(entry.Args) != 2 || entry.Args[0] != "-y" {
-		t.Fatalf("unexpected args: %v", entry.Args)
-	}
-	if len(entry.Tools) != 1 || entry.Tools[0] != "*" {
-		t.Fatalf("expected tools [\"*\"], got %v", entry.Tools)
-	}
-}
-
-func TestBuildCopilotMCPConfigHTTP(t *testing.T) {
-	t.Parallel()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{
-						ID:        "example",
-						Enabled:   &enabled,
-						Clients:   []string{"copilot"},
-						Transport: "http",
-						URL:       "https://example.com/mcp",
-						Headers:   map[string]string{"Authorization": "Bearer ${AL_TOKEN}"},
-					},
-				},
-			},
-		},
-		Env: map[string]string{"AL_TOKEN": "secret"},
-	}
-
-	cfg, err := buildCopilotMCPConfig(project, projection.DispatchLauncherOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	entry, ok := cfg.Servers["example"]
-	if !ok {
-		t.Fatalf("expected example server entry")
-	}
-	if entry.Type != "http" {
-		t.Fatalf("expected type http, got %q", entry.Type)
-	}
-	if entry.URL != "https://example.com/mcp" {
-		t.Fatalf("expected URL, got %q", entry.URL)
-	}
-	if entry.Headers["Authorization"] != "Bearer ${AL_TOKEN}" {
-		t.Fatalf("expected raw placeholder in headers, got %q", entry.Headers["Authorization"])
-	}
-}
-
-func TestBuildCopilotMCPConfigExcludesOtherClients(t *testing.T) {
-	t.Parallel()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{
-						ID:        "claude-only",
-						Enabled:   &enabled,
-						Clients:   []string{"claude"},
-						Transport: "stdio",
-						Command:   "tool",
-					},
-				},
-			},
-		},
-		Env: map[string]string{},
-	}
-
-	cfg, err := buildCopilotMCPConfig(project, projection.DispatchLauncherOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(cfg.Servers) != 0 {
-		t.Fatalf("expected no servers for copilot, got %d", len(cfg.Servers))
-	}
-}
 
 func TestWriteCopilotMCPConfig(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	enabled := true
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{
-				Servers: []config.MCPServer{
-					{
-						ID:        "test",
-						Enabled:   &enabled,
-						Transport: "stdio",
-						Command:   "test-tool",
-					},
-				},
-			},
+	for name, tc := range map[string]struct {
+		project *config.ProjectConfig
+		want    string
+	}{
+		"stdio": {
+			project: mcpProject(nil, config.MCPServer{ID: "ripgrep", Clients: []string{"copilot"}, Transport: "stdio", Command: "npx", Args: []string{"-y", "mcp-ripgrep@0.4.0"}}),
+			want:    `{"mcpServers":{"ripgrep":{"type":"stdio","command":"npx","args":["-y","mcp-ripgrep@0.4.0"],"tools":["*"]}}}`,
 		},
-		Env: map[string]string{},
-	}
-
-	sys := &RealSystem{}
-	if err := writeCopilotMCPConfig(sys, root, project); err != nil {
-		t.Fatalf("writeCopilotMCPConfig error: %v", err)
-	}
-
-	path := filepath.Join(root, ".copilot", "mcp-config.json")
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("failed to read generated file: %v", err)
-	}
-
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
-
-	servers, ok := result["mcpServers"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected mcpServers object, got %T", result["mcpServers"])
-	}
-	if _, ok := servers["test"]; !ok {
-		t.Fatalf("expected test server in mcpServers")
-	}
-}
-
-func TestWriteCopilotMCPConfigEmptyServersKeepsTopLevelKey(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			MCP: config.MCPConfig{},
+		"http keeps header placeholders": {
+			project: mcpProject(map[string]string{"AL_TOKEN": "secret"}, config.MCPServer{
+				ID: "example", Clients: []string{"copilot"}, Transport: "http", URL: "https://example.com/mcp",
+				Headers: map[string]string{"Authorization": "Bearer ${AL_TOKEN}"},
+			}),
+			want: `{"mcpServers":{"example":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${AL_TOKEN}"},"tools":["*"]}}}`,
 		},
-		Env: map[string]string{},
-	}
-
-	if err := writeCopilotMCPConfig(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeCopilotMCPConfig error: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(root, ".copilot", "mcp-config.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("failed to read generated file: %v", err)
-	}
-
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
-	servers, ok := result["mcpServers"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected mcpServers object, got %T", result["mcpServers"])
-	}
-	if len(servers) != 0 {
-		t.Fatalf("expected no servers, got %d", len(servers))
+		"server for every client": {
+			project: mcpProject(nil, config.MCPServer{ID: "test", Transport: "stdio", Command: "test-tool"}),
+			want:    `{"mcpServers":{"test":{"type":"stdio","command":"test-tool","tools":["*"]}}}`,
+		},
+		"other clients excluded": {
+			project: mcpProject(nil, config.MCPServer{ID: "claude-only", Clients: []string{"claude"}, Transport: "stdio", Command: "tool"}),
+			want:    `{"mcpServers":{}}`,
+		},
+		"no servers keeps top-level key": {project: mcpProject(nil), want: `{"mcpServers":{}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			require.NoError(t, writeCopilotMCPConfig(RealSystem{}, root, tc.project))
+			require.JSONEq(t, tc.want, readTestFile(t, filepath.Join(root, ".copilot", "mcp-config.json")))
+		})
 	}
 }
 

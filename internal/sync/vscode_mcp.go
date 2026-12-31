@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 
@@ -30,56 +29,30 @@ func (p Policy) writeVSCodeMCPConfig(sys system, root string, project *config.Pr
 		return err
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf(messages.SyncMarshalVSCodeMCPConfigFailedFmt, err)
-	}
-	data = append(data, '\n')
-
 	path := filepath.Join(root, projection.VSCodeMCPConfigPath)
 	if _, err := ensureRealDirectory(sys, filepath.Dir(path)); err != nil {
 		return fmt.Errorf("prepare VS Code MCP directory: %w", err)
 	}
-	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
-
-	return nil
+	return writeGeneratedJSON(sys, path, cfg, 0o644, messages.SyncMarshalVSCodeMCPConfigFailedFmt)
 }
 
 func buildVSCodeMCPConfig(project *config.ProjectConfig, options projection.DispatchLauncherOptions) (*vscodeMCPConfig, error) {
-	cfg := &vscodeMCPConfig{
-		Servers: make(map[string]vscodeMCPServer),
-	}
-
-	// Transform to VS Code env syntax - VS Code resolves ${env:VAR} at runtime.
-	resolved, err := projection.EffectiveMCPServersForRoots(
-		project.Config,
-		project.PlaceholderEnv(),
-		projection.ClientVSCode,
-		project.Root,
-		projection.ClientPlaceholderResolver("${env:%s}"),
-		options,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, server := range resolved {
+	// VS Code resolves ${env:VAR} at runtime.
+	servers, err := buildMCPServers(project, projection.ClientVSCode, "${env:%s}", options, func(server projection.ResolvedMCPServer) vscodeMCPServer {
 		entry := vscodeMCPServer{
 			Type:    server.Transport,
 			URL:     server.URL,
 			Headers: server.Headers,
 			Env:     server.Env,
 		}
-
 		if server.Transport == config.TransportStdio {
 			entry.Command = server.Command
 			entry.Args = server.Args
 		}
-
-		cfg.Servers[server.ID] = entry
+		return entry
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	return cfg, nil
+	return &vscodeMCPConfig{Servers: servers}, nil
 }

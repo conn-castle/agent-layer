@@ -349,7 +349,7 @@ func TestUpdateGitignoreValidationError(t *testing.T) {
 		t.Fatalf("write gitignore.block: %v", err)
 	}
 
-	if err := updateGitignore(RealSystem{}, root); err == nil {
+	if err := updateGitignore(root); err == nil {
 		t.Fatal("expected updateGitignore validation error")
 	}
 }

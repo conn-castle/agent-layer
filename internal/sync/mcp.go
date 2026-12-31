@@ -2,7 +2,6 @@ package sync
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -45,12 +44,6 @@ func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectC
 		return err
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf(messages.SyncMarshalMCPConfigFailedFmt, err)
-	}
-	data = append(data, '\n')
-
 	path := filepath.Join(root, projection.ProjectMCPPath)
 	mode := os.FileMode(0o644)
 	if config.IsAgentEnabled(project.Config.Agents.Muse.Enabled) {
@@ -61,11 +54,34 @@ func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectC
 			return err
 		}
 	}
-	if err := sys.WriteFileAtomic(path, data, mode); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
+	return writeGeneratedJSON(sys, path, cfg, mode, messages.SyncMarshalMCPConfigFailedFmt)
+}
 
-	return nil
+// buildMCPServers resolves one client's effective servers and maps each to that
+// client's native entry. placeholderFormat is its runtime environment syntax.
+func buildMCPServers[T any](
+	project *config.ProjectConfig,
+	client string,
+	placeholderFormat string,
+	options projection.DispatchLauncherOptions,
+	entry func(projection.ResolvedMCPServer) T,
+) (map[string]T, error) {
+	resolved, err := projection.EffectiveMCPServersForRoots(
+		project.Config,
+		project.PlaceholderEnv(),
+		client,
+		project.Root,
+		projection.ClientPlaceholderResolver(placeholderFormat),
+		options,
+	)
+	if err != nil {
+		return nil, err
+	}
+	servers := make(map[string]T, len(resolved))
+	for _, server := range resolved {
+		servers[server.ID] = entry(server)
+	}
+	return servers, nil
 }
 
 func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLauncherOptions) (*mcpConfig, error) {

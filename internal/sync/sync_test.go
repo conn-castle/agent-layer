@@ -596,7 +596,7 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateGitignore(RealSystem{}, root); err != nil {
+	if err := updateGitignore(root); err != nil {
 		t.Fatalf("absent .gitignore: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".gitignore")); !os.IsNotExist(err) {
@@ -607,7 +607,7 @@ func TestUpdateGitignoreSkipsEmptyBlockWithoutManagedMarkers(t *testing.T) {
 	if err := os.WriteFile(gitignore, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateGitignore(RealSystem{}, root); err != nil {
+	if err := updateGitignore(root); err != nil {
 		t.Fatalf("tracked .gitignore without markers: %v", err)
 	}
 	got, err := os.ReadFile(gitignore) // #nosec G304 -- test temp file.

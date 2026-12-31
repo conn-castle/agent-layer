@@ -53,13 +53,6 @@ const (
 	codexDirectOnlyToolNamespacesKey = "direct_only_tool_namespaces"
 )
 
-// writeCodexConfigWithCLISettings projects shared Codex configuration while
-// allowing callers to exclude terminal-only settings for IDE-only use.
-func writeCodexConfigWithCLISettings(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) error {
-	_, err := PolicyForEnv(nil).writeCodexConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
-	return err
-}
-
 func (p Policy) shouldWriteMainCodexHome(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, vscodeEnabled bool) bool {
 	cfg := project.Config.Agents.Codex
 	if !linkedworktree.IsLinked(configRoot, workspaceRoot) || !config.CodexLocalConfigDirEnabled(cfg) {
@@ -289,10 +282,6 @@ func requireCodexPathInRoot(sys system, root, path string) error {
 		return fmt.Errorf("resolve Codex path %s: %w", path, err)
 	}
 	return nil
-}
-
-func buildCodexManagedConfigWithSystem(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
-	return PolicyForEnv(nil).buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 }
 
 func (p Policy) buildCodexManagedConfigAtTarget(

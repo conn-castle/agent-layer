@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -76,15 +75,7 @@ func cleanClaudeChimeHook(sys system, root string) error {
 	if err := target.checkWritable(); err != nil {
 		return err
 	}
-	out, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return fmt.Errorf(messages.SyncMarshalClaudeSettingsFailedFmt, err)
-	}
-	out = append(out, '\n')
-	if err := sys.WriteFileAtomic(path, out, target.mode); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
-	return nil
+	return writeGeneratedJSON(sys, path, settings, target.mode, messages.SyncMarshalClaudeSettingsFailedFmt)
 }
 
 func removeClaudeChimeHook(settings map[string]any) (bool, error) {
