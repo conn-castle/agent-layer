@@ -146,6 +146,8 @@ type ClaudeConfig struct {
 	// Sync injects permissions.deny + a PreToolUse hook into .claude/settings.json
 	// (merged with any user agent_specific entries). nil/false leave it allowed.
 	DisableQuestionTool *bool `toml:"disable_question_tool"`
+	// DisableSyncedPlugins opts out of claude.ai plugin and skill sync in settings.local.json.
+	DisableSyncedPlugins *bool `toml:"disable_synced_plugins"`
 	// Statusline controls whether Agent Layer projects the editable
 	// .agent-layer/claude-statusline.sh source into .claude/claude-statusline.sh
 	// and wires statusLine into .claude/settings.json on sync. Nil inherits

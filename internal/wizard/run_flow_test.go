@@ -350,7 +350,7 @@ func TestPromptModels_FeatureTogglesPreSelectAndRoundTrip(t *testing.T) {
 	// Pre-selection contains exactly the enabled features (inverted from the
 	// disable-sense fields).
 	assert.ElementsMatch(t,
-		[]string{messages.WizardClaudeFeatureMemoryLabel, messages.WizardClaudeFeatureQuestionToolLabel},
+		[]string{messages.WizardClaudeFeatureMemoryLabel, messages.WizardClaudeFeatureQuestionToolLabel, messages.WizardClaudeFeaturePluginsLabel},
 		preSelected[messages.WizardClaudeFeaturesTitle],
 		"only enabled Claude features should be pre-checked")
 	assert.ElementsMatch(t,

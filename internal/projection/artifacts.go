@@ -15,6 +15,7 @@ const (
 	AntigravityMigratedMCPConfigPath = ".agy/config/mcp_config.json"
 	AntigravitySettingsPath          = ".agy/antigravity-cli/settings.json"
 	ClaudeSettingsPath               = ".claude/settings.json"
+	ClaudeLocalSettingsPath          = ".claude/settings.local.json"
 	ClaudeSkillsDir                  = ".claude/skills"
 	CodexConfigPath                  = ".codex/config.toml"
 	CodexRulesPath                   = ".codex/rules/default.rules"

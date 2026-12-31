@@ -279,6 +279,7 @@ func initializeChoices(cfg *config.ProjectConfig) (*Choices, error) {
 		// lingering legacy entry.
 		choices.ClaudeDisableQuestionTool = readClaudeQuestionToolDisabledLegacy(claudeAgentSpecific)
 	}
+	choices.ClaudeDisableSyncedPlugins = config.IsAgentEnabled(cfg.Config.Agents.Claude.DisableSyncedPlugins)
 	if cfg.Config.Agents.Codex.LocalConfigDir != nil {
 		choices.CodexLocalConfigDir = *cfg.Config.Agents.Codex.LocalConfigDir
 	}
@@ -661,6 +662,8 @@ func promptEnabledAgents(ui UI, choices *Choices) error {
 		choices.ClaudeDisableConnectorsTouched = false
 		choices.ClaudeDisableQuestionTool = false
 		choices.ClaudeDisableQuestionToolTouched = false
+		choices.ClaudeDisableSyncedPlugins = false
+		choices.ClaudeDisableSyncedPluginsTouched = false
 	}
 	if !choices.EnabledAgents[AgentGrok] {
 		choices.GrokLocalConfigDir = false
@@ -749,15 +752,13 @@ func promptModels(ui UI, choices *Choices) error {
 		choices.ClaudeLocalConfigDir = claudeLocalConfigDir
 		choices.ClaudeLocalConfigDirTouched = true
 
-		// Per-feature toggles as one multi-select. Checked = keep the feature
-		// enabled (Claude Code's native default); unchecking sets the disable-sense
-		// field. Both Claude and Claude (VS Code) write .claude/settings.json, so
-		// these are offered whenever either is enabled.
+		// Checked features keep Claude Code's native defaults.
 		if err := promptFeatureToggles(ui, messages.WizardClaudeFeaturesTitle, []featureToggle{
 			{label: messages.WizardClaudeFeatureIDEReadingLabel, field: &choices.ClaudeDisableIDEReading, touched: &choices.ClaudeDisableIDEReadingTouched},
 			{label: messages.WizardClaudeFeatureMemoryLabel, field: &choices.ClaudeDisableMemory, touched: &choices.ClaudeDisableMemoryTouched},
 			{label: messages.WizardClaudeFeatureConnectorsLabel, field: &choices.ClaudeDisableConnectors, touched: &choices.ClaudeDisableConnectorsTouched},
 			{label: messages.WizardClaudeFeatureQuestionToolLabel, field: &choices.ClaudeDisableQuestionTool, touched: &choices.ClaudeDisableQuestionToolTouched},
+			{label: messages.WizardClaudeFeaturePluginsLabel, field: &choices.ClaudeDisableSyncedPlugins, touched: &choices.ClaudeDisableSyncedPluginsTouched},
 		}); err != nil {
 			return err
 		}

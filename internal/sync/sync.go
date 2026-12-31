@@ -394,6 +394,16 @@ func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspace
 			func() error { return cleanClaudeHerdRHook(sys, workspaceRoot) },
 		)
 	}
+	if claudeEnabled && config.IsAgentEnabled(agents.Claude.DisableSyncedPlugins) {
+		// Reject a linked .claude before earlier steps can write through it.
+		path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
+		if err := requireRealParents(sys, workspaceRoot, path, messages.SyncClaudeLocalSettingsDirConflictFmt); err != nil {
+			return nil, err
+		}
+		projectFiles(func() error { return disableClaudeSyncedPlugins(sys, workspaceRoot) }, projection.ClaudeLocalSettingsPath)
+	} else {
+		steps = append(steps, func() error { return cleanClaudeSyncedPlugins(sys, workspaceRoot) })
+	}
 
 	// The native project MCP file is shared by Claude and Muse. Remove only
 	// tracked entries from the historical Muse settings, retaining user state.

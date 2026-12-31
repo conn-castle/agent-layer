@@ -71,7 +71,7 @@ func writeAntigravitySettings(sys system, root string, project *config.ProjectCo
 	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(path), err)
 	}
-	return writeGeneratedJSON(sys, path, data, antigravitySettingsFileMode(sys, path))
+	return writeGeneratedJSON(sys, path, data, userSettingsFileMode(sys, path))
 }
 
 // mergeAntigravitySettings overlays the Agent Layer-managed projection (model,
@@ -95,17 +95,6 @@ func mergeAntigravitySettings(existing, desired map[string]any) (map[string]any,
 		return nil, err
 	}
 	return merged, nil
-}
-
-// antigravitySettingsFileMode preserves the existing settings.json permission
-// bits when the file is already a regular file, falling back to owner-only
-// 0o600 for a newly created file so native trust or approval state is never
-// written with widened permissions.
-func antigravitySettingsFileMode(sys system, path string) os.FileMode {
-	if info, err := sys.Lstat(path); err == nil && info.Mode().IsRegular() {
-		return info.Mode().Perm()
-	}
-	return 0o600
 }
 
 // overlayAntigravityManagedMap recursively overlays the managed desired map onto

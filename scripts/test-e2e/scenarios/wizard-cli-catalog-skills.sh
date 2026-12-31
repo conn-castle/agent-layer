@@ -29,7 +29,8 @@ run_scenario_wizard_cli_catalog_skills() {
       "IDE open-file reading",
       "Auto-memory",
       "claude.ai connectors",
-      "AskUserQuestion tool"
+      "AskUserQuestion tool",
+      "claude.ai plugins and skills"
     ],
     "Enable skills": [
       "Skill sync (import and update skills from Git)"

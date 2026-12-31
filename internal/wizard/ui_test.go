@@ -18,6 +18,7 @@ func TestHuhUI_MultiSelectLongTitleRendersOptions(t *testing.T) {
 		messages.WizardClaudeFeatureMemoryLabel,
 		messages.WizardClaudeFeatureConnectorsLabel,
 		messages.WizardClaudeFeatureQuestionToolLabel,
+		messages.WizardClaudeFeaturePluginsLabel,
 	}
 	selected := append([]string(nil), options...)
 	ui := &HuhUI{isTerminal: func() bool { return true }}

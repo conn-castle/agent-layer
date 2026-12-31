@@ -1,7 +1,9 @@
 package sync
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -35,6 +37,80 @@ func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot strin
 
 	path := filepath.Join(workspaceRoot, projection.ClaudeSettingsPath)
 	return writeGeneratedJSON(sys, path, data, 0o644)
+}
+
+const claudeManagedSettingsKey = "agentLayerManagedSettings"
+
+var claudeSyncedPluginKeys = []string{"syncClaudeAiPlugins", "syncClaudeAiSkills"}
+
+// Claude ignores these keys in shared settings.json. Record the value each
+// change replaces in settings.local.json (null if absent) so cleanup restores it.
+func disableClaudeSyncedPlugins(sys system, workspaceRoot string) error {
+	path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
+	if err := requireRealParents(sys, workspaceRoot, path, messages.SyncClaudeLocalSettingsDirConflictFmt); err != nil {
+		return err
+	}
+	settings, err := readJSONObjectFile(sys, path, "Claude local settings")
+	if err != nil {
+		return err
+	}
+	previous, _ := settings[claudeManagedSettingsKey].(map[string]any)
+	if previous == nil {
+		previous = make(map[string]any)
+	}
+	changed := false
+	for _, key := range claudeSyncedPluginKeys {
+		if settings[key] == false {
+			continue
+		}
+		previous[key] = settings[key]
+		settings[key] = false
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	settings[claudeManagedSettingsKey] = previous
+	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(path), err)
+	}
+	return writeJSONObjectFile(sys, path, settings, userSettingsFileMode(sys, path))
+}
+
+// Leave unmanaged files and subsequent user edits alone.
+func cleanClaudeSyncedPlugins(sys system, workspaceRoot string) error {
+	path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
+	data, err := readCleanupFile(sys, workspaceRoot, path)
+	if err != nil || !bytes.Contains(data, []byte(`"`+claudeManagedSettingsKey+`"`)) {
+		return err
+	}
+	settings, err := decodeJSONObject(data)
+	if err != nil {
+		return fmt.Errorf("decode Claude local settings %s: %w", path, err)
+	}
+	previous, ok := settings[claudeManagedSettingsKey].(map[string]any)
+	if !ok {
+		return nil
+	}
+	for _, key := range claudeSyncedPluginKeys {
+		value, managed := previous[key]
+		if !managed || settings[key] != false {
+			continue
+		}
+		if value == nil {
+			delete(settings, key)
+		} else {
+			settings[key] = value
+		}
+	}
+	delete(settings, claudeManagedSettingsKey)
+	if len(settings) == 0 {
+		if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
+		}
+		return nil
+	}
+	return writeJSONObjectFile(sys, path, settings, userSettingsFileMode(sys, path))
 }
 
 func buildClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) (map[string]any, error) {

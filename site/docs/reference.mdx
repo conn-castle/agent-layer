@@ -134,6 +134,8 @@ enabled = true
 # Login credential isolation depends on the platform: macOS uses Keychain,
 # while Linux and Windows store .credentials.json under CLAUDE_CONFIG_DIR.
 # local_config_dir = false
+# Disable only plugins and skills synced from claude.ai.
+# disable_synced_plugins = true
 # Optional agent-specific passthrough config for Claude (arbitrary JSON keys).
 # Object values are deep-merged into .claude/settings.json; arrays and scalar values are replaced at their key.
 # Overlapping managed keys, such as permissions.allow, override Agent Layer-managed
@@ -355,6 +357,12 @@ Relative `CODEX_HOME` and `CLAUDE_CONFIG_DIR` overrides resolve from the directo
 Home comparisons recognize root symlink aliases even before the home exists. Case-only aliases match only when existing filesystem objects establish identity; a case-only spelling of a missing home leaf is unsupported until the home exists. New `.codex` homes use `0700`; existing `.codex` modes are preserved. Sync does not create `.claude-config` (Claude owns it), and `.claude`/`.grok` project directories are separate from credential homes.
 
 HerdR captures the effective absolute provider home for Codex, Claude, and Grok before handoff and includes it in the recovery command. Recovery keeps that home across working-directory changes; an unset override remains unset. Older launch records without a home retain their previous recovery behavior until relaunched.
+
+**claude.ai plugins and skills**
+
+Set `agents.claude.disable_synced_plugins = true` or uncheck **claude.ai plugins and skills** in `al wizard` to stop loading account-synced plugins and skills. Built-ins, marketplace installations and `~/.claude/settings.json` stay untouched.
+
+With either `local_config_dir` setting, `al sync` sets `syncClaudeAiPlugins` and `syncClaudeAiSkills` to `false` in `.claude/settings.local.json`. Claude Code ignores these keys in the shared `.claude/settings.json` written by `agent_specific`. Sync records the previous value of each key it changes in `agentLayerManagedSettings`. Unset the option or disable both Claude agents to restore those values and delete the file if empty. Sync preserves other settings and existing opt-outs. A symlinked `.claude` blocks writes and skips cleanup.
 
 **Grok memory, permissions, and sandbox**
 

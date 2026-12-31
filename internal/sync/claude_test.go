@@ -236,6 +236,68 @@ func TestWriteClaudeSettings(t *testing.T) {
 		readFileForTest(t, filepath.Join(root, ".claude", "settings.json")))
 }
 
+func TestSyncClaudeSyncedPlugins(t *testing.T) {
+	t.Parallel()
+	root, project := loadSyncFixtureProject(t)
+	path := filepath.Join(root, ".claude", "settings.local.json")
+	agents := &project.Config.Agents
+	syncWith := func(disable *bool) {
+		t.Helper()
+		agents.Claude.DisableSyncedPlugins = disable
+		_, err := RunWithProject(RealSystem{}, root, project)
+		require.NoError(t, err)
+	}
+	const off = `"syncClaudeAiPlugins":false,"syncClaudeAiSkills":false`
+	const owned = `{` + off + `,"agentLayerManagedSettings":{"syncClaudeAiPlugins":null,"syncClaudeAiSkills":null}}`
+	syncWith(nil)
+	require.NoFileExists(t, path)
+	syncWith(new(true))
+	require.JSONEq(t, owned, readTestFile(t, path))
+	syncWith(new(false))
+	require.NoFileExists(t, path)
+
+	const user = `"permissions":{"allow":["Bash(ls:*)"]},"syncClaudeAiSkills":false`
+	for _, tc := range []struct{ before, disabled string }{
+		{`{` + user + `}`, `{` + user + `,"syncClaudeAiPlugins":false,"agentLayerManagedSettings":{"syncClaudeAiPlugins":null}}`},
+		{`{"syncClaudeAiPlugins":true}`, `{` + off + `,"agentLayerManagedSettings":{"syncClaudeAiPlugins":true,"syncClaudeAiSkills":null}}`},
+		{`{` + off + `}`, `{` + off + `}`},
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(tc.before), 0o600))
+		syncWith(new(true))
+		syncWith(new(true))
+		require.JSONEq(t, tc.disabled, readTestFile(t, path))
+		syncWith(nil)
+		require.JSONEq(t, tc.before, readTestFile(t, path))
+	}
+
+	// Disabling both agents should also clean up, preserving later user edits.
+	edited := strings.Replace(owned, "false", "true", 1)
+	require.NoError(t, os.WriteFile(path, []byte(edited), 0o600))
+	agents.Claude.Enabled, agents.ClaudeVSCode.Enabled = new(false), new(false)
+	syncWith(new(true))
+	require.JSONEq(t, `{"syncClaudeAiPlugins":true}`, readTestFile(t, path))
+}
+
+func TestClaudeSyncedPluginsUnsafeSettings(t *testing.T) {
+	linked, project := loadSyncFixtureProject(t)
+	blocked, malformed, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	const owned = `{"syncClaudeAiPlugins":false,"agentLayerManagedSettings":{"syncClaudeAiPlugins":null}}`
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "settings.local.json"), []byte(owned), 0o600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(linked, ".claude")))
+	require.NoError(t, os.WriteFile(filepath.Join(blocked, ".claude"), nil, 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(malformed, ".claude"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(malformed, ".claude", "settings.local.json"), []byte("{"), 0o600))
+	before := testutil.SnapshotEvidence(t, outside, blocked, malformed)
+	for _, root := range []string{linked, blocked, malformed} {
+		require.NoError(t, cleanClaudeSyncedPlugins(RealSystem{}, root))
+		require.ErrorContains(t, disableClaudeSyncedPlugins(RealSystem{}, root), filepath.Join(root, ".claude"))
+	}
+	project.Config.Agents.Claude.DisableSyncedPlugins = new(true)
+	_, err := RunWithProject(RealSystem{}, linked, project)
+	require.ErrorContains(t, err, "disable_synced_plugins requires "+filepath.Join(linked, ".claude"))
+	require.Equal(t, before, testutil.SnapshotEvidence(t, outside, blocked, malformed))
+}
+
 func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
