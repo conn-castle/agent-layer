@@ -13,9 +13,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const (
@@ -397,11 +399,17 @@ func addDispatchPromptFlags(cmd *cobra.Command, prompt *string, promptFile *stri
 
 func newDispatchWorkerCmd(deps cliDeps) *cobra.Command {
 	var root, runID string
+	var leaseFD int
 	cmd := &cobra.Command{
-		Use:    "__dispatch-worker",
+		Use:    agentdispatch.WorkerCommand,
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
+			// Adopt first: until then, child processes would inherit the lease.
+			imagelease.AdoptFD(leaseFD)
+			if err := versiondispatch.ConfigureDevelopmentEnvironment(versiondispatch.RealSystem{}); err != nil {
+				return err
+			}
 			gate := os.NewFile(3, "dispatch-worker-gate")
 			if gate == nil {
 				return errors.New("dispatch worker gate is unavailable")
@@ -412,6 +420,7 @@ func newDispatchWorkerCmd(deps cliDeps) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&root, "root", "", "")
 	cmd.Flags().StringVar(&runID, "run", "", "")
+	cmd.Flags().IntVar(&leaseFD, "lease-fd", 0, "")
 	_ = cmd.MarkFlagRequired("root")
 	_ = cmd.MarkFlagRequired("run")
 	return cmd

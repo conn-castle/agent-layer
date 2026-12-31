@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -26,20 +27,12 @@ import (
 func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	base := t.TempDir()
 	root := writeLauncherProject(t, filepath.Join(base, "repo"))
-	installDir, cacheDir, home := filepath.Join(base, "install"), filepath.Join(base, "cache"), filepath.Join(base, "home")
-	for _, dir := range []string{installDir, home} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	installDir, cacheDir, home := t.TempDir(), t.TempDir(), t.TempDir()
 	installed := filepath.Join(installDir, "al")
 	build := exec.Command("go", "build", "-ldflags=-X main.Version=1.2.3", "-o", installed, ".") // #nosec G204 -- test build of this package.
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, output)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.2.3\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	output, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.2.3\n"), 0o600))
 	env := []string{"HOME=" + home, "PATH=" + installDir + ":/usr/bin:/bin", versiondispatch.EnvNoNetwork + "=1", versiondispatch.EnvCacheDir + "=" + cacheDir}
 	runLauncherAL(t, root, env, installed, "sync")
 	command, args := codexDispatchLauncher(t, readGeneratedLauncherConfig(t, root))
@@ -50,23 +43,32 @@ func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "image-test", Version: "test"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.Close() })
 
 	data, err := os.ReadFile(installed) // #nosec G304 -- test-built executable.
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	sum := sha256.Sum256(data)
 	want := filepath.Join(cacheDir, "images", hex.EncodeToString(sum[:]), "al")
-	if got := processImage(t, cmd.Process.Pid); got != resolveTestPath(t, want) {
-		t.Fatalf("pinned server runs %q, want image copy %q", got, want)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(cacheDir, "versions")); len(entries) != 0 {
-		t.Fatalf("image handoff wrote the versions cache: %v", entries)
-	}
+	require.Equal(t, resolveTestPath(t, want), processImage(t, cmd.Process.Pid))
+	entries, _ := os.ReadDir(filepath.Join(cacheDir, "versions"))
+	require.Empty(t, entries, "image handoff wrote the versions cache")
+
+	// Pass two valid copies. Startup Git must see fd 4 still open and only
+	// the explicitly selected fd 5 closed, even with the real worker argv.
+	lease, err := os.Open(want + ".lease") // #nosec G304,G703 -- test image lease.
+	require.NoError(t, err)
+	defer func() { _ = lease.Close() }()
+	require.NoError(t, os.WriteFile(filepath.Join(base, ".git"), []byte("gitdir: elsewhere\n"), 0o600))
+	git := "#!/bin/sh\nif (: <&4) 2>/dev/null && ! (: <&5) 2>/dev/null; then echo lease-closed >&2; fi\nexit 1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(installDir, "git"), []byte(git), 0o700))                                  // #nosec G306 -- test Git stub.
+	worker := exec.CommandContext(ctx, want, "__dispatch-worker", "--root", root, "--run", "unprepared", "--lease-fd", "5") // #nosec G204 -- test image.
+	worker.Dir = base
+	worker.Env = []string{"PATH=" + installDir, versiondispatch.EnvDevelopmentBypassVersionDispatch + "=1", versiondispatch.EnvDevelopmentSourceRoot + "=" + base}
+	worker.ExtraFiles = []*os.File{os.Stdin, lease, lease}
+	out, err := worker.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "lease-closed")
 }
 
 // processImage returns the executable path a running process was started from.

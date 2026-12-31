@@ -22,13 +22,8 @@ var current atomic.Pointer[os.File]
 func init() {
 	raw := os.Getenv(EnvFD)
 	_ = os.Unsetenv(EnvFD)
-	if fd, err := strconv.Atoi(raw); err == nil && fd >= 3 {
-		current.Store(adopt(fd))
-	}
-	// Workers use explicit ExtraFiles, never environment state. Adopt before
-	// command initialization can launch any other process.
-	if current.Load() == nil && len(os.Args) > 1 && os.Args[1] == "__dispatch-worker" {
-		current.Store(adopt(4))
+	if fd, err := strconv.Atoi(raw); err == nil {
+		AdoptFD(fd)
 	}
 }
 
@@ -55,24 +50,29 @@ func Owned(info os.FileInfo) bool {
 	return ok && int64(stat.Uid) == int64(os.Geteuid())
 }
 
-func adopt(fd int) *os.File {
+// AdoptFD retains the running image's inherited lease before any children start.
+// Unverified descriptors are left untouched.
+func AdoptFD(fd int) {
+	if fd < 3 || Current() != nil {
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil || !validFor(fd, exe) {
-		return nil
+		return
 	}
 	// Until identity is proven this is a borrowed, untrusted descriptor. Do not
 	// wrap it, change flags, flock it or close it on the rejection path.
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
 		_ = unix.Close(fd) // Identity proved ownership; never leave an orphan.
-		return nil
+		return
 	}
 	// Reassert the shared lock, including when a matching but unlocked fd was
 	// supplied. Never retain an unprotected descriptor.
 	if unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB) != nil {
 		_ = unix.Close(fd)
-		return nil
+		return
 	}
-	return os.NewFile(uintptr(fd), "image-lease")
+	Retain(os.NewFile(uintptr(fd), "image-lease"))
 }
 
 func validFor(fd int, exe string) bool {

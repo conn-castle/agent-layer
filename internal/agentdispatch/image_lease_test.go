@@ -32,7 +32,7 @@ func detachedLeaseHelper() {
 			os.Exit(2)
 		}
 	}
-	if len(os.Args) > 1 && os.Args[1] == workerCommand {
+	if len(os.Args) > 1 && os.Args[1] == WorkerCommand {
 		if imagelease.Current() == nil {
 			fail(fmt.Errorf("worker did not inherit image lease"))
 		}
@@ -207,7 +207,7 @@ func TestWorkerWithoutInheritedLeaseLeasesOwnImage(t *testing.T) {
 	gate, writer, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = writer.Close() }()
-	cmd := exec.Command(path, workerCommand)
+	cmd := exec.Command(path, WorkerCommand)
 	cmd.ExtraFiles = []*os.File{gate} // fd 4 is deliberately absent.
 	cmd.Env = append(os.Environ(), "AL_TEST_SELF_LEASE_WORKER="+t.TempDir(), "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
 	cmd.Stderr = os.Stderr
@@ -263,7 +263,7 @@ func TestUnauthorizedWorkerDoesNotAcquireOrRefreshLease(t *testing.T) {
 			defer func() { _ = gate.Close(); _ = writer.Close() }()
 			_, err = writer.Write([]byte{0})
 			require.NoError(t, err)
-			cmd := exec.Command(path, workerCommand)
+			cmd := exec.Command(path, WorkerCommand)
 			cmd.ExtraFiles = []*os.File{gate}
 			cmd.Env = append(os.Environ(), "AL_TEST_SELF_LEASE_WORKER="+t.TempDir(), "AL_TEST_UNAUTHORIZED_WORKER=1", "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
 			out, err := cmd.CombinedOutput()

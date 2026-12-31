@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -119,8 +120,11 @@ func runMain(ctx context.Context, deps cliDeps, args []string, stdout io.Writer,
 			return
 		}
 	}
-	if handleRunError(versiondispatch.ConfigureDevelopmentEnvironment(sys), stderr, exit, false) {
-		return
+	// This can run git, so a dispatch worker does it after adopting its image lease.
+	if len(args) < 2 || firstCommandArg(args[1:]) != agentdispatch.WorkerCommand {
+		if handleRunError(versiondispatch.ConfigureDevelopmentEnvironment(sys), stderr, exit, false) {
+			return
+		}
 	}
 	if handleRunError(deps.execute(ctx, deps, args, stdout, stderr), stderr, exit, false) {
 		return
@@ -169,7 +173,7 @@ func shouldBypassDispatch(args []string) bool {
 	}
 	command := firstCommandArg(args[1:])
 	// Inspect must never download or cache a pinned binary.
-	if command == inspectCommandName || command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp" {
+	if command == inspectCommandName || command == commandInit || command == commandUpdate || command == commandUpgrade || command == agentdispatch.WorkerCommand || command == "__dispatch-session-mcp" {
 		return true
 	}
 	if hasUserConfigFlag(args) && (command == commandSkills || command == instructionsCommandName) {

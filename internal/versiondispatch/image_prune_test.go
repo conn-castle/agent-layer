@@ -22,8 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 )
 
-// imageHelper runs before testing's flag parser, including for the real worker
-// argv spelling that triggers fd 4 adoption in imagelease.init.
+// imageHelper runs before testing's flag parser.
 func imageHelper() {
 	mode := os.Getenv("AL_TEST_IMAGE_HELPER")
 	if mode == "" {
@@ -135,6 +134,9 @@ func imageHelper() {
 			fail(fmt.Errorf("unrelated image acquired a lease"))
 		}
 	case "server", "worker", "absent":
+		if mode != "server" {
+			imagelease.AdoptFD(4)
+		}
 		lease := imagelease.Current()
 		if (lease != nil) != (mode != "absent") {
 			fail(fmt.Errorf("mode %s: lease = %v", mode, lease))
