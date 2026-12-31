@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -657,7 +658,8 @@ func launchDetachedWorker(root string, runID string, logPath string) (launchedWo
 	cmd.Stderr = log
 	cmd.ExtraFiles = []*os.File{gateRead}
 	if lease := imagelease.Current(); lease != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, lease) // fd 4; fd 3 remains the authorization gate.
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lease) // fd 3 remains the authorization gate.
+		cmd.Args = append(cmd.Args, "--lease-fd", strconv.Itoa(2+len(cmd.ExtraFiles)))
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

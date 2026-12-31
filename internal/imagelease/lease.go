@@ -22,13 +22,18 @@ var current atomic.Pointer[os.File]
 func init() {
 	raw := os.Getenv(EnvFD)
 	_ = os.Unsetenv(EnvFD)
-	if fd, err := strconv.Atoi(raw); err == nil && fd >= 3 {
-		current.Store(adopt(fd))
+	if fd, err := strconv.Atoi(raw); err == nil {
+		AdoptFD(fd)
 	}
-	// Workers use explicit ExtraFiles, never environment state. Adopt before
-	// command initialization can launch any other process.
-	if current.Load() == nil && len(os.Args) > 1 && os.Args[1] == "__dispatch-worker" {
-		current.Store(adopt(4))
+}
+
+// AdoptFD makes an inherited descriptor this process's lifetime lease when it is
+// the running image's own lease file. Any other descriptor is left untouched, and
+// an existing lease is kept; Current reports the outcome. Call it before starting
+// any child process: the descriptor lacks CLOEXEC until it is adopted.
+func AdoptFD(fd int) {
+	if fd >= 3 && current.Load() == nil {
+		current.Store(adopt(fd))
 	}
 }
 

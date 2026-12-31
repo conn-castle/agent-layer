@@ -14,7 +14,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// adoptEnv makes the re-executed test binary adopt fd 4 explicitly.
+const adoptEnv = "AL_TEST_ADOPT_FD"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(adoptEnv) != "" {
+		AdoptFD(4)
+	}
 	if os.Getenv("AL_TEST_BUSY_LEASE") != "" {
 		var stat unix.Stat_t
 		if Current() != nil || unix.Fstat(4, &stat) != unix.EBADF || os.Getenv(EnvFD) != "" {
@@ -59,15 +65,17 @@ func TestContendedLeaseAdoptionClosesOwnedDescriptor(t *testing.T) {
 	gate, writer, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = writer.Close() }()
-	_, err = writer.Write([]byte{'g'})
-	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "__dispatch-worker")
-	cmd.ExtraFiles = []*os.File{gate, candidate}
-	cmd.Env = append(os.Environ(), "AL_TEST_BUSY_LEASE=1", EnvFD+"=4", "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
+	for _, handoff := range []string{EnvFD, adoptEnv} {
+		_, err = writer.Write([]byte{'g'})
+		require.NoError(t, err)
+		cmd := exec.CommandContext(ctx, path)
+		cmd.ExtraFiles = []*os.File{gate, candidate}
+		cmd.Env = append(os.Environ(), "AL_TEST_BUSY_LEASE=1", handoff+"=4", "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s: %s", handoff, output)
+	}
 }
 
 // Use only raw fd operations here too: wrapping an unrelated descriptor in an
@@ -115,8 +123,8 @@ func TestRejectBorrowedDescriptorsWithoutMutation(t *testing.T) {
 	path := filepath.Join(dir, "al")
 	require.NoError(t, os.WriteFile(path, data, 0o700))         // #nosec G306,G703 -- disposable test executable.
 	require.NoError(t, os.WriteFile(path+".lease", nil, 0o600)) // #nosec G703 -- disposable test lease.
-	for _, mode := range []string{"forged handoff variable", "foreign worker fd 4"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, handoff := range []string{EnvFD, adoptEnv} {
+		t.Run(handoff, func(t *testing.T) {
 			foreign, err := os.CreateTemp(t.TempDir(), "foreign")
 			require.NoError(t, err)
 			defer func() { _ = foreign.Close() }()
@@ -132,13 +140,8 @@ func TestRejectBorrowedDescriptorsWithoutMutation(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, path)
-			cmd.Env = append(os.Environ(), "AL_TEST_BORROWED_FD=1", "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
+			cmd.Env = append(os.Environ(), "AL_TEST_BORROWED_FD=1", handoff+"=4", "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
 			cmd.ExtraFiles = []*os.File{gate, foreign}
-			if mode == "forged handoff variable" {
-				cmd.Env = append(cmd.Env, EnvFD+"=4")
-			} else {
-				cmd.Args = append(cmd.Args, "__dispatch-worker")
-			}
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, err, "%s", output)
 		})

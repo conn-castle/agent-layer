@@ -22,8 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 )
 
-// imageHelper runs before testing's flag parser, including for the real worker
-// argv spelling that triggers fd 4 adoption in imagelease.init.
+// imageHelper runs before testing's flag parser.
 func imageHelper() {
 	mode := os.Getenv("AL_TEST_IMAGE_HELPER")
 	if mode == "" {
@@ -135,6 +134,9 @@ func imageHelper() {
 			fail(fmt.Errorf("unrelated image acquired a lease"))
 		}
 	case "server", "worker", "absent":
+		if mode != "server" {
+			imagelease.AdoptFD(4) // Servers adopt through EnvFD at startup.
+		}
 		lease := imagelease.Current()
 		if (lease != nil) != (mode != "absent") {
 			fail(fmt.Errorf("mode %s: lease = %v", mode, lease))
@@ -546,7 +548,7 @@ func TestImageLeaseAcrossExecAndWorkerInheritance(t *testing.T) {
 	gate, gateWrite, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = gateWrite.Close() }()
-	worker, _ := startImageHelper(t, path, "worker", []string{"__dispatch-worker"}, []*os.File{gate, parentLease})
+	worker, _ := startImageHelper(t, path, "worker", nil, []*os.File{gate, parentLease})
 	require.NoError(t, parentLease.Close())
 	require.NoError(t, server.Process.Kill())
 	require.Error(t, server.Wait())
@@ -558,7 +560,7 @@ func TestImageLeaseAcrossExecAndWorkerInheritance(t *testing.T) {
 		if mode == "foreign" {
 			files = append(files, gateWrite)
 		}
-		child, input := startImageHelper(t, path, "absent", []string{"__dispatch-worker"}, files)
+		child, input := startImageHelper(t, path, "absent", nil, files)
 		require.NoError(t, input.Close())
 		require.NoError(t, child.Wait())
 	}

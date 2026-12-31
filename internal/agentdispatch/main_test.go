@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/imagelease"
 )
 
 // workerCommand is the hidden `al` subcommand that launchDetachedWorker runs.
@@ -130,10 +131,12 @@ func runTestWorker(args []string) int {
 	flags := flag.NewFlagSet(workerCommand, flag.ContinueOnError)
 	root := flags.String("root", "", "")
 	runID := flags.String("run", "", "")
+	leaseFD := flags.Int("lease-fd", 0, "")
 	if err := flags.Parse(args); err != nil || *root == "" || *runID == "" {
 		fmt.Fprintln(os.Stderr, "dispatch worker requires --root and --run")
 		return 2
 	}
+	imagelease.AdoptFD(*leaseFD)
 	gate := os.NewFile(3, "dispatch-worker-gate")
 	if gate == nil {
 		fmt.Fprintln(os.Stderr, "dispatch worker gate is unavailable")

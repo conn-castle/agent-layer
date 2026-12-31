@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -67,6 +70,39 @@ func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	if entries, _ := os.ReadDir(filepath.Join(cacheDir, "versions")); len(entries) != 0 {
 		t.Fatalf("image handoff wrote the versions cache: %v", entries)
 	}
+}
+
+// TestDispatchWorkerCommandAdoptsLeaseFD re-executes itself from an image path.
+// The unauthorized worker never leases its own image, so a held lease can only
+// come from the descriptor named by --lease-fd.
+func TestDispatchWorkerCommandAdoptsLeaseFD(t *testing.T) {
+	if os.Getenv("AL_TEST_WORKER_LEASE") != "" {
+		args := []string{"al", "__dispatch-worker", "--root", t.TempDir(), "--run", "unprepared", "--lease-fd", "4"}
+		err := execute(context.Background(), defaultCLIDeps(), args, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "not authorized") || imagelease.Current() == nil {
+			t.Fatalf("worker error = %v, lease = %v", err, imagelease.Current())
+		}
+		return
+	}
+	self, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(self) // #nosec G304 -- own test binary.
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "images", strings.Repeat("a", 64), "al")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, data, 0o700)) // #nosec G306,G703 -- disposable test executable.
+	lease, err := os.Create(path + ".lease")            // #nosec G304 -- disposable lease.
+	require.NoError(t, err)
+	defer func() { _ = lease.Close() }()
+	gate, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = gate.Close() }()
+	require.NoError(t, writer.Close())
+	cmd := exec.Command(path, "-test.run=^TestDispatchWorkerCommandAdoptsLeaseFD$") // #nosec G204 -- test binary re-exec.
+	cmd.Env = append(os.Environ(), "AL_TEST_WORKER_LEASE=1")
+	cmd.ExtraFiles = []*os.File{gate, lease}
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
 }
 
 // processImage returns the executable path a running process was started from.

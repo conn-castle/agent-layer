@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 )
 
 // detachedLeaseHelper exercises the production launcher from a real image
-// process; its worker checks both the gate's fd 3 and the lease's fd 4.
+// process; its worker checks both the gate's fd 3 and the --lease-fd handoff.
 func detachedLeaseHelper() {
 	dir := os.Getenv("AL_TEST_DETACHED_LEASE")
 	if dir == "" {
@@ -33,12 +34,22 @@ func detachedLeaseHelper() {
 		}
 	}
 	if len(os.Args) > 1 && os.Args[1] == workerCommand {
+		if imagelease.Current() != nil {
+			fail(fmt.Errorf("worker lease was adopted implicitly"))
+		}
+		// The launcher appends the lease flag last.
+		if os.Args[len(os.Args)-2] != "--lease-fd" {
+			fail(fmt.Errorf("worker arguments lack --lease-fd: %q", os.Args))
+		}
+		leaseFD, err := strconv.Atoi(os.Args[len(os.Args)-1])
+		fail(err)
+		imagelease.AdoptFD(leaseFD)
 		if imagelease.Current() == nil {
 			fail(fmt.Errorf("worker did not inherit image lease"))
 		}
 		gate := os.NewFile(3, "gate")
 		var token [1]byte
-		_, err := io.ReadFull(gate, token[:])
+		_, err = io.ReadFull(gate, token[:])
 		fail(err)
 		if token[0] != 1 {
 			fail(fmt.Errorf("wrong gate token"))
@@ -208,7 +219,7 @@ func TestWorkerWithoutInheritedLeaseLeasesOwnImage(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = gate.Close(); _ = writer.Close() }()
 	cmd := exec.Command(path, workerCommand)
-	cmd.ExtraFiles = []*os.File{gate} // fd 4 is deliberately absent.
+	cmd.ExtraFiles = []*os.File{gate} // The lease is deliberately absent.
 	cmd.Env = append(os.Environ(), "AL_TEST_SELF_LEASE_WORKER="+t.TempDir(), "AL_CACHE_DIR="+cache, "HOME="+t.TempDir())
 	cmd.Stderr = os.Stderr
 	input, err := cmd.StdinPipe()
