@@ -28,6 +28,17 @@ func writeVSCodeSettings(sys system, root string, project *config.ProjectConfig)
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
 
+	// Follow links as the read does, so private linked settings stay private
+	// when the merged file replaces the link.
+	mode := os.FileMode(0o644)
+	if err == nil {
+		info, err := sys.Stat(path)
+		if err != nil {
+			return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
+		}
+		mode = info.Mode().Perm()
+	}
+
 	updated, err := vscodesettings.Merge(string(existing), settings)
 	if err != nil {
 		if errors.Is(err, vscodesettings.ErrInvalidSettings) {
@@ -36,7 +47,7 @@ func writeVSCodeSettings(sys system, root string, project *config.ProjectConfig)
 		return err
 	}
 
-	if err := sys.WriteFileAtomic(path, []byte(updated), 0o644); err != nil {
+	if err := sys.WriteFileAtomic(path, []byte(updated), mode); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 

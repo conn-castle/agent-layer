@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -109,6 +110,30 @@ func TestWriteVSCodeSettings(t *testing.T) {
 		require.Contains(t, first, fmt.Sprintf("%q: %t", location, enabled))
 	}
 	require.Equal(t, first, writeVSCodeSettingsForTest(t, root, project), "re-sync must be idempotent")
+}
+
+func TestWriteVSCodeSettingsFileMode(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]os.FileMode{"new": 0o644, "direct": 0o600, "linked": 0o600} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			path := filepath.Join(root, ".vscode", "settings.json")
+			if name != "new" {
+				seedSettings(t, root, ".vscode", "{}\n")
+			}
+			if name == "linked" {
+				require.NoError(t, os.Rename(path, path+".target"))
+				require.NoError(t, os.Symlink(path+".target", path))
+			}
+			for _, sync := range []string{"first sync", "no-op re-sync"} {
+				writeVSCodeSettingsForTest(t, root, vscodeProject(config.ApprovalModeCommands, "git status"))
+				info, err := os.Lstat(path)
+				require.NoError(t, err)
+				require.Equal(t, want, info.Mode(), sync)
+			}
+		})
+	}
 }
 
 func TestVSCodeSettingsYOLO(t *testing.T) {
