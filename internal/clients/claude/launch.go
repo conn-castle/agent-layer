@@ -1,24 +1,17 @@
 package claude
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 )
-
-// execFunc is overridable for tests; on success it never returns.
-var execFunc = clients.ExecHandoff
 
 const (
 	flagModel  = "--model"
@@ -55,11 +48,15 @@ func ApplyAPIKeyEnv(env []string, key string) []string {
 
 // Launch starts the Claude Code CLI with the configured options.
 func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	return launchWithDeps(cfg, runInfo, env, passArgs, clients.HandoffDeps{})
+}
+
+func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	apiKey, err := cfg.APIKey("claude", env)
 	if err != nil {
 		return err
 	}
-	path, err := exec.LookPath(executableName)
+	path, err := deps.LookupExecutable(executableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, executableName, err)
 	}
@@ -108,20 +105,7 @@ func Launch(cfg *config.ProjectConfig, runInfo *run.Info, env []string, passArgs
 	}
 
 	argv := append([]string{executableName}, args...)
-	if cleanupSettings != nil {
-		if err := clients.RunHandoff(path, argv, env); err != nil {
-			var exitCode *clients.ExitCodeError
-			if errors.As(err, &exitCode) {
-				return err
-			}
-			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
-		}
-		return nil
-	}
-	if err := execFunc(path, argv, env); err != nil {
-		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, executableName, err)
-	}
-	return nil
+	return deps.Handoff(executableName, path, argv, env, cleanupSettings != nil)
 }
 
 // ConfigureEnvironment applies the Claude environment rules shared by
@@ -135,21 +119,9 @@ func ConfigureEnvironment(root string, env []string, cfg config.ClaudeConfig, wa
 // repo-local homes anchored to configRoot (main checkout) while resolving
 // relative shorthand and stale home guards against workspaceRoot.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
-	if cfg.LocalConfigDir == nil || !*cfg.LocalConfigDir {
-		return ClearStaleConfigDirForWorkspace(configRoot, workspaceRoot, env)
-	}
-	current, ok := clients.GetEnv(env, EnvConfigDir)
-	selection := providerhome.Select(configRoot, workspaceRoot, current, HomeDirName, ok, true)
-	if warning != nil {
-		expected := filepath.Join(configRoot, HomeDirName)
-		switch {
-		case selection.WorktreeRedirect:
-			_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvConfigDir, current, expected)
-		case selection.Foreign:
-			_, _ = fmt.Fprintf(warning, messages.ClientsClaudeConfigDirWarningFmt, current, expected)
-		}
-	}
-	return clients.SetUniqueEnv(env, EnvConfigDir, selection.Home)
+	local := cfg.LocalConfigDir != nil && *cfg.LocalConfigDir
+	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName, local, messages.ClientsClaudeConfigDirWarningFmt, warning)
+	return env
 }
 
 // ClearStaleConfigDirForWorkspace removes inherited CLAUDE_CONFIG_DIR matching

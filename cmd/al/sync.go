@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/warnings"
@@ -46,7 +46,7 @@ func newSyncCmd() *cobra.Command {
 				stderr = io.Discard
 			}
 			if roots.LinkedWorktree {
-				if notice := clients.FormatLinkedWorktreeNotice(roots); notice != "" {
+				if notice := projectroot.FormatLinkedWorktreeNotice(roots); notice != "" {
 					_, _ = fmt.Fprintln(stderr, notice)
 				}
 			}

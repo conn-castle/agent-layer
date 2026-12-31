@@ -7,6 +7,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -70,7 +71,7 @@ func TestLinkedWorktreeTrustCheckInspectsLauncherHome(t *testing.T) {
 				if !ok || launched == "" {
 					launched = defaultHome
 				}
-				if !clients.SamePath(launched, tc.want) {
+				if !providerhome.SamePath(launched, tc.want) {
 					t.Fatalf("launcher CODEX_HOME = %q, want %q", launched, tc.want)
 				}
 				// No home trusts the worktree yet, so the check names the home it read,

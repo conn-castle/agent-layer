@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -43,8 +42,6 @@ const (
 	sessionsDirName = dataDirName + "/muse/sessions"
 )
 
-var execFunc = clients.ExecHandoff
-
 // ConfigureEnvironment stores Muse sessions in the main checkout when
 // agents.muse.local_config_dir is true. Login and settings stay in user storage
 // because only XDG_CONFIG_HOME moves them, and Muse's child processes would
@@ -54,27 +51,17 @@ func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning i
 	configRoot := project.Root
 	workspaceRoot := project.EffectiveWorkspaceRoot()
 	enabled := project.Config.Agents.Muse.LocalConfigDir
-	if enabled == nil || !*enabled {
-		return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName), nil
-	}
-	current, ok := clients.GetEnv(env, EnvSessionsDir)
-	selection := providerhome.Select(configRoot, workspaceRoot, current, sessionsDirName, ok, true)
-	expected := filepath.Join(configRoot, sessionsDirName)
-	if selection.Foreign {
-		if warning != nil {
-			_, _ = fmt.Fprintf(warning, messages.ClientsMuseSessionsDirWarningFmt, current, expected)
-		}
-		return clients.SetUniqueEnv(env, EnvSessionsDir, selection.Home), nil
-	}
-	if selection.WorktreeRedirect && warning != nil {
-		_, _ = fmt.Fprintf(warning, messages.ClientsWorktreeHomeRedirectWarning, EnvSessionsDir, current, expected)
+	local := enabled != nil && *enabled
+	env, selection := clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName, local, messages.ClientsMuseSessionsDirWarningFmt, warning)
+	if !local || selection.Foreign {
+		return env, nil
 	}
 	// Pin managed aliases so the adjacent session index stays inside .muse-data.
 	dataDir := filepath.Join(configRoot, dataDirName)
 	if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
 		return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)
 	}
-	return clients.SetUniqueEnv(env, EnvSessionsDir, expected), nil
+	return clients.SetUniqueEnv(env, EnvSessionsDir, filepath.Join(configRoot, sessionsDirName)), nil
 }
 
 // BaseArgs returns common interactive Muse flags for trust and approvals.
@@ -96,12 +83,16 @@ func BaseArgs(root string, cfg config.Config) []string {
 
 // Launch replaces the current process with Muse Code for the project.
 func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string) error {
+	return launchWithDeps(project, runInfo, env, passArgs, clients.HandoffDeps{})
+}
+
+func launchWithDeps(project *config.ProjectConfig, runInfo *run.Info, env []string, passArgs []string, deps clients.HandoffDeps) error {
 	apiKey, err := project.APIKey("muse", env)
 	if err != nil {
 		return err
 	}
 
-	path, err := exec.LookPath(ExecutableName)
+	path, err := deps.LookupExecutable(ExecutableName)
 	if err != nil {
 		return fmt.Errorf(messages.ClientsExecLookupErrorFmt, ExecutableName, err)
 	}
@@ -126,8 +117,5 @@ func Launch(project *config.ProjectConfig, runInfo *run.Info, env []string, pass
 			return fmt.Errorf("prepare Muse HerdR recovery: %w", err)
 		}
 	}
-	if err := execFunc(path, append([]string{ExecutableName}, args...), env); err != nil {
-		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, ExecutableName, err)
-	}
-	return nil
+	return deps.Handoff(ExecutableName, path, append([]string{ExecutableName}, args...), env, false)
 }

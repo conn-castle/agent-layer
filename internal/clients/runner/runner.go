@@ -1,4 +1,6 @@
-package clients
+// Package runner orchestrates configuration loading, sync projection, warning
+// output, run directory creation, and interactive client launch.
+package runner
 
 import (
 	"context"
@@ -7,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
@@ -15,18 +18,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
-
-// FormatLinkedWorktreeNotice formats the short one-line linked-worktree notice
-// printed on al sync, al doctor, and agent launches (unless quiet).
-func FormatLinkedWorktreeNotice(roots projectroot.ProjectRoots) string {
-	if !roots.LinkedWorktree {
-		return ""
-	}
-	if roots.HasWorktreeConfig {
-		return fmt.Sprintf(messages.LinkedWorktreeNoticeWithConfigFmt, roots.ConfigRoot)
-	}
-	return fmt.Sprintf(messages.LinkedWorktreeNoticeFmt, roots.ConfigRoot)
-}
 
 // LaunchFunc launches a client after sync and run setup.
 type LaunchFunc func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error
@@ -58,7 +49,7 @@ func RunNoSyncForWorkspaceWithStderr(roots projectroot.ProjectRoots, name string
 	}
 
 	if roots.LinkedWorktree && stderr != nil {
-		_, _ = fmt.Fprintln(stderr, FormatLinkedWorktreeNotice(roots))
+		_, _ = fmt.Fprintln(stderr, projectroot.FormatLinkedWorktreeNotice(roots))
 	}
 
 	if project.Config.Approvals.Mode == config.ApprovalModeYOLO && stderr != nil {
@@ -84,27 +75,36 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	// Validate the small base config before opening the lock so missing or
-	// disabled projects keep their direct user-facing errors. Skill trees are
-	// loaded only once, inside the locked combined snapshot below.
+	// Validate the small base config before opening the lock so missing,
+	// invalid, or disabled projects fail without creating the lock or running
+	// import recovery/pruning. Skill trees are loaded only once, inside the
+	// locked combined snapshot below.
 	baseConfig, err := config.LoadConfigFS(os.DirFS(configRoot), configRoot, config.DefaultPaths(configRoot).ConfigPath)
 	if err != nil {
 		return err
 	}
-	if err := sync.EnsureEnabled(name, enabled(baseConfig)); err != nil {
+	if err := ensureEnabled(name, enabled(baseConfig)); err != nil {
 		return err
 	}
 	var project *config.ProjectConfig
 	var result *sync.Result
 	policy := sync.PolicyForEnv(nil)
-	err = policy.WithLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
-		if err := sync.EnsureEnabled(name, enabled(&loaded.Config)); err != nil {
+	err = policy.WithLockedProjectForWorkspace(ctx, sync.RealSystem{}, configRoot, workspaceRoot, func(loaded *config.ProjectConfig) error {
+		if err := ensureEnabled(name, enabled(&loaded.Config)); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		project = loaded
+		// Sync writes in steps without rollback. Once it starts, let it finish
+		// updating generated files and the linked worktree stamp under the lock.
 		var runErr error
-		result, runErr = policy.EnsureLockedProjectForWorkspace(context.Background(), sync.RealSystem{}, configRoot, workspaceRoot, loaded)
-		return runErr
+		result, runErr = policy.EnsureLockedProjectForWorkspace(context.WithoutCancel(ctx), sync.RealSystem{}, configRoot, workspaceRoot, loaded)
+		if runErr != nil {
+			return runErr
+		}
+		return ctx.Err()
 	})
 	if err != nil {
 		return err
@@ -114,7 +114,7 @@ func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoo
 		stderr = io.Discard
 	}
 	if roots.LinkedWorktree && stderr != nil {
-		_, _ = fmt.Fprintln(stderr, FormatLinkedWorktreeNotice(roots))
+		_, _ = fmt.Fprintln(stderr, projectroot.FormatLinkedWorktreeNotice(roots))
 	}
 	if project.Config.Warnings.VersionUpdateOnSync != nil && *project.Config.Warnings.VersionUpdateOnSync {
 		updatewarn.WarnCachedIfOutdated(ctx, currentVersion, stderr)
@@ -138,10 +138,20 @@ func loadProjectForWorkspace(configRoot, workspaceRoot, name string, enabled Ena
 	if err != nil {
 		return nil, err
 	}
-	if err := sync.EnsureEnabled(name, enabled(&project.Config)); err != nil {
+	if err := ensureEnabled(name, enabled(&project.Config)); err != nil {
 		return nil, err
 	}
 	return project, nil
+}
+
+func ensureEnabled(name string, enabled *bool) error {
+	if enabled == nil {
+		return fmt.Errorf(messages.SyncAgentEnabledFlagMissingFmt, name)
+	}
+	if !*enabled {
+		return fmt.Errorf(messages.SyncAgentDisabledFmt, name)
+	}
+	return nil
 }
 
 // launchWithRunInfo prepares the run info and environment before launching.
@@ -151,7 +161,7 @@ func launchWithRunInfo(root string, project *config.ProjectConfig, launch Launch
 		return err
 	}
 
-	env := BuildEnv(os.Environ(), project.Env, runInfo)
+	env := clients.BuildEnv(os.Environ(), project.Env, runInfo)
 
 	return launch(project, runInfo, env, args)
 }

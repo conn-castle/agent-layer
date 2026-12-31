@@ -15,6 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -168,7 +169,7 @@ func TestHomeSelectionPhysicalPathsAndDisabledCleanup(t *testing.T) {
 						if !tc.local {
 							want = filepath.Join(outside, name)
 						}
-						if !clients.SamePath(got, want) {
+						if !providerhome.SamePath(got, want) {
 							t.Fatalf("home %q became %q, want %q", tc.value, got, want)
 						}
 					}

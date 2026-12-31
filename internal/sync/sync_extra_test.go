@@ -10,23 +10,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
-func TestEnsureEnabled(t *testing.T) {
-	name := "antigravity"
-	if err := EnsureEnabled(name, nil); err == nil {
-		t.Fatalf("expected error for nil enabled")
-	}
-
-	disabled := false
-	if err := EnsureEnabled(name, &disabled); err == nil {
-		t.Fatalf("expected error for disabled")
-	}
-
-	enabled := true
-	if err := EnsureEnabled(name, &enabled); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
 func TestRunMissingConfig(t *testing.T) {
 	_, err := RunContext(t.Context(), t.TempDir())
 	if err == nil {

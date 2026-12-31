@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -436,11 +436,11 @@ func agyWindow(id string, q agyQuota, length time.Duration, state string, credit
 	if q.Pending != nil && *q.Pending {
 		state = windowPending
 	}
-	w := newWindow(id, used, length, clients.OptionalTime(q.Reset), state)
+	w := newWindow(id, used, length, jsontime.OptionalTime(q.Reset), state)
 	w.Disabled = q.Disabled
 	switch {
 	case q.Blocked != nil && *q.Blocked || q.Allowed != nil && !*q.Allowed:
-		clear := clients.OptionalTime(q.Clears)
+		clear := jsontime.OptionalTime(q.Clears)
 		if clear == nil && (q.Disabled == nil || !*q.Disabled) {
 			clear = w.ResetsAt
 		}

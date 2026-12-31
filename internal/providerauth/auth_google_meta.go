@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 )
 
 const (
@@ -94,7 +94,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 		native = s.native(lockDir, "", "")
 	}
 	return Credential{
-		token: data.Token.Access, expires: clients.OptionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
+		token: data.Token.Access, expires: jsontime.OptionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		Identity: localIdentity(agentAntigravity, data.Email, ""), UseCredits: useCredits,
 		native: native,
 	}, raw, name, Failure{}
@@ -222,7 +222,7 @@ func museCredential(s credentialSource) (Credential, Failure) {
 	}
 	auth.native = s.native(filepath.Dir(path), "XDG_CONFIG_HOME", xdg)
 	auth.token, auth.refreshable = meta.Access, meta.Refresh != ""
-	auth.expires = clients.OptionalTime(meta.Expires)
+	auth.expires = jsontime.OptionalTime(meta.Expires)
 	if auth.expires == nil {
 		auth.expires = jwtExpiry(meta.Access)
 	}

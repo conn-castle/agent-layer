@@ -7,13 +7,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/copilotcli"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
+	"github.com/conn-castle/agent-layer/internal/clients/runner"
 	"github.com/conn-castle/agent-layer/internal/clients/vscode"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -36,8 +36,8 @@ type launchSpec struct {
 	use, short, long string
 	// agent names the client in enabled/disabled errors.
 	agent   string
-	enabled clients.EnabledSelector
-	launch  clients.LaunchFunc
+	enabled runner.EnabledSelector
+	launch  runner.LaunchFunc
 	// noSync accepts --no-sync, for launchers that open VS Code.
 	noSync bool
 }
@@ -111,9 +111,9 @@ func newLaunchCmd(spec launchSpec) *cobra.Command {
 				return err
 			}
 			if noSync {
-				return clients.RunNoSyncForWorkspaceWithStderr(roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, cmd.ErrOrStderr())
+				return runner.RunNoSyncForWorkspaceWithStderr(roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, cmd.ErrOrStderr())
 			}
-			return clients.RunForWorkspaceWithStderr(cmd.Context(), roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, Version, cmd.ErrOrStderr())
+			return runner.RunForWorkspaceWithStderr(commandContext(cmd), roots, spec.agent, spec.enabled, spec.launch, quiet, passArgs, Version, cmd.ErrOrStderr())
 		},
 	}
 	if spec.noSync {

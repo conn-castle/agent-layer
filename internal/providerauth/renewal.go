@@ -15,9 +15,10 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
-	"github.com/conn-castle/agent-layer/internal/clients/claude"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
+	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
 type nativeCredential struct {
@@ -245,13 +246,13 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 		if err != nil {
 			return err
 		}
-		cmd := claude.ProbeCommand(ctx, path)
+		cmd := claudeprobe.ProbeCommand(ctx, path)
 		cmd.Dir, cmd.Env, cmd.WaitDelay = n.dir, n.env, nativeRenewalGrace
-		return errors.Join(claude.Probe(ctx, cmd, nil))
+		return errors.Join(claudeprobe.Probe(ctx, cmd, nil))
 	case agentCodex:
 		return refreshCodex(ctx, &n)
 	case agentGrok:
-		if current, ok := clients.GetEnv(n.env, grok.EnvHome); ok && clients.SamePath(current, grok.HomeDir(root)) {
+		if current, ok := clients.GetEnv(n.env, grok.EnvHome); ok && providerhome.SamePath(current, grok.HomeDir(root)) {
 			if err := grok.EnsureHome(root); err != nil {
 				return err
 			}

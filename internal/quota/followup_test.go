@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/jsontime"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 )
 
@@ -44,13 +44,13 @@ func TestQuotaCodexLockoutWireReasons(t *testing.T) {
 			require.Equal(t, ResponseComplete, out.Status)
 			result := out.Results[0]
 			assert.Equal(t, ptr(true), result.Blocked)
-			assert.Equal(t, clients.UnixSeconds(tc.clear), result.ClearsAt)
+			assert.Equal(t, jsontime.UnixSeconds(tc.clear), result.ClearsAt)
 			if tc.kind == "future_enum_value" {
 				assert.Empty(t, result.BlockReason)
 			} else {
 				assert.Equal(t, tc.kind, result.BlockReason)
 			}
-			assert.Equal(t, clients.UnixSeconds(1795716000), result.Pools[0].ClearsAt)
+			assert.Equal(t, jsontime.UnixSeconds(1795716000), result.Pools[0].ClearsAt)
 			assert.Equal(t, "codex_special", result.Pools[1].ID)
 			assert.Equal(t, "Special model", result.Pools[1].Label)
 			assert.Equal(t, result.ClearsAt, findModel(t, result, "special-model").ClearsAt)
@@ -192,13 +192,13 @@ func TestQuotaAntigravityPendingAndExplicitAdmission(t *testing.T) {
 	assert.False(t, agySummaryWindowPending(bucket))
 	w := agyWindow("test", bucket, hours5, windowFixed, ptr(true))
 	assert.Equal(t, ptr(true), w.Blocked)
-	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), w.ClearsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-12-03T12:00:00Z"), w.ClearsAt)
 	bucket.Started = ptr(false)
 	assert.True(t, agySummaryWindowPending(bucket))
 }
 
 func TestQuotaAntigravityExhaustionWithAndWithoutCredits(t *testing.T) {
-	reset := clients.ParseTime("2026-12-03T12:00:00Z")
+	reset := jsontime.ParseTime("2026-12-03T12:00:00Z")
 	bucket := agyQuota{Remaining: ptr(0.0), Reset: json.RawMessage(`"2026-12-03T12:00:00Z"`)}
 	withoutCredits := agyWindow("test", bucket, week, windowFixed, ptr(false))
 	assert.Equal(t, knownBlocked(reset), withoutCredits.Admission)
@@ -227,7 +227,7 @@ func TestQuotaClaudeRevocationAndUnknownRenewal(t *testing.T) {
 		return response(http.StatusUnauthorized, `{"error":{"code":"refresh_token_revoked"}}`)
 	})
 	out = query(t.Context(), Request{Sources: []Source{source}}, h)
-	assert.Equal(t, clients.ParseTime("2030-01-01T00:00:00Z"), out.Results[0].LoginExpiresAt)
+	assert.Equal(t, jsontime.ParseTime("2030-01-01T00:00:00Z"), out.Results[0].LoginExpiresAt)
 	assert.Equal(t, statusLoginExpired, out.Results[0].Status)
 	assert.Equal(t, credentialRevoked, out.Results[0].Reason)
 	assert.Equal(t, ptr(true), out.Results[0].Reauth)
@@ -590,7 +590,7 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 	require.Equal(t, ResponseComplete, out.Status)
 	result := out.Results[0]
 	assert.Equal(t, ptr(true), result.Blocked)
-	assert.Equal(t, clients.UnixSeconds(1795701600), result.ClearsAt)
+	assert.Equal(t, jsontime.UnixSeconds(1795701600), result.ClearsAt)
 	assert.Equal(t, "rate_limit_reached", result.BlockReason)
 	assert.Equal(t, ptr(true), result.Pools[0].Blocked)
 
@@ -600,13 +600,13 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 	assert.Equal(t, []string{agentCodex}, creditModel.Pools)
 
 	assert.Equal(t, ptr(true), findModel(t, result, "blocked-model").Blocked)
-	assert.Equal(t, clients.UnixSeconds(1795701600), findModel(t, result, "blocked-model").ClearsAt)
+	assert.Equal(t, jsontime.UnixSeconds(1795701600), findModel(t, result, "blocked-model").ClearsAt)
 	assert.Equal(t, ptr(true), findModel(t, result, "unlisted-model").Blocked)
 	assert.Equal(t, ptr(true), findModel(t, result, "available-only-model").Blocked)
 
 	specialBlocked := findModel(t, result, "special-blocked-model")
 	assert.Equal(t, ptr(true), specialBlocked.Blocked)
-	assert.Equal(t, clients.UnixSeconds(1795716000), specialBlocked.ClearsAt)
+	assert.Equal(t, jsontime.UnixSeconds(1795716000), specialBlocked.ClearsAt)
 	assert.Equal(t, []string{agentCodex, "special-blocked-pool"}, specialBlocked.Pools)
 
 	specialAllowed := findModel(t, result, "special-allowed-model")
@@ -651,19 +651,19 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 			name:    "workspace member usage limit overrides credit-backed model with reset",
 			payload: `{"account_id":"workspace-fixture","plan_type":"business","user_id":"seat1","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"rate_limit_reached_type":{"type":"workspace_member_usage_limit_reached"},"spend_control":{"reached":true,"individual_limit":{"reset_at":1795720000}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":true}}`,
 			blocked: ptr(true),
-			clear:   clients.UnixSeconds(1795720000),
+			clear:   jsontime.UnixSeconds(1795720000),
 		},
 		{
 			name:    "overage limit reached keeps credit-backed model blocked",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":true,"overage_limit_reached":true}}`,
 			blocked: ptr(true),
-			clear:   clients.UnixSeconds(1795701600),
+			clear:   jsontime.UnixSeconds(1795701600),
 		},
 		{
 			name:    "unknown lockout reason does not bypass included exhaustion",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"rate_limit_reached_type":{"type":"future_billing_restriction"},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":true}}`,
 			blocked: ptr(true),
-			clear:   clients.UnixSeconds(1795701600),
+			clear:   jsontime.UnixSeconds(1795701600),
 		},
 		{
 			name:    "omitted credit eligibility keeps credit-backed model admission unknown",
@@ -674,19 +674,19 @@ func TestQuotaCodexCreditBackedModelAdmission(t *testing.T) {
 			name:    "omitted credit eligibility still enforces independent model pool block",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[{"limit_id":"model-pool","normal_model_slug":"credit-model","rate_limit":{"allowed":false,"primary_window":{"used_percent":100,"reset_at":1795716000}}}],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}}}`,
 			blocked: ptr(true),
-			clear:   clients.UnixSeconds(1795716000),
+			clear:   jsontime.UnixSeconds(1795716000),
 		},
 		{
 			name:    "explicit has_credits false blocks credit-backed model",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":false,"available_at":1795701600,"credits_would_enable":true}},"credits":{"has_credits":false}}`,
 			blocked: ptr(true),
-			clear:   clients.UnixSeconds(1795701600),
+			clear:   jsontime.UnixSeconds(1795701600),
 		},
 		{
 			name:    "available true with credit hint does not bypass exhausted included pool",
 			payload: `{"account_id":"workspace-fixture","plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{"used_percent":100,"reset_at":1795701600}},"additional_rate_limits":[],"model_usage":{"credit-model":{"available":true,"credits_would_enable":true}},"credits":{"has_credits":true}}`,
 			blocked: ptr(true),
-			clear:   clients.UnixSeconds(1795701600),
+			clear:   jsontime.UnixSeconds(1795701600),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -808,12 +808,12 @@ func TestQuotaAntigravityNullTimestampsAndGroupMembershipOrder(t *testing.T) {
 	assert.Equal(t, []string{"model-a"}, r.Pools[0].Models)
 	assert.Equal(t, []string{"model-b"}, r.Pools[1].Models)
 	require.Len(t, r.Pools[1].Windows, 2)
-	assert.Equal(t, clients.ParseTime("2026-12-03T12:00:00Z"), r.Pools[1].Windows[0].ResetsAt)
-	assert.Equal(t, clients.ParseTime("2026-12-03T14:00:00Z"), r.Pools[1].Windows[0].ClearsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-12-03T12:00:00Z"), r.Pools[1].Windows[0].ResetsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-12-03T14:00:00Z"), r.Pools[1].Windows[0].ClearsAt)
 	modelB := findModel(t, r, "model-b")
 	assert.Equal(t, coverageComplete, modelB.Coverage)
 	assert.Equal(t, ptr(true), modelB.Blocked)
-	assert.Equal(t, clients.ParseTime("2026-12-03T14:00:00Z"), modelB.ClearsAt)
+	assert.Equal(t, jsontime.ParseTime("2026-12-03T14:00:00Z"), modelB.ClearsAt)
 }
 
 func TestQuotaAntigravityLegacyFallbackAndPoolIDUniqueness(t *testing.T) {

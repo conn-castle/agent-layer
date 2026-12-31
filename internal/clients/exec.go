@@ -2,6 +2,7 @@ package clients
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -9,7 +10,44 @@ import (
 	"syscall"
 
 	"golang.org/x/term"
+
+	"github.com/conn-castle/agent-layer/internal/messages"
 )
+
+// HandoffDeps injects executable lookup and process replacement into client
+// launchers. Zero-value fields use exec.LookPath and ExecHandoff.
+type HandoffDeps struct {
+	LookPath func(file string) (string, error)
+	Exec     func(path string, argv []string, env []string) error
+}
+
+// LookupExecutable resolves binary on PATH using deps.
+func (d HandoffDeps) LookupExecutable(binary string) (string, error) {
+	if d.LookPath != nil {
+		return d.LookPath(binary)
+	}
+	return exec.LookPath(binary)
+}
+
+// Handoff replaces the current process with path. When keepAliveForCleanup is
+// true, it instead runs path as a child via RunHandoff so the caller can remove
+// private temporary files after exit. label names the client in wrapped errors.
+func (d HandoffDeps) Handoff(label, path string, argv, env []string, keepAliveForCleanup bool) error {
+	handoff := ExecHandoff
+	if keepAliveForCleanup {
+		handoff = RunHandoff
+	} else if d.Exec != nil {
+		handoff = d.Exec
+	}
+	if err := handoff(path, argv, env); err != nil {
+		var exitCode *ExitCodeError
+		if keepAliveForCleanup && errors.As(err, &exitCode) {
+			return err
+		}
+		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, label, err)
+	}
+	return nil
+}
 
 // ExecHandoff replaces the current al process with the target binary.
 // On success it never returns. argv[0] must be the program name.

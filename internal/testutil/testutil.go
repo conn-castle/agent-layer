@@ -61,6 +61,17 @@ func ForbidExec(t *testing.T, target *func(string, []string, []string) error) {
 	forbidExec(t, target)
 }
 
+// ExecRecorder returns a recorded call and a one-call exec function that
+// returns err without mutating package-level state.
+func ExecRecorder(t *testing.T, err error) (*ExecCall, func(string, []string, []string) error) {
+	return execRecorder(t, err)
+}
+
+// ForbiddenExec returns an exec function that fails the test if invoked.
+func ForbiddenExec(t *testing.T) func(string, []string, []string) error {
+	return forbiddenExec(t)
+}
+
 // testContext captures the testing hooks needed by the exec seam helpers
 // and permission probes.
 type testContext interface {
@@ -71,13 +82,10 @@ type testContext interface {
 	Skipf(string, ...any)
 }
 
-// captureExec installs the capture seam for both production test contexts and
-// direct helper behavior tests.
-func captureExec(t testContext, target *func(string, []string, []string) error, err error) *ExecCall {
+func execRecorder(t testContext, err error) (*ExecCall, func(string, []string, []string) error) {
 	t.Helper()
-	original := *target
 	call := &ExecCall{}
-	*target = func(path string, argv []string, env []string) error {
+	return call, func(path string, argv []string, env []string) error {
 		if call.Called {
 			t.Fatal("exec function called more than once")
 		}
@@ -87,6 +95,23 @@ func captureExec(t testContext, target *func(string, []string, []string) error, 
 		call.Env = append([]string(nil), env...)
 		return err
 	}
+}
+
+func forbiddenExec(t testContext) func(string, []string, []string) error {
+	t.Helper()
+	return func(string, []string, []string) error {
+		t.Fatal("exec function should not be called")
+		return errors.New("exec function should not be called")
+	}
+}
+
+// captureExec installs the capture seam for both production test contexts and
+// direct helper behavior tests.
+func captureExec(t testContext, target *func(string, []string, []string) error, err error) *ExecCall {
+	t.Helper()
+	original := *target
+	call, fn := execRecorder(t, err)
+	*target = fn
 	t.Cleanup(func() { *target = original })
 	return call
 }
@@ -96,10 +121,7 @@ func captureExec(t testContext, target *func(string, []string, []string) error, 
 func forbidExec(t testContext, target *func(string, []string, []string) error) {
 	t.Helper()
 	original := *target
-	*target = func(string, []string, []string) error {
-		t.Fatal("exec function should not be called")
-		return errors.New("exec function should not be called")
-	}
+	*target = forbiddenExec(t)
 	t.Cleanup(func() { *target = original })
 }
 

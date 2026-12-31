@@ -605,17 +605,6 @@ func runStepsContext(ctx context.Context, steps []func() error) error {
 	return nil
 }
 
-// EnsureEnabled is a helper for command handlers.
-func EnsureEnabled(name string, enabled *bool) error {
-	if enabled == nil {
-		return fmt.Errorf(messages.SyncAgentEnabledFlagMissingFmt, name)
-	}
-	if !*enabled {
-		return fmt.Errorf(messages.SyncAgentDisabledFmt, name)
-	}
-	return nil
-}
-
 // updateGitignore reads the gitignore block and ensures .gitignore is updated.
 func updateGitignore(sys System, root string) error {
 	block, err := readGitignoreBlock(sys, root)

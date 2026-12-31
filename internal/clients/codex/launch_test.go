@@ -79,7 +79,7 @@ func TestConfigureEnvironmentCodexHomeNoopWhenDisabled(t *testing.T) {
 func TestLaunchCodexExecHandoff(t *testing.T) {
 	root := t.TempDir()
 	codexPath := writeResolvableCodex(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(codexPath), "CODEX_HOME=" + filepath.Join(t.TempDir(), "other")}
 
 	cfg := &config.ProjectConfig{
@@ -91,7 +91,7 @@ func TestLaunchCodexExecHandoff(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--search"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--search"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -104,7 +104,7 @@ func TestLaunchCodexExecHandoff(t *testing.T) {
 func TestLaunchCodexSetsCodexHomeWhenEnabled(t *testing.T) {
 	root := t.TempDir()
 	codexPath := writeResolvableCodex(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	localConfigDir := true
 
 	cfg := &config.ProjectConfig{
@@ -116,7 +116,7 @@ func TestLaunchCodexSetsCodexHomeWhenEnabled(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(codexPath)}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(codexPath)}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestLaunchCodexExecError(t *testing.T) {
 	root := t.TempDir()
 	writeResolvableCodex(t)
 	wantErr := errors.New("exec failed")
-	testutil.CaptureExec(t, &execFunc, wantErr)
+	_, execFn := testutil.ExecRecorder(t, wantErr)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -142,7 +142,7 @@ func TestLaunchCodexExecError(t *testing.T) {
 		Root: root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
 	}
@@ -154,7 +154,6 @@ func TestLaunchCodexExecError(t *testing.T) {
 func TestLaunchCodexMissingBinary(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
-	testutil.ForbidExec(t, &execFunc)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -165,7 +164,7 @@ func TestLaunchCodexMissingBinary(t *testing.T) {
 		Root: root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
 	if err == nil {
 		t.Fatal("expected missing binary error")
 	}
@@ -399,8 +398,8 @@ func TestLaunchCodexAPIKeyAuth(t *testing.T) {
 	writeResolvableCodex(t)
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Codex.AuthMethod = new("api_key")
-	testutil.ForbidExec(t, &execFunc)
-	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_CODEX_API_KEY")
+	forbid := clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}
+	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, forbid), "AL_CODEX_API_KEY")
 	env := []string{"AL_CODEX_API_KEY=key-codex", "CODEX_API_KEY=stale"}
 	for _, blocked := range [][]string{
 		{"-c", "model_provider=openai"}, {"-c=model_provider=openai"}, {"--config=model_provider=openai"},
@@ -410,10 +409,10 @@ func TestLaunchCodexAPIKeyAuth(t *testing.T) {
 		{"--config", "\n'model_providers' . 'al_openai' . env_key=other"},
 		{"-p", "sub"}, {"-p=sub"}, {"--oss"},
 	} {
-		require.ErrorContains(t, Launch(cfg, nil, env, blocked), "api_key")
+		require.ErrorContains(t, launchWithDeps(cfg, nil, env, blocked, forbid), "api_key")
 	}
-	call := testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, env, []string{"--search", "-c", "model=gpt-5.3-codex", "--", "-c", "model_provider=openai"}))
+	call, execFn := testutil.ExecRecorder(t, nil)
+	require.NoError(t, launchWithDeps(cfg, nil, env, []string{"--search", "-c", "model=gpt-5.3-codex", "--", "-c", "model_provider=openai"}, clients.HandoffDeps{Exec: execFn}))
 	for _, arg := range []string{`cli_auth_credentials_store="ephemeral"`, `forced_login_method="api"`, `model_provider="al_openai"`, `model_providers.al_openai.base_url="https://api.openai.com/v1"`, `model_providers.al_openai.env_key="OPENAI_API_KEY"`} {
 		require.Contains(t, call.Argv, arg)
 	}

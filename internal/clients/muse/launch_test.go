@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -38,18 +39,18 @@ func TestLaunchPreservesNativeEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", root)
-	old := execFunc
-	t.Cleanup(func() { execFunc = old })
 	for _, env := range [][]string{{"HOME=/native/home"}, {"HOME=/native/home", "XDG_CONFIG_HOME=/native/config", "XDG_DATA_HOME=/native/data"}} {
 		called := false
-		execFunc = func(_ string, _ []string, got []string) error {
-			called = true
-			if !slices.Equal(got, env) {
-				t.Fatalf("environment changed: %v", got)
-			}
-			return nil
+		deps := clients.HandoffDeps{
+			Exec: func(_ string, _ []string, got []string) error {
+				called = true
+				if !slices.Equal(got, env) {
+					t.Fatalf("environment changed: %v", got)
+				}
+				return nil
+			},
 		}
-		if err := Launch(&config.ProjectConfig{Root: root}, nil, env, nil); err != nil {
+		if err := launchWithDeps(&config.ProjectConfig{Root: root}, nil, env, nil, deps); err != nil {
 			t.Fatal(err)
 		}
 		if !called {
@@ -154,21 +155,19 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "muse")
 	t.Setenv("PATH", binDir)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{Muse: config.MuseConfig{Model: "default-model", ReasoningEffort: "high"}},
 	}}
-	if err := Launch(cfg, nil, nil, []string{"--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"}); err != nil {
+	if err := launchWithDeps(cfg, nil, nil, []string{"--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	call.AssertCalled(t, filepath.Join(binDir, "muse"), []string{"muse", "--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"})
 }
 
 func TestLaunchRecordsMuseSourceIdentityWithoutFlags(t *testing.T) {
-	oldExec := execFunc
-	t.Cleanup(func() { execFunc = oldExec })
-	execFunc = func(_ string, _ []string, _ []string) error { return nil }
+	deps := clients.HandoffDeps{Exec: func(_ string, _ []string, _ []string) error { return nil }}
 
 	root := t.TempDir()
 	binDir := t.TempDir()
@@ -179,7 +178,7 @@ func TestLaunchRecordsMuseSourceIdentityWithoutFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Model: "repository-model"}}}}
-	if err = Launch(project, runInfo, []string{"HERDR_ENV=1", "HERDR_SOCKET_PATH=/herdr.sock", "HERDR_PANE_ID=w1:p1"}, []string{"--prompt", "never-store-this"}); err != nil {
+	if err = launchWithDeps(project, runInfo, []string{"HERDR_ENV=1", "HERDR_SOCKET_PATH=/herdr.sock", "HERDR_PANE_ID=w1:p1"}, []string{"--prompt", "never-store-this"}, deps); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(runInfo.Dir)
@@ -241,8 +240,8 @@ func TestLaunchAddsHUDWhereSupported(t *testing.T) {
 				Statusline: config.StatuslineConfig{Enabled: tc.def},
 				Agents:     config.AgentsConfig{Muse: config.MuseConfig{Statusline: tc.override}},
 			}}
-			call := testutil.CaptureExec(t, &execFunc, nil)
-			if err := Launch(project, nil, nil, tc.args); err != nil {
+			call, execFn := testutil.ExecRecorder(t, nil)
+			if err := launchWithDeps(project, nil, nil, tc.args, clients.HandoffDeps{Exec: execFn}); err != nil {
 				t.Fatal(err)
 			}
 			want := []string{"muse", "--workspace", root, "--trust-workspace", "--approval-mode", "untrusted", "--approval-judge", "off"}
@@ -264,10 +263,9 @@ func TestLaunchMuseAPIKeyAuth(t *testing.T) {
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Statusline.Enabled = new(true)
 	cfg.Config.Agents.Muse.AuthMethod = new("api_key")
-	testutil.ForbidExec(t, &execFunc)
-	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_MUSE_API_KEY")
-	call := testutil.CaptureExec(t, &execFunc, nil)
-	require.NoError(t, Launch(cfg, nil, []string{"AL_MUSE_API_KEY=key-meta", "OPENAI_API_KEY=other-key"}, nil))
+	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_MUSE_API_KEY")
+	call, execFn := testutil.ExecRecorder(t, nil)
+	require.NoError(t, launchWithDeps(cfg, nil, []string{"AL_MUSE_API_KEY=key-meta", "OPENAI_API_KEY=other-key"}, nil, clients.HandoffDeps{Exec: execFn}))
 	require.NotContains(t, strings.Join(call.Argv, " "), "key-meta")
 	require.Contains(t, call.Argv, hudSetting)
 	require.Contains(t, call.Env, "META_API_KEY=key-meta")

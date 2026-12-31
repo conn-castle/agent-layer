@@ -1,4 +1,4 @@
-package clients_test
+package runner_test
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/copilotcli"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
+	"github.com/conn-castle/agent-layer/internal/clients/runner"
 	"github.com/conn-castle/agent-layer/internal/clients/vscode"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -94,7 +95,7 @@ func TestWorktreeLaunchHelper(t *testing.T) {
 	roots := projectroot.ProjectRoots{ConfigRoot: os.Getenv("AL_TEST_MAIN"), WorkspaceRoot: os.Getenv("AL_TEST_WT"), LinkedWorktree: true}
 	dispatch := map[string]struct {
 		enabled func(*config.Config) *bool
-		launch  clients.LaunchFunc
+		launch  runner.LaunchFunc
 	}{
 		"claude":      {func(c *config.Config) *bool { return c.Agents.Claude.Enabled }, claude.Launch},
 		"codex":       {func(c *config.Config) *bool { return c.Agents.Codex.Enabled }, codex.Launch},
@@ -103,7 +104,7 @@ func TestWorktreeLaunchHelper(t *testing.T) {
 		"muse":        {func(c *config.Config) *bool { return c.Agents.Muse.Enabled }, muse.Launch},
 		"copilot":     {func(c *config.Config) *bool { return c.Agents.CopilotCLI.Enabled }, copilotcli.Launch},
 	}[target]
-	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, target, dispatch.enabled, dispatch.launch, true, nil, "1.6.0", &bytes.Buffer{}); err != nil {
+	if err := runner.RunForWorkspaceWithStderr(context.Background(), roots, target, dispatch.enabled, dispatch.launch, true, nil, "1.6.0", &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -143,7 +144,7 @@ func TestAllSevenLaunchersInLinkedWorktree(t *testing.T) {
 	t.Setenv("AL_CAP", capFile)
 	roots := projectroot.ProjectRoots{ConfigRoot: mainDir, WorkspaceRoot: wtDir, LinkedWorktree: true}
 	var stderr bytes.Buffer
-	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, "vscode", func(c *config.Config) *bool { return c.Agents.VSCode.Enabled }, vscode.Launch, false, nil, "1.6.0", &stderr); err != nil {
+	if err := runner.RunForWorkspaceWithStderr(context.Background(), roots, "vscode", func(c *config.Config) *bool { return c.Agents.VSCode.Enabled }, vscode.Launch, false, nil, "1.6.0", &stderr); err != nil {
 		t.Fatalf("vscode launch: %v", err)
 	}
 	if !strings.Contains(stderr.String(), "Linked Git worktree:") || !strings.Contains(stderr.String(), mainDir) {
@@ -153,7 +154,7 @@ func TestAllSevenLaunchersInLinkedWorktree(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(wtDir, ".claude-config"))
 	t.Setenv("GROK_HOME", filepath.Join(wtDir, ".grok-config"))
 	stderr.Reset()
-	if err := clients.RunNoSyncForWorkspaceWithStderr(roots, "vscode", func(c *config.Config) *bool { return c.Agents.VSCode.Enabled }, vscode.Launch, true, nil, &stderr); err != nil || strings.Contains(stderr.String(), "Linked Git worktree:") {
+	if err := runner.RunNoSyncForWorkspaceWithStderr(roots, "vscode", func(c *config.Config) *bool { return c.Agents.VSCode.Enabled }, vscode.Launch, true, nil, &stderr); err != nil || strings.Contains(stderr.String(), "Linked Git worktree:") {
 		t.Fatalf("quiet vscode launch: err=%v stderr=%q", err, stderr.String())
 	}
 
@@ -218,7 +219,7 @@ func TestLinkedWorktreeLaunchInitialSyncOnly(t *testing.T) {
 	roots := projectroot.ProjectRoots{ConfigRoot: mainDir, WorkspaceRoot: wtDir, LinkedWorktree: true}
 	noop := func(*config.ProjectConfig, *run.Info, []string, []string) error { return nil }
 
-	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, "claude", func(c *config.Config) *bool { return c.Agents.Claude.Enabled }, noop, true, nil, "1.6.0", &bytes.Buffer{}); err != nil {
+	if err := runner.RunForWorkspaceWithStderr(context.Background(), roots, "claude", func(c *config.Config) *bool { return c.Agents.Claude.Enabled }, noop, true, nil, "1.6.0", &bytes.Buffer{}); err != nil {
 		t.Fatalf("first launch: %v", err)
 	}
 	blockPath := filepath.Join(mainDir, ".agent-layer", "gitignore.block")
@@ -229,7 +230,7 @@ func TestLinkedWorktreeLaunchInitialSyncOnly(t *testing.T) {
 	}
 	t.Setenv("CODEX_HOME", t.TempDir())
 	var stderr bytes.Buffer
-	if err := clients.RunForWorkspaceWithStderr(context.Background(), roots, "codex", func(c *config.Config) *bool { return c.Agents.Codex.Enabled }, noop, false, nil, "1.6.0", &stderr); err != nil {
+	if err := runner.RunForWorkspaceWithStderr(context.Background(), roots, "codex", func(c *config.Config) *bool { return c.Agents.Codex.Enabled }, noop, false, nil, "1.6.0", &stderr); err != nil {
 		t.Fatalf("second launch: %v", err)
 	}
 	if status := testutil.RunGit(t, wtDir, "status", "--porcelain"); status != "" || !strings.Contains(stderr.String(), "trust") {

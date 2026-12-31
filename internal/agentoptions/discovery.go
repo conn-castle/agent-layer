@@ -24,6 +24,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
+	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -300,7 +302,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	}
 	var cmd *exec.Cmd
 	if agent == agentClaude {
-		cmd = claude.ProbeCommand(req.Context, path)
+		cmd = claudeprobe.ProbeCommand(req.Context, path)
 		// Allow an OAuth refresh to finish after cancellation closes stdin.
 		cmd.WaitDelay = claudeShutdownGrace
 	} else {
@@ -356,7 +358,7 @@ func inspectGrokLogin(cmd *exec.Cmd) grokLoginState {
 		}
 		// Resolve the parent only: retain the login entry for both snapshots,
 		// including when it is a symlink. Never clean away symlink/.. pairs.
-		parent = clients.ResolveHome(parent)
+		parent = providerhome.ResolveHome(parent)
 		path = strings.TrimRight(parent, string(os.PathSeparator)) + string(os.PathSeparator) + leaf
 		if !filepath.IsAbs(parent) {
 			return grokLoginState{}
@@ -425,7 +427,7 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 		*grokLogin = inspectGrokLogin(cmd)
 	}
 	if agent == agentClaude {
-		lookupErr, shutdownErr := claude.Probe(ctx, cmd, func(catalog []string) error {
+		lookupErr, shutdownErr := claudeprobe.Probe(ctx, cmd, func(catalog []string) error {
 			models, err = normalizeModels(agentClaude, catalog)
 			if err == nil && observer != nil {
 				observer.ready(models)

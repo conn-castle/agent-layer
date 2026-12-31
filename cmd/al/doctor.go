@@ -15,11 +15,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
-	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
@@ -66,7 +66,7 @@ func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 				// like `al sync` and the launchers do. The header above still
 				// names both roots, and doctor's diagnostics are unaffected.
 				if !quiet && !quietFromConfigRoot(roots.ConfigRoot) {
-					if notice := clients.FormatLinkedWorktreeNotice(roots); notice != "" {
+					if notice := projectroot.FormatLinkedWorktreeNotice(roots); notice != "" {
 						_, _ = fmt.Fprintln(out, notice)
 					}
 				}

@@ -31,7 +31,7 @@ func writeResolvableClaude(t *testing.T) string {
 func TestLaunchClaudeExecHandoff(t *testing.T) {
 	root := t.TempDir()
 	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(claudePath), "CUSTOM=1"}
 
 	cfg := &config.ProjectConfig{
@@ -43,7 +43,7 @@ func TestLaunchClaudeExecHandoff(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--print", "hello"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--print", "hello"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -74,10 +74,10 @@ func TestLaunchClaudeDoesNotApplyDispatchBackgroundWaitCeiling(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			claudePath := writeResolvableClaude(t)
-			call := testutil.CaptureExec(t, &execFunc, nil)
+			call, execFn := testutil.ExecRecorder(t, nil)
 			env := append([]string{"PATH=" + filepath.Dir(claudePath)}, tt.env...)
 
-			if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil); err != nil {
+			if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 				t.Fatalf("Launch error: %v", err)
 			}
 			call.AssertCalled(t, claudePath, []string{"claude"})
@@ -92,7 +92,7 @@ func TestLaunchClaudeExecError(t *testing.T) {
 	root := t.TempDir()
 	writeResolvableClaude(t)
 	wantErr := errors.New("exec failed")
-	testutil.CaptureExec(t, &execFunc, wantErr)
+	_, execFn := testutil.ExecRecorder(t, wantErr)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -103,7 +103,7 @@ func TestLaunchClaudeExecError(t *testing.T) {
 		Root: root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
 	}
@@ -115,7 +115,6 @@ func TestLaunchClaudeExecError(t *testing.T) {
 func TestLaunchClaudeMissingBinary(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
-	testutil.ForbidExec(t, &execFunc)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -126,7 +125,7 @@ func TestLaunchClaudeMissingBinary(t *testing.T) {
 		Root: root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
 	if err == nil {
 		t.Fatal("expected missing binary error")
 	}
@@ -179,7 +178,7 @@ func TestLaunchClaudeEffortArgs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			claudePath := writeResolvableClaude(t)
-			call := testutil.CaptureExec(t, &execFunc, nil)
+			call, execFn := testutil.ExecRecorder(t, nil)
 			cfg := &config.ProjectConfig{
 				Config: config.Config{
 					Agents: config.AgentsConfig{Claude: tc.agent},
@@ -187,7 +186,7 @@ func TestLaunchClaudeEffortArgs(t *testing.T) {
 				Root: root,
 			}
 
-			if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil); err != nil {
+			if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 				t.Fatalf("Launch error: %v", err)
 			}
 
@@ -199,7 +198,7 @@ func TestLaunchClaudeEffortArgs(t *testing.T) {
 func TestLaunchClaudeYOLO(t *testing.T) {
 	root := t.TempDir()
 	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -211,7 +210,7 @@ func TestLaunchClaudeYOLO(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -221,7 +220,7 @@ func TestLaunchClaudeYOLO(t *testing.T) {
 func TestLaunchClaudeNoLocalConfigDir(t *testing.T) {
 	root := t.TempDir()
 	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -232,7 +231,7 @@ func TestLaunchClaudeNoLocalConfigDir(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -326,7 +325,7 @@ func TestConfigureEnvironmentClaudeConfigDirRelativeValues(t *testing.T) {
 func TestLaunchClaudeSetsClaudeConfigDirWhenEnabled(t *testing.T) {
 	root := t.TempDir()
 	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	localConfigDir := true
 	cfg := &config.ProjectConfig{
@@ -341,7 +340,7 @@ func TestLaunchClaudeSetsClaudeConfigDirWhenEnabled(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{"PATH=" + filepath.Dir(claudePath)}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -355,7 +354,7 @@ func TestLaunchClaudeSetsClaudeConfigDirWhenEnabled(t *testing.T) {
 func TestLaunchClaudeClearsStaleClaudeConfigDir(t *testing.T) {
 	root := t.TempDir()
 	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	stale := filepath.Join(root, ".claude-config")
 	cfg := &config.ProjectConfig{
@@ -368,7 +367,7 @@ func TestLaunchClaudeClearsStaleClaudeConfigDir(t *testing.T) {
 	}
 
 	env := []string{"PATH=" + filepath.Dir(claudePath), "CLAUDE_CONFIG_DIR=" + stale}
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -380,7 +379,7 @@ func TestLaunchClaudeClearsStaleClaudeConfigDir(t *testing.T) {
 func TestLaunchClaudePreservesUserClaudeConfigDir(t *testing.T) {
 	root := t.TempDir()
 	claudePath := writeResolvableClaude(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	userDir := filepath.Join(t.TempDir(), "my-custom-claude")
 	cfg := &config.ProjectConfig{
@@ -393,7 +392,7 @@ func TestLaunchClaudePreservesUserClaudeConfigDir(t *testing.T) {
 	}
 
 	env := []string{"PATH=" + filepath.Dir(claudePath), "CLAUDE_CONFIG_DIR=" + userDir}
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -408,12 +407,12 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "claude")
 	t.Setenv("PATH", binDir)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{Claude: config.ClaudeConfig{Model: "default-model", ReasoningEffort: "high"}},
 	}}
-	if err := Launch(cfg, nil, nil, []string{"--model=chosen", "--effort", "low", "--dangerously-skip-permissions"}); err != nil {
+	if err := launchWithDeps(cfg, nil, nil, []string{"--model=chosen", "--effort", "low", "--dangerously-skip-permissions"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	call.AssertCalled(t, filepath.Join(binDir, "claude"), []string{"claude", "--model=chosen", "--effort", "low", "--dangerously-skip-permissions"})
@@ -424,15 +423,14 @@ func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
 	writeResolvableClaude(t)
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Claude.AuthMethod = new("api_key")
-	testutil.ForbidExec(t, &execFunc)
-	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "AL_CLAUDE_API_KEY")
+	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_CLAUDE_API_KEY")
 	cfg.Env = map[string]string{"AL_CLAUDE_API_KEY": "key-ant-dotenv"}
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{
 		"ANTHROPIC_API_KEY=stale", "CLAUDE_CODE_OAUTH_TOKEN=sub",
 		"CLAUDE_CODE_USE_BEDROCK=1", "CLAUDE_CODE_USE_VERTEX=1", "CLAUDE_CODE_USE_FOUNDRY=1",
 	}
-	require.NoError(t, Launch(cfg, nil, env, []string{"--settings", `{"theme":"dark"}`}))
+	require.NoError(t, launchWithDeps(cfg, nil, env, []string{"--settings", `{"theme":"dark"}`}, clients.HandoffDeps{Exec: execFn}))
 	args := strings.Join(call.Argv, " ")
 	require.NotContains(t, args, "key-ant-dotenv")
 	require.Contains(t, args, `"forceLoginMethod":"console"`)
@@ -454,9 +452,8 @@ func TestLaunchClaudeAPIKeyAuth(t *testing.T) {
 	stub := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nIFS= read -r body < \"$2\"\nprintf '%%s' \"$body\" > %q\nexit \"${TEST_EXIT:-0}\"\n", filepath.Join(outDir, "argv.txt"), filepath.Join(outDir, "merged.json"))
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "claude"), []byte(stub), 0o700)) // #nosec G306 -- executable test fixture.
 	t.Setenv("PATH", binDir)
-	testutil.ForbidExec(t, &execFunc)
 	for _, wantCode := range []int{0, 7} {
-		err := Launch(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), fmt.Sprintf("TEST_EXIT=%d", wantCode)}, []string{"--settings", settingsFile})
+		err := launchWithDeps(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), fmt.Sprintf("TEST_EXIT=%d", wantCode)}, []string{"--settings", settingsFile}, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
 		if wantCode == 0 {
 			require.NoError(t, err)
 		} else {

@@ -2,13 +2,47 @@
 // block in VS Code JSONC settings files.
 package vscodesettings
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // ManagedBlockStart and ManagedBlockEnd delimit Agent Layer's settings block.
 const (
 	ManagedBlockStart = "// >>> agent-layer"
 	ManagedBlockEnd   = "// <<< agent-layer"
 )
+
+// ValidateManagedMarkers validates root-level managed block markers in raw
+// JSONC content after normalizing CRLF/CR line endings. Returns nil when
+// markers are absent or form a single ordered start/end pair.
+func ValidateManagedMarkers(content string) error {
+	lines := strings.Split(normalizeNewlines(content), "\n")
+	_, _, err := validateManagedMarkerLines(lines)
+	return err
+}
+
+// validateManagedMarkerLines returns the root-level start/end line indices
+// (both -1 when no markers are present) or an error if markers are malformed.
+func validateManagedMarkerLines(lines []string) (start, end int, err error) {
+	starts, ends := ManagedMarkerLines(lines)
+	if len(starts) > 1 {
+		return -1, -1, fmt.Errorf("duplicate managed block start")
+	}
+	if len(ends) > 1 {
+		return -1, -1, fmt.Errorf("duplicate managed block end")
+	}
+	if len(starts) == 0 && len(ends) == 0 {
+		return -1, -1, nil
+	}
+	if len(starts) == 0 || len(ends) == 0 {
+		return -1, -1, fmt.Errorf("managed block markers are incomplete")
+	}
+	if ends[0] < starts[0] {
+		return -1, -1, fmt.Errorf("managed block end appears before start")
+	}
+	return starts[0], ends[0], nil
+}
 
 // ManagedMarkerLines returns the indices of complete marker lines directly in
 // the root object of normalized JSONC lines. Marker text inside strings, block

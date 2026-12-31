@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -27,7 +28,7 @@ func writeResolvableCopilot(t *testing.T) string {
 func TestLaunchCopilotCLIExecHandoff(t *testing.T) {
 	root := t.TempDir()
 	copilotPath := writeResolvableCopilot(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(copilotPath), "CUSTOM=1"}
 
 	cfg := &config.ProjectConfig{
@@ -39,7 +40,7 @@ func TestLaunchCopilotCLIExecHandoff(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--prompt", "hello"}); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, env, []string{"--prompt", "hello"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -53,14 +54,14 @@ func TestLaunchCopilotCLIExecError(t *testing.T) {
 	root := t.TempDir()
 	writeResolvableCopilot(t)
 	wantErr := errors.New("exec failed")
-	testutil.CaptureExec(t, &execFunc, wantErr)
+	_, execFn := testutil.ExecRecorder(t, wantErr)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{},
 		Root:   root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
 	}
@@ -72,14 +73,13 @@ func TestLaunchCopilotCLIExecError(t *testing.T) {
 func TestLaunchCopilotCLIMissingBinary(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
-	testutil.ForbidExec(t, &execFunc)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{},
 		Root:   root,
 	}
 
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil)
+	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
 	if err == nil {
 		t.Fatal("expected missing binary error")
 	}
@@ -91,7 +91,7 @@ func TestLaunchCopilotCLIMissingBinary(t *testing.T) {
 func TestLaunchCopilotCLIYOLO(t *testing.T) {
 	root := t.TempDir()
 	copilotPath := writeResolvableCopilot(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -103,7 +103,7 @@ func TestLaunchCopilotCLIYOLO(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestLaunchCopilotCLIYOLO(t *testing.T) {
 func TestLaunchCopilotCLIAllowAllTools(t *testing.T) {
 	root := t.TempDir()
 	copilotPath := writeResolvableCopilot(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
 		Config: config.Config{
@@ -125,7 +125,7 @@ func TestLaunchCopilotCLIAllowAllTools(t *testing.T) {
 		Root: root,
 	}
 
-	if err := Launch(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil); err != nil {
+	if err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatalf("Launch error: %v", err)
 	}
 
@@ -146,7 +146,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			binary := writeResolvableCopilot(t)
-			call := testutil.CaptureExec(t, &execFunc, nil)
+			call, execFn := testutil.ExecRecorder(t, nil)
 			enabled := true
 			claude, muse := tc.claude, tc.muse
 			cfg := &config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{
@@ -158,7 +158,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 				cfg.Config.MCP.Servers = append(cfg.Config.MCP.Servers, config.MCPServer{ID: id, Enabled: &enabled, Clients: selected, Transport: "stdio", Command: "fixture"})
 			}
 			env := []string{"CUSTOM=preserved"}
-			err := Launch(cfg, &run.Info{Dir: root}, env, []string{"--disable-mcp-server", "personal-disabled"})
+			err := launchWithDeps(cfg, &run.Info{Dir: root}, env, []string{"--disable-mcp-server", "personal-disabled"}, clients.HandoffDeps{Exec: execFn})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -186,8 +186,8 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	}}
 	for _, approval := range []string{"--yolo", "--allow-all"} {
 		passed := []string{"--model", "chosen", approval, "--additional-mcp-config", "custom"}
-		call := testutil.CaptureExec(t, &execFunc, nil)
-		if err := Launch(cfg, nil, nil, passed); err != nil {
+		call, execFn := testutil.ExecRecorder(t, nil)
+		if err := launchWithDeps(cfg, nil, nil, passed, clients.HandoffDeps{Exec: execFn}); err != nil {
 			t.Fatal(err)
 		}
 		want := append([]string{"copilot"}, projectMCPConfigArgs(root)...)
@@ -200,14 +200,14 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 func TestLaunchDeduplicatesGeneratedMCPEntries(t *testing.T) {
 	root := t.TempDir()
 	binary := writeResolvableCopilot(t)
-	call := testutil.CaptureExec(t, &execFunc, nil)
+	call, execFn := testutil.ExecRecorder(t, nil)
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Agents: config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: &enabled}, CopilotCLI: config.AgentConfig{Enabled: &enabled}},
 		MCP:    config.MCPConfig{Servers: []config.MCPServer{{ID: "claude-only", Enabled: &enabled, Clients: []string{"claude"}, Transport: "stdio", Command: "fixture"}}},
 	}}
 	passed := []string{"--additional-mcp-config=@" + filepath.Join(root, ".copilot", "mcp-config.json"), "--disable-mcp-server=claude-only", "--disable-mcp-server", "personal"}
-	if err := Launch(cfg, nil, nil, passed); err != nil {
+	if err := launchWithDeps(cfg, nil, nil, passed, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
 	call.AssertCalled(t, binary, append([]string{"copilot"}, passed...))

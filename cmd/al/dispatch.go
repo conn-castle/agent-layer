@@ -86,7 +86,7 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 		if err != nil {
 			return "", false, err
 		}
-		if !found || !clients.SamePath(roots.ConfigRoot, configRoot) || (skipSharedHome && isSharedProviderHomeDir(configRoot, dir)) {
+		if !found || !providerhome.SamePath(roots.ConfigRoot, configRoot) || (skipSharedHome && isSharedProviderHomeDir(configRoot, dir)) {
 			return "", false, nil
 		}
 		return roots.WorkspaceRoot, true, nil
@@ -96,7 +96,7 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 		workDir := fallbackWorkDir
 		if ws, ok, err := lookup(mcpWorkingDir, false); err != nil {
 			return "", "", err
-		} else if ok && clients.SamePath(ws, fallbackWorkspace) {
+		} else if ok && providerhome.SamePath(ws, fallbackWorkspace) {
 			workDir = filepath.Clean(mcpWorkingDir)
 		}
 		return fallbackWorkspace, workDir, nil
@@ -109,7 +109,7 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 			workDir := envWS
 			if mcpWS, mcpOK, mcpErr := lookup(mcpWorkingDir, true); mcpErr != nil {
 				return "", "", mcpErr
-			} else if mcpOK && clients.SamePath(mcpWS, envWS) {
+			} else if mcpOK && providerhome.SamePath(mcpWS, envWS) {
 				workDir = filepath.Clean(mcpWorkingDir)
 			}
 			return envWS, workDir, nil
@@ -136,12 +136,12 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 }
 
 func isSharedProviderHomeDir(configRoot, dir string) bool {
-	canonicalDir := clients.ResolvePath(dir)
+	canonicalDir := providerhome.ResolvePath(dir)
 	for _, homeName := range []string{
 		providerhome.AntigravityDirName, providerhome.CodexDirName, providerhome.GrokDirName,
 		providerhome.ClaudeDirName, providerhome.MuseDataDirName,
 	} {
-		homePath := clients.ResolvePath(filepath.Join(configRoot, homeName))
+		homePath := providerhome.ResolvePath(filepath.Join(configRoot, homeName))
 		rel, err := filepath.Rel(homePath, canonicalDir)
 		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))) {
 			return true

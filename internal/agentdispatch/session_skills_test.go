@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -294,15 +295,15 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	museCmd := buildSkillCmd(t, AgentMuse, project, leafDir, []string{}, dispatchModeFresh, runtimeSessionID, allowAlpha, newSkillTestRun(t, root, AgentMuse, dispatchModeFresh))
 	var museProjects map[string]map[string]string
 	mustNoErr(t, json.Unmarshal([]byte(argAfterPrefix(museCmd.Args, "skills.activation.projects=")), &museProjects))
-	if _, hasMid := museProjects[clients.ResolvePath(midDir)]; hasMid {
+	if _, hasMid := museProjects[providerhome.ResolvePath(midDir)]; hasMid {
 		t.Fatalf("muse emitted empty intermediate ancestor %s: %#v", midDir, museProjects)
 	}
-	for _, wantRoot := range []string{clients.ResolvePath(root), clients.ResolvePath(leafDir)} {
+	for _, wantRoot := range []string{providerhome.ResolvePath(root), providerhome.ResolvePath(leafDir)} {
 		if museProjects[wantRoot][".agents/skills/alpha/SKILL.md"] != "on" || museProjects[wantRoot][".agents/skills/beta/SKILL.md"] != "off" {
 			t.Fatalf("muse skills map[%s] = %#v", wantRoot, museProjects[wantRoot])
 		}
 	}
-	if parentMap := museProjects[clients.ResolvePath(parentDir)]; parentMap[".agents/skills/alpha/SKILL.md"] != "on" || parentMap[".agents/skills/retired/SKILL.md"] != "off" {
+	if parentMap := museProjects[providerhome.ResolvePath(parentDir)]; parentMap[".agents/skills/alpha/SKILL.md"] != "on" || parentMap[".agents/skills/retired/SKILL.md"] != "off" {
 		t.Fatalf("muse parentDir skills map = %#v", parentMap)
 	}
 
@@ -369,7 +370,7 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 		}
 	}
 	hpLines := strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join(grokOverlay, "hooks-paths"))), "\n")
-	resolvedGrokHome := clients.ResolvePath(grokHome)
+	resolvedGrokHome := providerhome.ResolvePath(grokHome)
 	requireAll(t, "overlay hooks-paths", func(w string) bool { return slices.Contains(hpLines, w) }, hpLines,
 		"/opt/external/hook.sh", filepath.Join(resolvedGrokHome, "hooks"), filepath.Join(resolvedGrokHome, "hooks-paths"),
 		filepath.Join(resolvedGrokHome, "config.toml"), filepath.Join(resolvedGrokHome, "trusted_folders.toml"),
@@ -413,8 +414,8 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 		t.Fatalf("symlinked hooks/linked.sh must be copied as a regular file: %v", err)
 	}
 	symHPLines := strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join(symOverlay, "hooks-paths"))), "\n")
-	if !slices.Contains(symHPLines, clients.ResolvePath(realHooksDir)) {
-		t.Fatalf("overlay hooks-paths missing resolved symlinked hooks target %q: %v", clients.ResolvePath(realHooksDir), symHPLines)
+	if !slices.Contains(symHPLines, providerhome.ResolvePath(realHooksDir)) {
+		t.Fatalf("overlay hooks-paths missing resolved symlinked hooks target %q: %v", providerhome.ResolvePath(realHooksDir), symHPLines)
 	}
 	// Symlinked canonical hooks-paths must fail closed.
 	mustNoErr(t, os.Remove(filepath.Join(grokHome, "hooks-paths")))
