@@ -228,12 +228,10 @@ func mustOutput(t *testing.T, req OutputRequest) outputResult {
 	return mustDispatch[outputResult](t, func(w io.Writer) error { req.Stdout = w; return Output(req) })
 }
 
-// reserveSession reserves a conversation name from the default pool.
 func reserveSession(root string, run *dispatchRun, retention time.Duration) (Session, error) {
-	return reserveSessionWithMaxDepth(root, run, retention, 0, nil)
+	return defaultDispatchNamePool().reserveSession(root, run, retention, 0)
 }
 
-// singleNamePool holds only the name x-y-z.
 func singleNamePool() *dispatchNamePool {
 	return &dispatchNamePool{sizes: []string{"x"}, shapes: []string{"y"}, electrical: []string{"z"}}
 }

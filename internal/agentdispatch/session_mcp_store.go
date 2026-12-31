@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -100,10 +101,8 @@ func sessionMCPDurableStoreDir(root string) (string, error) {
 	return base, nil
 }
 
-// sessionMCPRuntimeRootFunc resolves the per-user private runtime root.
-// Production always uses canonical /tmp independent of TMPDIR. Only TestMain
-// replaces it, once before any test runs, to keep the suite hermetic.
-var sessionMCPRuntimeRootFunc = defaultSessionMCPRuntimeRoot
+// TestMain passes the isolated root to re-executed workers and MCP wrappers.
+const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
 
 // sessionMCPRuntimeRoot returns the per-user private runtime root under
 // canonical /tmp, independent of caller or provider TMPDIR overrides.
@@ -114,7 +113,12 @@ var sessionMCPRuntimeRootFunc = defaultSessionMCPRuntimeRoot
 // ownership and MCP handshake proofs consistently across Start, wrapper,
 // Wait, Inspect, and Cancel processes.
 func sessionMCPRuntimeRoot() string {
-	return sessionMCPRuntimeRootFunc()
+	if testing.Testing() {
+		if root := strings.TrimSpace(os.Getenv(testSessionMCPRuntimeRootEnv)); root != "" {
+			return root
+		}
+	}
+	return defaultSessionMCPRuntimeRoot()
 }
 
 func defaultSessionMCPRuntimeRoot() string {
@@ -275,8 +279,7 @@ func removePrivateSessionMCPServers(root string, sessionMCPID string) error {
 // stageSessionMCPSpec writes the private per-invocation server specification
 // outside the workspace checkout in the owner-verified runtime directory and
 // marks the runtime directory active.
-func stageSessionMCPSpec(runDir string, workDir string, baseEnv []string, overrides sessionOverrides) (stagedSessionMCP, error) {
-	servers := overrides.MCP
+func stageSessionMCPSpec(runDir string, workDir string, baseEnv []string, servers []SessionMCPServer) (stagedSessionMCP, error) {
 	if len(servers) == 0 {
 		return stagedSessionMCP{}, nil
 	}
@@ -284,12 +287,9 @@ func stageSessionMCPSpec(runDir string, workDir string, baseEnv []string, overri
 	if err != nil {
 		return stagedSessionMCP{}, wrapExitError(ExitConfig, "resolve session MCP working directory", err)
 	}
-	executable := overrides.mcpExecutable
-	if executable == "" {
-		executable, err = sessionMCPExecutable()
-		if err != nil {
-			return stagedSessionMCP{}, wrapExitError(ExitConfig, "resolve Agent Layer executable for session MCP wrapper", err)
-		}
+	executable, err := sessionMCPExecutable()
+	if err != nil {
+		return stagedSessionMCP{}, wrapExitError(ExitConfig, "resolve Agent Layer executable for session MCP wrapper", err)
 	}
 	rtDir, err := ensureSessionMCPRuntimeDir(runDir)
 	if err != nil {

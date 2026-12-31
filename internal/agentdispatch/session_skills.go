@@ -199,7 +199,7 @@ func uniqueSkillRoots(workspaceRoot, workDir string) []string {
 	return roots
 }
 
-func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope, maxBytes int) (string, error) {
+func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope) (string, error) {
 	allowedByReal := make(map[string]bool)
 	for _, root := range scope.roots {
 		for _, name := range scope.projected[skillDirAgents][root] {
@@ -236,8 +236,8 @@ func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope
 		return "", nil
 	}
 	inline := "skills.config=[" + strings.Join(entries, ",") + "]"
-	if len(inline) > maxBytes {
-		return "", exitError(ExitConfig, fmt.Sprintf("Codex session skill override is %d bytes across %d projected skills, exceeding the %d-byte inline argument safety limit; reduce projected skill copies or omit session skill scoping", len(inline), len(entries), maxBytes))
+	if len(inline) > codexMaxInlineSkillsConfigBytes {
+		return "", exitError(ExitConfig, fmt.Sprintf("Codex session skill override is %d bytes across %d projected skills, exceeding the %d-byte inline argument safety limit; reduce projected skill copies or omit session skill scoping", len(inline), len(entries), codexMaxInlineSkillsConfigBytes))
 	}
 	return inline, nil
 }
@@ -269,7 +269,7 @@ func stageClaudeSessionSkillsSettings(runDir string, allSkills []string, allowed
 	return path, nil
 }
 
-func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.Skill, scope resolvedSessionSkillScope, maxBytes int) (string, error) {
+func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.Skill, scope resolvedSessionSkillScope) (string, error) {
 	projects := make(map[string]map[string]string, len(scope.roots))
 	for _, dir := range scope.roots {
 		names := scope.projected[skillDirAgents][dir]
@@ -299,8 +299,8 @@ func museSessionSkillsConfigArg(workspaceRoot string, configuredSkills []config.
 		return "", wrapExitError(ExitConfig, "encode Muse session skills config", err)
 	}
 	arg := "skills.activation.projects=" + string(encoded)
-	if len(arg) > maxBytes {
-		return "", exitError(ExitConfig, fmt.Sprintf("Muse session skill override is %d bytes across %d skills, exceeding the %d-byte inline argument safety limit; reduce projected skill copies or omit session skill scoping", len(arg), len(scope.allSkills), maxBytes))
+	if len(arg) > codexMaxInlineSkillsConfigBytes {
+		return "", exitError(ExitConfig, fmt.Sprintf("Muse session skill override is %d bytes across %d skills, exceeding the %d-byte inline argument safety limit; reduce projected skill copies or omit session skill scoping", len(arg), len(scope.allSkills), codexMaxInlineSkillsConfigBytes))
 	}
 	return arg, nil
 }

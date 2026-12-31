@@ -533,7 +533,7 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	staged, err := stageSessionMCPSpec(run.Dir, workDir, childEnv, overrides)
+	staged, err := stageSessionMCPSpec(run.Dir, workDir, childEnv, overrides.MCP)
 	if err != nil {
 		return providerCommand{}, err
 	}

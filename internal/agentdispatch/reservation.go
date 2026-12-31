@@ -48,7 +48,7 @@ func Reserve(opts ReserveOptions) error {
 	if err != nil {
 		return err
 	}
-	session, err := reserveSessionWithMaxDepth(opts.Root, run, retention, depthState.MaxDepth, nil)
+	session, err := defaultDispatchNamePool().reserveSession(opts.Root, run, retention, depthState.MaxDepth)
 	if err != nil {
 		return abandonUnpublishedDispatchRun(run.Dir, err)
 	}
@@ -350,7 +350,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir, opts.writeSessionSpec)
+	session, err := claimReservedSession(runOpts, record.Name, record.ID, target.Name, explicitCap, opts.writeSpec)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
@@ -842,7 +842,8 @@ func claimReservation(ctx context.Context, root string, id string, launch func(*
 // claimReservedSession keeps the run locked through the mapping update so a
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
-func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string, writeSpec sessionSpecWriter) (Session, error) {
+func claimReservedSession(opts runOptions, name, runID, agent string, maxDepth int, writeSpec sessionSpecWriter) (Session, error) {
+	root := opts.Root
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
 		return withRunLock(filepathForRun(root, runID), func() error {
@@ -861,19 +862,19 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 				return exitError(ExitUnavailable, fmt.Sprintf("dispatch reservation %s no longer owns conversation %q", runID, name))
 			}
 			session.Agent = agent
-			session.Model = model
-			session.ReasoningEffort = effort
+			session.Model = opts.Model
+			session.ReasoningEffort = opts.ReasoningEffort
 			session.Sandbox = record.Sandbox
 			session.IsolatedHomeID = record.IsolatedHomeID
-			if originWorkspaceRoot != "" {
-				session.OriginWorkspaceRoot = originWorkspaceRoot
-				session.OriginWorkDir = originWorkDir
+			if opts.WorkspaceRoot != "" {
+				session.OriginWorkspaceRoot = opts.WorkspaceRoot
+				session.OriginWorkDir = opts.WorkDir
 			}
 			if tightened := minPositive(session.MaxDepth, maxDepth); tightened > 0 {
 				session.MaxDepth = tightened
 			}
-			session.SessionMCPServers = normalizeSessionMCPServers(sessionMCP)
-			session.SessionSkills = cloneSessionSkills(sessionSkills)
+			session.SessionMCPServers = normalizeSessionMCPServers(opts.SessionMCPServers)
+			session.SessionSkills = cloneSessionSkills(opts.SessionSkills)
 			session.State = sessionStatePending
 			session.LastUsedAt = time.Now().UTC()
 			if err := publishSessionLocked(root, &session, true, writeSpec); err != nil {

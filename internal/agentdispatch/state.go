@@ -288,57 +288,37 @@ func newUUID() (string, error) {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", encoded[:8], encoded[8:12], encoded[12:16], encoded[16:20], encoded[20:]), nil
 }
 
-// dispatchNamePool is the vocabulary that conversation names are drawn from.
 type dispatchNamePool struct {
 	sizes, shapes, electrical []string
 }
 
-// defaultDispatchNamePool returns a fresh copy, so no caller can change the
-// production vocabulary.
-func defaultDispatchNamePool() dispatchNamePool {
-	return dispatchNamePool{
-		sizes: []string{
-			"big", "small", "tiny", "short", "calm", "compact", "micro", "nimble", "slim",
-			"wide", "tall", "long", "thin", "thick", "dense", "light", "heavy", "vast",
-			"slight", "grand", "mini", "nano", "bulky", "lean", "broad", "narrow", "huge",
-			"modest", "spare", "stout", "faint", "solid", "tight", "loose", "deep", "flat",
-			"mega",
-		},
-		shapes: []string{
-			"round", "bright", "silent", "rapid", "steady", "curved", "gentle", "linear",
-			"square", "swift", "oval", "sharp", "smooth", "jagged", "planar", "angular",
-			"circular", "spiral", "radial", "quiet", "slow", "still", "vivid", "dim",
-			"even", "bent", "arched", "conical", "cubic", "blunt", "flared", "tapered",
-			"rigid", "polar", "axial", "convex", "concave",
-			"red", "blue", "green", "gold", "silver", "amber", "copper", "bronze",
-			"azure", "coral", "crimson", "indigo", "violet", "orange", "yellow", "purple",
-			"pink", "teal", "navy", "gray", "white", "black", "brown", "scarlet",
-			"lucky", "merry", "jolly", "clever", "eager", "bold", "brave", "wild",
-			"warm", "cool", "quirky", "plucky", "jaunty", "peppy", "zesty", "zippy",
-			"magnetic", "static", "sleek", "shiny", "fiery", "sunny", "playful", "cheery",
-		},
-		electrical: []string{
-			"capacitor", "inductor", "resistor", "transistor", "rectifier", "amplifier",
-			"diode", "oscillator", "relay", "transformer", "thyristor", "varistor",
-			"thermistor", "solenoid", "armature", "stator", "rotor", "breaker", "fuse",
-			"switch", "ballast", "coupler", "inverter", "converter", "regulator",
-			"encoder", "decoder", "attenuator", "isolator", "jumper", "terminal", "anode",
-			"cathode", "winding", "coil", "choke", "sensor",
-			"mosfet", "triac", "diac", "zener", "led", "photodiode", "optocoupler",
-			"memristor", "comparator", "multiplexer", "battery", "servo", "stepper",
-			"speaker", "microphone", "buzzer", "crystal", "antenna", "ferrite", "balun",
-			"connector",
-		},
+func defaultDispatchNamePool() *dispatchNamePool {
+	return &dispatchNamePool{
+		sizes: strings.Fields(`big small tiny short calm compact micro nimble slim wide tall long thin thick dense light
+			heavy vast slight grand mini nano bulky lean broad narrow huge modest spare stout faint
+			solid tight loose deep flat mega`),
+		shapes: strings.Fields(`round bright silent rapid steady curved gentle linear square swift oval sharp smooth
+			jagged planar angular circular spiral radial quiet slow still vivid dim even bent arched
+			conical cubic blunt flared tapered rigid polar axial convex concave red blue green gold
+			silver amber copper bronze azure coral crimson indigo violet orange yellow purple pink
+			teal navy gray white black brown scarlet lucky merry jolly clever eager bold brave wild
+			warm cool quirky plucky jaunty peppy zesty zippy magnetic static sleek shiny fiery sunny
+			playful cheery`),
+		electrical: strings.Fields(`capacitor inductor resistor transistor rectifier amplifier diode oscillator relay
+			transformer thyristor varistor thermistor solenoid armature stator rotor breaker fuse
+			switch ballast coupler inverter converter regulator encoder decoder attenuator isolator
+			jumper terminal anode cathode winding coil choke sensor mosfet triac diac zener led
+			photodiode optocoupler memristor comparator multiplexer battery servo stepper speaker
+			microphone buzzer crystal antenna ferrite balun connector`),
 	}
 }
 
-func (p dispatchNamePool) random() (string, error) {
+func (p *dispatchNamePool) random() (string, error) {
 	pick := func(values []string) (string, error) {
 		if len(values) == 0 {
 			return "", errors.New("empty dispatch name vocabulary")
 		}
-		limit := bigInt(len(values))
-		value, err := rand.Int(rand.Reader, limit)
+		value, err := rand.Int(rand.Reader, big.NewInt(int64(len(values))))
 		if err != nil {
 			return "", err
 		}
@@ -359,21 +339,15 @@ func (p dispatchNamePool) random() (string, error) {
 	return first + "-" + second + "-" + third, nil
 }
 
-// bigInt is a narrow seam that keeps dispatchNamePool.random's selection readable.
-func bigInt(value int) *big.Int { return big.NewInt(int64(value)) }
-
-// reserveSessionWithMaxDepth reserves an unused name from names, or from the
-// default pool when names is nil.
-func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Duration, maxDepth int, names *dispatchNamePool) (Session, error) {
-	pool := defaultDispatchNamePool()
-	if names != nil {
-		pool = *names
+func (p *dispatchNamePool) reserveSession(root string, run *dispatchRun, retention time.Duration, maxDepth int) (Session, error) {
+	if p == nil {
+		p = defaultDispatchNamePool()
 	}
 	if err := os.MkdirAll(dispatchStatePath(root), 0o700); err != nil {
 		return Session{}, wrapExitError(ExitConfig, "create dispatch state directory", err)
 	}
 	for attempts := 0; attempts < 256; attempts++ {
-		name, err := pool.random()
+		name, err := p.random()
 		if err != nil {
 			return Session{}, wrapExitError(ExitTargetFailure, "generate dispatch name", err)
 		}
@@ -385,7 +359,7 @@ func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Du
 			return session, nil
 		}
 	}
-	unused, err := pool.unused(root)
+	unused, err := p.unused(root)
 	if err != nil {
 		return Session{}, err
 	}
@@ -401,7 +375,7 @@ func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Du
 			return session, nil
 		}
 	}
-	return Session{}, dispatchNamePoolExhaustedError(root, retention, pool)
+	return Session{}, p.exhaustedError(root, retention)
 }
 
 func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth int) (Session, bool, error) {
@@ -434,7 +408,7 @@ func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth
 	return session, true, nil
 }
 
-func (p dispatchNamePool) unused(root string) ([]string, error) {
+func (p *dispatchNamePool) unused(root string) ([]string, error) {
 	occupied := make(map[string]struct{})
 	entries, err := os.ReadDir(dispatchStatePath(root))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -460,11 +434,11 @@ func (p dispatchNamePool) unused(root string) ([]string, error) {
 	return unused, nil
 }
 
-func (p dispatchNamePool) capacity() int {
+func (p *dispatchNamePool) capacity() int {
 	return len(p.sizes) * len(p.shapes) * len(p.electrical)
 }
 
-func (p dispatchNamePool) contains(name string) bool {
+func (p *dispatchNamePool) contains(name string) bool {
 	size, shape, electrical, ok := splitDispatchName(name)
 	if !ok {
 		return false
@@ -501,13 +475,13 @@ func shuffleStrings(values []string) error {
 	return nil
 }
 
-func dispatchNamePoolExhaustedError(root string, retention time.Duration, pool dispatchNamePool) error {
-	retained, active, unreadable, err := classifyDispatchPoolOccupancy(root, pool)
+func (p *dispatchNamePool) exhaustedError(root string, retention time.Duration) error {
+	retained, active, unreadable, err := p.occupancy(root)
 	if err != nil {
 		return err
 	}
 	days := int(retention / (24 * time.Hour))
-	capacity := pool.capacity()
+	capacity := p.capacity()
 	occupancy := fmt.Sprintf(messages.ConfigDispatchNamePoolExhaustedFmt, retained, active, capacity)
 	if unreadable > 0 {
 		occupancy = fmt.Sprintf(messages.ConfigDispatchNamePoolExhaustedUnreadableFmt, retained, active, unreadable, capacity)
@@ -532,7 +506,7 @@ func dispatchNamePoolExhaustionGuidance(retained, active, unreadable, days int) 
 	return "; " + strings.Join(parts, "; ")
 }
 
-func classifyDispatchPoolOccupancy(root string, pool dispatchNamePool) (retained int, active int, unreadable int, err error) {
+func (p *dispatchNamePool) occupancy(root string) (retained int, active int, unreadable int, err error) {
 	entries, err := os.ReadDir(dispatchStatePath(root))
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, 0, nil
@@ -545,7 +519,7 @@ func classifyDispatchPoolOccupancy(root string, pool dispatchNamePool) (retained
 			continue
 		}
 		name := strings.TrimSuffix(entry.Name(), ".json")
-		if !pool.contains(name) {
+		if !p.contains(name) {
 			continue
 		}
 		if entry.IsDir() {

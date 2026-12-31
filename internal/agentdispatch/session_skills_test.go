@@ -467,18 +467,21 @@ func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
 	// Exceeding the inline safety limit fails loudly with ExitConfig and never writes to $CODEX_HOME.
 	codexHome := filepath.Join(root, ".codex")
 	mustNoErr(t, os.MkdirAll(codexHome, 0o700))
-	oversized := sessionOverrides{Skills: skillListPtr("repo-skill-00"), maxInlineSkillsBytes: 1024}
+	// Long skill paths push both Codex and Muse past 64 KiB.
+	for i := range 256 {
+		writeSkillFixture(t, filepath.Join(deep, ".agents", "skills"), fmt.Sprintf("extra-%0230d", i))
+	}
 
 	codexTarget, _ := lookupTarget(AgentCodex)
 	for _, mode := range []string{dispatchModeFresh, dispatchModeResume} {
-		_, err = buildProviderCommandForSession(codexTarget, project, deep, []string{}, []byte("hi"), "", "", false, mode, runtimeSessionID, oversized, newSkillTestRun(t, root, AgentCodex, mode), io.Discard)
+		_, err = buildProviderCommandForSession(codexTarget, project, deep, []string{}, []byte("hi"), "", "", false, mode, runtimeSessionID, sessionOverrides{Skills: skillListPtr("repo-skill-00")}, newSkillTestRun(t, root, AgentCodex, mode), io.Discard)
 		requireDispatchExitCode(t, err, ExitConfig)
 		if !strings.Contains(err.Error(), "inline argument safety limit") {
 			t.Fatalf("mode=%s oversized error = %q", mode, err)
 		}
 	}
 	museTarget, _ := lookupTarget(AgentMuse)
-	_, err = buildProviderCommandForSession(museTarget, project, deep, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, oversized, newSkillTestRun(t, root, AgentMuse, dispatchModeFresh), io.Discard)
+	_, err = buildProviderCommandForSession(museTarget, project, deep, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{Skills: skillListPtr("repo-skill-00")}, newSkillTestRun(t, root, AgentMuse, dispatchModeFresh), io.Discard)
 	requireDispatchExitCode(t, err, ExitConfig)
 	if !strings.Contains(err.Error(), "inline argument safety limit") {
 		t.Fatalf("muse oversized error = %q", err)

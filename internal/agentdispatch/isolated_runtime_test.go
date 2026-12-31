@@ -897,7 +897,7 @@ while IFS= read -r msg; do
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
 `)
-	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), sessionOverrides{MCP: []SessionMCPServer{{Name: "demo", Command: server}}})
+	staged, err := stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: server}})
 	mustNoErr(t, err)
 	cmd := providerCommand{Provider: AgentCodex, SessionMCPServers: []string{"demo"}, Isolated: &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}}
 	const frames = `{"id":1,"result":{}}
@@ -967,7 +967,7 @@ done
 	require.Less(t, time.Since(now), 2*time.Second)
 
 	// A session MCP server that cannot start fails setup with a recorded reason.
-	staged, err = stageSessionMCPSpec(run.Dir, root, os.Environ(), sessionOverrides{MCP: []SessionMCPServer{{Name: "demo", Command: "/bin/false"}}})
+	staged, err = stageSessionMCPSpec(run.Dir, root, os.Environ(), []SessionMCPServer{{Name: "demo", Command: "/bin/false"}})
 	mustNoErr(t, err)
 	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
 	var failure string
