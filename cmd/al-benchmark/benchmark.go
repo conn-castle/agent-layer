@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,17 +22,31 @@ const (
 	benchmarkHeartbeatWait = time.Minute
 )
 
-var (
-	runStudy                                    = bench.RunStudy
-	checkReadiness                              = bench.CheckAllTaskReadiness
-	initStudy                                   = bench.InitStudy
-	benchmarkArchitectureWarning                = bench.TaskContainerEmulationWarning
-	resolveTaskImageRetention                   = bench.ResolveStudyTaskImageRetention
-	benchmarkHeartbeatClock      benchmarkClock = wallBenchmarkClock{}
-)
+// benchmarkDeps holds the external operations the CLI uses. It is passed by
+// value: set overrides before constructing a command.
+type benchmarkDeps struct {
+	runStudy                  func(context.Context, bench.StudyOptions) (bench.StudyOutcome, error)
+	checkReadiness            func(context.Context, bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error)
+	initStudy                 func(bench.InitStudyOptions) (string, error)
+	architectureWarning       func() string
+	resolveTaskImageRetention func(context.Context, string, []string, bool) bench.TaskImageRetentionPolicy
+	heartbeatClock            benchmarkClock
+}
 
-func printBenchmarkArchitectureWarning(out io.Writer) {
-	if warning := benchmarkArchitectureWarning(); warning != "" {
+// defaultBenchmarkDeps returns the production dependencies.
+func defaultBenchmarkDeps() benchmarkDeps {
+	return benchmarkDeps{
+		runStudy:                  bench.RunStudy,
+		checkReadiness:            bench.CheckAllTaskReadiness,
+		initStudy:                 bench.InitStudy,
+		architectureWarning:       bench.TaskContainerEmulationWarning,
+		resolveTaskImageRetention: bench.ResolveStudyTaskImageRetention,
+		heartbeatClock:            wallBenchmarkClock{},
+	}
+}
+
+func (deps benchmarkDeps) printArchitectureWarning(out io.Writer) {
+	if warning := deps.architectureWarning(); warning != "" {
 		_, _ = fmt.Fprintf(out, "[warning] %s\n", warning)
 	}
 }
@@ -188,7 +204,7 @@ func runBenchmarkInactivityHeartbeat(stop <-chan struct{}, activity <-chan struc
 	}
 }
 
-func newBenchmarkCmd() *cobra.Command {
+func newBenchmarkCmd(deps benchmarkDeps) *cobra.Command {
 	command := &cobra.Command{
 		Use:   benchmarkCommandName,
 		Short: "Run a reproducible DeepSWE or SWE-rebench V2 comparison",
@@ -197,11 +213,11 @@ func newBenchmarkCmd() *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	command.AddCommand(newBenchmarkInitCmd(), newBenchmarkRunCmd(), newBenchmarkReadinessCmd())
+	command.AddCommand(newBenchmarkInitCmd(deps), newBenchmarkRunCmd(deps), newBenchmarkReadinessCmd(deps))
 	return command
 }
 
-func newBenchmarkInitCmd() *cobra.Command {
+func newBenchmarkInitCmd(deps benchmarkDeps) *cobra.Command {
 	var directory string
 	command := &cobra.Command{
 		Use:   benchmarkInitName + " <selection.json>",
@@ -215,7 +231,7 @@ func newBenchmarkInitCmd() *cobra.Command {
 			if directory == "" {
 				directory = "benchmark-study"
 			}
-			path, err := initStudy(bench.InitStudyOptions{RepoRoot: root, SelectionPath: args[0], Directory: directory})
+			path, err := deps.initStudy(bench.InitStudyOptions{RepoRoot: root, SelectionPath: args[0], Directory: directory})
 			if err != nil {
 				return err
 			}
@@ -227,7 +243,7 @@ func newBenchmarkInitCmd() *cobra.Command {
 	return command
 }
 
-func newBenchmarkRunCmd() *cobra.Command {
+func newBenchmarkRunCmd(deps benchmarkDeps) *cobra.Command {
 	var dryRun bool
 	var recoveryOnly bool
 	var reclaimTaskImages bool
@@ -252,7 +268,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 				return err
 			}
 			if !recoveryOnly {
-				printBenchmarkArchitectureWarning(cmd.OutOrStdout())
+				deps.printArchitectureWarning(cmd.OutOrStdout())
 			}
 			explicitConcurrency := taskConcurrency != 0
 			automaticDryRunConcurrency := false
@@ -276,7 +292,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 					effectiveReclaimTaskImages = false
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[setup] Task images: retained for parallel paid execution (task concurrency %d; use --task-concurrency 1 to reclaim after each task).\n", taskConcurrency)
 				} else {
-					retention := resolveTaskImageRetention(cmd.Context(), args[0], tasks, reclaimTaskImages)
+					retention := deps.resolveTaskImageRetention(cmd.Context(), args[0], tasks, reclaimTaskImages)
 					effectiveReclaimTaskImages = retention.Reclaim
 					_, _ = fmt.Fprintln(cmd.OutOrStdout(), bench.FormatTaskImageRetentionSetup(retention))
 				}
@@ -356,13 +372,13 @@ func newBenchmarkRunCmd() *cobra.Command {
 			heartbeatDone := make(chan struct{})
 			go func() {
 				defer close(heartbeatDone)
-				runBenchmarkInactivityHeartbeat(heartbeatStop, activity, benchmarkHeartbeatClock, func() string {
+				runBenchmarkInactivityHeartbeat(heartbeatStop, activity, deps.heartbeatClock, func() string {
 					outputMu.Lock()
 					defer outputMu.Unlock()
 					progress := progressState.current()
 					status := formatBenchmarkStudyProgress(progress)
 					if !progress.StartedAt.IsZero() {
-						status += fmt.Sprintf("; phase elapsed %s", benchmarkHeartbeatClock.Now().Sub(progress.StartedAt).Round(time.Second))
+						status += fmt.Sprintf("; phase elapsed %s", deps.heartbeatClock.Now().Sub(progress.StartedAt).Round(time.Second))
 					}
 					return status
 				}, func(message string) {
@@ -371,7 +387,7 @@ func newBenchmarkRunCmd() *cobra.Command {
 					_, _ = fmt.Fprint(cmd.OutOrStdout(), message)
 				})
 			}()
-			outcome, err := runStudy(cmd.Context(), options)
+			outcome, err := deps.runStudy(cmd.Context(), options)
 			close(heartbeatStop)
 			<-heartbeatDone
 			if err != nil {
@@ -426,7 +442,7 @@ func formatBenchmarkWorkflow(experiment bench.StudyExperimentProgress) string {
 	}
 }
 
-func newBenchmarkReadinessCmd() *cobra.Command {
+func newBenchmarkReadinessCmd(deps benchmarkDeps) *cobra.Command {
 	var taskConcurrency int
 	var removeTaskImages bool
 	var tasks []string
@@ -478,7 +494,7 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 			if taskConcurrency > 1 && removeTaskImages && !cmd.Flags().Changed("remove-task-images") {
 				removeTaskImages = false
 			}
-			printBenchmarkArchitectureWarning(cmd.OutOrStdout())
+			deps.printArchitectureWarning(cmd.OutOrStdout())
 			if taskConcurrency == 0 {
 				if removeTaskImages {
 					taskConcurrency = 1
@@ -506,16 +522,14 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%3d%% %d/%d] %s: %s\n", percent, progress.Completed, progress.Required, progress.Task, progress.Status)
 			}
-			outcome, err := checkReadiness(cmd.Context(), options)
+			outcome, err := deps.checkReadiness(cmd.Context(), options)
 			if err != nil {
 				return err
 			}
 			blockedReason := "shared infrastructure"
-			for _, task := range outcome.Tasks {
-				if strings.Contains(strings.ToLower(task.Error), "no space left on device") {
-					blockedReason = "Docker disk exhaustion"
-					break
-				}
+			diskFullIndex := slices.IndexFunc(outcome.Tasks, bench.ReadinessAuditTask.DiskExhausted)
+			if diskFullIndex >= 0 {
+				blockedReason = "Docker disk exhaustion"
 			}
 			label := "DeepSWE"
 			identifier := outcome.DeepSWECommit
@@ -535,10 +549,8 @@ func newBenchmarkReadinessCmd() *cobra.Command {
 				}
 			}
 			if outcome.Blocked > 0 {
-				for _, task := range outcome.Tasks {
-					if strings.Contains(strings.ToLower(task.Error), "no space left on device") {
-						return fmt.Errorf("docker disk capacity was exhausted while certifying %s; task images are reclaimed automatically, but more free Docker disk is required", task.Task)
-					}
+				if diskFullIndex >= 0 {
+					return fmt.Errorf("docker disk capacity was exhausted while certifying %s; task images are reclaimed automatically, but more free Docker disk is required", outcome.Tasks[diskFullIndex].Task)
 				}
 				return fmt.Errorf("%s readiness audit is blocked by shared infrastructure for %d task(s)", label, outcome.Blocked)
 			}

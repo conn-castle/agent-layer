@@ -216,7 +216,7 @@ func (r taskReadiness) checkAllTaskReadiness(ctx context.Context, options Readin
 				emitProgress(ReadinessAuditProgress{Task: task, Status: readinessStatusChecking, Completed: int(completed.Load()), Required: len(tasks)})
 				if err := r.auditTaskReadinessWithTimeout(auditContext, options, checkout, task, checksums[index]); err != nil {
 					results[index].Error = err.Error()
-					if isReadinessInfrastructureFailure(err) {
+					if results[index].infrastructureFailure() {
 						results[index].Status = readinessStatusBlocked
 						infrastructureAbort.Store(true)
 						cancel()
@@ -257,7 +257,7 @@ func (r taskReadiness) checkWithBoundedDisk(ctx context.Context, options Readine
 			results[index].Status = readinessStatusCertified
 		} else {
 			results[index].Error = auditErr.Error()
-			if isReadinessInfrastructureFailure(auditErr) {
+			if results[index].infrastructureFailure() {
 				results[index].Status = readinessStatusBlocked
 				for blocked := index + 1; blocked < len(tasks); blocked++ {
 					results[blocked] = ReadinessAuditTask{
@@ -402,10 +402,14 @@ func summarizeReadinessAudit(target benchmarkTarget, results []ReadinessAuditTas
 	return outcome
 }
 
-func isReadinessInfrastructureFailure(err error) bool {
-	message := strings.ToLower(err.Error())
+// DiskExhausted reports whether Docker ran out of disk space during this task.
+func (task ReadinessAuditTask) DiskExhausted() bool {
+	return strings.Contains(strings.ToLower(task.Error), "no space left on device")
+}
+
+func (task ReadinessAuditTask) infrastructureFailure() bool {
+	message := strings.ToLower(task.Error)
 	for _, marker := range []string{
-		"no space left on device",
 		"toomanyrequests",
 		"rate exceeded",
 		"readiness timed out after",
@@ -414,7 +418,7 @@ func isReadinessInfrastructureFailure(err error) bool {
 			return true
 		}
 	}
-	return false
+	return task.DiskExhausted()
 }
 
 func normalizeReadinessShard(index, count int) (int, int, error) {

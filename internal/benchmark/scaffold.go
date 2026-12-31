@@ -117,7 +117,7 @@ func InitStudy(options InitStudyOptions) (string, error) {
 		return "", err
 	}
 
-	config := scaffoldConfig(model.Adapter, dispatchModel(model), effort)
+	config := scaffoldConfig(dispatchAgent(model), dispatchModel(model), effort)
 	for _, pos := range ordered {
 		literal, err := tomlpatch.FormatString(pos.Name)
 		if err != nil {
@@ -192,25 +192,23 @@ type SkillSnapshotSource struct {
 	InstructionHash string            `json:"instruction_hash,omitempty"`
 }
 
-func scaffoldConfig(adapter, model, effort string) string {
-	agent := adapter
-	if agent == adapterClaudeCode {
-		agent = providerClaude
-	}
-	var config strings.Builder
-	config.WriteString("[approvals]\nmode = \"yolo\"\n")
-	for _, name := range []string{adapterAntigravity, providerClaude, "claude_vscode", adapterCodex, "vscode", "copilot_cli", adapterGrok} {
-		fmt.Fprintf(&config, "\n[agents.%s]\nenabled = %t\n", name, name == agent)
-		if name != agent {
-			continue
+func scaffoldConfig(agent, model, effort string) string {
+	editor := tomlpatch.NewEditor("")
+	set := func(key string, value any) { editor.SetPathValue(strings.Split(key, "."), value) }
+	set("approvals.mode", config.ApprovalModeYOLO)
+	for _, name := range config.RequiredAgentNames() {
+		prefix := "agents." + name + "."
+		if name == agent {
+			// The editor inserts below the table header, so add keys in reverse.
+			if field, ok := config.LookupField(prefix + "reasoning_effort"); ok {
+				set(field.Key, effort)
+			}
+			set(prefix+"model", model)
 		}
-		fmt.Fprintf(&config, "model = %q\n", model)
-		if name != adapterAntigravity {
-			fmt.Fprintf(&config, "reasoning_effort = %q\n", effort)
-		}
+		set(prefix+"enabled", name == agent)
 	}
-	config.WriteString("\n[notifications]\nchime = false\n")
-	return config.String()
+	set("notifications.chime", false)
+	return editor.Render()
 }
 
 func copyScaffoldFile(source, destination string) error {

@@ -16,7 +16,7 @@ import (
 )
 
 func TestCompanionRejectsUnknownSubcommand(t *testing.T) {
-	command := newRootCmd()
+	command := newRootCmd(defaultBenchmarkDeps())
 	command.SetArgs([]string{"bogus"})
 	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), `unknown command "bogus"`) {
 		t.Fatalf("Execute() = %v", err)
@@ -24,7 +24,7 @@ func TestCompanionRejectsUnknownSubcommand(t *testing.T) {
 }
 
 func TestCompanionVersionIsMachineReadable(t *testing.T) {
-	command := newRootCmd()
+	command := newRootCmd(defaultBenchmarkDeps())
 	command.Version = "v1.1.0"
 	command.SetArgs([]string{"--version"})
 	var output bytes.Buffer
@@ -262,7 +262,7 @@ func waitForBenchmarkStage(t *testing.T, stages <-chan string, want string) {
 }
 
 func TestBenchmarkExposesBrainlessWorkflow(t *testing.T) {
-	command := newBenchmarkCmd()
+	command := newBenchmarkCmd(defaultBenchmarkDeps())
 	var names []string
 	for _, child := range command.Commands() {
 		names = append(names, child.Name())
@@ -324,8 +324,8 @@ func TestBenchmarkProgressStateRetainsActiveSiblingAfterCompletion(t *testing.T)
 }
 
 func TestBenchmarkRunDryRunDoesNotInvokeProviderInference(t *testing.T) {
-	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if !options.DryRun || options.StudyPath != "study.toml" || options.TaskConcurrency != 4 {
 			t.Fatalf("options = %#v", options)
 		}
@@ -335,8 +335,7 @@ func TestBenchmarkRunDryRunDoesNotInvokeProviderInference(t *testing.T) {
 		}
 		return outcome, nil
 	}
-	t.Cleanup(func() { runStudy = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "4"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -383,8 +382,8 @@ func TestFormatBenchmarkWorkflowDisclosesEffectiveContract(t *testing.T) {
 }
 
 func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
-	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if options.TaskConcurrency != 1 {
 			t.Fatalf("automatic paid concurrency = %d", options.TaskConcurrency)
 		}
@@ -394,8 +393,7 @@ func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 		}
 		return outcome, nil
 	}
-	t.Cleanup(func() { runStudy = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -413,16 +411,15 @@ func TestBenchmarkRunDescribesAutomaticPaidConcurrencyAsPolicy(t *testing.T) {
 }
 
 func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
-	original, want := runStudy, bench.AutomaticTaskConcurrency(false)
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps, want := defaultBenchmarkDeps(), bench.AutomaticTaskConcurrency(false)
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if !options.DryRun || !options.AutomaticTaskConcurrency || options.TaskConcurrency != want {
 			t.Fatalf("dry-run options = %#v, want automatic concurrency %d", options, want)
 		}
 		outcome := bench.StudyOutcome{Missing: 2, ExecutionTimeoutSum: 3 * time.Hour}
 		return outcome, options.OnPrepared(outcome)
 	}
-	t.Cleanup(func() { runStudy = original })
-	root, output := newRootCmd(), &bytes.Buffer{}
+	root, output := newRootCmd(deps), &bytes.Buffer{}
 	root.SetArgs([]string{"run", "study.toml", "--dry-run"})
 	root.SetOut(output)
 	root.SetErr(output)
@@ -432,20 +429,19 @@ func TestBenchmarkRunDryRunUsesAutomaticNonProviderConcurrency(t *testing.T) {
 }
 
 func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
-	origRun, origRetention := runStudy, resolveTaskImageRetention
-	t.Cleanup(func() { runStudy, resolveTaskImageRetention = origRun, origRetention })
+	deps := defaultBenchmarkDeps()
 	var gotReclaim bool
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		gotReclaim = options.ReclaimTaskImages
 		return bench.StudyOutcome{}, nil
 	}
-	resolveTaskImageRetention = func(_ context.Context, _ string, _ []string, force bool) bench.TaskImageRetentionPolicy {
+	deps.resolveTaskImageRetention = func(_ context.Context, _ string, _ []string, force bool) bench.TaskImageRetentionPolicy {
 		if force {
 			return bench.TaskImageRetentionPolicy{Reclaim: true, Forced: true}
 		}
 		return bench.TaskImageRetentionPolicy{Reclaim: false, AvailableBytes: 200 << 30, HasDiskInfo: true}
 	}
-	root, out := newRootCmd(), &bytes.Buffer{}
+	root, out := newRootCmd(deps), &bytes.Buffer{}
 	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "1"})
 	root.SetOut(out)
 	root.SetErr(out)
@@ -453,7 +449,7 @@ func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
 		t.Fatalf("auto retain: err=%v reclaim=%t out=%q", err, gotReclaim, out.String())
 	}
 	out.Reset()
-	root = newRootCmd()
+	root = newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "1", "--reclaim-task-images"})
 	root.SetOut(out)
 	root.SetErr(out)
@@ -464,14 +460,14 @@ func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
 		{"run", "study.toml", "--recover-only", "--reclaim-task-images"},
 		{"run", "study.toml", "--task-concurrency", "2", "--reclaim-task-images"},
 	} {
-		root = newRootCmd()
+		root = newRootCmd(deps)
 		root.SetArgs(badArgs)
 		if err := root.Execute(); err == nil {
 			t.Fatalf("args %v unexpectedly succeeded", badArgs)
 		}
 	}
 	out.Reset()
-	root = newRootCmd()
+	root = newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--task-concurrency", "2"})
 	root.SetOut(out)
 	root.SetErr(out)
@@ -481,8 +477,8 @@ func TestBenchmarkRunImageRetentionAndReclaimFlag(t *testing.T) {
 }
 
 func TestBenchmarkRunRecoveryOnlyDoesNotAuthorizeExecution(t *testing.T) {
-	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if !options.RecoveryOnly || options.DryRun || options.TaskConcurrency != 1 {
 			t.Fatalf("recovery options = %#v", options)
 		}
@@ -492,8 +488,7 @@ func TestBenchmarkRunRecoveryOnlyDoesNotAuthorizeExecution(t *testing.T) {
 		}
 		return outcome, nil
 	}
-	t.Cleanup(func() { runStudy = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--recover-only"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -511,8 +506,8 @@ func TestBenchmarkRunRecoveryOnlyDoesNotAuthorizeExecution(t *testing.T) {
 }
 
 func TestBenchmarkRunRecoveryOnlyPrintsRegeneratedReportPath(t *testing.T) {
-	original := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		if !options.RecoveryOnly {
 			t.Fatalf("recovery options = %#v", options)
 		}
@@ -520,8 +515,7 @@ func TestBenchmarkRunRecoveryOnlyPrintsRegeneratedReportPath(t *testing.T) {
 			StudyID: strings.Repeat("a", 64), Required: 16, Completed: 16, Missing: 0, JSONPath: "/tmp/report.json",
 		}, nil
 	}
-	t.Cleanup(func() { runStudy = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--recover-only"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -537,19 +531,16 @@ func TestBenchmarkRunRecoveryOnlyPrintsRegeneratedReportPath(t *testing.T) {
 }
 
 func TestBenchmarkCommandsWarnOnlyWhenTaskContainersRequireEmulation(t *testing.T) {
-	originalWarning := benchmarkArchitectureWarning
-	benchmarkArchitectureWarning = func() string {
+	deps := defaultBenchmarkDeps()
+	deps.architectureWarning = func() string {
 		return "DeepSWE uses linux/amd64 task containers. Host architecture arm64 requires emulation; the first wait can take 30+ minutes."
 	}
-	t.Cleanup(func() { benchmarkArchitectureWarning = originalWarning })
 
-	originalRun := runStudy
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		return bench.StudyOutcome{}, nil
 	}
-	t.Cleanup(func() { runStudy = originalRun })
 
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "1"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -561,13 +552,11 @@ func TestBenchmarkCommandsWarnOnlyWhenTaskContainersRequireEmulation(t *testing.
 		t.Fatalf("emulation warning output = %q", got)
 	}
 
-	originalReadiness := checkReadiness
-	checkReadiness = func(_ context.Context, _ bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
+	deps.checkReadiness = func(_ context.Context, _ bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
 		return bench.ReadinessAuditOutcome{}, nil
 	}
-	t.Cleanup(func() { checkReadiness = originalReadiness })
 	output.Reset()
-	root = newRootCmd()
+	root = newRootCmd(deps)
 	root.SetArgs([]string{"readiness", "--task-concurrency", "1"})
 	root.SetOut(&output)
 	root.SetErr(&output)
@@ -578,9 +567,9 @@ func TestBenchmarkCommandsWarnOnlyWhenTaskContainersRequireEmulation(t *testing.
 		t.Fatalf("readiness emulation warning output = %q", got)
 	}
 
-	benchmarkArchitectureWarning = func() string { return "" }
+	deps.architectureWarning = func() string { return "" }
 	output.Reset()
-	root = newRootCmd()
+	root = newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--dry-run", "--task-concurrency", "1"})
 	root.SetOut(&output)
 	root.SetErr(&output)
@@ -593,13 +582,12 @@ func TestBenchmarkCommandsWarnOnlyWhenTaskContainersRequireEmulation(t *testing.
 }
 
 func TestBenchmarkReadinessDoesNotWarnBeforeFlagValidation(t *testing.T) {
-	originalWarning := benchmarkArchitectureWarning
-	benchmarkArchitectureWarning = func() string {
+	deps := defaultBenchmarkDeps()
+	deps.architectureWarning = func() string {
 		return "DeepSWE uses linux/amd64 task containers. Host architecture arm64 requires emulation; the first wait can take 30+ minutes."
 	}
-	t.Cleanup(func() { benchmarkArchitectureWarning = originalWarning })
 
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"readiness", "--study", "study.toml", "--task", "first-task"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -614,12 +602,9 @@ func TestBenchmarkReadinessDoesNotWarnBeforeFlagValidation(t *testing.T) {
 }
 
 func TestBenchmarkRunHeartbeatWaitsForInactivityAndUsesLatestProgress(t *testing.T) {
-	originalRun, originalClock := runStudy, benchmarkHeartbeatClock
+	deps := defaultBenchmarkDeps()
 	clock := newBenchmarkTestClock()
-	benchmarkHeartbeatClock = clock
-	t.Cleanup(func() {
-		runStudy, benchmarkHeartbeatClock = originalRun, originalClock
-	})
+	deps.heartbeatClock = clock
 	advanceRun := make(chan struct{})
 	stages := make(chan string, 4)
 	waitForAdvance := func() error {
@@ -632,7 +617,7 @@ func TestBenchmarkRunHeartbeatWaitsForInactivityAndUsesLatestProgress(t *testing
 			return errors.New("timed out waiting for benchmark test advancement")
 		}
 	}
-	runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
+	deps.runStudy = func(_ context.Context, options bench.StudyOptions) (bench.StudyOutcome, error) {
 		options.OnProgress(bench.StudyProgress{Phase: "resources", Message: "Checking Docker disk capacity before image pulls"})
 		stages <- "capacity"
 		if err := waitForAdvance(); err != nil {
@@ -657,7 +642,7 @@ func TestBenchmarkRunHeartbeatWaitsForInactivityAndUsesLatestProgress(t *testing
 		}
 		return bench.StudyOutcome{StudyID: strings.Repeat("a", 64)}, nil
 	}
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"run", "study.toml", "--task-concurrency", "1"})
 	output := newBenchmarkTestOutput()
 	root.SetOut(output)
@@ -730,8 +715,8 @@ func TestBenchmarkHeartbeatExpiryDefersToPendingActivity(t *testing.T) {
 }
 
 func TestBenchmarkReadinessRunsWithoutProviderCalls(t *testing.T) {
-	original := checkReadiness
-	checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
 		if options.TaskConcurrency != 1 || !options.RemoveTaskImages ||
 			!options.ResourcePreflight ||
 			strings.Join(options.Tasks, ",") != "first-task,second-task" ||
@@ -742,8 +727,7 @@ func TestBenchmarkReadinessRunsWithoutProviderCalls(t *testing.T) {
 		options.OnTaskProgress(bench.ReadinessAuditProgress{Task: "first-task", Status: "certified", Completed: 1, Required: 2})
 		return bench.ReadinessAuditOutcome{DeepSWECommit: strings.Repeat("d", 40), Required: 2, Certified: 2}, nil
 	}
-	t.Cleanup(func() { checkReadiness = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"readiness", "--task-concurrency", "1", "--remove-task-images", "--task", "first-task", "--task", "second-task", "--task-shard-index", "2", "--task-shard-count", "8", "--task-timeout", "10m"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -758,15 +742,14 @@ func TestBenchmarkReadinessRunsWithoutProviderCalls(t *testing.T) {
 }
 
 func TestBenchmarkReadinessExplicitParallelismRetainsImages(t *testing.T) {
-	original := checkReadiness
-	checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
 		if options.TaskConcurrency != 4 || options.RemoveTaskImages {
 			t.Fatalf("options = %#v", options)
 		}
 		return bench.ReadinessAuditOutcome{DeepSWECommit: strings.Repeat("d", 40)}, nil
 	}
-	t.Cleanup(func() { checkReadiness = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"readiness", "--task-concurrency", "4"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
@@ -774,15 +757,14 @@ func TestBenchmarkReadinessExplicitParallelismRetainsImages(t *testing.T) {
 }
 
 func TestBenchmarkReadinessPrintsActionableTaskFailures(t *testing.T) {
-	original := checkReadiness
-	checkReadiness = func(_ context.Context, _ bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.checkReadiness = func(_ context.Context, _ bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
 		return bench.ReadinessAuditOutcome{DeepSWECommit: strings.Repeat("d", 40), Required: 2, Failed: 1, Blocked: 1, Tasks: []bench.ReadinessAuditTask{
 			{Task: "missing-contract", Status: "failed", Error: "no mandatory environment readiness contract"},
 			{Task: "shared-docker", Status: "blocked", Error: "no space left on device"},
 		}}, nil
 	}
-	t.Cleanup(func() { checkReadiness = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"readiness"})
 	var output bytes.Buffer
 	root.SetOut(&output)
@@ -801,8 +783,8 @@ func TestBenchmarkReadinessPrintsActionableTaskFailures(t *testing.T) {
 }
 
 func TestBenchmarkReadinessPassesSWERebenchSourceAndFormatsSummary(t *testing.T) {
-	original := checkReadiness
-	checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
+	deps := defaultBenchmarkDeps()
+	deps.checkReadiness = func(_ context.Context, options bench.ReadinessAuditOptions) (bench.ReadinessAuditOutcome, error) {
 		if options.BenchmarkSource != bench.BenchmarkSourceSWERebenchV2 || options.Dataset != bench.SWERebenchV2Dataset {
 			t.Fatalf("options = %#v", options)
 		}
@@ -813,8 +795,7 @@ func TestBenchmarkReadinessPassesSWERebenchSourceAndFormatsSummary(t *testing.T)
 			Certified:       2,
 		}, nil
 	}
-	t.Cleanup(func() { checkReadiness = original })
-	root := newRootCmd()
+	root := newRootCmd(deps)
 	root.SetArgs([]string{"readiness", "--benchmark", bench.BenchmarkSourceSWERebenchV2})
 	var output bytes.Buffer
 	root.SetOut(&output)

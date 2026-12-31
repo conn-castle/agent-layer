@@ -1,6 +1,10 @@
 package config
 
-import "github.com/conn-castle/agent-layer/internal/messages"
+import (
+	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/messages"
+)
 
 // FieldType classifies the kind of value a config field accepts.
 type FieldType string
@@ -188,6 +192,19 @@ func LookupField(key string) (FieldDef, bool) {
 		return FieldDef{}, false
 	}
 	return copyFieldDef(fields[i]), true
+}
+
+// RequiredAgentNames lists agents whose enabled flag is required, in catalog order.
+func RequiredAgentNames() []string {
+	var names []string
+	for _, field := range fields {
+		key, agent := strings.CutPrefix(field.Key, "agents.")
+		name, enabled := strings.CutSuffix(key, ".enabled")
+		if field.Required && agent && enabled {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // FieldOptionValues returns the option values for a field as a plain string slice.

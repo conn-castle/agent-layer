@@ -22,6 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -219,22 +220,27 @@ func requireJSONCredentialFile(path, provider string) error {
 func (authentication benchmarkAuthentication) validateCodexLoginStatus(ctx context.Context, repoRoot string) (AuthenticationPreflight, error) {
 	ctx, cancel := context.WithTimeout(ctx, authentication.timeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, adapterCodex, "login", "status") // #nosec G204 -- provider binary name and arguments are fixed.
-	finishCancellation := configureBenchmarkCommandCancellation(command)
-	defer finishCancellation()
-	command.WaitDelay = 2 * time.Second
+	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
+	command := exec.Command(adapterCodex, "login", "status") // #nosec G204 -- provider binary name and arguments are fixed.
 	command.Env = replaceEnvValue(os.Environ(), "CODEX_HOME", filepath.Join(repoRoot, ".codex"))
-	output, err := command.CombinedOutput()
-	if err != nil {
+	var output bytes.Buffer
+	command.Stdout, command.Stderr = &output, &output
+	if err := ownedprocess.Run(ctx, command); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return AuthenticationPreflight{}, errors.New("codex authentication status timed out")
 		}
 		if ctx.Err() != nil {
 			return AuthenticationPreflight{}, errors.New("codex authentication status canceled")
 		}
+		// A host cleanup failure says nothing about the login. Its error holds
+		// only process state, never Codex output.
+		var cleanupErr *ownedprocess.CleanupError
+		if errors.As(err, &cleanupErr) {
+			return AuthenticationPreflight{}, fmt.Errorf("codex authentication status: %w", cleanupErr)
+		}
 		return AuthenticationPreflight{}, errors.New("codex authentication status command failed")
 	}
-	method, ok := parseCodexLoginStatus(output)
+	method, ok := parseCodexLoginStatus(output.Bytes())
 	if !ok {
 		return AuthenticationPreflight{}, errors.New("codex authentication status was unrecognized")
 	}

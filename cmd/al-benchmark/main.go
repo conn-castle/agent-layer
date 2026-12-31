@@ -30,7 +30,7 @@ func run(args []string) int {
 	// signal can still stop an unresponsive shutdown.
 	restore := context.AfterFunc(ctx, stop)
 	defer restore()
-	command := newRootCmd()
+	command := newRootCmd(defaultBenchmarkDeps())
 	command.SetArgs(args)
 	if err := command.ExecuteContext(ctx); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
@@ -39,8 +39,8 @@ func run(args []string) int {
 	return 0
 }
 
-func newRootCmd() *cobra.Command {
-	command := newBenchmarkCmd()
+func newRootCmd(deps benchmarkDeps) *cobra.Command {
+	command := newBenchmarkCmd(deps)
 	command.SilenceUsage = true
 	command.SilenceErrors = true
 	command.Version = companionVersion(debug.ReadBuildInfo())

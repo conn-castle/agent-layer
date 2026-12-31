@@ -1396,6 +1396,17 @@ enabled = false
 enabled = false
 `
 
+// Scaffold bytes are part of study identity.
+func TestScaffoldConfigBytes(t *testing.T) {
+	base := strings.Replace(studyTreatmentConfig, `mode = "all"`, `mode = "yolo"`, 1) + "\n[notifications]\nchime = false\n"
+	codex := strings.Replace(base, "local_config_dir = true", "model = \"model-x\"\nreasoning_effort = \"low\"", 1)
+	require.Equal(t, codex, scaffoldConfig("codex", "model-x", "low"))
+
+	disabled := strings.Replace(base, "enabled = true\nlocal_config_dir = true", "enabled = false", 1)
+	antigravity := strings.Replace(disabled, "[agents.antigravity]\nenabled = false", "[agents.antigravity]\nenabled = true\nmodel = \"model-x\"", 1)
+	require.Equal(t, antigravity, scaffoldConfig("antigravity", "model-x", "low"))
+}
+
 func writeStudyTreatmentConfig(t *testing.T, root string) string {
 	t.Helper()
 	path := filepath.Join(root, "config.toml")

@@ -176,11 +176,11 @@ func TestIsReadinessInfrastructureFailure(t *testing.T) {
 		"registry response: rate exceeded",
 		"readiness timed out after 10m0s",
 	} {
-		if !isReadinessInfrastructureFailure(assertionError(message)) {
+		if !(ReadinessAuditTask{Error: message}).infrastructureFailure() {
 			t.Fatalf("message %q was not classified as infrastructure failure", message)
 		}
 	}
-	if isReadinessInfrastructureFailure(assertionError("missing required command: node")) {
+	if (ReadinessAuditTask{Error: "missing required command: node"}).infrastructureFailure() {
 		t.Fatal("task prerequisite failure was classified as infrastructure failure")
 	}
 }
@@ -269,7 +269,3 @@ func TestReadinessAuditReportsProgressAndBoundsTaskRuntime(t *testing.T) {
 		t.Fatalf("progress = %#v", progress)
 	}
 }
-
-type assertionError string
-
-func (e assertionError) Error() string { return string(e) }
