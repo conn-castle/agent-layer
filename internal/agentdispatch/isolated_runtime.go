@@ -160,6 +160,9 @@ func validateSandboxAssertion(raw string, session Session, action string) error 
 	if err != nil {
 		return err
 	}
+	if session.State == sessionStateReserved || session.State == sessionStateUnconfigured {
+		return nil
+	}
 	if requested != session.Sandbox {
 		return exitError(ExitUsage, fmt.Sprintf("dispatch conversation %q uses sandbox %q and cannot be %s with %q",
 			session.Name, cmp.Or(session.Sandbox, SandboxHost), action, cmp.Or(requested, SandboxHost)))

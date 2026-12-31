@@ -400,6 +400,12 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		}
 		return targetMeta{}, exitError(ExitReservationNeverStarted, fmt.Sprintf("dispatch conversation %q is a reservation that never started; launch it with `al dispatch start --reservation`", session.Name))
 	}
+	if session.State == sessionStateUnconfigured {
+		if !terminalDispatchState(current.State) || activeClaimBlocksReplacement(current) {
+			return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already active in run %s", session.Name, current.ID))
+		}
+		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its start of invocation %s ended before the conversation settings were recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
+	}
 	if !terminalDispatchState(current.State) {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is running", session.Name))
 	}

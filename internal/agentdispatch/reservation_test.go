@@ -240,6 +240,16 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
 		t.Fatalf("expired reservation not retired on disk: %#v", retired)
 	}
+	// An unconfigured direct start (before settings are persisted) also fails closed.
+	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+	mustNoErr(t, err)
+	unconfigured, err := reserveSession(root, run, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	opts.Handle = unconfigured.Name
+	requireDispatchExitCode(t, Continue(opts), ExitUnavailable)
+	mustUpdateRun(t, root, run.Record.ID, markLauncherDead)
+	requireDispatchExitCode(t, Continue(opts), ExitContinuationAcceptanceUnknown)
+	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &unconfigured.Name}), ExitContinuationAcceptanceUnknown)
 }
 
 // TestRepeatedStartAfterInterruptedClaimGuidesInspect covers the crash window

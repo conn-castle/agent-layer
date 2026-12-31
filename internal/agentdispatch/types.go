@@ -60,7 +60,7 @@ const (
 	ExitReservationNeverStarted = 86
 	// ExitContinuationAcceptanceUnknown means continuation targeted a
 	// conversation with no recorded provider session ID and unknown provider
-	// acceptance (including an interrupted reserved start).
+	// acceptance (including an interrupted or unpersisted start).
 	ExitContinuationAcceptanceUnknown = 87
 	// ExitSigint is the stable dispatch SIGINT exit code.
 	ExitSigint = 130
