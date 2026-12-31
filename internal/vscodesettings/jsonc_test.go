@@ -2,6 +2,7 @@ package vscodesettings
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -156,25 +157,28 @@ func TestStripUTF8BOM(t *testing.T) {
 	}
 }
 
-func TestFindJSONCRootBoundsErrors(t *testing.T) {
+func TestFindJSONCRootBounds(t *testing.T) {
 	t.Parallel()
-	if _, _, err := findJSONCRootBounds("// comment\n", jsoncStrict); err == nil {
-		t.Fatalf("expected error for missing root object")
-	}
-	if _, _, err := findJSONCRootBounds("{\n  \"a\": 1\n", jsoncStrict); err == nil {
-		t.Fatalf("expected error for unterminated root object")
-	}
-}
-
-func TestFindJSONCRootBoundsWithCommentsAndStrings(t *testing.T) {
-	t.Parallel()
-	content := "// leading comment\n{\n  \"value\": \"brace { inside } and escaped \\\"quote\\\" \\\\\",\n  /* block { comment } */\n  \"nested\": {\"inner\": \"x\"}\n}\n"
-	start, end, err := findJSONCRootBounds(content, jsoncStrict)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if start < 0 || end <= start {
-		t.Fatalf("unexpected bounds: %d-%d", start, end)
+	for _, tc := range []struct{ name, content, wantErr string }{
+		{name: "missing root object", content: "// comment\n", wantErr: "missing root object"},
+		{name: "unterminated root object", content: "{\n  \"a\": 1\n", wantErr: "root object: "},
+		{name: "isolated closing braces", content: "}}}", wantErr: "before root object"},
+		{name: "nested braces", content: "{\n  \"nested\": {\n    \"inner\": {}\n  }\n}\n"},
+		{name: "comments and strings", content: "// leading comment\n{\n  \"value\": \"brace { inside } and escaped \\\"quote\\\" \\\\\",\n  /* block { comment } */\n  \"nested\": {\"inner\": \"x\"}\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, end, err := findJSONCRootBounds(tc.content, jsoncStrict)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			wantStart, wantEnd := strings.Index(tc.content, "{"), strings.LastIndex(tc.content, "}")
+			if err != nil || start != wantStart || end != wantEnd {
+				t.Fatalf("bounds = %d-%d, err = %v, want %d-%d", start, end, err, wantStart, wantEnd)
+			}
+		})
 	}
 }
 
@@ -272,265 +276,111 @@ func TestFindVSCodeManagedBlockNotFound(t *testing.T) {
 	}
 }
 
-func TestDetectVSCodeIndentSkipsComments(t *testing.T) {
+func TestBuildVSCodeManagedBlock(t *testing.T) {
 	t.Parallel()
-	lines := []string{
-		"{",
-		"  // comment",
-		"  \"editor.tabSize\": 2",
-		"}",
-	}
-	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
-	if indent != "  " {
-		t.Fatalf("expected two-space indent, got %q", indent)
+	for _, tc := range []struct {
+		name          string
+		settings      Settings
+		indentUnit    string
+		trailingComma bool
+		wantManaged   []string
+	}{
+		{
+			name:          "trailing comma",
+			settings:      Settings{ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true}},
+			indentUnit:    "  ",
+			trailingComma: true,
+			wantManaged:   []string{`  "chat.tools.terminal.autoApprove": {`, `    "/^git(\\b.*)?$/": true`, "  },"},
+		},
+		{name: "empty settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block, err := buildVSCodeManagedBlock(tc.settings, "  ", tc.indentUnit, tc.trailingComma)
+			if err != nil {
+				t.Fatalf("buildVSCodeManagedBlock error: %v", err)
+			}
+			want := []string{"  // >>> agent-layer"}
+			for _, line := range vscodeSettingsManagedHeader {
+				want = append(want, "  "+line)
+			}
+			want = append(append(want, tc.wantManaged...), "  // <<< agent-layer")
+			if !slices.Equal(block, want) {
+				t.Fatalf("block = %q, want %q", block, want)
+			}
+		})
 	}
 }
 
-func TestDetectVSCodeIndentEmpty(t *testing.T) {
+func TestInsertVSCodeManagedBlock(t *testing.T) {
 	t.Parallel()
-	lines := []string{
-		"{",
-		"  // comment",
-		"  * continuation",
-		"}",
-	}
-	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
-	if indent != "" {
-		t.Fatalf("expected empty indent, got %q", indent)
+	const start, end = "  // >>> agent-layer", "  // <<< agent-layer"
+	for _, tc := range []struct {
+		name, line string
+		row, col   int
+		want       []string
+	}{
+		{name: "invalid start line", line: "{", row: -1, want: []string{"{"}},
+		{name: "column past end of line", line: "{", col: 10, want: []string{"{", start, end}},
+		{name: "preserves content after column", line: "{\"editor.tabSize\": 2}", want: []string{"{", start, end, "\"editor.tabSize\": 2}"}},
+		{name: "empty start line", line: "", want: []string{""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := insertVSCodeManagedBlock([]string{tc.line}, tc.row, tc.col, []string{start, end}); !slices.Equal(got, tc.want) {
+				t.Fatalf("lines = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestDetectVSCodeIndentBounds(t *testing.T) {
+func TestMergeEdgeCases(t *testing.T) {
 	t.Parallel()
-	lines := []string{
-		"{",
-		"\t\"editor.tabSize\": 2",
-		"}",
-	}
-	indent := detectVSCodeIndent(lines, -5, 99)
-	if indent != "\t" {
-		t.Fatalf("expected tab indent, got %q", indent)
+	settings := Settings{ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true}}
+	for _, tc := range []struct {
+		name, existing string
+		settings       Settings
+		want, wantErr  string
+	}{
+		{name: "content before root", existing: "garbage { \"editor.tabSize\": 2 }", wantErr: "before root object"},
+		{name: "content after root", existing: "{ \"editor.tabSize\": 2 } garbage", wantErr: "after root object"},
+		{name: "managed block gets comma before user content", existing: "{\n  \"editor.tabSize\": 2\n}\n", settings: settings, want: "},\n  // <<< agent-layer\n  \"editor.tabSize\": 2\n}\n"},
+		{name: "adds trailing newline", existing: "{}", want: "// <<< agent-layer\n}\n"},
+		{name: "existing block without indent", existing: "{\n// >>> agent-layer\n// <<< agent-layer\n}\n", settings: settings, want: "// >>> agent-layer\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updated, err := Merge(tc.existing, tc.settings)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(updated, tc.want) || !strings.HasSuffix(updated, "\n") {
+				t.Fatalf("Merge = %q, err = %v, want content %q", updated, err, tc.want)
+			}
+		})
 	}
 }
 
-func TestBuildVSCodeManagedBlockTrailingComma(t *testing.T) {
+func TestDetectVSCodeIndent(t *testing.T) {
 	t.Parallel()
-	settings := Settings{
-		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
-	}
-	block, err := buildVSCodeManagedBlock(settings, "  ", "  ", true)
-	if err != nil {
-		t.Fatalf("buildVSCodeManagedBlock error: %v", err)
-	}
-	last := block[len(block)-2]
-	if !strings.HasSuffix(strings.TrimSpace(last), ",") {
-		t.Fatalf("expected trailing comma on last managed line")
-	}
-}
-
-func TestBuildVSCodeManagedBlockEmptySettings(t *testing.T) {
-	t.Parallel()
-	block, err := buildVSCodeManagedBlock(Settings{}, "  ", "", false)
-	if err != nil {
-		t.Fatalf("buildVSCodeManagedBlock error: %v", err)
-	}
-	if len(block) < 3 {
-		t.Fatalf("expected managed block with header lines")
-	}
-	for _, line := range block {
-		if strings.Contains(line, "chat.tools.terminal.autoApprove") {
-			t.Fatalf("unexpected settings content in empty block")
-		}
-	}
-}
-
-func TestInsertVSCodeManagedBlockBounds(t *testing.T) {
-	t.Parallel()
-	lines := []string{"{"}
-	block := []string{"  // >>> agent-layer", "  // <<< agent-layer"}
-
-	updated := insertVSCodeManagedBlock(lines, -1, 0, block)
-	if len(updated) != len(lines) {
-		t.Fatalf("expected unchanged lines when startLine is invalid")
-	}
-
-	updated = insertVSCodeManagedBlock(lines, 0, 10, block)
-	if len(updated) != len(lines)+len(block) {
-		t.Fatalf("expected managed block insertion")
-	}
-}
-
-func TestInsertVSCodeManagedBlockPreservesAfter(t *testing.T) {
-	t.Parallel()
-	lines := []string{"{\"editor.tabSize\": 2}"}
-	block := []string{"  // >>> agent-layer", "  // <<< agent-layer"}
-	updated := insertVSCodeManagedBlock(lines, 0, 0, block)
-	if len(updated) < 3 {
-		t.Fatalf("expected block insertion with trailing content")
-	}
-	if updated[len(updated)-1] != "\"editor.tabSize\": 2}" {
-		t.Fatalf("expected trailing content preserved, got %q", updated[len(updated)-1])
-	}
-}
-
-func TestInsertVSCodeManagedBlockEmptyLine(t *testing.T) {
-	t.Parallel()
-	lines := []string{""}
-	block := []string{"  // >>> agent-layer", "  // <<< agent-layer"}
-	updated := insertVSCodeManagedBlock(lines, 0, 0, block)
-	if len(updated) != len(lines) {
-		t.Fatalf("expected unchanged lines for empty start line")
-	}
-}
-
-func TestRenderVSCodeSettingsContentUnexpectedContentBefore(t *testing.T) {
-	t.Parallel()
-	existing := "garbage { \"editor.tabSize\": 2 }"
-	settings := Settings{}
-	_, err := Merge(existing, settings)
-	if err == nil {
-		t.Fatalf("expected error for content before root object")
-	}
-	if !strings.Contains(err.Error(), "before root object") {
-		t.Fatalf("expected 'before root object' error, got: %v", err)
-	}
-}
-
-func TestRenderVSCodeSettingsContentUnexpectedContentAfter(t *testing.T) {
-	t.Parallel()
-	existing := "{ \"editor.tabSize\": 2 } garbage"
-	settings := Settings{}
-	_, err := Merge(existing, settings)
-	if err == nil {
-		t.Fatalf("expected error for content after root object")
-	}
-	if !strings.Contains(err.Error(), "after root object") {
-		t.Fatalf("expected 'after root object' error, got: %v", err)
-	}
-}
-
-func TestFindJSONCRootBoundsUnexpectedClosingBrace(t *testing.T) {
-	t.Parallel()
-	content := "}}}"
-	_, _, err := findJSONCRootBounds(content, jsoncStrict)
-	// Isolated closing braces without a start are ignored until we find an opening
-	// This tests behavior where we get depth < 0
-	if err == nil {
-		t.Fatalf("expected error for missing root object")
-	}
-}
-
-func TestDetectVSCodeIndentBlockComment(t *testing.T) {
-	t.Parallel()
-	lines := []string{
-		"{",
-		"  /* block comment",
-		"   * continuation",
-		"   */",
-		"  \"key\": \"value\"",
-		"}",
-	}
-	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
-	if indent != "  " {
-		t.Fatalf("expected two-space indent, got %q", indent)
-	}
-}
-
-func TestDetectVSCodeIndentAllComments(t *testing.T) {
-	t.Parallel()
-	lines := []string{
-		"{",
-		"  //",
-		"  /*",
-		"  *",
-		"}",
-	}
-	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
-	if indent != "" {
-		t.Fatalf("expected empty indent when all lines are comments, got %q", indent)
-	}
-}
-
-func TestRenderVSCodeSettingsTrailingCommaNeeded(t *testing.T) {
-	t.Parallel()
-	existing := "{\n  \"editor.tabSize\": 2\n}\n"
-	settings := Settings{
-		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
-	}
-	updated, err := Merge(existing, settings)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// Managed block should have trailing comma since there's content after it
-	if !strings.Contains(updated, "},") {
-		t.Fatalf("expected trailing comma in managed block when content follows")
-	}
-}
-
-func TestDetectVSCodeIndentEmptyFile(t *testing.T) {
-	t.Parallel()
-	lines := []string{""}
-	indent := detectVSCodeIndent(lines, 0, 0)
-	if indent != "" {
-		t.Fatalf("expected empty indent for empty file, got %q", indent)
-	}
-}
-
-func TestDetectVSCodeIndentEmptyLines(t *testing.T) {
-	t.Parallel()
-	lines := []string{
-		"{",
-		"",
-		"",
-		"}",
-	}
-	indent := detectVSCodeIndent(lines, 0, len(lines)-1)
-	if indent != "" {
-		t.Fatalf("expected empty indent for empty lines, got %q", indent)
-	}
-}
-
-func TestFindJSONCRootBoundsNestedBraces(t *testing.T) {
-	t.Parallel()
-	content := "{\n  \"nested\": {\n    \"inner\": {}\n  }\n}\n"
-	start, end, err := findJSONCRootBounds(content, jsoncStrict)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if start != 0 {
-		t.Fatalf("expected start at 0, got %d", start)
-	}
-	if content[end] != '}' {
-		t.Fatalf("expected end to be closing brace")
-	}
-}
-
-func TestRenderVSCodeSettingsNoTrailingNewline(t *testing.T) {
-	t.Parallel()
-	// Input without trailing newline
-	existing := "{}"
-	settings := Settings{}
-	updated, err := Merge(existing, settings)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.HasSuffix(updated, "\n") {
-		t.Fatalf("expected trailing newline")
-	}
-}
-
-func TestRenderVSCodeSettingsExistingBlockNoIndent(t *testing.T) {
-	t.Parallel()
-	existing := "{\n// >>> agent-layer\n// <<< agent-layer\n}\n"
-	settings := Settings{
-		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
-	}
-	updated, err := Merge(existing, settings)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(updated, "// >>> agent-layer") {
-		t.Fatalf("expected managed block markers")
+	for _, tc := range []struct {
+		name, content string
+		start, end    int
+		want          string
+	}{
+		{name: "skips line comment", content: "{\n  // comment\n  \"editor.tabSize\": 2\n}", end: 3, want: "  "},
+		{name: "skips block comment", content: "{\n  /* block comment\n   * continuation\n   */\n  \"key\": \"value\"\n}", end: 5, want: "  "},
+		{name: "clamps out-of-range lines", content: "{\n\t\"editor.tabSize\": 2\n}", start: -5, end: 99, want: "\t"},
+		{name: "comment and continuation only", content: "{\n  // comment\n  * continuation\n}", end: 3},
+		{name: "bare comment markers only", content: "{\n  //\n  /*\n  *\n}", end: 4},
+		{name: "blank lines only", content: "{\n\n\n}", end: 3},
+		{name: "empty file", content: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectVSCodeIndent(strings.Split(tc.content, "\n"), tc.start, tc.end); got != tc.want {
+				t.Fatalf("indent = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

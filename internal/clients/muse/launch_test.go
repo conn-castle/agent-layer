@@ -152,9 +152,7 @@ func TestConfigureEnvironmentSelectsSessionsDir(t *testing.T) {
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "muse")
-	t.Setenv("PATH", binDir)
+	binary := testutil.InstallStub(t, "muse")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
@@ -163,16 +161,14 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	if err := launchWithDeps(cfg, nil, nil, []string{"--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
-	call.AssertCalled(t, filepath.Join(binDir, "muse"), []string{"muse", "--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"})
+	call.AssertCalled(t, binary, []string{"muse", "--workspace", "custom", "--trust-workspace", "--model", "chosen", "--reasoning-effort", "low", "--yolo"})
 }
 
 func TestLaunchRecordsMuseSourceIdentityWithoutFlags(t *testing.T) {
 	deps := clients.HandoffDeps{Exec: func(_ string, _ []string, _ []string) error { return nil }}
 
 	root := t.TempDir()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "muse")
-	t.Setenv("PATH", binDir)
+	testutil.InstallStub(t, "muse")
 	runInfo, err := run.Create(root)
 	if err != nil {
 		t.Fatal(err)

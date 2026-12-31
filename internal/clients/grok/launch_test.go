@@ -2,8 +2,6 @@ package grok
 
 import (
 	"bytes"
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,22 +11,13 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func writeResolvableGrok(t *testing.T) string {
-	t.Helper()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "grok")
-	t.Setenv("PATH", binDir)
-	return filepath.Join(binDir, "grok")
-}
-
 func TestLaunchGrokExecHandoff(t *testing.T) {
 	root := t.TempDir()
-	grokPath := writeResolvableGrok(t)
+	grokPath := testutil.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath), "CUSTOM=1"}
 
@@ -66,7 +55,7 @@ func TestLaunchGrokExecHandoff(t *testing.T) {
 
 func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 	root := t.TempDir()
-	grokPath := writeResolvableGrok(t)
+	grokPath := testutil.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{
 		Config: config.Config{Agents: config.AgentsConfig{
@@ -84,7 +73,7 @@ func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 
 func TestLaunchGrokYOLO(t *testing.T) {
 	root := t.TempDir()
-	grokPath := writeResolvableGrok(t)
+	grokPath := testutil.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath)}
 
@@ -107,7 +96,7 @@ func TestLaunchGrokYOLO(t *testing.T) {
 
 func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 	root := t.TempDir()
-	grokPath := writeResolvableGrok(t)
+	grokPath := testutil.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	disable := true
 
@@ -132,45 +121,17 @@ func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 }
 
 func TestLaunchGrokExecError(t *testing.T) {
-	root := t.TempDir()
-	writeResolvableGrok(t)
-	wantErr := errors.New("exec failed")
-	_, execFn := testutil.ExecRecorder(t, wantErr)
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Grok: config.GrokConfig{},
-			},
-		},
-		Root: root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, nil, nil, clients.HandoffDeps{Exec: execFn})
-	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
-		t.Fatalf("expected error containing %v, got %v", wantErr, err)
-	}
+	testutil.AssertLaunchWrapsExecError(t, "grok", "grok", func(exec testutil.ExecFunc) error {
+		return launchWithDeps(&config.ProjectConfig{Root: t.TempDir()}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
+	})
 }
 
-func TestLaunchGrokLookupError(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // Empty directory with no grok binary
+func TestLaunchGrokMissingBinary(t *testing.T) {
 	root := t.TempDir()
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Grok: config.GrokConfig{},
-			},
-		},
-		Root: root,
-	}
-
-	err := Launch(cfg, &run.Info{ID: "id", Dir: root}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "grok launcher requires `grok` on PATH") {
-		t.Fatalf("expected lookup error, got: %v", err)
-	}
-	if _, statErr := os.Lstat(HomeDir(root)); !os.IsNotExist(statErr) {
-		t.Fatalf("lookup failure created grok home: %v", statErr)
-	}
+	testutil.AssertLaunchRequiresBinary(t, func(testutil.ExecFunc) error {
+		return Launch(&config.ProjectConfig{Root: root}, nil, nil, nil)
+	}, "grok launcher requires `grok` on PATH")
+	require.NoDirExists(t, HomeDir(root))
 }
 
 func TestEnsureHomeTightensBroadPermissions(t *testing.T) {
@@ -221,7 +182,7 @@ func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 	on := true
 
 	t.Run("default off omits GROK_HOME and clears stale repo home", func(t *testing.T) {
-		env := ConfigureEnvironment(root, []string{"A=1", EnvHome + "=" + expected}, config.GrokConfig{}, nil)
+		env := ConfigureEnvironmentForWorkspace(root, root, []string{"A=1", EnvHome + "=" + expected}, config.GrokConfig{}, nil)
 		if _, ok := clients.GetEnv(env, EnvHome); ok {
 			t.Fatal("expected stale repo-local GROK_HOME to be cleared when local_config_dir is false")
 		}
@@ -234,7 +195,7 @@ func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 	})
 
 	t.Run("sets GROK_HOME when local_config_dir is true and unset", func(t *testing.T) {
-		env := ConfigureEnvironment(root, []string{"A=1"}, config.GrokConfig{LocalConfigDir: &on}, nil)
+		env := ConfigureEnvironmentForWorkspace(root, root, []string{"A=1"}, config.GrokConfig{LocalConfigDir: &on}, nil)
 		val, ok := clients.GetEnv(env, EnvHome)
 		if !ok || val != expected {
 			t.Fatalf("expected GROK_HOME=%s, got %s (ok=%v)", expected, val, ok)
@@ -244,7 +205,7 @@ func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 	t.Run("warns and preserves foreign inherited home when local_config_dir is true", func(t *testing.T) {
 		var warn bytes.Buffer
 		other := filepath.Join(t.TempDir(), "other-grok")
-		env := ConfigureEnvironment(root, []string{EnvHome + "=" + other}, config.GrokConfig{LocalConfigDir: &on}, &warn)
+		env := ConfigureEnvironmentForWorkspace(root, root, []string{EnvHome + "=" + other}, config.GrokConfig{LocalConfigDir: &on}, &warn)
 		val, ok := clients.GetEnv(env, EnvHome)
 		if !ok || val != other {
 			t.Fatalf("expected foreign GROK_HOME %s to be preserved, got %s", other, val)
@@ -261,7 +222,7 @@ func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 	})
 
 	t.Run("clears stale repo-local GROK_HOME when grok is unused", func(t *testing.T) {
-		env := ClearStaleHome(root, []string{EnvHome + "=" + expected})
+		env := ClearStaleHomeForWorkspace(root, root, []string{EnvHome + "=" + expected})
 		if _, ok := clients.GetEnv(env, EnvHome); ok {
 			t.Fatal("expected stale repo-local GROK_HOME to be cleared")
 		}
@@ -269,7 +230,7 @@ func TestConfigureEnvironmentRespectsLocalConfigDir(t *testing.T) {
 
 	t.Run("preserves external GROK_HOME when clearing stale home", func(t *testing.T) {
 		other := filepath.Join(t.TempDir(), "user-grok")
-		env := ClearStaleHome(root, []string{EnvHome + "=" + other})
+		env := ClearStaleHomeForWorkspace(root, root, []string{EnvHome + "=" + other})
 		val, ok := clients.GetEnv(env, EnvHome)
 		if !ok || val != other {
 			t.Fatalf("expected external GROK_HOME to remain %s, got %s", other, val)
@@ -290,9 +251,7 @@ func TestGrokContractHelpers(t *testing.T) {
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "grok")
-	t.Setenv("PATH", binDir)
+	binary := testutil.InstallStub(t, "grok")
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{Grok: config.GrokConfig{Model: "default-model", ReasoningEffort: "high"}},
@@ -309,53 +268,16 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 		if err := launchWithDeps(cfg, nil, nil, passed, clients.HandoffDeps{Exec: execFn}); err != nil {
 			t.Fatal(err)
 		}
-		call.AssertCalled(t, filepath.Join(binDir, "grok"), append([]string{"grok", "--no-auto-update"}, passed...))
+		call.AssertCalled(t, binary, append([]string{"grok", "--no-auto-update"}, passed...))
 	}
 }
 
-func TestLaunchCapturesSelectedHomeInsteadOfInheritedRelativeHome(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Chdir(root)
-	writeResolvableGrok(t)
-	call, execFn := testutil.ExecRecorder(t, nil)
-	runDir := filepath.Join(root, ".agent-layer", "tmp", "runs", "capture")
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	env := []string{EnvHome + "=relative-home", EnvHome + "=" + filepath.Join(t.TempDir(), "second-home"), herdr.EnvEnabled + "=1", herdr.EnvSocketPath + "=/fixture/socket", herdr.EnvPaneID + "=w1:p1"}
-	on := true
-	if err := launchWithDeps(&config.ProjectConfig{Root: root, Config: config.Config{Agents: config.AgentsConfig{Grok: config.GrokConfig{LocalConfigDir: &on}}}}, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := filepath.Glob(filepath.Join(runDir, "herdr-launch-*.json"))
-	if err != nil || len(paths) != 1 {
-		t.Fatalf("records=%v err=%v", paths, err)
-	}
-	data, err := os.ReadFile(paths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record struct {
-		Home string `json:"provider_home"`
-	}
-	if err := json.Unmarshal(data, &record); err != nil {
-		t.Fatal(err)
-	}
-	count := 0
-	for _, entry := range call.Env {
-		if strings.HasPrefix(entry, EnvHome+"=") {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("exec received %d home entries: %v", count, call.Env)
-	}
-	childHome, _ := clients.GetEnv(call.Env, EnvHome)
-	wantAbs := filepath.Join(testutil.PhysicalPath(t, root), "relative-home")
-	if record.Home != wantAbs || record.Home != childHome {
-		t.Fatalf("captured=%q child=%q want=%q", record.Home, childHome, wantAbs)
-	}
+func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
+	testutil.AssertLaunchCapturesHome(t, "grok", EnvHome, func(root, runDir string, env []string, exec testutil.ExecFunc) error {
+		cfg := &config.ProjectConfig{Root: root}
+		cfg.Config.Agents.Grok.LocalConfigDir = new(true)
+		return launchWithDeps(cfg, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: exec})
+	})
 }
 
 func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
@@ -381,7 +303,7 @@ func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
 			on := true
 			for _, value := range []string{name, "./" + name, name + "/", ".//" + name, name + "/."} {
 				var warning bytes.Buffer
-				env := ConfigureEnvironment(root, []string{EnvHome + "=" + value}, config.GrokConfig{LocalConfigDir: &on}, &warning)
+				env := ConfigureEnvironmentForWorkspace(root, root, []string{EnvHome + "=" + value}, config.GrokConfig{LocalConfigDir: &on}, &warning)
 				got, _ := clients.GetEnv(env, EnvHome)
 				if entry == "missing" {
 					if got != HomeDir(root) {
@@ -399,7 +321,7 @@ func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
 }
 
 func TestLaunchGrokAPIKeyAuth(t *testing.T) {
-	writeResolvableGrok(t)
+	testutil.InstallStub(t, "grok")
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Grok.AuthMethod = new("api_key")
 	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_GROK_API_KEY")

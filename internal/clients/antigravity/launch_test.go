@@ -1,7 +1,6 @@
 package antigravity
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,17 +17,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
-func writeResolvableAgy(t *testing.T) string {
-	t.Helper()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "agy")
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return filepath.Join(binDir, "agy")
-}
-
 func TestLaunchAntigravity(t *testing.T) {
 	root := t.TempDir()
-	agyPath := writeResolvableAgy(t)
+	agyPath := testutil.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -57,7 +48,7 @@ func TestLaunchAntigravity(t *testing.T) {
 
 func TestLaunchAntigravityYOLO(t *testing.T) {
 	root := t.TempDir()
-	agyPath := writeResolvableAgy(t)
+	agyPath := testutil.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -76,23 +67,9 @@ func TestLaunchAntigravityYOLO(t *testing.T) {
 }
 
 func TestLaunchAntigravityExecError(t *testing.T) {
-	root := t.TempDir()
-	writeResolvableAgy(t)
-	wantErr := errors.New("exec failed")
-	_, execFn := testutil.ExecRecorder(t, wantErr)
-
-	cfg := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, []string{}, nil, clients.HandoffDeps{Exec: execFn})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected exec error to wrap %v, got %v", wantErr, err)
-	}
-	if !strings.Contains(err.Error(), "antigravity exec handoff failed") {
-		t.Fatalf("expected exec handoff context, got %v", err)
-	}
+	testutil.AssertLaunchWrapsExecError(t, "agy", "antigravity", func(exec testutil.ExecFunc) error {
+		return launchWithDeps(&config.ProjectConfig{Root: t.TempDir()}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
+	})
 }
 
 func TestLaunchAntigravityRelativeRootFails(t *testing.T) {
@@ -117,38 +94,18 @@ func TestLaunchAntigravityRelativeRootFails(t *testing.T) {
 // is not discoverable, the user must receive a targeted install hint instead of
 // an exec handoff failure that wrongly implies the binary ran.
 func TestLaunchAntigravityMissingBinary(t *testing.T) {
-	deps := clients.HandoffDeps{
-		LookPath: func(string) (string, error) { return "", fmt.Errorf("not found") },
-		Exec:     testutil.ForbiddenExec(t),
-	}
-
 	root := t.TempDir()
-	cfg := &config.ProjectConfig{
-		Config: config.Config{},
-		Root:   root,
-	}
-	err := launchWithDeps(cfg, &run.Info{ID: "id", Dir: root}, os.Environ(), nil, deps)
-	if err == nil {
-		t.Fatal("expected error when agy is missing from PATH")
-	}
-	if !strings.Contains(err.Error(), "agy") {
-		t.Fatalf("expected error to mention agy, got: %v", err)
-	}
-	if !strings.Contains(err.Error(), "antigravity.google") {
-		t.Fatalf("expected error to include install hint, got: %v", err)
-	}
+	testutil.AssertLaunchRequiresBinary(t, func(exec testutil.ExecFunc) error {
+		return launchWithDeps(&config.ProjectConfig{Root: root}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
+	}, "antigravity launcher requires `agy` on PATH", "antigravity.google")
 	// Missing-binary failures must NOT pollute the user's repo with a stray
 	// .agy/ directory. The preflight runs before MkdirAll.
-	if _, statErr := os.Stat(filepath.Join(root, ".agy")); !os.IsNotExist(statErr) {
-		t.Fatalf("expected no .agy/ directory after missing-binary failure, got stat err = %v", statErr)
-	}
+	require.NoDirExists(t, filepath.Join(root, ".agy"))
 }
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "agy")
-	t.Setenv("PATH", binDir)
+	binary := testutil.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
@@ -157,7 +114,7 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	if err := launchWithDeps(cfg, nil, nil, []string{"--gemini_dir=custom", "--dangerously-skip-permissions"}, clients.HandoffDeps{Exec: execFn}); err != nil {
 		t.Fatal(err)
 	}
-	call.AssertCalled(t, filepath.Join(binDir, "agy"), []string{"agy", "--gemini_dir=custom", "--dangerously-skip-permissions"})
+	call.AssertCalled(t, binary, []string{"agy", "--gemini_dir=custom", "--dangerously-skip-permissions"})
 }
 
 func TestBaseArgsKeepsAgyOwnerOnly(t *testing.T) {
@@ -206,7 +163,7 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 
 func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	writeResolvableAgy(t)
+	testutil.InstallStub(t, "agy")
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Antigravity.AuthMethod = new("api_key")
 	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_ANTIGRAVITY_API_KEY")

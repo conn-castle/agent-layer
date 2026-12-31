@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,67 +8,16 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Chdir(root)
-	outside := t.TempDir()
-	physicalOutside := testutil.PhysicalPath(t, outside)
-	if err := os.Mkdir(filepath.Join(outside, "child"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(outside, "child"), filepath.Join(root, "link")); err != nil {
-		t.Fatal(err)
-	}
-	binDir := t.TempDir()
-	testutil.WriteStub(t, binDir, "codex")
-	t.Setenv("PATH", binDir)
-	call, execFn := testutil.ExecRecorder(t, nil)
-	runDir := filepath.Join(root, ".agent-layer", "tmp", "runs", "fixture")
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	env := []string{"CODEX_HOME=link/../relative-home", "CODEX_HOME=" + filepath.Join(t.TempDir(), "second-home"), herdr.EnvEnabled + "=1", herdr.EnvSocketPath + "=/fixture/socket", herdr.EnvPaneID + "=w1:p1"}
-	enabled := true
-	cfg := &config.ProjectConfig{Root: root}
-	cfg.Config.Agents.Codex = config.CodexConfig{LocalConfigDir: &enabled}
-	if err := launchWithDeps(cfg, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: execFn}); err != nil {
-		t.Fatal(err)
-	}
-	count := 0
-	for _, entry := range call.Env {
-		if strings.HasPrefix(entry, "CODEX_HOME=") {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("exec received %d provider home entries: %v", count, call.Env)
-	}
-	if got, _ := clients.GetEnv(call.Env, "CODEX_HOME"); !call.Called || got != filepath.Join(physicalOutside, "relative-home") {
-		t.Fatalf("child home %q", got)
-	}
-	paths, err := filepath.Glob(filepath.Join(runDir, "herdr-launch-*.json"))
-	if err != nil || len(paths) != 1 {
-		t.Fatalf("records=%v err=%v", paths, err)
-	}
-	data, err := os.ReadFile(paths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record struct {
-		ProviderHome string `json:"provider_home"`
-	}
-	if err := json.Unmarshal(data, &record); err != nil {
-		t.Fatal(err)
-	}
-	if record.ProviderHome != filepath.Join(physicalOutside, "relative-home") {
-		t.Fatalf("captured home %q", record.ProviderHome)
-	}
+	testutil.AssertLaunchCapturesHome(t, "codex", EnvHome, func(root, runDir string, env []string, exec testutil.ExecFunc) error {
+		cfg := &config.ProjectConfig{Root: root}
+		cfg.Config.Agents.Codex.LocalConfigDir = new(true)
+		return launchWithDeps(cfg, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: exec})
+	})
 }
 
 func TestWarningAndEnsureAgreeForAliasesAndDifferentHomes(t *testing.T) {
@@ -86,7 +34,7 @@ func TestWarningAndEnsureAgreeForAliasesAndDifferentHomes(t *testing.T) {
 		enabled := true
 		cfg := config.CodexConfig{LocalConfigDir: &enabled}
 		var warning strings.Builder
-		env := ConfigureEnvironment(root, []string{"CODEX_HOME=" + selected}, cfg, &warning)
+		env := ConfigureEnvironmentForWorkspace(root, root, []string{"CODEX_HOME=" + selected}, cfg, &warning)
 		if (warning.Len() == 0) != local {
 			t.Fatalf("local=%t warning=%q", local, warning.String())
 		}
@@ -119,14 +67,14 @@ func TestCaseAliasSelectionUsesFilesystemIdentity(t *testing.T) {
 	enabled := true
 	cfg := config.CodexConfig{LocalConfigDir: &enabled}
 	var warning strings.Builder
-	env := ConfigureEnvironment(root, []string{"CODEX_HOME=" + alias}, cfg, &warning)
+	env := ConfigureEnvironmentForWorkspace(root, root, []string{"CODEX_HOME=" + alias}, cfg, &warning)
 	if (warning.Len() == 0) != same {
 		t.Fatalf("same=%t warning=%q", same, warning.String())
 	}
 	if err := EnsureSelectedHome(root, env, cfg); err != nil {
 		t.Fatal(err)
 	}
-	disabled := ConfigureEnvironment(root, env, config.CodexConfig{}, nil)
+	disabled := ConfigureEnvironmentForWorkspace(root, root, env, config.CodexConfig{}, nil)
 	if _, present := clients.GetEnv(disabled, "CODEX_HOME"); present == same {
 		t.Fatalf("case alias cleanup same=%t env=%v", same, disabled)
 	}
@@ -140,7 +88,7 @@ func TestCaseAliasSelectionUsesFilesystemIdentity(t *testing.T) {
 func TestLaunchCreatesPrivateSelectedProjectHome(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
-	writeResolvableCodex(t)
+	testutil.InstallStub(t, "codex")
 	_, execFn := testutil.ExecRecorder(t, nil)
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root}
