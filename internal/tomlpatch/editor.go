@@ -263,6 +263,8 @@ func (e *Editor) SetSectionKey(section []string, key string, value any) bool {
 // or the header.
 func (e *Editor) SetFirstTableKey(template *Editor, key string, value any, afterKey string) {
 	matches := findKeyMatches(e.Lines, 0, key)
+	// Collapse duplicates at the active assignment, or the first example.
+	target := max(0, slices.IndexFunc(matches, func(m keyMatch) bool { return !m.Commented }))
 	var base KeyLine
 	if template != nil {
 		base, _ = FindKeyLine(template.Lines, key)
@@ -271,13 +273,17 @@ func (e *Editor) SetFirstTableKey(template *Editor, key string, value any, after
 	switch {
 	case value != nil:
 		if base.Raw == "" && len(matches) > 0 {
-			base = matches[0].KeyLine
+			base = matches[target].KeyLine
+			if !base.Commented {
+				// The comment may follow a multiline value's last line.
+				_, base.InlineComment = splitTrailingComment(strings.Join(e.Lines[matches[target].Start:matches[target].End+1], "\n"))
+			}
 		}
 		lines = []string{BuildKeyLine(base, key, FormatValue(value), false)}
 	case base.Raw != "":
 		lines = []string{EnsureCommented(base.Raw)}
 	case len(matches) > 0:
-		lines = slices.Clone(e.Lines[matches[0].Start : matches[0].End+1])
+		lines = slices.Clone(e.Lines[matches[target].Start : matches[target].End+1])
 		for i, line := range lines {
 			lines[i] = EnsureCommented(line)
 		}
@@ -293,8 +299,6 @@ func (e *Editor) SetFirstTableKey(template *Editor, key string, value any, after
 		e.Lines = slices.Insert(e.Lines, at, lines...)
 		return
 	}
-	// Collapse duplicates at the active assignment, or the first example.
-	target := max(0, slices.IndexFunc(matches, func(m keyMatch) bool { return !m.Commented }))
 	for i, match := range slices.Backward(matches) {
 		if i == target {
 			e.Lines = slices.Replace(e.Lines, match.Start, match.End+1, lines...)

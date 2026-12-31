@@ -682,8 +682,9 @@ func TestConfigRenameMigrationDropsSourceWhenDestinationMatches(t *testing.T) {
 }
 
 func TestConfigKeyMigrationsPreserveComments(t *testing.T) {
-	const before = "# top\r\n[from] # header\r\n# note\r\nkey = 'x' # tail\r\n\r\n# docs\r\n[to]\r\nold = 1 # gone\r\nkeep = 0x10\r\n"
-	const after = "# top\r\n# header\r\n\r\n# docs\r\n[to]\r\n# note\r\nkey = 'x' # tail\r\nkeep = 0x10\r\n"
+	const unchanged = "text = \"\"\"\r\na\r\nb\"\"\"\r\nlimits = [nan, { max = nan }]\r\n"
+	const before = "# top\r\n[from] # header\r\n# note\r\nkey = 'x' # tail\r\n\r\n# docs\r\n[to]\r\nold = 1 # gone\r\nkeep = 0x10\r\n" + unchanged
+	const after = "# top\r\n# header\r\n\r\n# docs\r\n[to]\r\n# note\r\nkey = 'x' # tail\r\nkeep = 0x10\r\n" + unchanged
 	root := t.TempDir()
 	cfgPath := writeMigrationConfigForTest(t, root, before)
 	inst := &installer{root: root, sys: RealSystem{}}

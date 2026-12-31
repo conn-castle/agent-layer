@@ -149,7 +149,7 @@ func assembleCanonicalConfig(current, template, catalog *tomlpatch.Editor, choic
 			continue
 		}
 		if block == nil {
-			block = defaults[name]
+			block = &tomlpatch.Editor{Lines: slices.Clone(defaults[name].Lines)}
 		}
 		applySectionUpdates(name, block, defaults[name], choices)
 		tomlpatch.AppendBlock(&output, block.Lines)

@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -650,7 +651,16 @@ func (inst *installer) mutateMigrationConfig(mutate func(map[string]any, *tomlpa
 		if err := tomlv2.Unmarshal(output, &patched); err != nil {
 			return nil, fmt.Errorf(configMigrationLayoutFmt, upgradeMigrationConfigPath, err)
 		}
-		if len(patched)+len(cfg) > 0 && !reflect.DeepEqual(patched, cfg) {
+		// Compare encodings because an unchanged nan is not equal to itself.
+		want, err := tomlv2.Marshal(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("encode expected config migration output: %w", err)
+		}
+		got, err := tomlv2.Marshal(patched)
+		if err != nil {
+			return nil, fmt.Errorf("encode config migration output: %w", err)
+		}
+		if !bytes.Equal(got, want) {
 			return nil, fmt.Errorf("config migration would change unrelated values; edit %s manually, then rerun 'al upgrade'", upgradeMigrationConfigPath)
 		}
 		return output, nil
@@ -668,17 +678,18 @@ func (inst *installer) editMigrationConfig(edit func(*tomlpatch.Editor, map[stri
 		}
 		return false, fmt.Errorf(messages.InstallFailedReadFmt, cfgPath, err)
 	}
-	var cfg map[string]any
-	if unmarshalErr := tomlv2.Unmarshal(data, &cfg); unmarshalErr != nil {
-		return false, fmt.Errorf("decode config %s for migration: %w", cfgPath, unmarshalErr)
-	}
-	if cfg == nil {
-		cfg = make(map[string]any)
-	}
+	// Edit and decode the same LF text so multiline strings compare equal.
 	source := string(data)
 	crlf := strings.Contains(source, "\r\n") && strings.Count(source, "\n") == strings.Count(source, "\r\n")
 	if crlf {
 		source = strings.ReplaceAll(source, "\r\n", "\n")
+	}
+	var cfg map[string]any
+	if unmarshalErr := tomlv2.Unmarshal([]byte(source), &cfg); unmarshalErr != nil {
+		return false, fmt.Errorf("decode config %s for migration: %w", cfgPath, unmarshalErr)
+	}
+	if cfg == nil {
+		cfg = make(map[string]any)
 	}
 	encoded, err := edit(tomlpatch.NewEditor(source), cfg)
 	if err != nil || encoded == nil {
