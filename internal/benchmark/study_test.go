@@ -701,7 +701,7 @@ func TestStudyReuseSurvivesCompositionAndDisplayNameChanges(t *testing.T) {
 	if err := ensureStudyArmManifest(selectionID, tasks, checksums, &destination); err != nil {
 		t.Fatal(err)
 	}
-	if err := reuseMatchingStudyEvidence(repository, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, &destination); err != nil {
+	if err := reuseMatchingEvidence(repository, BenchmarkSourceDeepSWE, selectionID, tasks, checksums, environments, &destination); err != nil {
 		t.Fatal(err)
 	}
 	state, _, err := inspectStudyCell(destination, "first-task", 1, checksums["first-task"], environments["first-task"])
@@ -729,30 +729,21 @@ func TestHistoricalTreatmentMultiplierUsesPinnedExecutedContract(t *testing.T) {
 
 func TestLegacyMatrixArmManifestIsReadOnlyRecoveryInput(t *testing.T) {
 	root := t.TempDir()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
+	legacy := studyArmManifest{
+		SchemaVersion: matrixManifestSchema, SelectionID: "selection", Mode: ArmBaseline,
+		Model: "luna", Reasoning: "low", AgentTimeoutMultiplier: skillsAgentTimeoutFactor,
+		TaskChecksums: map[string]string{"first-task": "checksum"}, Repetitions: map[string]int{"first-task": 1},
+	}
+	if err := writeJSON(filepath.Join(root, "manifest.json"), legacy); err != nil {
 		t.Fatal(err)
 	}
-	selectionID := strings.Repeat("s", 64)
-	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}}
-	checksums := map[string]string{"first-task": "checksum"}
-	arm := matrixArmFixture(root, "Legacy", ArmBaseline, model, effort, tasks)
-	arm.AgentTimeoutMultiplier = skillsAgentTimeoutFactor
-	legacyRoot := filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "matrices", selectionID, "arms", "legacy")
-	legacy := matrixArmManifest{SchemaVersion: matrixManifestSchema, SelectionID: selectionID, Label: arm.Label, Mode: arm.Mode, Model: model.PublishedIdentifier, Reasoning: effort, TaskChecksums: checksums, Repetitions: repetitionsForTasks(tasks), AgentTimeoutMultiplier: skillsAgentTimeoutFactor}
-	if err := writeJSON(filepath.Join(legacyRoot, "manifest.json"), legacy); err != nil {
-		t.Fatal(err)
+	if match, err := reusableArmManifest(root, legacy, false); err != nil || !match {
+		t.Fatalf("legacy manifest recovery = %t, %v", match, err)
 	}
-	loaded, found, err := reusableLegacyMatrixArmManifest(legacyRoot)
-	if err != nil || !found || !compatibleLegacyMatrixArmManifest(loaded, selectionID, tasks, checksums, &arm, legacyRoot) {
-		t.Fatalf("legacy manifest recovery = %#v, %t, %v", loaded, found, err)
-	}
-	studyManifest, found, err := reusableStudyArmManifest(legacyRoot)
-	if err != nil || !found {
-		t.Fatalf("study manifest reader = found=%t err=%v", found, err)
-	}
-	if compatibleStudyArmManifest(studyManifest, selectionID, tasks, checksums, &arm) {
-		t.Fatal("legacy matrix schema was accepted as a study manifest")
+	study := legacy
+	study.SchemaVersion = studyArmManifestSchema
+	if match, err := reusableArmManifest(root, study, false); err != nil || match {
+		t.Fatalf("legacy matrix as study manifest = %t, %v", match, err)
 	}
 }
 

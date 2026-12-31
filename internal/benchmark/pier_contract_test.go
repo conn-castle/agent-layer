@@ -1425,7 +1425,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # Cached: second calls must not re-run either probe.
         before_agent, before_root = len(agent_executed), len(root_executed)
         assert asyncio.run(swe_agent._resolve_python3(fake_env)) == str(agent_py)
-        assert asyncio.run(swe_agent._resolve_root_python3(fake_env)) == str(root_py)
+        assert asyncio.run(swe_agent._resolve_python3(fake_env, root=True)) == str(root_py)
         assert len(agent_executed) == before_agent and len(root_executed) == before_root
 
         asyncio.run(swe_agent._collect_evidence(fake_env))

@@ -2131,116 +2131,75 @@ func studyResourceContract() map[string]any {
 // sibling study compositions first, then compatible public matrix history;
 // private campaign state is never traversed.
 func reuseMatchingEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	if err := reuseMatchingStudyEvidence(repoRoot, source, selectionID, tasks, checksums, environments, destination); err != nil {
+	root := benchmarkStateRoot(repoRoot, source)
+	expected := expectedStudyArmManifest(selectionID, tasks, checksums, destination)
+	if err := reuseMatchingArmEvidence(filepath.Join(root, "studies"), expected, tasks, environments, destination); err != nil || isSWERebenchSource(source) {
 		return err
 	}
-	if isSWERebenchSource(source) {
-		return nil
-	}
-	return reuseMatchingMatrixEvidence(repoRoot, selectionID, tasks, checksums, environments, destination)
+	expected.SchemaVersion = matrixManifestSchema
+	return reuseMatchingArmEvidence(filepath.Join(root, "matrices", selectionID, "arms"), expected, tasks, environments, destination)
 }
 
-func reuseMatchingStudyEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	root := filepath.Join(benchmarkStateRoot(repoRoot, source), "studies")
+func reuseMatchingArmEvidence(root string, expected studyArmManifest, tasks []benchmarkPlanTask, environments map[string]string, destination *matrixArm) error {
+	kind, suffix := "compatible study", filepath.Join("arms", destination.ID)
+	if expected.SchemaVersion == matrixManifestSchema {
+		kind, suffix = "historical matrix", ""
+	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("inspect compatible study evidence: %w", err)
+		return fmt.Errorf("inspect %s evidence: %w", kind, err)
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		sourceDir := filepath.Join(root, entry.Name(), "arms", destination.ID)
+		sourceDir := filepath.Join(root, entry.Name(), suffix)
 		if sourceDir == destination.StateDir {
 			continue
 		}
-		manifest, found, err := reusableStudyArmManifest(sourceDir)
+		match, err := reusableArmManifest(sourceDir, expected, destination.Bundle != nil)
 		if err != nil {
 			return err
 		}
-		if !found || !compatibleStudyArmManifest(manifest, selectionID, tasks, checksums, destination) {
+		if !match {
 			continue
 		}
 		source := *destination
 		source.StateDir = sourceDir
-		if err := reuseArmCells(source, destination, tasks, checksums, environments); err != nil {
+		if err := reuseArmCells(source, destination, tasks, expected.TaskChecksums, environments); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func reuseMatchingMatrixEvidence(repoRoot, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	root := filepath.Join(repoRoot, ".agent-layer", "state", "benchmarks", "deepswe", "matrices", selectionID, "arms")
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("inspect historical matrix evidence: %w", err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		sourceDir := filepath.Join(root, entry.Name())
-		manifest, found, err := reusableLegacyMatrixArmManifest(sourceDir)
-		if err != nil {
-			return err
-		}
-		if !found || !compatibleLegacyMatrixArmManifest(manifest, selectionID, tasks, checksums, destination, sourceDir) {
-			continue
-		}
-		source := *destination
-		source.StateDir = sourceDir
-		if err := reuseArmCells(source, destination, tasks, checksums, environments); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func reusableStudyArmManifest(root string) (studyArmManifest, bool, error) {
+func reusableArmManifest(root string, expected studyArmManifest, hasBundle bool) (bool, error) {
+	legacy := expected.SchemaVersion == matrixManifestSchema
 	var manifest studyArmManifest
 	if err := readStudyJSON(filepath.Join(root, "manifest.json"), &manifest); errors.Is(err, os.ErrNotExist) {
-		return manifest, false, nil
+		return false, nil
 	} else if err != nil {
-		return manifest, false, fmt.Errorf("read reusable arm manifest %s: %w", root, err)
+		if legacy {
+			return false, fmt.Errorf("read reusable legacy matrix arm manifest %s: %w", root, err)
+		}
+		return false, fmt.Errorf("read reusable arm manifest %s: %w", root, err)
 	}
-	return manifest, true, nil
-}
-
-func compatibleStudyArmManifest(manifest studyArmManifest, selectionID string, tasks []benchmarkPlanTask, checksums map[string]string, destination *matrixArm) bool {
-	return manifest.SchemaVersion == studyArmManifestSchema && manifest.SelectionID == selectionID &&
-		manifest.Mode == destination.Mode && manifest.Model == destination.Loaded.Model.PublishedIdentifier &&
-		manifest.Reasoning == destination.Loaded.Effort && maps.Equal(manifest.TaskChecksums, checksums) &&
-		maps.Equal(manifest.Repetitions, repetitionsForTasks(tasks)) && manifest.AgentTimeoutMultiplier == destination.AgentTimeoutMultiplier &&
-		manifest.TreatmentHash == bundleManifestHash(destination.Bundle) && manifest.AdapterSHA256 == destination.AdapterSHA256
-}
-
-func reusableLegacyMatrixArmManifest(root string) (matrixArmManifest, bool, error) {
-	var manifest matrixArmManifest
-	if err := readStudyJSON(filepath.Join(root, "manifest.json"), &manifest); errors.Is(err, os.ErrNotExist) {
-		return manifest, false, nil
-	} else if err != nil {
-		return manifest, false, fmt.Errorf("read reusable legacy matrix arm manifest %s: %w", root, err)
+	adapterMatches := manifest.AdapterSHA256 == expected.AdapterSHA256
+	if legacy {
+		// Matrix arms predate adapter hashes and may keep the multiplier only in the treatment pin.
+		adapterMatches = hasBundle || expected.AdapterSHA256 == ""
+		if manifest.AgentTimeoutMultiplier == 0 && manifest.Mode == ArmTreatment {
+			manifest.AgentTimeoutMultiplier = historicalTreatmentMultiplier(root, manifest.TreatmentHash)
+		}
 	}
-	return manifest, true, nil
-}
-
-func compatibleLegacyMatrixArmManifest(manifest matrixArmManifest, selectionID string, tasks []benchmarkPlanTask, checksums map[string]string, destination *matrixArm, sourceDir string) bool {
-	multiplier := manifest.AgentTimeoutMultiplier
-	if multiplier == 0 && manifest.Mode == ArmTreatment {
-		multiplier = historicalTreatmentMultiplier(sourceDir, manifest.TreatmentHash)
-	}
-	return manifest.SchemaVersion == matrixManifestSchema && manifest.SelectionID == selectionID &&
-		manifest.Mode == destination.Mode && manifest.Model == destination.Loaded.Model.PublishedIdentifier &&
-		manifest.Reasoning == destination.Loaded.Effort && maps.Equal(manifest.TaskChecksums, checksums) &&
-		maps.Equal(manifest.Repetitions, repetitionsForTasks(tasks)) && multiplier == destination.AgentTimeoutMultiplier &&
-		manifest.TreatmentHash == bundleManifestHash(destination.Bundle) && (destination.Bundle != nil || destination.AdapterSHA256 == "")
+	return manifest.SchemaVersion == expected.SchemaVersion && manifest.SelectionID == expected.SelectionID &&
+		manifest.Mode == expected.Mode && manifest.Model == expected.Model && manifest.Reasoning == expected.Reasoning &&
+		maps.Equal(manifest.TaskChecksums, expected.TaskChecksums) && maps.Equal(manifest.Repetitions, expected.Repetitions) &&
+		manifest.AgentTimeoutMultiplier == expected.AgentTimeoutMultiplier && manifest.TreatmentHash == expected.TreatmentHash &&
+		adapterMatches, nil
 }
 
 func historicalTreatmentMultiplier(sourceDir, treatmentHash string) float64 {
