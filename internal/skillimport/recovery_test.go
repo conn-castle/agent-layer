@@ -56,27 +56,13 @@ func interruptAfterPublishing(t *testing.T, proj *project, writeConfig bool, bui
 	}
 }
 
-// seedImportedAlpha imports one skill from a hermetic repository so recovery
-// tests start from real committed state.
-func seedImportedAlpha(t *testing.T, body string) (*project, *gitRepo) {
-	t.Helper()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", body)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	proj.MustPull()
-	return proj, source
-}
-
 // TestInterruptedImportIsRolledBackByTheNextOperation proves an interrupted
 // transaction never leaves a replaced skill, a stale configuration, and a lock
 // at different generations. The next operation restores the exact state the
 // interrupted transaction started from before it reads anything.
 func TestInterruptedImportIsRolledBackByTheNextOperation(t *testing.T) {
 	t.Parallel()
-	proj, _ := seedImportedAlpha(t, "Alpha body")
+	_, proj := newPulledAlpha(t, "Alpha body")
 	originalConfig := proj.ConfigContent()
 	originalLock, _ := proj.Lock().Entry("alpha")
 
@@ -123,7 +109,7 @@ func TestInterruptedImportIsRolledBackByTheNextOperation(t *testing.T) {
 // removed again, and a skill it deleted comes back.
 func TestInterruptedImportRestoresANewlyCreatedAndADeletedSkill(t *testing.T) {
 	t.Parallel()
-	proj, _ := seedImportedAlpha(t, "Alpha body")
+	_, proj := newPulledAlpha(t, "Alpha body")
 
 	interruptAfterPublishing(t, proj, false, func(txn *transaction) {
 		txn.WriteSkill("beta", mustSkillTree(t, "beta", "Beta body"))
@@ -149,7 +135,7 @@ func TestInterruptedImportRestoresANewlyCreatedAndADeletedSkill(t *testing.T) {
 // import transaction.
 func TestInterruptedImportRecoveryPrecedesOrdinaryProjection(t *testing.T) {
 	t.Parallel()
-	proj, _ := seedImportedAlpha(t, "Alpha body")
+	_, proj := newPulledAlpha(t, "Alpha body")
 
 	interruptAfterPublishing(t, proj, false, func(txn *transaction) {
 		txn.DeleteSkill("alpha")
@@ -174,7 +160,7 @@ func TestInterruptedImportRecoveryPrecedesOrdinaryProjection(t *testing.T) {
 // content to restore or delete.
 func TestMalformedRecoveryJournalFailsLoudly(t *testing.T) {
 	t.Parallel()
-	proj, _ := seedImportedAlpha(t, "Alpha body")
+	_, proj := newPulledAlpha(t, "Alpha body")
 
 	staging := skilljournal.StagingRoot(proj.paths.ImportedSkillsDir)
 	if err := os.MkdirAll(staging, 0o750); err != nil {

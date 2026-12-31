@@ -148,15 +148,8 @@ func TestPushPreservesADestinationDeletionWhenRecreatingACheckpointedBranch(t *t
 
 func TestPushReportsADeleteModifyConflictWhenRecreatingACheckpointedBranch(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Original body", "shared\n",
+		`tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "First body"))
 	proj.MustPushOutcome("alpha", OutcomePushed)
 
@@ -233,15 +226,8 @@ func TestPushReportsAReversionWithoutAPublicationCheckpoint(t *testing.T) {
 // made directly on the PR branch remain the remote side of the three-way merge.
 func TestPushBranchStillPreservesExternalChangesAfterAPriorPublication(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "one\ntwo\nthree\nfour\nfive\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "one\ntwo\nthree\nfour\nfive\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "notes.md", "published one\ntwo\nthree\nfour\nfive\n")
 	proj.MustPushOutcome("alpha", OutcomePushed)
 
@@ -680,15 +666,8 @@ func TestDestinationOverlapChecksAllAncestorPrefixes(t *testing.T) {
 // Agent Layer did not make is preserved rather than overwritten.
 func TestPushReconcilesCompatibleDestinationChanges(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "one\ntwo\nthree\nfour\nfive\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "one\ntwo\nthree\nfour\nfive\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	// The destination branch already carries an independent change.
 	source.Checkout("skill-updates", true)
@@ -709,15 +688,8 @@ func TestPushReconcilesCompatibleDestinationChanges(t *testing.T) {
 // is reported instead of being force-resolved.
 func TestPushReportsDestinationConflicts(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	source.Checkout("skill-updates", true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
@@ -758,14 +730,7 @@ func TestPushNeverPropagatesWholeSkillDeletion(t *testing.T) {
 // deletions inside an existing valid skill remain ordinary local changes.
 func TestPushPublishesFileLevelDeletionsWithinAValidSkill(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "remove me\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "remove me\n", `write_policy = "direct"`)
 	if err := os.Remove(filepath.Join(proj.paths.ImportedSkillsDir, "alpha", "notes.md")); err != nil {
 		t.Fatalf("remove resource: %v", err)
 	}
@@ -888,15 +853,8 @@ func TestPushSkipsBlocksWithNoRecordedSkills(t *testing.T) {
 // would publish a directory that is no longer a skill at all.
 func TestPushRefusesToPublishAnInvalidMergedTree(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	// The destination branch dropped the manifest but kept the rest.
 	source.Checkout("skill-updates", true)
@@ -1184,15 +1142,8 @@ func TestPushPreservesADestinationDeletionOnAnExistingBranch(t *testing.T) {
 // re-added or silently dropped.
 func TestPushReportsADeleteModifyConflictAgainstADestinationDeletion(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	source.Checkout("skill-updates", true)
 	source.RemovePath("skills/alpha")

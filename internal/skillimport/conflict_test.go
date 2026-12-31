@@ -60,14 +60,7 @@ func TestPullConflictWorkspaceCoversBinaryAndDeleteModify(t *testing.T) {
 
 func setupPullConflict(t *testing.T) (*project, *gitRepo, string) {
 	t.Helper()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n")
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	source.Commit("conflict")
@@ -239,15 +232,8 @@ func TestResolveRejectsUnknownSkillAndWorkspaceKind(t *testing.T) {
 
 func TestResolveAppliesAConflictedPushWithoutMovingSource(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	locked, _ := proj.Lock().Entry("alpha")
 
 	source.Checkout("skill-updates", true)
@@ -340,15 +326,8 @@ func TestResolvedPushConflictCanCreateAMissingContributionBranch(t *testing.T) {
 
 func TestResetInvalidatesAConflictedPushWorkspace(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	source.Checkout("skill-updates", true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
 	source.Commit("destination change")
@@ -403,15 +382,8 @@ func TestWriteConflictWorkspacePreservesAStaleWorkspace(t *testing.T) {
 
 func TestResolveRejectsPushWorkspaceAfterWritePolicyChange(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	source.Checkout("skill-updates", true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
 	source.Commit("destination change")
@@ -433,15 +405,8 @@ func TestResolveRejectsPushWorkspaceAfterWritePolicyChange(t *testing.T) {
 
 func TestResolveRejectsPullWorkspaceAfterClearingPinnedTracking(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`tracking = "pinned"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`tracking = "pinned"`)
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.Checkout("other", true)
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
@@ -465,14 +430,8 @@ func TestResolveRejectsPullWorkspaceAfterClearingPinnedTracking(t *testing.T) {
 func TestPushConflictMatchesLiteralUnicodeBranch(t *testing.T) {
 	t.Parallel()
 	branch := "review/castle\u00a0"
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "`+branch+`"`))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "`+branch+`"`)
 	source.Checkout(branch, true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
 	source.Commit("destination change")

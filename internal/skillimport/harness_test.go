@@ -104,19 +104,12 @@ func cachedSeedGitRepo(t *testing.T, defaultBranch string) string {
 func newGitRepo(t *testing.T, defaultBranch string) *gitRepo {
 	t.Helper()
 	requireGit(t)
-	configureTestGitIdentity(t)
 	seedDir := cachedSeedGitRepo(t, defaultBranch)
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(seedDir)); err != nil {
 		t.Fatalf("copy seed git repo: %v", err)
 	}
 	return &gitRepo{t: t, dir: dir}
-}
-
-// configureTestGitIdentity is a no-op because git_env_test.go sets the constant
-// test Git identity once at package init, allowing tests to run in parallel.
-func configureTestGitIdentity(t *testing.T) {
-	t.Helper()
 }
 
 func requireGit(t *testing.T) {
@@ -247,13 +240,20 @@ func newProject(t *testing.T) *project {
 	return &project{t: t, root: root, paths: config.DefaultPaths(root)}
 }
 
-// newPulledAlpha creates a source repository whose main branch holds only the
-// skill skills/alpha, and a project that has already pulled it. The extra lines
-// are added to the project's import block.
+// newPulledAlpha imports skills/alpha from main with the given import settings.
 func newPulledAlpha(t *testing.T, body string, extra ...string) (*gitRepo, *project) {
+	t.Helper()
+	return newPulledAlphaWithNotes(t, body, "", extra...)
+}
+
+// newPulledAlphaWithNotes includes notes.md when notes is nonempty.
+func newPulledAlphaWithNotes(t *testing.T, body, notes string, extra ...string) (*gitRepo, *project) {
 	t.Helper()
 	source := newGitRepo(t, "main")
 	source.WriteSkill("skills/alpha", "alpha", body)
+	if notes != "" {
+		source.WriteFile("skills/alpha/notes.md", notes, 0o644)
+	}
 	source.Commit("add alpha")
 
 	proj := newProject(t)
@@ -309,11 +309,7 @@ func (p *project) MustPushOutcome(name string, want Outcome) SkillResult {
 // AppendConfig appends raw configuration content.
 func (p *project) AppendConfig(content string) {
 	p.t.Helper()
-	existing, err := os.ReadFile(p.paths.ConfigPath) // #nosec G304 -- test-controlled path.
-	if err != nil {
-		p.t.Fatalf("read config: %v", err)
-	}
-	writeProjectFile(p.t, p.paths.ConfigPath, string(existing)+content) // #nosec G703 -- the path is the test project's own configuration file.
+	writeProjectFile(p.t, p.paths.ConfigPath, p.ConfigContent()+content) // #nosec G703 -- the path is the test project's own configuration file.
 }
 
 // WriteEnv writes .agent-layer/.env with the given AL_ keys, which is where a

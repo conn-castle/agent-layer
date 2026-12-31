@@ -98,14 +98,7 @@ func TestPullImportsResolvesAndProjects(t *testing.T) {
 // work, and advances the lock even though local modifications remain.
 func TestPullMergesUpstreamAndLocalChanges(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "line one\nline two\nline three\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "line one\nline two\nline three\n")
 
 	// Local edit to the last line only.
 	proj.WriteImportedFile("alpha", "notes.md", "line one\nline two\nlocal three\n")
@@ -258,14 +251,7 @@ func TestPullReportsAFileDirectoryCollisionAsAConflict(t *testing.T) {
 // handoff between pull and resolve, without a snapshot or second fetch.
 func TestResolveAppliesAConflictedPull(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n")
 	locked, _ := proj.Lock().Entry("alpha")
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
@@ -864,14 +850,7 @@ func TestPullImportsNewSelectorMembershipAtCurrentTarget(t *testing.T) {
 // unusable tree.
 func TestPullRejectsAMergeResultThatIsNoLongerAValidSkill(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteFile("skills/alpha/SKILL.md", skillManifest("alpha", "Alpha body"), 0o644)
-	source.WriteFile("skills/alpha/notes.md", "one\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "one\n")
 
 	// The local side deletes the manifest while upstream changes an unrelated
 	// file, so the one-sided deletion merges cleanly into an invalid skill.

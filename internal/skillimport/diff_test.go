@@ -10,14 +10,7 @@ import (
 
 func TestDiffComparesLiveLocalAndUpstreamTrees(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "base\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	proj.MustPull()
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "base\n")
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	source.Commit("advance")
