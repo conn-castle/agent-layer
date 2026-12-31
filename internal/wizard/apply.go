@@ -58,7 +58,12 @@ func (r *runner) applyChanges(ctx context.Context, root, configPath, envPath str
 		return err
 	}
 
-	// Sync
+	return syncAfterWrites(ctx, root, runSync, out)
+}
+
+// syncAfterWrites runs sync once wizard or profile writes are applied and
+// prints its warnings.
+func syncAfterWrites(ctx context.Context, root string, runSync SyncFunc, out io.Writer) error {
 	_, _ = fmt.Fprintln(out, messages.WizardRunningSync)
 	result, err := runSync(ctx, root)
 	if errors.Is(err, context.Canceled) {
@@ -67,7 +72,6 @@ func (r *runner) applyChanges(ctx context.Context, root, configPath, envPath str
 	if err != nil {
 		return err
 	}
-	// Print any warnings from sync
 	if len(result.Warnings) > 0 {
 		_, _ = fmt.Fprintln(out)
 		warnColor := color.New(color.FgYellow)

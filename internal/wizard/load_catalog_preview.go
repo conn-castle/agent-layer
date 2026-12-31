@@ -18,12 +18,11 @@ func loadWizardProjectConfig(root string) (*config.ProjectConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	return config.LoadProjectConfigFS(catalogPreviewFS{FS: os.DirFS(root), root: root, configRaw: []byte(preview)}, root)
+	return config.LoadProjectConfigFS(catalogPreviewFS{FS: os.DirFS(root), configRaw: []byte(preview)}, root)
 }
 
 type catalogPreviewFS struct {
 	fs.FS
-	root      string
 	configRaw []byte
 }
 

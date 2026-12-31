@@ -134,13 +134,13 @@ func (inst *installer) buildPlanChangeDiffPreview(change UpgradeChange, mode pla
 		// no file content to preview.
 		info, err := inst.sys.Lstat(localPath)
 		if errors.Is(err, os.ErrNotExist) {
-			return DiffPreview{Path: change.Path, Category: diffPreviewCategoryForPath(change.Path)}, nil
+			return DiffPreview{Path: change.Path}, nil
 		}
 		if err != nil {
 			return DiffPreview{}, err
 		}
 		if !info.Mode().IsRegular() {
-			return DiffPreview{Path: change.Path, Category: diffPreviewCategoryForPath(change.Path)}, nil
+			return DiffPreview{Path: change.Path}, nil
 		}
 		localBytes, err := inst.sys.ReadFile(localPath)
 		if err != nil {

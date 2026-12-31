@@ -22,7 +22,7 @@ func TestCommitRollbackPreservesOriginalOrSurvivingGeneration(t *testing.T) {
 			proj := newProject(t)
 			prior := skilllock.New()
 			if kind != "normal absent lock" {
-				require.NoError(t, prior.Save(proj.paths.SkillsLockPath))
+				testutil.WriteLock(t, proj.paths.SkillsLockPath, prior)
 			}
 			require.NoError(t, os.Chmod(proj.paths.ConfigPath, 0o644)) // #nosec G302 -- the existing config writer uses canonical mode 0644.
 			tree := mustSkillTree(t, "implement", "original imported content")

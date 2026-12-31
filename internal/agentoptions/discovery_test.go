@@ -1323,7 +1323,7 @@ func BenchmarkLiveModelDiscovery(b *testing.B) {
 	if root == "" {
 		b.Skip("set AL_MODEL_DISCOVERY_BENCHMARK_ROOT to an initialized project")
 	}
-	project, err := config.LoadProjectConfig(root)
+	project, err := config.LoadProjectConfigForWorkspace(root, root)
 	if err != nil {
 		b.Fatal(err)
 	}

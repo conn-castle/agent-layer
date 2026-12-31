@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -19,10 +18,6 @@ type skillDirEntry struct {
 	mode  os.FileMode
 }
 
-type skillReadDir func(dir string) ([]skillDirEntry, error)
-
-type skillReadTree func(dir string) (skilltree.Tree, error)
-
 type skillSource struct {
 	path  string
 	skill Skill
@@ -34,37 +29,22 @@ type skillSource struct {
 // Flat-format .agent-layer/skills/<name>.md files are rejected with actionable errors.
 // Directories without a supported skill file also fail loudly.
 func LoadSkills(dir string) ([]Skill, error) {
-	return loadSkills(dir,
-		func(path string) ([]skillDirEntry, error) {
-			entries, err := os.ReadDir(path)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]skillDirEntry, 0, len(entries))
-			for _, entry := range entries {
-				info, err := entry.Info()
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, skillDirEntry{name: entry.Name(), isDir: entry.IsDir(), mode: info.Mode()})
-			}
-			return out, nil
-		},
-		func(path string) (skilltree.Tree, error) {
-			return skilltree.Read(skilltree.OSFS{}, path)
-		},
-	)
+	return loadSkills(dir, skilltree.OSFS{})
 }
 
-func loadSkills(dir string, readDir skillReadDir, readTree skillReadTree) ([]Skill, error) {
-	entries, err := readDir(dir)
+func loadSkills(dir string, fsys skilltree.FS) ([]Skill, error) {
+	raw, err := fsys.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigMissingSkillsDirFmt, dir, err)
 	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].name < entries[j].name
-	})
+	entries := make([]skillDirEntry, 0, len(raw))
+	for _, entry := range raw {
+		info, err := entry.Info()
+		if err != nil {
+			return nil, fmt.Errorf(messages.ConfigMissingSkillsDirFmt, dir, err)
+		}
+		entries = append(entries, skillDirEntry{name: entry.Name(), isDir: entry.IsDir(), mode: info.Mode()})
+	}
 
 	byName := make(map[string]skillSource)
 	for _, entry := range entries {
@@ -84,7 +64,7 @@ func loadSkills(dir string, readDir skillReadDir, readTree skillReadTree) ([]Ski
 			continue
 		}
 		if entry.isDir {
-			if err := loadDirectorySkill(byName, dir, entry.name, readTree); err != nil {
+			if err := loadDirectorySkill(byName, dir, entry.name, fsys); err != nil {
 				return nil, err
 			}
 			continue
@@ -115,9 +95,9 @@ func sourceNodeType(mode os.FileMode) string {
 	}
 }
 
-func loadDirectorySkill(byName map[string]skillSource, root string, dirName string, readTree skillReadTree) error {
+func loadDirectorySkill(byName map[string]skillSource, root string, dirName string, fsys skilltree.FS) error {
 	skillDirPath := filepath.Join(root, dirName)
-	tree, err := readTree(skillDirPath)
+	tree, err := skilltree.Read(fsys, skillDirPath)
 	if err != nil {
 		return fmt.Errorf(messages.ConfigFailedReadSkillFmt, skillDirPath, err)
 	}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,5 +98,32 @@ func TestLoadEnvMissingKey(t *testing.T) {
 func TestFilterAgentLayerEnv_EmptyInputReturnsNonNilMap(t *testing.T) {
 	if got := FilterAgentLayerEnv(nil); got == nil || len(got) != 0 {
 		t.Fatalf("FilterAgentLayerEnv(nil) = %#v, want non-nil empty map", got)
+	}
+}
+
+func TestExpandPathHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for value, want := range map[string]string{
+		"~":        home,
+		"~/a/../b": filepath.Join(home, "b"),
+		`~\a`:      filepath.Join(home, `\a`),
+		"a/~":      filepath.Join("/repo", "a/~"),
+	} {
+		if got, err := ExpandPath(value, "/repo"); err != nil || got != want {
+			t.Errorf("ExpandPath(%q) = %q, %v; want %q", value, got, err, want)
+		}
+	}
+	if _, err := ExpandPath("~user/a", "/repo"); err == nil {
+		t.Error("ExpandPath accepted a user-specific home directory")
+	}
+
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	if got, err := ExpandPath("~/a", "/repo"); err != nil || got != filepath.Join(account.HomeDir, "a") {
+		t.Errorf("ExpandPath without HOME = %q, %v; want a path under %q", got, err, account.HomeDir)
 	}
 }

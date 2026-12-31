@@ -79,11 +79,8 @@ func newLockTestRoot(t *testing.T) string {
 // same-process goroutine test (TestRunWithProjectSerializesConcurrentRuns)
 // cannot detect because its processLock mutex serializes the goroutines alone.
 func TestAcquireProjectSyncLockHoldsOSFileLock(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
-	lockPath := Path(root)
+	root := newLockTestRoot(t)
+	lockPath := DirPath(filepath.Join(root, ".agent-layer"))
 
 	// Mirror withProjectSyncLock: hold the process token before acquiring so
 	// release() returns it after releasing the operating-system lock.
@@ -173,7 +170,7 @@ func TestProcessLockRejectsTokenReleasedAtDeadline(t *testing.T) {
 
 func TestAcquireProjectSyncLockReportsAcquisitionCleanupFailure(t *testing.T) {
 	root := newLockTestRoot(t)
-	path := Path(root)
+	path := DirPath(filepath.Join(root, ".agent-layer"))
 	cleanupErr := errors.New("close during acquisition failed")
 	sys := &mockSystem{
 		Fallback:  realSystem{},
@@ -208,22 +205,22 @@ func TestWithSerializesAndReportsCleanupFailures(t *testing.T) {
 	root := newLockTestRoot(t)
 
 	ran := false
-	if err := With(realSystem{}, root, func() error {
+	if err := WithContext(t.Context(), realSystem{}, root, func() error {
 		ran = true
 		// The lock file must exist while the section runs.
-		if _, statErr := os.Stat(Path(root)); statErr != nil {
+		if _, statErr := os.Stat(DirPath(filepath.Join(root, ".agent-layer"))); statErr != nil {
 			t.Fatalf("lock file missing inside the critical section: %v", statErr)
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("With: %v", err)
+		t.Fatalf("WithContext: %v", err)
 	}
 	if !ran {
-		t.Fatal("With did not run the caller's work")
+		t.Fatal("WithContext did not run the caller's work")
 	}
 
 	workErr := errors.New("work failed")
-	if err := With(realSystem{}, root, func() error { return workErr }); !errors.Is(err, workErr) {
+	if err := WithContext(t.Context(), realSystem{}, root, func() error { return workErr }); !errors.Is(err, workErr) {
 		t.Fatalf("error = %v, want the caller's error", err)
 	}
 
@@ -237,7 +234,7 @@ func TestWithSerializesAndReportsCleanupFailures(t *testing.T) {
 			return nil
 		},
 	}
-	err := With(sys, root, func() error { return nil })
+	err := WithContext(t.Context(), sys, root, func() error { return nil })
 	if !errors.Is(err, ErrPostWriteCleanup) {
 		t.Fatalf("error = %v, want ErrPostWriteCleanup", err)
 	}
@@ -251,7 +248,7 @@ func TestWithSerializesAndReportsCleanupFailures(t *testing.T) {
 // blocking forever.
 func TestWithReturnsATimeoutWhenTheProcessTokenIsHeld(t *testing.T) {
 	root := newLockTestRoot(t)
-	lockPath := Path(root)
+	lockPath := DirPath(filepath.Join(root, ".agent-layer"))
 
 	held := processLockForPath(lockPath)
 	if err := held.acquire(context.Background(), realSystem{}, time.Now().Add(waitTimeout)); err != nil {
@@ -265,7 +262,7 @@ func TestWithReturnsATimeoutWhenTheProcessTokenIsHeld(t *testing.T) {
 		NowFunc:   func() time.Time { return now },
 		SleepFunc: func(d time.Duration) { now = now.Add(d) },
 	}
-	err := With(sys, root, func() error {
+	err := WithContext(t.Context(), sys, root, func() error {
 		t.Fatal("the critical section ran while the process token was held")
 		return nil
 	})
@@ -303,8 +300,8 @@ func TestLockAcquisitionRetriesInterruptionsAndContention(t *testing.T) {
 		SleepFunc: func(d time.Duration) { now = now.Add(d) },
 	}
 
-	if err := With(sys, root, func() error { return nil }); err != nil {
-		t.Fatalf("With: %v", err)
+	if err := WithContext(t.Context(), sys, root, func() error { return nil }); err != nil {
+		t.Fatalf("WithContext: %v", err)
 	}
 	if len(calls) != 4 {
 		t.Fatalf("flock calls = %v, want three acquisitions and one release", calls)
@@ -318,7 +315,7 @@ func TestLockAcquisitionRetriesInterruptionsAndContention(t *testing.T) {
 		t.Fatalf("release flags = %#x, want LOCK_UN", calls[3])
 	}
 	attempt, calls = 0, nil
-	require.NoError(t, WithReadOnlyDir(t.Context(), sys, filepath.Dir(Path(root)), func() error { return nil }))
+	require.NoError(t, WithReadOnlyDir(t.Context(), sys, filepath.Join(root, ".agent-layer"), func() error { return nil }))
 	shared := unix.LOCK_SH | unix.LOCK_NB
 	require.Equal(t, []int{shared, shared, shared}, calls)
 }
@@ -336,7 +333,7 @@ func TestLockReturnsNonContentionErrorsImmediately(t *testing.T) {
 		SleepFunc: func(time.Duration) { slept = true },
 	}
 
-	if err := With(sys, root, func() error { return nil }); !errors.Is(err, unix.EPERM) {
+	if err := WithContext(t.Context(), sys, root, func() error { return nil }); !errors.Is(err, unix.EPERM) {
 		t.Fatalf("error = %v, want the flock error", err)
 	}
 	if slept {
@@ -361,19 +358,19 @@ func TestLockTimesOutUnderSustainedContention(t *testing.T) {
 		SleepFunc: func(d time.Duration) { now = now.Add(d) },
 	}
 
-	err := With(sys, root, func() error {
+	err := WithContext(t.Context(), sys, root, func() error {
 		t.Fatal("the critical section ran while the lock was contended")
 		return nil
 	})
 	if err == nil {
 		t.Fatal("expected a timeout")
 	}
-	for _, want := range []string{Path(root), "30s", "another sync may still be generating files"} {
+	dir := filepath.Join(root, ".agent-layer")
+	for _, want := range []string{DirPath(dir), "30s", "another sync may still be generating files"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("timeout error %q does not contain %q", err, want)
 		}
 	}
-	dir := filepath.Dir(Path(root))
 	blocked := func() error { t.Fatal("read ran under contention"); return nil }
 	require.ErrorContains(t, WithReadOnlyDir(t.Context(), sys, dir, blocked), "30s for read lock")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -387,7 +384,7 @@ func TestLockTimesOutUnderSustainedContention(t *testing.T) {
 func TestLockReportsAnUnopenableLockPath(t *testing.T) {
 	root := t.TempDir()
 	// No .agent-layer directory exists, so the lock file cannot be created.
-	if err := With(realSystem{}, root, func() error {
+	if err := WithContext(t.Context(), realSystem{}, root, func() error {
 		t.Fatal("the critical section ran without a lock")
 		return nil
 	}); err == nil {
@@ -402,7 +399,7 @@ func TestWithContextCancellationDoesNotRunOrLeakLock(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			sys := &mockSystem{Fallback: realSystem{}, SleepFunc: func(time.Duration) { cancel() }}
-			process := processLockForPath(Path(root))
+			process := processLockForPath(DirPath(filepath.Join(root, ".agent-layer")))
 			if boundary == "process wait" {
 				<-process.token
 			} else {
@@ -424,7 +421,7 @@ func TestWithContextCancellationDoesNotRunOrLeakLock(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("error = %v", err)
 			}
-			if err := With(realSystem{}, root, func() error { return nil }); err != nil {
+			if err := WithContext(t.Context(), realSystem{}, root, func() error { return nil }); err != nil {
 				t.Fatalf("lock not released: %v", err)
 			}
 		})

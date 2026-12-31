@@ -778,23 +778,18 @@ func promptModels(ui UI, choices *Choices) error {
 		}
 		choices.CodexLocalConfigDir = codexLocalConfigDir
 		choices.CodexLocalConfigDirTouched = true
-	}
-	if choices.EnabledAgents[AgentCodex] {
+
+		// The VS Code extension reads the same .codex/config.toml runtime
+		// features as the CLI; only the prompt title differs.
+		title := messages.WizardCodexRuntimeFeaturesTitle
+		if choices.EnabledAgents[AgentCodex] {
+			title = messages.WizardCodexFeaturesTitle
+		}
 		// Codex per-feature toggles as one multi-select. Built-in apps store
 		// enabled-sense (true = apps on); browser/computer-use stores disable-sense
 		// like the Claude fields. Both are inverted at the prompt boundary so the
 		// checkbox always means "keep enabled".
-		if err := promptFeatureToggles(ui, messages.WizardCodexFeaturesTitle, []featureToggle{
-			{label: messages.WizardCodexFeatureAppsLabel, field: &choices.CodexApps, touched: &choices.CodexAppsTouched, enabledSense: true},
-			{label: messages.WizardCodexFeaturePluginsLabel, field: &choices.CodexPlugins, touched: &choices.CodexPluginsTouched, enabledSense: true},
-			{label: messages.WizardCodexFeatureBrowserLabel, field: &choices.CodexDisableBrowser, touched: &choices.CodexDisableBrowserTouched},
-		}); err != nil {
-			return err
-		}
-	} else if choices.EnabledAgents[AgentVSCode] {
-		// The VS Code extension reads the same .codex/config.toml runtime
-		// features as the CLI.
-		if err := promptFeatureToggles(ui, messages.WizardCodexRuntimeFeaturesTitle, []featureToggle{
+		if err := promptFeatureToggles(ui, title, []featureToggle{
 			{label: messages.WizardCodexFeatureAppsLabel, field: &choices.CodexApps, touched: &choices.CodexAppsTouched, enabledSense: true},
 			{label: messages.WizardCodexFeaturePluginsLabel, field: &choices.CodexPlugins, touched: &choices.CodexPluginsTouched, enabledSense: true},
 			{label: messages.WizardCodexFeatureBrowserLabel, field: &choices.CodexDisableBrowser, touched: &choices.CodexDisableBrowserTouched},
@@ -925,7 +920,15 @@ func (r *runner) confirmAndApply(ctx context.Context, root, configPath, envPath 
 			return nil
 		}
 	}
-	proposed, err := proposedConfig(configPath, choices)
+	currentConfig, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path.
+	if err != nil {
+		return err
+	}
+	nextConfig, err := PatchConfig(string(currentConfig), choices)
+	if err != nil {
+		return fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
+	}
+	proposed, err := config.ParseConfigLenient([]byte(nextConfig), configPath)
 	if err != nil {
 		return err
 	}
@@ -933,7 +936,7 @@ func (r *runner) confirmAndApply(ctx context.Context, root, configPath, envPath 
 	if err := ui.Note(messages.WizardSummaryTitle, summary); err != nil {
 		return err
 	}
-	rewritePreview, err := buildRewritePreview(configPath, envPath, choices)
+	rewritePreview, err := buildRewritePreview(string(currentConfig), nextConfig, envPath, choices)
 	if err != nil {
 		return err
 	}
@@ -1061,16 +1064,7 @@ func promptSecrets(root string, ui UI, choices *Choices) error {
 	return nil
 }
 
-func buildRewritePreview(configPath, envPath string, choices *Choices) (string, error) {
-	currentConfigBytes, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path used for the rewrite preview.
-	if err != nil {
-		return "", err
-	}
-	nextConfig, err := PatchConfig(string(currentConfigBytes), choices)
-	if err != nil {
-		return "", fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
-	}
-
+func buildRewritePreview(currentConfig, nextConfig, envPath string, choices *Choices) (string, error) {
 	currentEnvBytes, err := os.ReadFile(envPath) // #nosec G304 -- envPath is the caller-resolved .agent-layer/.env path used for the rewrite preview.
 	if err != nil && !os.IsNotExist(err) {
 		return "", err
@@ -1085,7 +1079,7 @@ func buildRewritePreview(configPath, envPath string, choices *Choices) (string, 
 	configDiff := strings.TrimSpace(udiff.Unified(
 		".agent-layer/config.toml (current)",
 		".agent-layer/config.toml (proposed)",
-		string(currentConfigBytes),
+		currentConfig,
 		nextConfig,
 	))
 	if configDiff != "" {
@@ -1106,19 +1100,6 @@ func buildRewritePreview(configPath, envPath string, choices *Choices) (string, 
 		return "No rewrites needed. Current files already match the selected changes.", nil
 	}
 	return strings.Join(parts, "\n\n"), nil
-}
-
-// proposedConfig parses the config the wizard would write for choices.
-func proposedConfig(configPath string, choices *Choices) (*config.Config, error) {
-	current, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path.
-	if err != nil {
-		return nil, err
-	}
-	next, err := PatchConfig(string(current), choices)
-	if err != nil {
-		return nil, fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
-	}
-	return config.ParseConfigLenient([]byte(next), configPath)
 }
 
 func redactEnvPreviewContent(currentContent string, nextContent string) (string, string, error) {

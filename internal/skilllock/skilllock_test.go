@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/gitref"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func validEntry(name string) Entry {
@@ -75,8 +76,8 @@ func TestSaveProducesDeterministicSortedOutput(t *testing.T) {
 	}
 }
 
-// TestSaveAndLoadRoundTrip proves saved state reloads identically.
-func TestSaveAndLoadRoundTrip(t *testing.T) {
+// TestMarshalAndLoadRoundTrip proves written state reloads identically.
+func TestMarshalAndLoadRoundTrip(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "skills.lock.json")
 	file := New()
@@ -88,9 +89,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 		TreeHash:   "sha256:" + strings.Repeat("cd", 32),
 	}
 	file.Upsert(entry)
-	if err := file.Save(path); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
+	testutil.WriteLock(t, path, file)
 	loaded, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -387,12 +386,8 @@ func TestCloneIsolatesPendingState(t *testing.T) {
 		t.Fatal("Remove reported no entry for a present skill")
 	}
 
-	if names := strings.Join(original.Names(), ","); names != "alpha" {
-		t.Fatalf("original mutated by clone: %s", names)
-	}
-	if names := strings.Join(clone.Names(), ","); names != "beta" {
-		t.Fatalf("clone = %s, want beta", names)
-	}
+	require.Equal(t, []Entry{validEntry("alpha")}, original.Skills)
+	require.Equal(t, []Entry{validEntry("beta")}, clone.Skills)
 	if clone.Remove("absent") {
 		t.Fatal("Remove reported success for an absent skill")
 	}
@@ -420,21 +415,6 @@ func TestUpsertReplacesAnExistingEntry(t *testing.T) {
 	}
 }
 
-// TestSaveReportsAWriteFailure proves an unwritable lock path fails loudly
-// instead of leaving the caller believing state was recorded.
-func TestSaveReportsAWriteFailure(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "readonly")
-	if err := os.MkdirAll(dir, 0o500); err != nil { // #nosec G301 -- an unwritable directory is the condition under test.
-		t.Fatalf("mkdir: %v", err)
-	}
-	file := New()
-	file.Upsert(validEntry("alpha"))
-	if err := file.Save(filepath.Join(dir, "skills.lock.json")); err == nil {
-		t.Fatal("expected an unwritable lock path to fail")
-	}
-}
-
 // TestMarshalRefusesToPersistUntrustworthyState proves the write path enforces
 // the same invariants the read path does, so a producer bug cannot record a
 // lock that the next Load would reject as malformed — which would strand the
@@ -446,9 +426,6 @@ func TestMarshalRefusesToPersistUntrustworthyState(t *testing.T) {
 
 	if _, err := file.Marshal(); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("Marshal error = %v, want ErrMalformed", err)
-	}
-	if err := file.Save(filepath.Join(t.TempDir(), "skills.lock.json")); !errors.Is(err, ErrMalformed) {
-		t.Fatalf("Save error = %v, want ErrMalformed", err)
 	}
 }
 

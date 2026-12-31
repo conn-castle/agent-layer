@@ -15,6 +15,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -63,7 +64,7 @@ func TestRunProfile_Apply(t *testing.T) {
 		require.Same(t, ctx, gotCtx)
 		require.NoDirExists(t, emptyDir)
 		syncCalled = true
-		return &alsync.Result{}, projectlock.With(projectlock.RealSystem{}, root, func() error { return nil })
+		return &alsync.Result{}, projectlock.WithContext(gotCtx, projectlock.RealSystem{}, root, func() error { return nil })
 	}, "", profilePath, true, &out)
 	require.NoError(t, err)
 	require.True(t, syncCalled)
@@ -406,7 +407,7 @@ func TestRunProfile_RefusesStaleSourceOwnership(t *testing.T) {
 			} else {
 				lock := skilllock.NewInstructions()
 				lock.Skills = []skilllock.Entry{{Name: "alpha.md", Repository: "local-repo", Selector: "instructions/alpha.md", SelectedPath: "instructions/alpha.md", ResolvedRef: "main", RefKind: "branch", Tracking: "tracked", Commit: strings.Repeat("a", 40), TreeHash: "sha256:" + strings.Repeat("b", 64)}}
-				require.NoError(t, lock.Save(filepath.Join(root, ".agent-layer", "instructions.lock.json")))
+				testutil.WriteLock(t, filepath.Join(root, ".agent-layer", "instructions.lock.json"), lock)
 				if source == "imported instruction" {
 					dir := filepath.Join(root, ".agent-layer", "instructions-imported")
 					require.NoError(t, os.Mkdir(dir, 0700))

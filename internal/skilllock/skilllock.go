@@ -419,16 +419,6 @@ func (f *File) Entry(name string) (Entry, bool) {
 	return Entry{}, false
 }
 
-// Names returns every locked skill name in sorted order.
-func (f *File) Names() []string {
-	names := make([]string, 0, len(f.Skills))
-	for _, entry := range f.Skills {
-		names = append(names, entry.Name)
-	}
-	sort.Strings(names)
-	return names
-}
-
 // Upsert inserts or replaces the entry for entry.Name and keeps the document
 // sorted.
 func (f *File) Upsert(entry Entry) {
@@ -504,18 +494,6 @@ func (f *File) noun() string {
 		return "instruction"
 	}
 	return "skill"
-}
-
-// Save writes the lock document to path atomically.
-func (f *File) Save(path string) error {
-	data, err := f.Marshal()
-	if err != nil {
-		return err
-	}
-	if err := fsutil.WriteFileAtomic(path, data, 0o644); err != nil {
-		return fmt.Errorf("failed to write import lock %s: %w", path, err)
-	}
-	return nil
 }
 
 // NewInstructions uses the shared entry schema with the instruction envelope.

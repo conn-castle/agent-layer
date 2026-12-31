@@ -42,7 +42,7 @@ func TestInstructionsExactFileLifecycleAndNumericProjection(t *testing.T) {
 	afterConfig, err := os.ReadFile(proj.paths.ConfigPath)
 	require.NoError(t, err)
 	require.Equal(t, beforeConfig, afterConfig)
-	project, err := config.LoadProjectConfig(proj.root)
+	project, err := config.LoadProjectConfigForWorkspace(proj.root, proj.root)
 	require.NoError(t, err)
 	require.Equal(t, []string{"conventions.md", "memory.md", "rules.md"}, []string{project.Instructions[0].Name, project.Instructions[1].Name, project.Instructions[2].Name})
 	local := filepath.Join(proj.paths.ImportedInstructionsDir, "rules.md")

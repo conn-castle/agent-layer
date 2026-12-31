@@ -1,14 +1,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/mitchellh/go-homedir"
 
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -124,17 +124,28 @@ func ShouldExpandPath(value string) bool {
 // ExpandPath expands "~" and resolves relative paths against repoRoot.
 // value is the resolved string (placeholders already substituted).
 func ExpandPath(value string, repoRoot string) (string, error) {
-	expanded, err := homedir.Expand(value)
-	if err != nil {
-		return "", err
+	if strings.HasPrefix(value, "~") {
+		if len(value) > 1 && value[1] != '/' && value[1] != '\\' {
+			return "", errors.New("cannot expand user-specific home dir")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			// Services and containers may run without HOME.
+			account, err := user.Current()
+			if err != nil {
+				return "", err
+			}
+			home = account.HomeDir
+		}
+		value = filepath.Join(home, value[1:])
 	}
-	if filepath.IsAbs(expanded) {
-		return filepath.Clean(expanded), nil
+	if filepath.IsAbs(value) {
+		return filepath.Clean(value), nil
 	}
 	if repoRoot == "" {
 		return "", fmt.Errorf(messages.ConfigRepoRootRequiredPath)
 	}
-	return filepath.Clean(filepath.Join(repoRoot, expanded)), nil
+	return filepath.Join(repoRoot, value), nil
 }
 
 // ExpandPathIfNeeded expands value when the raw input signals a path placeholder.

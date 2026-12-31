@@ -650,7 +650,7 @@ func TestApplyChanges_SourceWritesHoldProjectLock(t *testing.T) {
 		choices.EnabledCLISkills["skill-sync"] = true
 
 		// A separate open file description contends for the flock as another process would.
-		probe, err := os.OpenFile(projectlock.Path(root), os.O_CREATE|os.O_RDWR, 0o600)
+		probe, err := os.OpenFile(projectlock.DirPath(filepath.Dir(configPath)), os.O_CREATE|os.O_RDWR, 0o600)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = probe.Close() })
 		tryLock := func() error { return unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB) } //nolint:gosec // Unix file descriptors are small non-negative ints.

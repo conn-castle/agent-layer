@@ -580,22 +580,24 @@ func checkUpgradeBoundary(root string, sys System) error {
 	if err := config.ValidateInstructionRootsFS(os.DirFS(root), root); err != nil {
 		return err
 	}
+	_, err := readUpgradeInstructions(root, sys)
+	return err
+}
+
+// readUpgradeInstructions returns nil when upgrade must seed a missing config.
+func readUpgradeInstructions(root string, sys System) (*config.InstructionsConfig, error) {
 	raw, err := transitionReadFile(root, upgradeMigrationConfigPath, sys)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil // Upgrade seeds config; the wizard can then order tracked local files.
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg, err := config.ParseConfigLenient(raw, upgradeMigrationConfigPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	instructions := cfg.Instructions
-	if len(instructions.Local)+len(instructions.Imports) > 0 {
-		return config.ValidateInstructions(upgradeMigrationConfigPath, instructions)
-	}
-	return nil
+	return &cfg.Instructions, config.ValidateInstructions(upgradeMigrationConfigPath, cfg.Instructions)
 }
 
 // checkUnconfiguredInstructions refuses local instruction files that sync would
@@ -603,26 +605,9 @@ func checkUpgradeBoundary(root string, sys System) error {
 // file whose local block it already removed, so upgrade runs this only after
 // journal recovery restores the configuration.
 func checkUnconfiguredInstructions(root string, sys System) error {
-	if _, err := sys.Lstat(filepath.Join(root, ".agent-layer")); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	raw, err := transitionReadFile(root, upgradeMigrationConfigPath, sys)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	instructions, err := readUpgradeInstructions(root, sys)
+	if err != nil || instructions == nil {
 		return err
-	}
-	cfg, err := config.ParseConfigLenient(raw, upgradeMigrationConfigPath)
-	if err != nil {
-		return err
-	}
-	instructions := cfg.Instructions
-	if len(instructions.Local)+len(instructions.Imports) > 0 {
-		// Recovery may have restored configuration after the boundary check.
-		if err := config.ValidateInstructions(upgradeMigrationConfigPath, instructions); err != nil {
-			return err
-		}
 	}
 	configured := map[string]bool{}
 	for _, local := range instructions.Local {

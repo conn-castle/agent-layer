@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 func AssertCanceledLockWaitPreservesProject(t *testing.T, root string, run func(context.Context) error) {
 	t.Helper()
 	// A separate open file description holds the flock as another process would.
-	holder, err := os.OpenFile(projectlock.Path(root), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- test-owned temporary project.
+	holder, err := os.OpenFile(projectlock.DirPath(filepath.Join(root, ".agent-layer")), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- test-owned temporary project.
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = holder.Close() })
 	require.NoError(t, unix.Flock(int(holder.Fd()), unix.LOCK_EX|unix.LOCK_NB)) //nolint:gosec // Unix file descriptors are small non-negative ints.

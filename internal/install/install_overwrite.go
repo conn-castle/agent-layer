@@ -21,7 +21,7 @@ func (inst *installer) shouldOverwrite(path string) (bool, error) {
 	}
 	rel := inst.relativePath(path)
 	apply := inst.overwriteAll
-	if diffPreviewCategoryForPath(rel) == DiffPreviewCategoryMemory {
+	if isMemoryDocPath(rel) {
 		apply = inst.overwriteMemoryAll
 	}
 	if apply || inst.policy != (ApplyPolicy{}) {
@@ -106,9 +106,8 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 	if preview, ok := inst.memoryDiffPreviews[relPath]; ok {
 		return preview, nil
 	}
-	category := diffPreviewCategoryForPath(relPath)
 	paths := inst.templates().managedTemplatePathByRel
-	if category == DiffPreviewCategoryMemory {
+	if isMemoryDocPath(relPath) {
 		paths = inst.templates().memoryTemplatePathByRel
 	}
 	templatePathByRel, err := paths()
@@ -131,5 +130,5 @@ func (inst *installer) lookupDiffPreview(relPath string) (DiffPreview, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return DiffPreview{}, err
 	}
-	return DiffPreview{Path: relPath, Category: category}, nil
+	return DiffPreview{Path: relPath}, nil
 }

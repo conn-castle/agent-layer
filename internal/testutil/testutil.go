@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // PhysicalPath resolves an existing fixture path for exact path assertions.
@@ -17,6 +19,14 @@ func PhysicalPath(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return physical
+}
+
+// WriteLock writes an import lock document's serialized form to path.
+func WriteLock(t *testing.T, path string, lock interface{ Marshal() ([]byte, error) }) {
+	t.Helper()
+	data, err := lock.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o644)) // #nosec G306 -- matches the mode of project lockfiles.
 }
 
 // ExecCall records one captured executable handoff.

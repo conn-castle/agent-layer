@@ -10,6 +10,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 
 	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestPullConflictWorkspaceCoversBinaryAndDeleteModify(t *testing.T) {
@@ -161,9 +162,7 @@ func TestRetryPreservesAnActiveConflictWorkspace(t *testing.T) {
 		Commit:     lock.Skills[0].Commit,
 		TreeHash:   lock.Skills[0].TreeHash,
 	}
-	if err := lock.Save(proj.paths.SkillsLockPath); err != nil {
-		t.Fatalf("record publication while resolving pull: %v", err)
-	}
+	testutil.WriteLock(t, proj.paths.SkillsLockPath, lock)
 	status, err := proj.Service().Status()
 	if err != nil {
 		t.Fatalf("Status after publication change: %v", err)

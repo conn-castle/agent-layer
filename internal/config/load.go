@@ -18,18 +18,13 @@ import (
 // ErrConfigValidation is a sentinel that wraps config validation failures
 // (as opposed to TOML syntax, filesystem, or other loading errors).
 // Callers can use errors.Is(err, ErrConfigValidation) to distinguish
-// validation problems from other LoadProjectConfig failure modes.
+// validation problems from other project config loading failures.
 var ErrConfigValidation = errors.New("config validation failed")
 
 // ErrConfigNeedsUpgrade is a sentinel wrapped alongside ErrConfigValidation
 // when config contains a retired key requiring Agent Layer v1.0.0. Repair tools
 // use errors.Is to direct users to that release before attempting edits.
 var ErrConfigNeedsUpgrade = errors.New("config requires migration")
-
-// LoadProjectConfig reads and validates the full Agent Layer config from disk.
-func LoadProjectConfig(root string) (*ProjectConfig, error) {
-	return LoadProjectConfigForWorkspace(root, root)
-}
 
 // LoadProjectConfigForWorkspace reads and validates the Agent Layer config from
 // configRoot while anchoring workspace-scoped built-ins (AL_REPO_ROOT) to
@@ -54,6 +49,10 @@ func LoadTemplateConfig() (*Config, error) {
 // equivalent to an empty environment; malformed or unreadable files fail.
 func LoadEnv(path string) (map[string]string, error) {
 	data, err := fsutil.ReadRegularFile(path)
+	return parseEnvFile(path, data, err)
+}
+
+func parseEnvFile(path string, data []byte, err error) (map[string]string, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return map[string]string{}, nil

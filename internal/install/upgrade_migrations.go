@@ -265,7 +265,7 @@ func (inst *installer) planUpgradeMigrations() (migrationPlan, error) {
 				rollbackTargets = append(rollbackTargets, absPath)
 				if migrationWillCoverPath(inst.sys, inst.root, op, relPath) {
 					plan.coveredPaths[relPath] = struct{}{}
-					if !isRenameMigrationKind(op.Kind) {
+					if op.Kind != upgradeMigrationKindRenameFile {
 						plan.postMigrationCoveredPaths[relPath] = struct{}{}
 					}
 				}
@@ -575,7 +575,7 @@ func (inst *installer) executeConfigRenameKeyMigration(fromKey string, toKey str
 			}
 			return false, fmt.Errorf("config key rename conflict: destination key %s already exists", toKey)
 		}
-		if setErr := setNestedConfigValue(cfg, toParts, fromValue, true); setErr != nil {
+		if setErr := setNestedConfigValue(cfg, toParts, fromValue); setErr != nil {
 			return false, setErr
 		}
 		if _, removeErr := deleteNestedConfigValue(cfg, fromParts); removeErr != nil {
@@ -709,75 +709,60 @@ func (inst *installer) editMigrationConfig(edit func(*tomlpatch.Editor, map[stri
 }
 
 func getNestedConfigValue(cfg map[string]any, parts []string) (any, bool, error) {
-	if len(parts) == 0 {
-		return nil, false, fmt.Errorf("config key path is required")
+	parents, err := configParentTables(cfg, parts)
+	if err != nil || len(parents) < len(parts) {
+		return nil, false, err
 	}
-	current := cfg
-	for idx := 0; idx < len(parts)-1; idx++ {
-		value, ok := current[parts[idx]]
-		if !ok {
-			return nil, false, nil
-		}
-		nested, nestedOK := asStringAnyMap(value)
-		if !nestedOK {
-			return nil, false, fmt.Errorf("config key path %s traverses non-table value", strings.Join(parts[:idx+1], "."))
-		}
-		current = nested
-	}
+	current := parents[len(parents)-1]
 	value, ok := current[parts[len(parts)-1]]
-	if !ok {
-		return nil, false, nil
-	}
-	return value, true, nil
+	return value, ok, nil
 }
 
-func setNestedConfigValue(cfg map[string]any, parts []string, value any, create bool) error {
-	if len(parts) == 0 {
-		return fmt.Errorf("config key path is required")
+func setNestedConfigValue(cfg map[string]any, parts []string, value any) error {
+	parents, err := configParentTables(cfg, parts)
+	if err != nil {
+		return err
 	}
-	current := cfg
-	for idx := 0; idx < len(parts)-1; idx++ {
-		segment := parts[idx]
-		existing, ok := current[segment]
-		if !ok {
-			if !create {
-				return fmt.Errorf("missing config table %s", strings.Join(parts[:idx+1], "."))
-			}
-			next := make(map[string]any)
-			current[segment] = next
-			current = next
-			continue
-		}
-		nested, nestedOK := asStringAnyMap(existing)
-		if !nestedOK {
-			return fmt.Errorf("config key path %s traverses non-table value", strings.Join(parts[:idx+1], "."))
-		}
-		current = nested
+	current := parents[len(parents)-1]
+	for idx := len(parents) - 1; idx < len(parts)-1; idx++ {
+		next := make(map[string]any)
+		current[parts[idx]] = next
+		current = next
 	}
 	current[parts[len(parts)-1]] = value
 	return nil
 }
 
-func deleteNestedConfigValue(cfg map[string]any, parts []string) (bool, error) {
+// configParentTables collects the existing tables along a key path, stopping
+// at the first missing table. Deletion uses the same path to prune empty tables.
+func configParentTables(cfg map[string]any, parts []string) ([]map[string]any, error) {
 	if len(parts) == 0 {
-		return false, fmt.Errorf("config key path is required")
+		return nil, fmt.Errorf("config key path is required")
 	}
-	// Track parent tables so we can prune empty ones after deletion.
 	parents := make([]map[string]any, 0, len(parts))
 	parents = append(parents, cfg)
 	current := cfg
 	for idx := 0; idx < len(parts)-1; idx++ {
 		value, ok := current[parts[idx]]
 		if !ok {
-			return false, nil
+			break
 		}
-		nested, nestedOK := asStringAnyMap(value)
-		if !nestedOK {
-			return false, fmt.Errorf("config key path %s traverses non-table value", strings.Join(parts[:idx+1], "."))
+		nested, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("config key path %s traverses non-table value", strings.Join(parts[:idx+1], "."))
 		}
 		current = nested
 		parents = append(parents, current)
 	}
+	return parents, nil
+}
+
+func deleteNestedConfigValue(cfg map[string]any, parts []string) (bool, error) {
+	parents, err := configParentTables(cfg, parts)
+	if err != nil || len(parents) < len(parts) {
+		return false, err
+	}
+	current := parents[len(parents)-1]
 	leaf := parts[len(parts)-1]
 	if _, ok := current[leaf]; !ok {
 		return false, nil
@@ -791,11 +776,6 @@ func deleteNestedConfigValue(cfg map[string]any, parts []string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-func asStringAnyMap(value any) (map[string]any, bool) {
-	asAny, ok := value.(map[string]any)
-	return asAny, ok
 }
 
 func splitMigrationKeyPath(raw string) ([]string, error) {
@@ -931,13 +911,9 @@ func configMigrationFromOperation(op upgradeMigrationOperation) (ConfigKeyMigrat
 	}
 }
 
-func isRenameMigrationKind(kind upgradeMigrationOperationKind) bool {
-	return kind == upgradeMigrationKindRenameFile
-}
-
 func hasRenameMigration(ops []upgradeMigrationOperation) bool {
 	for _, op := range ops {
-		if isRenameMigrationKind(op.Kind) {
+		if op.Kind == upgradeMigrationKindRenameFile {
 			return true
 		}
 	}
