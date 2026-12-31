@@ -22,37 +22,34 @@ func (fn updateRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, 
 }
 
 func TestUpdateCmdRejectsDevBuildAndDispatchedInvocation(t *testing.T) {
-	originalVersion := Version
-	t.Cleanup(func() { Version = originalVersion })
-
-	Version = "dev"
-	if err := newUpdateCmd().Execute(); err == nil || !strings.Contains(err.Error(), "development builds") {
+	deps := defaultCLIDeps()
+	deps.version = "dev"
+	if err := newUpdateCmd(deps).Execute(); err == nil || !strings.Contains(err.Error(), "development builds") {
 		t.Fatalf("error = %v, want development-build guidance", err)
 	}
 
-	extraArgsCmd := newUpdateCmd()
+	extraArgsCmd := newUpdateCmd(deps)
 	extraArgsCmd.SetArgs([]string{"extra"})
 	if err := extraArgsCmd.Execute(); err == nil {
 		t.Fatal("expected extra argument rejection")
 	}
 
-	Version = "1.2.3"
+	deps.version = "1.2.3"
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv(versiondispatch.EnvShimActive, "")
-	if err := newUpdateCmd().Execute(); err == nil || !strings.Contains(err.Error(), "expected <prefix>/bin/al") {
+	if err := newUpdateCmd(deps).Execute(); err == nil || !strings.Contains(err.Error(), "expected <prefix>/bin/al") {
 		t.Fatalf("unexpected layout: %v", err)
 	}
 	t.Setenv(versiondispatch.EnvShimActive, "1")
-	cmd := newUpdateCmd()
+	cmd := newUpdateCmd(deps)
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "older global CLI") || !strings.Contains(err.Error(), "brew upgrade") {
 		t.Fatalf("error = %v, want manual-update guidance", err)
 	}
 }
 
 func TestUpdateReportsInstalledVersionInsidePinnedRepository(t *testing.T) {
-	originalVersion := Version
-	t.Cleanup(func() { Version = originalVersion })
-	Version = "0.22.0"
+	deps := defaultCLIDeps()
+	deps.version = "0.22.0"
 	t.Setenv(versiondispatch.EnvShimActive, "")
 	t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, "")
 	t.Setenv(versiondispatch.EnvNoNetwork, "1")
@@ -73,7 +70,7 @@ func TestUpdateReportsInstalledVersionInsidePinnedRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	updater := update.SelfUpdater{
+	deps.updater = update.SelfUpdater{
 		Executable: func() (string, error) { return executable, nil },
 		HTTPClient: &http.Client{Transport: updateRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{
@@ -91,7 +88,7 @@ func TestUpdateReportsInstalledVersionInsidePinnedRepository(t *testing.T) {
 		t.Fatalf("write repository pin: %v", err)
 	}
 	testutil.WithWorkingDir(t, repo, func() {
-		command := newUpdateCmdWithUpdater(updater)
+		command := newUpdateCmd(deps)
 		var stdout, stderr bytes.Buffer
 		command.SetOut(&stdout)
 		command.SetErr(&stderr)

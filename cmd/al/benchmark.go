@@ -15,10 +15,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
-var benchmarkExec = clients.ExecHandoff
-var benchmarkLookPath = exec.LookPath
-var benchmarkReadVersion = readBenchmarkVersion
-
 func readBenchmarkVersion(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -40,26 +36,26 @@ func benchmarkVersionIdentity(raw string) string {
 
 // newBenchmarkCmd preserves the public command while keeping the optional
 // evaluation engine outside the core executable's dependency graph.
-func newBenchmarkCmd() *cobra.Command {
+func newBenchmarkCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use:                "benchmark [init|readiness|run]",
 		Short:              "Run the optional al-benchmark companion",
 		Args:               cobra.ArbitraryArgs, // The companion validates its own command surface.
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			expected := benchmarkVersionIdentity(Version)
+			expected := benchmarkVersionIdentity(deps.version)
 			install := "go install github.com/conn-castle/agent-layer/cmd/al-benchmark@" + expected
 			if expected == "dev" {
 				install = "make benchmark-install from the matching Agent Layer source checkout"
 			}
-			path, err := benchmarkLookPath("al-benchmark")
+			path, err := deps.lookPath("al-benchmark")
 			if err != nil {
 				return fmt.Errorf("benchmarking requires the optional al-benchmark executable on PATH; install with %s (see docs/BENCHMARK.md): %w", install, err)
 			}
 			if err := cmd.Context().Err(); err != nil {
 				return err
 			}
-			actual, err := benchmarkReadVersion(cmd.Context(), path)
+			actual, err := deps.benchmarkReadVersion(cmd.Context(), path)
 			if err != nil {
 				return err
 			}
@@ -70,7 +66,7 @@ func newBenchmarkCmd() *cobra.Command {
 			// terminal, signals, working directory, and exit status while
 			// isolating benchmarks from host User Config.
 			env := clients.SetUniqueEnv(os.Environ(), config.EnvNoUserConfig, "1")
-			return benchmarkExec(path, append([]string{"al-benchmark"}, args...), env)
+			return deps.benchmarkExec(path, append([]string{"al-benchmark"}, args...), env)
 		},
 	}
 }

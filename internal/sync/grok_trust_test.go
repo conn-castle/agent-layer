@@ -452,6 +452,9 @@ func TestCheckGrokTrust(t *testing.T) {
 		before := testutil.SnapshotEvidence(t, dirs...)
 		got := providertrust.CheckGrokTrust(root, root, env, nil, cfg)
 		require.Equal(t, before, testutil.SnapshotEvidence(t, dirs...))
+		if got != nil {
+			require.Equal(t, got.ManagedMainHome, strings.Contains(got.Fix(), "al sync"))
+		}
 		return got
 	}
 
@@ -470,6 +473,12 @@ func TestCheckGrokTrust(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(trustPath), 0o700); err != nil {
 			t.Fatal(err)
 		}
+		require.NoError(t, os.WriteFile(trustPath, []byte("["), 0o600))
+		got := check(t, root, env, config.GrokConfig{}, parent, home)
+		require.NotNil(t, got)
+		require.Equal(t, trustPath, got.TrustPath)
+		require.False(t, got.Untrusted)
+		require.False(t, got.ManagedMainHome)
 		// Ancestor trusted covers child folder.
 		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = true\n", parent)), 0o600); err != nil {
 			t.Fatal(err)
@@ -497,7 +506,9 @@ func TestCheckGrokTrust(t *testing.T) {
 	})
 
 	t.Run("managed local home reports missing seed and explicit untrusted", func(t *testing.T) {
-		root := t.TempDir()
+		parent := testutil.PhysicalPath(t, t.TempDir())
+		root := filepath.Join(parent, "repo")
+		require.NoError(t, os.Mkdir(root, 0o700))
 		cfg := config.GrokConfig{LocalConfigDir: &trueVal}
 		if got := check(t, root, nil, cfg, root); got == nil || got.Untrusted || !got.ManagedMainHome || !strings.Contains(got.Fix(), "al sync") {
 			t.Fatalf("managed missing trust: got %+v", got)
@@ -506,6 +517,17 @@ func TestCheckGrokTrust(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(trustPath), 0o700); err != nil {
 			t.Fatal(err)
 		}
+		for _, content := range []string{"[", fmt.Sprintf("[folders.%q]\ntrusted = false\n", parent)} {
+			require.NoError(t, os.WriteFile(trustPath, []byte(content), 0o600))
+			got := check(t, root, nil, cfg, root)
+			require.NotNil(t, got)
+			require.Equal(t, trustPath, got.TrustPath)
+			require.False(t, got.Untrusted)
+			require.True(t, got.ManagedMainHome)
+		}
+		both := fmt.Appendf(nil, "[folders.%q]\ntrusted = true\n[folders.%q]\ntrusted = false\n", parent, root)
+		require.NoError(t, os.WriteFile(trustPath, both, 0o600))
+		require.Nil(t, check(t, root, nil, cfg, root))
 		if err := os.WriteFile(trustPath, []byte(fmt.Sprintf("[folders.%q]\ntrusted = false\n", root)), 0o600); err != nil {
 			t.Fatal(err)
 		}

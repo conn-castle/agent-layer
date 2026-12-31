@@ -1,9 +1,5 @@
 package main
 
-// NOTE: Tests in this file mutate package-level globals (getwd, isTerminal,
-// installRun, runWizard, runWizardAfterInit, checkForUpdate). Do not use t.Parallel() at the
-// top level. Each test must restore globals via t.Cleanup().
-
 import (
 	"bytes"
 	"context"
@@ -16,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -24,46 +21,28 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-type slowReader struct {
-	r io.Reader
-}
-
-func (sr *slowReader) Read(p []byte) (int, error) {
-	if len(p) > 1 {
-		p = p[:1]
+func initTestDeps(t *testing.T, interactive bool) (cliDeps, string) {
+	t.Helper()
+	dir := canonicalPath(t.TempDir())
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	return sr.r.Read(p)
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return dir, nil }
+	deps.isTerminal = func() bool { return interactive }
+	deps.installRun = func(string, install.Options) error { return nil }
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
+	}
+	return deps, dir
 }
 
 func TestInitCmd(t *testing.T) {
-	// Capture original globals and restore them after the test.
-	// Using a single defer avoids LIFO ordering issues with multiple defers.
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origRunWizardAfterInit := runWizardAfterInit
-	origCheckForUpdate := checkForUpdate
-
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		runWizardAfterInit = origRunWizardAfterInit
-		checkForUpdate = origCheckForUpdate
-	})
-
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
-	}
-
 	tests := []struct {
 		name                   string
 		args                   []string
 		isTerminal             bool
 		mockInstallErr         error
-		mockWizardErr          error
 		userInput              string // for stdin
 		wantErr                bool
 		wantInstall            bool
@@ -140,41 +119,22 @@ func TestInitCmd(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Setup temp dir as root
-			tmpDir := t.TempDir()
-			if resolved, err := filepath.EvalSymlinks(tmpDir); err == nil {
-				tmpDir = resolved
-			}
-			// Create .git to make it a valid root
-			if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0700); err != nil {
-				t.Fatal(err)
-			}
+			t.Parallel()
+			deps, tmpDir := initTestDeps(t, tt.isTerminal)
 			if tt.precreateAgentLayerDir {
 				if err := os.MkdirAll(filepath.Join(tmpDir, ".agent-layer"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			// Mock getwd
-			getwd = func() (string, error) {
-				return tmpDir, nil
-			}
-
-			// Custom mock for root error
 			if tt.name == "Resolve Root Error" {
-				getwd = func() (string, error) {
+				deps.getwd = func() (string, error) {
 					return "", fmt.Errorf("getwd failed")
 				}
 			}
 
-			// Mock isTerminal
-			isTerminal = func() bool {
-				return tt.isTerminal
-			}
-
-			// Mock installRun
 			installCalled := false
-			installRun = func(root string, opts install.Options) error {
+			deps.installRun = func(root string, opts install.Options) error {
 				installCalled = true
 				if root != tmpDir {
 					t.Errorf("installRun root = %v, want %v", root, tmpDir)
@@ -193,28 +153,21 @@ func TestInitCmd(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			wizardCalled := false
-			runWizardAfterInit = func(gotCtx context.Context, root string, pinVersion string) error {
+			deps.runWizardAfterInit = func(gotCtx context.Context, root string, pinVersion string) error {
 				if gotCtx != ctx {
 					t.Fatal("post-init wizard did not receive the command context")
 				}
 				wizardCalled = true
-				return tt.mockWizardErr
+				return nil
 			}
 
-			cmd := newInitCmd()
+			cmd := newInitCmd(deps)
 			cmd.SetContext(ctx)
 			cmd.SetArgs(tt.args)
 
-			// Setup stdin/stdout
-			var stdin bytes.Buffer
-			if tt.userInput != "" {
-				stdin.WriteString(tt.userInput)
-			}
-			cmd.SetIn(&slowReader{r: &stdin})
-			var stdout bytes.Buffer
-			cmd.SetOut(&stdout)
-			var stderr bytes.Buffer
-			cmd.SetErr(&stderr)
+			cmd.SetIn(iotest.OneByteReader(strings.NewReader(tt.userInput)))
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
 
 			err := cmd.Execute()
 			if (err != nil) != tt.wantErr {
@@ -226,17 +179,9 @@ func TestInitCmd(t *testing.T) {
 				}
 			}
 
-			// If we expect resolve/init-gating error, installRun should not run.
-			if tt.name == "Resolve Root Error" || tt.name == "Resolve Pin Version Error" || tt.name == "Already initialized errors" {
-				if installCalled {
-					t.Error("installRun called unexpectedly")
-				}
-			} else {
-				if installCalled != tt.wantInstall {
-					t.Errorf("installCalled = %v, want %v", installCalled, tt.wantInstall)
-				}
+			if installCalled != tt.wantInstall {
+				t.Errorf("installCalled = %v, want %v", installCalled, tt.wantInstall)
 			}
-
 			if wizardCalled != tt.wantWizard {
 				t.Errorf("wizardCalled = %v, want %v", wizardCalled, tt.wantWizard)
 			}
@@ -311,15 +256,12 @@ func TestResolvePinVersion(t *testing.T) {
 }
 
 func TestResolvePinVersionForInit(t *testing.T) {
-	origResolveLatestPinVersion := resolveLatestPinVersion
-	t.Cleanup(func() {
-		resolveLatestPinVersion = origResolveLatestPinVersion
-	})
-
-	resolveLatestPinVersion = func(context.Context, string) (string, error) {
-		return "3.4.5", nil
+	deps := defaultCLIDeps()
+	deps.version = "1.0.0"
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+		return update.CheckResult{Latest: "3.4.5"}, nil
 	}
-	got, err := resolvePinVersionForInit(context.Background(), "latest", "1.0.0")
+	got, err := resolvePinVersionForInit(context.Background(), deps, "latest")
 	if err != nil {
 		t.Fatalf("resolvePinVersionForInit(latest) error: %v", err)
 	}
@@ -327,10 +269,10 @@ func TestResolvePinVersionForInit(t *testing.T) {
 		t.Fatalf("resolvePinVersionForInit(latest) = %q, want 3.4.5", got)
 	}
 
-	resolveLatestPinVersion = func(context.Context, string) (string, error) {
-		return "", errors.New("network failed")
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+		return update.CheckResult{}, errors.New("network failed")
 	}
-	_, err = resolvePinVersionForInit(context.Background(), "LATEST", "1.0.0")
+	_, err = resolvePinVersionForInit(context.Background(), deps, "LATEST")
 	if err == nil {
 		t.Fatal("expected error resolving latest pin")
 	}
@@ -338,7 +280,7 @@ func TestResolvePinVersionForInit(t *testing.T) {
 		t.Fatalf("expected latest-resolution error, got %v", err)
 	}
 
-	got, err = resolvePinVersionForInit(context.Background(), "v2.0.1", "1.0.0")
+	got, err = resolvePinVersionForInit(context.Background(), deps, "v2.0.1")
 	if err != nil {
 		t.Fatalf("resolvePinVersionForInit(explicit) error: %v", err)
 	}
@@ -348,13 +290,6 @@ func TestResolvePinVersionForInit(t *testing.T) {
 }
 
 func TestValidatePinnedReleaseVersion(t *testing.T) {
-	origReleaseValidationHTTPClient := releaseValidationHTTPClient
-	origReleaseValidationBaseURL := releaseValidationBaseURL
-	t.Cleanup(func() {
-		releaseValidationHTTPClient = origReleaseValidationHTTPClient
-		releaseValidationBaseURL = origReleaseValidationBaseURL
-	})
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/tag/v1.2.3":
@@ -367,14 +302,11 @@ func TestValidatePinnedReleaseVersion(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	releaseValidationHTTPClient = server.Client()
-	releaseValidationBaseURL = server.URL
-
-	if err := validatePinnedReleaseVersion(context.Background(), "1.2.3"); err != nil {
+	if err := validatePinnedReleaseVersion(context.Background(), server.Client(), server.URL, "1.2.3"); err != nil {
 		t.Fatalf("validatePinnedReleaseVersion success error: %v", err)
 	}
 
-	err := validatePinnedReleaseVersion(context.Background(), "9.9.9")
+	err := validatePinnedReleaseVersion(context.Background(), server.Client(), server.URL, "9.9.9")
 	if err == nil {
 		t.Fatal("expected not-found error for missing release")
 	}
@@ -384,53 +316,21 @@ func TestValidatePinnedReleaseVersion(t *testing.T) {
 }
 
 func TestInitCmd_VersionLatestPinsResolvedRelease(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origResolveLatestPinVersion := resolveLatestPinVersion
-	origReleaseValidationHTTPClient := releaseValidationHTTPClient
-	origReleaseValidationBaseURL := releaseValidationBaseURL
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		resolveLatestPinVersion = origResolveLatestPinVersion
-		releaseValidationHTTPClient = origReleaseValidationHTTPClient
-		releaseValidationBaseURL = origReleaseValidationBaseURL
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
+	deps, _ := initTestDeps(t, false)
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+		return update.CheckResult{Latest: "2.1.0"}, nil
 	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/tag/v2.1.0" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	t.Cleanup(server.Close)
-
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
-	resolveLatestPinVersion = func(context.Context, string) (string, error) {
-		return "2.1.0", nil
+	deps.validatePinnedRelease = func(context.Context, string) error {
+		return errors.New("latest must not trigger a second release lookup")
 	}
-	releaseValidationHTTPClient = server.Client()
-	releaseValidationBaseURL = server.URL
-	runWizard = func(context.Context, string, string) error { return nil }
 
 	var pinned string
-	installRun = func(root string, opts install.Options) error {
+	deps.installRun = func(root string, opts install.Options) error {
 		pinned = opts.PinVersion
 		return nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--version", "latest"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("init --version latest failed: %v", err)
@@ -441,44 +341,23 @@ func TestInitCmd_VersionLatestPinsResolvedRelease(t *testing.T) {
 }
 
 func TestInitCmd_VersionValidationFailureBlocksInstall(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origReleaseValidationHTTPClient := releaseValidationHTTPClient
-	origReleaseValidationBaseURL := releaseValidationBaseURL
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		releaseValidationHTTPClient = origReleaseValidationHTTPClient
-		releaseValidationBaseURL = origReleaseValidationBaseURL
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
+	deps, _ := initTestDeps(t, false)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(server.Close)
 
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
-	releaseValidationHTTPClient = server.Client()
-	releaseValidationBaseURL = server.URL
-	runWizard = func(context.Context, string, string) error { return nil }
+	deps.validatePinnedRelease = func(ctx context.Context, pin string) error {
+		return validatePinnedReleaseVersion(ctx, server.Client(), server.URL, pin)
+	}
 
 	installCalled := false
-	installRun = func(string, install.Options) error {
+	deps.installRun = func(string, install.Options) error {
 		installCalled = true
 		return nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--version", "9.9.9"})
 	err := cmd.Execute()
 	if err == nil {
@@ -492,54 +371,35 @@ func TestInitCmd_VersionValidationFailureBlocksInstall(t *testing.T) {
 	}
 }
 
-// stubInitReleaseTarget runs init in a fresh repository as release CLI v0.23.1,
-// returning the pin passed to install or failing when install is not expected.
-func stubInitReleaseTarget(t *testing.T, expectInstall bool) *string {
+// initReleaseTargetDeps runs init in a fresh repository as release CLI v0.23.1,
+// recording the pin passed to install or failing when install is not expected.
+func initReleaseTargetDeps(t *testing.T, expectInstall bool) (cliDeps, *string) {
 	t.Helper()
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origValidate := validatePinnedReleaseVersionFunc
-	origResolveLatestPinVersion := resolveLatestPinVersion
-	originalVersion := Version
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		validatePinnedReleaseVersionFunc = origValidate
-		resolveLatestPinVersion = origResolveLatestPinVersion
-		Version = originalVersion
-	})
 
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
-	Version = "v0.23.1"
+	deps, _ := initTestDeps(t, false)
+	deps.version = "v0.23.1"
 
 	var pinned string
-	validatePinnedReleaseVersionFunc = func(context.Context, string) error {
+	deps.validatePinnedRelease = func(context.Context, string) error {
 		if !expectInstall {
 			t.Fatal("rejected target reached remote release validation")
 		}
 		return nil
 	}
-	installRun = func(_ string, opts install.Options) error {
+	deps.installRun = func(_ string, opts install.Options) error {
 		if !expectInstall {
 			t.Fatal("rejected target reached install")
 		}
 		pinned = opts.PinVersion
 		return nil
 	}
-	return &pinned
+	return deps, &pinned
 }
 
 func TestInitCmdRejectsTargetOlderThanInvokingCLI(t *testing.T) {
-	stubInitReleaseTarget(t, false)
+	deps, _ := initReleaseTargetDeps(t, false)
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard", "--version", "0.16.0"})
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "CLI v0.23.1 cannot initialize a repository pinned to older v0.16.0") ||
@@ -549,12 +409,12 @@ func TestInitCmdRejectsTargetOlderThanInvokingCLI(t *testing.T) {
 }
 
 func TestInitCmdRejectsLatestNewerThanInvokingCLI(t *testing.T) {
-	stubInitReleaseTarget(t, false)
-	resolveLatestPinVersion = func(context.Context, string) (string, error) {
-		return "0.24.0", nil
+	deps, _ := initReleaseTargetDeps(t, false)
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+		return update.CheckResult{Latest: "0.24.0"}, nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard", "--version", "latest"})
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "CLI v0.23.1 cannot initialize a repository pinned to v0.24.0") ||
@@ -564,9 +424,9 @@ func TestInitCmdRejectsLatestNewerThanInvokingCLI(t *testing.T) {
 }
 
 func TestInitCmdAcceptsInvokingCLIVersion(t *testing.T) {
-	pinned := stubInitReleaseTarget(t, true)
+	deps, pinned := initReleaseTargetDeps(t, true)
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard", "--version", "v0.23.1"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("init --version matching the CLI failed: %v", err)
@@ -577,33 +437,12 @@ func TestInitCmdAcceptsInvokingCLIVersion(t *testing.T) {
 }
 
 func TestInitCmd_UpdateWarning(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origCheckForUpdate := checkForUpdate
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		checkForUpdate = origCheckForUpdate
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
-
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
-	installRun = func(string, install.Options) error { return nil }
-	runWizard = func(context.Context, string, string) error { return nil }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+	deps, _ := initTestDeps(t, false)
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
 		return update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
 
@@ -626,37 +465,17 @@ func TestInitCmd_UpdateWarning(t *testing.T) {
 }
 
 func TestInitCmd_UpdateWarningRateLimitSuppressed(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origCheckForUpdate := checkForUpdate
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		checkForUpdate = origCheckForUpdate
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
+	deps, _ := initTestDeps(t, false)
 	installCalled := false
-	installRun = func(string, install.Options) error {
+	deps.installRun = func(string, install.Options) error {
 		installCalled = true
 		return nil
 	}
-	runWizard = func(context.Context, string, string) error { return nil }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
 		return update.CheckResult{}, &update.RateLimitError{StatusCode: 403, Status: "403 Forbidden"}
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
 	cmd.SetOut(&bytes.Buffer{})
@@ -673,33 +492,12 @@ func TestInitCmd_UpdateWarningRateLimitSuppressed(t *testing.T) {
 }
 
 func TestInitCmd_UpdateWarningDevBuild(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origCheckForUpdate := checkForUpdate
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		checkForUpdate = origCheckForUpdate
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
-
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
-	installRun = func(string, install.Options) error { return nil }
-	runWizard = func(context.Context, string, string) error { return nil }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+	deps, _ := initTestDeps(t, false)
+	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
 		return update.CheckResult{Current: "dev", Latest: "2.0.0", CurrentIsDev: true}, nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
 
@@ -717,37 +515,15 @@ func TestInitCmd_TerminalEOFDeclinesWizard(t *testing.T) {
 	// so init must complete WITHOUT invoking the wizard. The prior version of
 	// this test was misnamed ("WizardPromptError") and asserted nothing about
 	// the wizard; assert the decline outcome the path actually produces.
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origCheckForUpdate := checkForUpdate
-	origRunWizardAfterInit := runWizardAfterInit
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		checkForUpdate = origCheckForUpdate
-		runWizardAfterInit = origRunWizardAfterInit
-	})
 
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
-
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return true }
-	installRun = func(string, install.Options) error { return nil }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
-	}
+	deps, _ := initTestDeps(t, true)
 	wizardCalled := false
-	runWizardAfterInit = func(context.Context, string, string) error {
+	deps.runWizardAfterInit = func(context.Context, string, string) error {
 		wizardCalled = true
 		return nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{})
 	cmd.SetIn(strings.NewReader("")) // EOF -> decline-on-EOF
 	var stdout, stderr bytes.Buffer
@@ -763,30 +539,8 @@ func TestInitCmd_TerminalEOFDeclinesWizard(t *testing.T) {
 }
 
 func TestInitCmd_CanceledWizardPromptNeedsNoInput(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origCheckForUpdate := checkForUpdate
-	origRunWizardAfterInit := runWizardAfterInit
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		checkForUpdate = origCheckForUpdate
-		runWizardAfterInit = origRunWizardAfterInit
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return true }
-	installRun = func(string, install.Options) error { return nil }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
-	}
-	runWizardAfterInit = func(context.Context, string, string) error {
+	deps, _ := initTestDeps(t, true)
+	deps.runWizardAfterInit = func(context.Context, string, string) error {
 		t.Error("canceled init must not run the wizard")
 		return nil
 	}
@@ -800,7 +554,7 @@ func TestInitCmd_CanceledWizardPromptNeedsNoInput(t *testing.T) {
 	defer func() { _ = writer.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{})
 	cmd.SetContext(ctx)
 	cmd.SetIn(input)
@@ -829,119 +583,51 @@ func TestInitCmd_CanceledWizardPromptNeedsNoInput(t *testing.T) {
 }
 
 func TestInitCmd_UpdateWarningSkipped(t *testing.T) {
-	tests := []struct {
-		name       string
-		args       []string
-		envKey     string
-		envValue   string
-		shouldCall bool
+	for _, tt := range []struct {
+		name             string
+		args             []string
+		envKey, envValue string
 	}{
-		{
-			name:       "Skip when --version is set",
-			args:       []string{"--version", "1.2.3"},
-			shouldCall: false,
-		},
-		{
-			name:       "Skip when AL_VERSION is set",
-			envKey:     versiondispatch.EnvVersionOverride,
-			envValue:   "1.2.3",
-			shouldCall: false,
-		},
-		{
-			name:       "Skip when AL_NO_NETWORK is set",
-			envKey:     versiondispatch.EnvNoNetwork,
-			envValue:   "1",
-			shouldCall: false,
-		},
-	}
-
-	for _, tt := range tests {
+		{"Skip when --version is set", []string{"--version", "1.2.3"}, "", ""},
+		{"Skip when AL_VERSION is set", nil, versiondispatch.EnvVersionOverride, "1.2.3"},
+		{"Skip when AL_NO_NETWORK is set", nil, versiondispatch.EnvNoNetwork, "1"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			origGetwd := getwd
-			origIsTerminal := isTerminal
-			origInstallRun := installRun
-			origRunWizard := runWizard
-			origCheckForUpdate := checkForUpdate
-			origValidatePinnedReleaseVersionFunc := validatePinnedReleaseVersionFunc
-			t.Cleanup(func() {
-				getwd = origGetwd
-				isTerminal = origIsTerminal
-				installRun = origInstallRun
-				runWizard = origRunWizard
-				checkForUpdate = origCheckForUpdate
-				validatePinnedReleaseVersionFunc = origValidatePinnedReleaseVersionFunc
-			})
+			deps, _ := initTestDeps(t, false)
+			deps.validatePinnedRelease = func(context.Context, string) error { return nil }
 
-			tmpDir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0700); err != nil {
-				t.Fatal(err)
-			}
-			getwd = func() (string, error) { return tmpDir, nil }
-			isTerminal = func() bool { return false }
-			installRun = func(string, install.Options) error { return nil }
-			runWizard = func(context.Context, string, string) error { return nil }
-			validatePinnedReleaseVersionFunc = func(context.Context, string) error { return nil }
-
-			calls := 0
-			checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
-				calls++
-				return update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil
+			deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
+				t.Fatal("expected update check to be skipped")
+				return update.CheckResult{}, nil
 			}
 
 			if tt.envKey != "" {
 				t.Setenv(tt.envKey, tt.envValue)
 			}
 
-			cmd := newInitCmd()
+			cmd := newInitCmd(deps)
 			cmd.SetArgs(tt.args)
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("init failed: %v", err)
-			}
-
-			if tt.shouldCall && calls == 0 {
-				t.Fatal("expected update check to run")
-			}
-			if !tt.shouldCall && calls != 0 {
-				t.Fatalf("expected update check to be skipped, got %d calls", calls)
 			}
 		})
 	}
 }
 
 func TestInitCmd_StatAgentLayerErrorFailsFast(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origStat := statAgentLayerPath
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		statAgentLayerPath = origStat
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
+	deps, _ := initTestDeps(t, false)
 
 	installCalled := false
-	installRun = func(string, install.Options) error {
+	deps.installRun = func(string, install.Options) error {
 		installCalled = true
 		return nil
 	}
-	runWizard = func(context.Context, string, string) error { return nil }
 
-	statAgentLayerPath = func(string) (os.FileInfo, error) {
+	deps.statAgentLayerPath = func(string) (os.FileInfo, error) {
 		return nil, &os.PathError{Op: "stat", Path: ".agent-layer", Err: os.ErrPermission}
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -960,20 +646,7 @@ func TestInitCmd_StatAgentLayerErrorFailsFast(t *testing.T) {
 }
 
 func TestInitCmd_HereInstallsInSubfolderOfExistingAgentLayer(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origRunWizard := runWizard
-	origCheckForUpdate := checkForUpdate
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		runWizard = origRunWizard
-		checkForUpdate = origCheckForUpdate
-	})
-
-	parent := t.TempDir()
+	deps, parent := initTestDeps(t, false)
 	if err := os.MkdirAll(filepath.Join(parent, ".agent-layer"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -982,20 +655,15 @@ func TestInitCmd_HereInstallsInSubfolderOfExistingAgentLayer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	getwd = func() (string, error) { return sub, nil }
-	isTerminal = func() bool { return false }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
-	}
-	runWizard = func(context.Context, string, string) error { return nil }
+	deps.getwd = func() (string, error) { return sub, nil }
 
 	var gotRoot string
-	installRun = func(root string, _ install.Options) error {
+	deps.installRun = func(root string, _ install.Options) error {
 		gotRoot = root
 		return nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard", "--here"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -1013,18 +681,7 @@ func TestInitCmd_HereInstallsInSubfolderOfExistingAgentLayer(t *testing.T) {
 }
 
 func TestInitCmd_AncestorAgentLayerErrorHintsHere(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	origCheckForUpdate := checkForUpdate
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-		checkForUpdate = origCheckForUpdate
-	})
-
-	parent := t.TempDir()
+	deps, parent := initTestDeps(t, false)
 	if err := os.MkdirAll(filepath.Join(parent, ".agent-layer"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1033,17 +690,13 @@ func TestInitCmd_AncestorAgentLayerErrorHintsHere(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	getwd = func() (string, error) { return sub, nil }
-	isTerminal = func() bool { return false }
-	checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
-		return update.CheckResult{Current: "1.0.0", Latest: "1.0.0"}, nil
-	}
-	installRun = func(string, install.Options) error {
+	deps.getwd = func() (string, error) { return sub, nil }
+	deps.installRun = func(string, install.Options) error {
 		t.Fatal("installRun should not be called when ancestor already initialized")
 		return nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -1062,31 +715,17 @@ func TestInitCmd_AncestorAgentLayerErrorHintsHere(t *testing.T) {
 }
 
 func TestInitCmd_AgentLayerIsFileErrors(t *testing.T) {
-	origGetwd := getwd
-	origIsTerminal := isTerminal
-	origInstallRun := installRun
-	t.Cleanup(func() {
-		getwd = origGetwd
-		isTerminal = origIsTerminal
-		installRun = origInstallRun
-	})
-
-	tmpDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmpDir, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	deps, tmpDir := initTestDeps(t, false)
 	if err := os.WriteFile(filepath.Join(tmpDir, ".agent-layer"), []byte("not a dir"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	getwd = func() (string, error) { return tmpDir, nil }
-	isTerminal = func() bool { return false }
-	installRun = func(string, install.Options) error {
+	deps.installRun = func(string, install.Options) error {
 		t.Fatal("installRun should not be called when .agent-layer is not a directory")
 		return nil
 	}
 
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--no-wizard"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -1110,12 +749,11 @@ func TestInitCmd_UserConfigFlag(t *testing.T) {
 
 	// Runs outside any initialized repository or git checkout.
 	nonRepo := t.TempDir()
-	origGetwd := getwd
-	t.Cleanup(func() { getwd = origGetwd })
-	getwd = func() (string, error) { return nonRepo, nil }
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return nonRepo, nil }
 
 	for _, badArgs := range [][]string{{"--user-config", "--here"}, {"--user-config", "--version", "1.0.0"}} {
-		cmd := newInitCmd()
+		cmd := newInitCmd(deps)
 		cmd.SetArgs(badArgs)
 		if err := cmd.Execute(); err == nil {
 			t.Fatalf("expected error for %v", badArgs)
@@ -1123,7 +761,7 @@ func TestInitCmd_UserConfigFlag(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	cmd := newInitCmd()
+	cmd := newInitCmd(deps)
 	cmd.SetArgs([]string{"--user-config"})
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
@@ -1148,7 +786,7 @@ func TestInitCmd_UserConfigFlag(t *testing.T) {
 	}
 
 	// Second init --user-config fails loudly.
-	cmd = newInitCmd()
+	cmd = newInitCmd(deps)
 	cmd.SetArgs([]string{"--user-config"})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already initialized") {
 		t.Fatalf("expected already-initialized error, got %v", err)

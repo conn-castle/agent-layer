@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -18,13 +17,11 @@ import (
 
 const mcpExecCommand = "__mcp-exec"
 
-var mcpExecSyscall = syscall.Exec
-
 // newMCPExecCmd executes one configured stdio MCP server resolved against the
 // active workspace (main checkout or linked Git worktree). Shared-home clients
 // like Antigravity invoke this hidden wrapper so ${AL_REPO_ROOT} resolves per
 // active session without embedding secrets into shared MCP config or argv.
-func newMCPExecCmd() *cobra.Command {
+func newMCPExecCmd(deps cliDeps) *cobra.Command {
 	var client, serverID string
 	cmd := &cobra.Command{
 		Use:          mcpExecCommand,
@@ -32,7 +29,7 @@ func newMCPExecCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runMCPExec(strings.TrimSpace(client), serverID)
+			return runMCPExec(deps, strings.TrimSpace(client), serverID)
 		},
 	}
 	cmd.Flags().StringVar(&client, "client", "", "Target client identifier")
@@ -40,15 +37,16 @@ func newMCPExecCmd() *cobra.Command {
 	return cmd
 }
 
-func runMCPExec(client, serverID string) error {
+func runMCPExec(deps cliDeps, client, serverID string) error {
 	if client == "" || serverID == "" {
 		return fmt.Errorf("%s requires --client and --server", mcpExecCommand)
 	}
-	roots, workingDir, err := resolveProjectRootsAndWorkingDir()
+	roots, workingDir, err := resolveProjectRootsAndWorkingDir(deps)
 	if err != nil {
 		return err
 	}
 	workspaceRoot, workDir, err := rootedMCPWorkspace(
+		deps,
 		roots.ConfigRoot,
 		roots.WorkspaceRoot,
 		workingDir,
@@ -110,7 +108,7 @@ func runMCPExec(client, serverID string) error {
 	argv := make([]string, 0, 1+len(server.Args))
 	argv = append(argv, server.Command)
 	argv = append(argv, server.Args...)
-	if err := mcpExecSyscall(execPath, argv, env); err != nil {
+	if err := deps.mcpExec(execPath, argv, env); err != nil {
 		return fmt.Errorf("%s", config.RedactSecrets(err.Error(), secrets...))
 	}
 	return nil

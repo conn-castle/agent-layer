@@ -10,10 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/root"
@@ -209,25 +207,4 @@ func GitignoreWarning(configRoot, workspaceRoot string, emptyDirs ...string) *wa
 		fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFmt, workspaceRoot),
 		fmt.Sprintf(messages.WarningsLinkedWorktreeGitignoreOutdatedFixFmt, configRoot))
 	return &w
-}
-
-// AntigravityHTTPMCPWarnings flags per-worktree URLs and headers in
-// Antigravity's shared MCP config.
-func AntigravityHTTPMCPWarnings(project *config.ProjectConfig) []warnings.Warning {
-	if !project.IsLinkedWorktree() || !config.IsAgentEnabled(project.Config.Agents.Antigravity.Enabled) {
-		return nil
-	}
-	var out []warnings.Warning
-	for _, server := range project.Config.MCP.Servers {
-		if !server.EnabledOnHost() || !server.AppliesToClient(projection.ClientAntigravity) {
-			continue
-		}
-		if server.Transport != config.TransportHTTP || !projection.ServerReferencesRepoRoot(server) {
-			continue
-		}
-		out = append(out, warning(warnings.CodeLinkedWorktreeAntigravityHTTPMCP, server.ID,
-			fmt.Sprintf(messages.WarningsLinkedWorktreeAntigravityHTTPMCPFmt, server.ID),
-			messages.WarningsLinkedWorktreeAntigravityHTTPMCPFix))
-	}
-	return out
 }

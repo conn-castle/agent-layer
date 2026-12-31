@@ -25,17 +25,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
-var maybeExecFunc = versiondispatch.MaybeExec
-
-// maybeExecMCPServerFunc dispatches `al dispatch mcp-server`, which also moves
-// a selected dev or pinned server to an immutable image so replacement does not make it stale.
-var maybeExecMCPServerFunc = versiondispatch.MaybeExecMCPServer
-var executeFunc = execute
-
-// spawnDetachedRefreshFunc detaches the refresh helper in the fork intermediate.
-// It is a variable so tests can observe the dispatch without starting helpers.
-var spawnDetachedRefreshFunc = update.SpawnDetachedRefresh
-
 // Version, Commit, and BuildDate are overridden at build time.
 var (
 	Version   = "dev"
@@ -44,11 +33,12 @@ var (
 )
 
 func main() {
-	os.Exit(runWithSignalContext(os.Args, os.Stdout, os.Stderr, signal.NotifyContext))
+	os.Exit(runWithSignalContext(defaultCLIDeps(), os.Args, os.Stdout, os.Stderr, signal.NotifyContext))
 }
 
 // runWithSignalContext executes the CLI with a root context canceled by process signals.
 func runWithSignalContext(
+	deps cliDeps,
 	args []string,
 	stdout io.Writer,
 	stderr io.Writer,
@@ -57,7 +47,7 @@ func runWithSignalContext(
 	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	restoreSignals := context.AfterFunc(ctx, stop)
 	exitCode := 0
-	runMain(ctx, args, stdout, stderr, func(code int) { exitCode = code })
+	runMain(ctx, deps, args, stdout, stderr, func(code int) { exitCode = code })
 	restoreSignals()
 	stop()
 	return exitCode
@@ -73,9 +63,9 @@ func (e SilentExitError) Error() string {
 }
 
 // execute runs the CLI command with the provided args and output writers.
-func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) error {
-	cmd := newRootCmd()
-	cmd.Version = versionString()
+func execute(ctx context.Context, deps cliDeps, args []string, stdout io.Writer, stderr io.Writer) error {
+	cmd := newRootCmd(deps)
+	cmd.Version = versionString(deps)
 	cmd.SetVersionTemplate(messages.VersionTemplate)
 	if len(args) > 1 {
 		cmd.SetArgs(args[1:])
@@ -86,7 +76,7 @@ func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 }
 
 // runMain handles version dispatch and executes the CLI, exiting on fatal errors.
-func runMain(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer, exit func(int)) {
+func runMain(ctx context.Context, deps cliDeps, args []string, stdout io.Writer, stderr io.Writer, exit func(int)) {
 	if len(args) >= 2 && args[1] == isolatedbridge.Command { // #nosec G602 -- length checked before indexing.
 		if code := isolatedbridge.Run(ctx, args[2:], stderr); code != 0 {
 			exit(code)
@@ -106,33 +96,33 @@ func runMain(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 		return
 	}
 	if len(args) == 2 && args[1] == update.RefreshForkCommand { // #nosec G602 -- exact length checked before indexing.
-		spawnDetachedRefreshFunc()
+		deps.spawnDetachedRefresh()
 		return
 	}
 	if len(args) > 1 && isDispatchQuota(args[1:]) {
-		handleRunError(executeFunc(ctx, args, stdout, stderr), stderr, exit, false)
+		handleRunError(deps.execute(ctx, deps, args, stdout, stderr), stderr, exit, false)
 		return
 	}
-	cwd, err := getwd()
+	cwd, err := deps.getwd()
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		exit(1)
 		return
 	}
-	sys := &startupSystem{cwd: cwd, args: args, stderr: stderr}
+	sys := &startupSystem{deps: deps, cwd: cwd, args: args, stderr: stderr}
 	if !shouldBypassDispatch(args) {
-		dispatch := maybeExecFunc
+		dispatch := deps.maybeExec
 		if isDispatchMCPServer(args) {
-			dispatch = maybeExecMCPServerFunc
+			dispatch = deps.maybeExecMCPServer
 		}
-		if handleRunError(dispatch(ctx, sys, args, Version, cwd), stderr, exit, true) {
+		if handleRunError(dispatch(ctx, sys, args, deps.version, cwd), stderr, exit, true) {
 			return
 		}
 	}
 	if handleRunError(versiondispatch.ConfigureDevelopmentEnvironment(sys), stderr, exit, false) {
 		return
 	}
-	if handleRunError(executeFunc(ctx, args, stdout, stderr), stderr, exit, false) {
+	if handleRunError(deps.execute(ctx, deps, args, stdout, stderr), stderr, exit, false) {
 		return
 	}
 }
@@ -271,7 +261,7 @@ func firstCommandArg(args []string) string {
 	return ""
 }
 
-func hasQuietFlag(args []string) bool {
+func hasQuietFlag(deps cliDeps, args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
@@ -286,7 +276,7 @@ func hasQuietFlag(args []string) bool {
 
 		// Let Cobra consume values such as --prompt "--quiet=false".
 		// Only inspect flags here. The selected binary reports parse errors.
-		cmd, rest, err := newRootCmd().Find(args)
+		cmd, rest, err := newRootCmd(deps).Find(args)
 		if err == nil && !cmd.DisableFlagParsing {
 			_ = cmd.ParseFlags(rest)
 			quiet, _ := cmd.Flags().GetBool("quiet")
@@ -303,6 +293,7 @@ func hasQuietFlag(args []string) bool {
 // Keep misses and errors too, so best-effort diagnostics cannot mask a required lookup failure.
 type startupSystem struct {
 	versiondispatch.RealSystem
+	deps     cliDeps
 	cwd      string
 	discover sync.Once
 	roots    root.ProjectRoots
@@ -316,17 +307,17 @@ type startupSystem struct {
 
 func (s *startupSystem) FindProjectRoots(start string) (root.ProjectRoots, bool, error) {
 	if start != s.cwd {
-		return findProjectRoots(start)
+		return s.deps.findProjectRoots(start)
 	}
 	s.discover.Do(func() {
-		s.roots, s.found, s.err = findProjectRoots(start)
+		s.roots, s.found, s.err = s.deps.findProjectRoots(start)
 	})
 	return s.roots, s.found, s.err
 }
 
 func (s *startupSystem) Stderr() io.Writer {
 	s.diagnostics.Do(func() {
-		if hasQuietFlag(s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
+		if hasQuietFlag(s.deps, s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
 			s.stderr = io.Discard
 		}
 	})
@@ -351,17 +342,17 @@ func quietFromConfigRoot(configRoot string) bool {
 	return strings.EqualFold(strings.TrimSpace(cfg.Warnings.NoiseMode), "quiet")
 }
 
-// versionString formats Version with optional commit and build date metadata.
-func versionString() string {
+// versionString formats the build version with optional commit and build date metadata.
+func versionString(deps cliDeps) string {
 	meta := []string{}
-	if Commit != "" && Commit != unknownVersion {
-		meta = append(meta, fmt.Sprintf(messages.VersionCommitFmt, Commit))
+	if deps.commit != "" && deps.commit != unknownVersion {
+		meta = append(meta, fmt.Sprintf(messages.VersionCommitFmt, deps.commit))
 	}
-	if BuildDate != "" && BuildDate != unknownVersion {
-		meta = append(meta, fmt.Sprintf(messages.VersionBuildFmt, BuildDate))
+	if deps.buildDate != "" && deps.buildDate != unknownVersion {
+		meta = append(meta, fmt.Sprintf(messages.VersionBuildFmt, deps.buildDate))
 	}
 	if len(meta) == 0 {
-		return Version
+		return deps.version
 	}
-	return fmt.Sprintf(messages.VersionFullFmt, Version, strings.Join(meta, ", "))
+	return fmt.Sprintf(messages.VersionFullFmt, deps.version, strings.Join(meta, ", "))
 }

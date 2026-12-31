@@ -19,7 +19,7 @@ import (
 )
 
 func TestRootHelp(t *testing.T) {
-	cmd := newRootCmd()
+	cmd := newRootCmd(defaultCLIDeps())
 	cmd.SetArgs([]string{})
 
 	var out bytes.Buffer
@@ -45,13 +45,14 @@ func TestInspect(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	user := config.UserPaths(filepath.Join(xdg, "agent-layer"))
 	project := config.DefaultPaths(root)
+	deps := defaultCLIDeps()
 	run := func(flags ...string) string {
 		t.Helper()
 		var out bytes.Buffer
-		require.NoError(t, execute(t.Context(), append([]string{"al", "inspect"}, flags...), &out, &out))
+		require.NoError(t, execute(t.Context(), deps, append([]string{"al", "inspect"}, flags...), &out, &out))
 		return out.String()
 	}
-	require.ErrorContains(t, execute(t.Context(), []string{"al", "inspect", "brave-blue-fox"}, io.Discard, io.Discard), "al dispatch inspect <handle>")
+	require.ErrorContains(t, execute(t.Context(), deps, []string{"al", "inspect", "brave-blue-fox"}, io.Discard, io.Discard), "al dispatch inspect <handle>")
 	require.Contains(t, run(), "User Config: missing")
 	require.NoDirExists(t, user.BaseDir)
 	write := func(path, body string) {
@@ -125,7 +126,7 @@ base
 			var out bytes.Buffer
 			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 			defer cancel()
-			require.ErrorIs(t, execute(ctx, []string{"al", "inspect", "--rendered"}, &out, io.Discard), context.DeadlineExceeded)
+			require.ErrorIs(t, execute(ctx, deps, []string{"al", "inspect", "--rendered"}, &out, io.Discard), context.DeadlineExceeded)
 			require.Empty(t, out.String())
 			return nil
 		}))
@@ -133,7 +134,7 @@ base
 	expected := run("--rendered")
 	write(filepath.Join(project.BaseDir, "al.version"), "1.8.0")
 	var out, diag bytes.Buffer
-	require.NoError(t, execute(t.Context(), []string{"al", "inspect", "--rendered"}, &out, &diag))
+	require.NoError(t, execute(t.Context(), deps, []string{"al", "inspect", "--rendered"}, &out, &diag))
 	require.Equal(t, expected, out.String())
 	require.Contains(t, diag.String(), "1.8.0")
 	data, err := os.ReadFile("AGENTS.md")
@@ -154,6 +155,6 @@ base
 	t.Setenv("XDG_CONFIG_HOME", "")
 	require.NotContains(t, run(), "()")
 	write(filepath.Join(empty, "notes.txt"), "not empty")
-	require.ErrorContains(t, execute(t.Context(), []string{"al", "inspect"}, io.Discard, io.Discard), "has no SKILL.md")
-	require.Error(t, execute(t.Context(), []string{"al", "inspect", "--json", "--rendered"}, io.Discard, io.Discard))
+	require.ErrorContains(t, execute(t.Context(), deps, []string{"al", "inspect"}, io.Discard, io.Discard), "has no SKILL.md")
+	require.Error(t, execute(t.Context(), deps, []string{"al", "inspect", "--json", "--rendered"}, io.Discard, io.Discard))
 }

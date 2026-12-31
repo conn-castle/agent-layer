@@ -56,7 +56,7 @@ func newReservationTestRepo(t *testing.T, dispatchConfig string) string {
 
 func runDispatchCLI(t *testing.T, args ...string) (dispatchCLIResult, string, int) {
 	t.Helper()
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -392,7 +392,7 @@ func TestDispatchWaitAndCancelCLIJSONAndExitCodes(t *testing.T) {
 
 func TestDispatchOptionsAdvertisesContinuationReservations(t *testing.T) {
 	newReservationTestRepo(t, "")
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)

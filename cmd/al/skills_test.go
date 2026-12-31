@@ -98,12 +98,13 @@ func newSkillsRepo(t *testing.T) string {
 // runSkillsCommand executes one `al skills` invocation and returns its stdout,
 // stderr, and error.
 func runSkillsCommand(t *testing.T, args ...string) (string, string, error) {
-	return runSkillsCommandWithInput(t, "", args...)
+	t.Helper()
+	return runSkillsCommandWithInput(t, defaultCLIDeps(), "", args...)
 }
 
-func runSkillsCommandWithInput(t *testing.T, input string, args ...string) (string, string, error) {
+func runSkillsCommandWithInput(t *testing.T, deps cliDeps, input string, args ...string) (string, string, error) {
 	t.Helper()
-	cmd := newRootCmd()
+	cmd := newRootCmd(deps)
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
@@ -118,7 +119,7 @@ func runSkillsCommandWithInput(t *testing.T, input string, args ...string) (stri
 // `sync` alias exists.
 func TestSkillsCommandSurfaceMatchesTheContract(t *testing.T) {
 	t.Parallel()
-	skills := newSkillsCmd()
+	skills := newSkillsCmd(defaultCLIDeps())
 	if !strings.Contains(skills.Long, "Remove also contacts a") || !strings.Contains(skills.Long, "selector stays local") {
 		t.Fatalf("skills help misstates remove's network boundary:\n%s", skills.Long)
 	}
@@ -301,51 +302,49 @@ func TestSkillsAddPullAndStatusRoundTrip(t *testing.T) {
 
 func TestSkillsMutationsRequireExplicitConfirmation(t *testing.T) {
 	newSkillsRepo(t)
-	originalIsTerminal := isTerminal
-	t.Cleanup(func() { isTerminal = originalIsTerminal })
 
-	isTerminal = func() bool { return false }
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return false }
 	for _, args := range [][]string{
 		{"add", "https://example.invalid/skills.git", "skills/alpha"},
 		{"remove", "https://example.invalid/skills.git", "skills/alpha"},
 		{"reset", "alpha"},
 		{"push"},
 	} {
-		_, _, err := runSkillsCommand(t, args...)
+		_, _, err := runSkillsCommandWithInput(t, deps, "", args...)
 		if err == nil || !strings.Contains(err.Error(), "requires --yes outside a terminal") {
 			t.Fatalf("al skills %s error = %v, want non-interactive confirmation failure", args[0], err)
 		}
 	}
-	if _, _, err := runSkillsCommand(t, "push", "--yes"); err != nil {
+	if _, _, err := runSkillsCommandWithInput(t, deps, "", "push", "--yes"); err != nil {
 		t.Fatalf("al skills push --yes: %v", err)
 	}
-	if _, _, err := runSkillsCommand(t, "reset", "alpha", "--yes"); err == nil || !strings.Contains(err.Error(), "no lock entry") {
+	if _, _, err := runSkillsCommandWithInput(t, deps, "", "reset", "alpha", "--yes"); err == nil || !strings.Contains(err.Error(), "no lock entry") {
 		t.Fatalf("al skills reset --yes error = %v, want service validation after confirmation", err)
 	}
 
-	isTerminal = func() bool { return true }
-	out, _, err := runSkillsCommandWithInput(t, "n\n", "push")
+	deps.isTerminal = func() bool { return true }
+	out, _, err := runSkillsCommandWithInput(t, deps, "n\n", "push")
 	if err == nil || !strings.Contains(err.Error(), "confirmation declined") {
 		t.Fatalf("declined al skills push error = %v", err)
 	}
 	if !strings.Contains(out, "Publish local changes") || !strings.Contains(out, "[y/N]") {
 		t.Fatalf("push confirmation output = %q", out)
 	}
-	if _, _, err := runSkillsCommandWithInput(t, "yes\n", "push"); err != nil {
+	if _, _, err := runSkillsCommandWithInput(t, deps, "yes\n", "push"); err != nil {
 		t.Fatalf("confirmed al skills push: %v", err)
 	}
 }
 
 func TestConfirmSkillsMutationStopsOnCancellation(t *testing.T) {
-	originalIsTerminal := isTerminal
-	t.Cleanup(func() { isTerminal = originalIsTerminal })
-	isTerminal = func() bool { return true }
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return true }
 
 	const prompt = "Apply import change?"
-	for _, newCmd := range []func() *cobra.Command{newSkillsCmd, newInstructionsCmd} {
+	for _, newCmd := range []func(cliDeps) *cobra.Command{newSkillsCmd, newInstructionsCmd} {
 		for _, buffered := range []bool{false, true} {
 			ctx, cancel := context.WithCancel(context.Background())
-			cmd := newCmd()
+			cmd := newCmd(deps)
 			cmd.SetContext(ctx)
 			prompted := make(chan struct{}, 1)
 			var input io.Reader = strings.NewReader("yes\n")
@@ -365,7 +364,7 @@ func TestConfirmSkillsMutationStopsOnCancellation(t *testing.T) {
 			cmd.SetIn(input)
 
 			done := make(chan error, 1)
-			go func() { done <- confirmSkillsMutation(cmd, "add", prompt, false) }()
+			go func() { done <- confirmSkillsMutation(deps, cmd, "add", prompt, false) }()
 			if !buffered {
 				select {
 				case <-prompted:
@@ -426,7 +425,7 @@ func newSkillsSourceRepo(t *testing.T) string {
 // without repeating the report as an error message.
 func TestFinishSkillsOperationExitsNonZeroOnPartialFailure(t *testing.T) {
 	t.Parallel()
-	cmd, _, _ := newInstructionsCmd().Find([]string{"pull"})
+	cmd, _, _ := newInstructionsCmd(defaultCLIDeps()).Find([]string{"pull"})
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
@@ -456,7 +455,7 @@ func TestFinishSkillsOperationExitsNonZeroOnPartialFailure(t *testing.T) {
 // error rather than a silent exit.
 func TestFinishSkillsOperationReturnsSetupFailuresDirectly(t *testing.T) {
 	t.Parallel()
-	cmd := newImportPullCmd(commandSkills)
+	cmd := newImportPullCmd(defaultCLIDeps(), commandSkills)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
@@ -487,12 +486,13 @@ func TestInstructionsCommandRequiresOrderAndAcceptsZero(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	instructions := newInstructionsCmd()
-	require.Len(t, instructions.Commands(), len(newSkillsCmd().Commands()))
+	deps := defaultCLIDeps()
+	instructions := newInstructionsCmd(deps)
+	require.Len(t, instructions.Commands(), len(newSkillsCmd(deps).Commands()))
 	require.Contains(t, instructions.Short, "instruction")
 	require.NotContains(t, instructions.Short, "Agent Instruction")
 	run := func(args ...string) (string, error) {
-		cmd := newRootCmd()
+		cmd := newRootCmd(deps)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
@@ -531,9 +531,8 @@ func TestUserConfigCLISkillsAndInstructionsOutsideRepoAndDispatchBypass(t *testi
 	xdgRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdgRoot)
 	nonRepo := t.TempDir()
-	origGetwd := getwd
-	t.Cleanup(func() { getwd = origGetwd })
-	getwd = func() (string, error) { return nonRepo, nil }
+	deps := defaultCLIDeps()
+	deps.getwd = func() (string, error) { return nonRepo, nil }
 
 	// Verify version dispatch is bypassed for --user-config commands regardless of repo pins.
 	for _, args := range [][]string{
@@ -553,7 +552,7 @@ func TestUserConfigCLISkillsAndInstructionsOutsideRepoAndDispatchBypass(t *testi
 
 	// Initialize User Config from outside any repo, then add/status/remove a skill via CLI.
 	runRoot := func(args ...string) (string, error) {
-		cmd := newRootCmd()
+		cmd := newRootCmd(deps)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)

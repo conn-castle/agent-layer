@@ -269,7 +269,7 @@ func CheckConfigForWorkspace(configRoot, workspaceRoot string) ([]Result, Config
 }
 
 func appendLinkedWorktreeConfigWarnings(results []Result, cfg *config.ProjectConfig, configRoot, workspaceRoot string) []Result {
-	for _, w := range linkedworktree.AntigravityHTTPMCPWarnings(cfg) {
+	for _, w := range warnings.AntigravityHTTPMCPWarnings(cfg) {
 		results = append(results, Result{
 			Status:         StatusWarn,
 			CheckName:      messages.DoctorCheckNameConfig,

@@ -11,27 +11,21 @@ import (
 	"github.com/conn-castle/agent-layer/internal/root"
 )
 
-var (
-	findProjectRoots     = root.FindProjectRoots
-	detectLinkedWorktree = root.DetectLinkedWorktree
-	findRepoRoot         = root.FindRepoRoot
-)
-
 // resolveProjectRoots resolves both the Agent Layer configuration root and the
 // active workspace root (which differ in linked Git worktrees).
-func resolveProjectRoots() (root.ProjectRoots, error) {
-	roots, _, err := resolveProjectRootsAndWorkingDir()
+func resolveProjectRoots(deps cliDeps) (root.ProjectRoots, error) {
+	roots, _, err := resolveProjectRootsAndWorkingDir(deps)
 	return roots, err
 }
 
 // resolveProjectRootsAndWorkingDir returns the resolved project roots and the
 // caller's actual working directory.
-func resolveProjectRootsAndWorkingDir() (root.ProjectRoots, string, error) {
-	cwd, err := getwd()
+func resolveProjectRootsAndWorkingDir(deps cliDeps) (root.ProjectRoots, string, error) {
+	cwd, err := deps.getwd()
 	if err != nil {
 		return root.ProjectRoots{}, "", err
 	}
-	roots, found, err := findProjectRoots(cwd)
+	roots, found, err := deps.findProjectRoots(cwd)
 	if err != nil {
 		return root.ProjectRoots{}, "", err
 	}
@@ -77,10 +71,15 @@ func refuseLinkedWorktreeMutation(command string, roots root.ProjectRoots) error
 // When here is true the absolute cwd is returned verbatim so users can install in a subfolder of an
 // existing agent-layer or git repo; otherwise the closest ancestor with .agent-layer/ (preferred) or
 // .git is returned, falling back to cwd.
-func resolveInitRoot(here bool) (root string, cwd string, err error) {
-	wd, err := getwd()
+func resolveInitRoot(deps cliDeps, command string, here bool) (initRoot string, cwd string, err error) {
+	wd, err := deps.getwd()
 	if err != nil {
 		return "", "", err
+	}
+	if roots, linked, err := root.DetectLinkedWorktree(wd); err != nil {
+		return "", "", err
+	} else if linked {
+		return "", "", refuseLinkedWorktreeMutation(command, roots)
 	}
 	absCwd, err := filepath.Abs(wd)
 	if err != nil {
@@ -89,9 +88,9 @@ func resolveInitRoot(here bool) (root string, cwd string, err error) {
 	if here {
 		return absCwd, absCwd, nil
 	}
-	root, err = findRepoRoot(wd)
+	initRoot, err = root.FindRepoRoot(wd)
 	if err != nil {
 		return "", "", err
 	}
-	return root, absCwd, nil
+	return initRoot, absCwd, nil
 }

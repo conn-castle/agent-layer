@@ -41,11 +41,7 @@ func defaultDoctorChecks() doctorChecks {
 	}
 }
 
-func newDoctorCmd() *cobra.Command {
-	return newDoctorCmdWithChecks(defaultDoctorChecks())
-}
-
-func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
+func newDoctorCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use:   messages.DoctorUse,
 		Short: messages.DoctorShort,
@@ -55,7 +51,7 @@ func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 			ctx := commandContext(cmd)
 			out := cmd.OutOrStdout()
 			quiet, _ := cmd.Flags().GetBool("quiet")
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -118,13 +114,13 @@ func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 				go func() {
 					req := agentoptions.DefaultDiscoveryRequest()
 					req.Context = ctx
-					checks.models(cfg, req, func(result doctor.Result) { modelResults <- result })
+					deps.doctor.models(cfg, req, func(result doctor.Result) { modelResults <- result })
 					close(modelResults)
 				}()
 			}
 
 			updateResults := make(chan doctor.Result, 1)
-			go func() { updateResults <- checkDoctorUpdate(ctx) }()
+			go func() { updateResults <- checkDoctorUpdate(ctx, deps) }()
 
 			// 3. Check for stale flat-format skills (runs regardless of config load
 			// state, since flat-format skills cause config loading to fail).
@@ -181,7 +177,7 @@ func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 				}
 
 				threshold := cfg.Config.Warnings.InstructionTokenThreshold
-				warningList, inst, instErr := checks.instructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, threshold, &warnings.InstructionFallback{
+				warningList, inst, instErr := deps.doctor.instructions(ctx, roots.ConfigRoot, roots.WorkspaceRoot, threshold, &warnings.InstructionFallback{
 					Instructions: cfg.Instructions,
 					Err:          cfgLoad.InstructionsErr,
 				})
@@ -204,12 +200,12 @@ func newDoctorCmdWithChecks(checks doctorChecks) *cobra.Command {
 						_, _ = fmt.Fprintf(progressOut, messages.DoctorMCPSkippedOSFmt, server.ID, runtime.GOOS)
 					}
 				}
-				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, progressOut)
-				mcpWarnings, mcpSummary := checks.mcpServers(ctx, cfg, nil, reportProgress)
+				reportProgress, stopProgress := startMCPDiscoveryReporter(enabledServerIDs, deps.isTerminal(), progressOut)
+				mcpWarnings, mcpSummary := deps.doctor.mcpServers(ctx, cfg, nil, reportProgress)
 				stopProgress()
 				warningList = append(warningList, mcpWarnings...)
 
-				warningList = append(warningList, checks.policy(cfg)...)
+				warningList = append(warningList, deps.doctor.policy(cfg)...)
 				noiseMode := cfg.Config.Warnings.NoiseMode
 				if quiet {
 					noiseMode = warnings.NoiseModeQuiet
@@ -359,7 +355,7 @@ func renderSizeSummary(out io.Writer, w config.WarningsConfig, instTokens int, i
 
 // startMCPDiscoveryReporter prints progress events from MCP discovery and returns a reporter + stop function.
 // serverIDs is the ordered list of enabled MCP server IDs; returns a nil reporter when none are enabled.
-func startMCPDiscoveryReporter(serverIDs []string, out io.Writer) (warnings.MCPDiscoveryStatusFunc, func()) {
+func startMCPDiscoveryReporter(serverIDs []string, useSpinner bool, out io.Writer) (warnings.MCPDiscoveryStatusFunc, func()) {
 	_, _ = fmt.Fprintf(out, messages.DoctorMCPCheckStartFmt, len(serverIDs))
 	if len(serverIDs) == 0 {
 		_, _ = fmt.Fprintln(out, messages.DoctorMCPCheckDone)
@@ -367,7 +363,7 @@ func startMCPDiscoveryReporter(serverIDs []string, out io.Writer) (warnings.MCPD
 	}
 
 	_, _ = fmt.Fprintln(out)
-	reporter := newMCPDiscoveryReporter(serverIDs, isTerminal(), out)
+	reporter := newMCPDiscoveryReporter(serverIDs, useSpinner, out)
 	reporter.start()
 
 	var once sync.Once
@@ -578,14 +574,14 @@ func formatMCPDiscoveryEvent(event warnings.MCPDiscoveryEvent) string {
 	}
 }
 
-func checkDoctorUpdate(ctx context.Context) doctor.Result {
+func checkDoctorUpdate(ctx context.Context, deps cliDeps) doctor.Result {
 	updateResult := doctor.Result{CheckName: messages.DoctorCheckNameUpdate}
 	if strings.TrimSpace(os.Getenv(versiondispatch.EnvNoNetwork)) != "" {
 		updateResult.Status = doctor.StatusWarn
 		updateResult.Message = fmt.Sprintf(messages.DoctorUpdateSkippedFmt, versiondispatch.EnvNoNetwork)
 		updateResult.Recommendation = fmt.Sprintf(messages.DoctorUpdateSkippedRecommendFmt, versiondispatch.EnvNoNetwork)
 	} else {
-		result, err := checkForUpdate(ctx, Version)
+		result, err := deps.checkForUpdate(ctx, deps.version)
 		switch {
 		case err != nil && update.IsRateLimitError(err):
 			updateResult.Status = doctor.StatusWarn

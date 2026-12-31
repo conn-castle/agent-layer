@@ -183,3 +183,18 @@ func TestRelativeHomeFallbackDoesNotCleanParentTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSharedHomeDir(t *testing.T) {
+	root := t.TempDir()
+	for dir, want := range map[string]bool{
+		".codex":                   true,
+		".muse-data/muse/sessions": true,
+		".codex-notes":             false,
+		"src":                      false,
+		".":                        false,
+	} {
+		if got := IsSharedHomeDir(root, filepath.Join(root, dir)); got != want {
+			t.Errorf("IsSharedHomeDir(%q) = %v, want %v", dir, got, want)
+		}
+	}
+}

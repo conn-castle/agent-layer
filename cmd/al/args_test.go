@@ -43,7 +43,7 @@ func launchClientInSubprocess(t *testing.T, executable string, args ...string) [
 	t.Helper()
 	if root := os.Getenv(clientLaunchChildRootEnv); root != "" {
 		testutil.WithWorkingDir(t, root, func() {
-			cmd := newRootCmd()
+			cmd := newRootCmd(defaultCLIDeps())
 			cmd.SetArgs(args)
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("execute error: %v", err)
@@ -80,7 +80,7 @@ func launchClientInSubprocess(t *testing.T, executable string, args ...string) [
 func TestNoArgsCommandsRejectExtraArgs(t *testing.T) {
 	cases := []struct {
 		name string
-		cmd  func() *cobra.Command
+		cmd  func(cliDeps) *cobra.Command
 		args []string
 	}{
 		{name: "sync", cmd: newSyncCmd, args: []string{"unexpected"}},
@@ -91,7 +91,7 @@ func TestNoArgsCommandsRejectExtraArgs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := tc.cmd()
+			cmd := tc.cmd(defaultCLIDeps())
 			cmd.SetArgs(tc.args)
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
@@ -116,7 +116,8 @@ func TestNoArgsCommandsRejectExtraArgs(t *testing.T) {
 func TestParentCommandsRejectUnknownSubcommands(t *testing.T) {
 	for _, parent := range []string{"dispatch", "probe", "hook"} {
 		t.Run(parent, func(t *testing.T) {
-			root := newRootCmd()
+			deps := defaultCLIDeps()
+			root := newRootCmd(deps)
 			root.SetArgs([]string{parent, "bogus"})
 			root.SetOut(io.Discard)
 			root.SetErr(io.Discard)
@@ -126,7 +127,7 @@ func TestParentCommandsRejectUnknownSubcommands(t *testing.T) {
 			}
 
 			var out strings.Builder
-			root = newRootCmd()
+			root = newRootCmd(deps)
 			root.SetArgs([]string{parent})
 			root.SetOut(&out)
 			root.SetErr(io.Discard)
@@ -145,7 +146,7 @@ func TestParentCommandsRejectUnknownSubcommands(t *testing.T) {
 // upgrade. --diff-lines 0 makes the test fail if the upgrade's own validation
 // is reached, so only the argument check can produce the expected error.
 func TestUpgradeRejectsUnknownSubcommand(t *testing.T) {
-	root := newRootCmd()
+	root := newRootCmd(defaultCLIDeps())
 	root.SetArgs([]string{"upgrade", "rollbak", "--diff-lines", "0"})
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
@@ -180,7 +181,7 @@ func TestRunnableCommandsDeclareArgs(t *testing.T) {
 			walk(child)
 		}
 	}
-	walk(newRootCmd())
+	walk(newRootCmd(defaultCLIDeps()))
 }
 
 func writeArgsStub(t *testing.T, dir string, name string, outputPath string) {

@@ -28,15 +28,12 @@ func TestUpgradeCmd_ConvertsPristineRulesFromV110(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(paths.ConfigPath, append(raw, []byte("\n[[instructions.local]]\nselectors = [\"00_rules.md\"]\norder = 0\n")...), 0o600)) // #nosec G703 -- test-owned project config.
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-	originalVersion := Version
-	Version = "v1.2.0"
-	t.Cleanup(func() { Version = originalVersion })
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return false }
+	deps.version = "v1.2.0"
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout, stderr bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates", "--apply-memory-updates", "--apply-deletions"})
 		cmd.SetOut(&stdout)
@@ -76,11 +73,12 @@ func TestBuildUpgradePrompter_ConvertPristineCopies(t *testing.T) {
 		{"interactive decline", "n\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := newUpgradeCmd()
+			deps := defaultCLIDeps()
+			cmd := newUpgradeCmd(deps)
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetIn(bytes.NewBufferString(tc.input))
-			got, err := buildUpgradePrompter(cmd).ConvertPristineCopiesFunc(items)
+			got, err := buildUpgradePrompter(deps, cmd).ConvertPristineCopiesFunc(items)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 			require.Contains(t, out.String(), ".agent-layer/skills/implement -> skills/development/implement")
@@ -95,7 +93,7 @@ func TestRenderUpgradePlanListsPristineConversions(t *testing.T) {
 	plan := install.UpgradePlan{PristineConversions: []install.PristineConversion{
 		{Kind: install.PristineConversionInstruction, Path: ".agent-layer/instructions/01_memory.md", Selector: "instructions/memory.md"},
 	}}
-	require.NoError(t, renderUpgradePlanText(&out, plan, nil))
+	require.NoError(t, renderUpgradePlanText(&out, plan, nil, false))
 	require.Contains(t, out.String(), "requires network access to github.com/nicholasjconn/skills")
 	require.Contains(t, out.String(), ".agent-layer/instructions/01_memory.md -> instructions/memory.md")
 }
@@ -112,15 +110,12 @@ func TestUpgradeCmd_RefusesUnreferencedPristineRules(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "sync.lock"), nil, 0o600))
 	before := testutil.SnapshotEvidence(t, root)
 
-	origIsTerminal := isTerminal
-	isTerminal = func() bool { return false }
-	t.Cleanup(func() { isTerminal = origIsTerminal })
-	originalVersion := Version
-	Version = "v1.2.0"
-	t.Cleanup(func() { Version = originalVersion })
+	deps := defaultCLIDeps()
+	deps.isTerminal = func() bool { return false }
+	deps.version = "v1.2.0"
 
 	testutil.WithWorkingDir(t, root, func() {
-		cmd := newUpgradeCmd()
+		cmd := newUpgradeCmd(deps)
 		var stdout, stderr bytes.Buffer
 		cmd.SetArgs([]string{"--yes", "--apply-managed-updates", "--apply-memory-updates", "--apply-deletions"})
 		cmd.SetOut(&stdout)

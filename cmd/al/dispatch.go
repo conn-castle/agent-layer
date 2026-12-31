@@ -26,7 +26,7 @@ const (
 	dispatchMCPSharedHomeEnv = projection.EnvMCPSharedHome //nolint:gosec // Internal MCP routing marker, not a credential.
 )
 
-func newDispatchCmd() *cobra.Command {
+func newDispatchCmd(deps cliDeps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          messages.DispatchUse,
 		Short:        messages.DispatchShort,
@@ -37,25 +37,26 @@ func newDispatchCmd() *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	cmd.AddCommand(newDispatchOptionsCmd(), newDispatchQuotaCmd(), newDispatchReserveCmd(), newDispatchStartCmd(), newDispatchWaitCmd(), newDispatchContinueCmd(), newDispatchForkCmd(), newDispatchCancelCmd(), newDispatchInspectCmd(), newDispatchOutputCmd(), newDispatchMCPServerCmd())
+	cmd.AddCommand(newDispatchOptionsCmd(deps), newDispatchQuotaCmd(deps), newDispatchReserveCmd(deps), newDispatchStartCmd(deps), newDispatchWaitCmd(deps), newDispatchContinueCmd(deps), newDispatchForkCmd(deps), newDispatchCancelCmd(deps), newDispatchInspectCmd(deps), newDispatchOutputCmd(deps), newDispatchMCPServerCmd(deps))
 	return cmd
 }
 
 // newDispatchMCPServerCmd serves the Agent Dispatch MCP tools over stdio. It is
 // hidden because clients launch it from generated MCP configuration; the public
 // `al dispatch` surface remains the documented commands.
-func newDispatchMCPServerCmd() *cobra.Command {
+func newDispatchMCPServerCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use:          dispatchMCPServerCommand,
 		Hidden:       true,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir(deps)
 			if err != nil {
 				return err
 			}
 			workspaceRoot, workDir, err := rootedMCPWorkspace(
+				deps,
 				roots.ConfigRoot,
 				roots.WorkspaceRoot,
 				workingDir,
@@ -77,16 +78,16 @@ func newDispatchMCPServerCmd() *cobra.Command {
 
 // rootedMCPWorkspace resolves the active workspace root and working directory
 // for an MCP server or wrapper process started via a rooted launcher script.
-func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, fallbackLinked, sharedHome bool, envWorkspaceRoot, mcpWorkingDir string) (string, string, error) {
+func rootedMCPWorkspace(deps cliDeps, configRoot, fallbackWorkspace, fallbackWorkDir string, fallbackLinked, sharedHome bool, envWorkspaceRoot, mcpWorkingDir string) (string, string, error) {
 	lookup := func(dir string, skipSharedHome bool) (string, bool, error) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			return "", false, nil
 		}
-		roots, found, err := findProjectRoots(dir)
+		roots, found, err := deps.findProjectRoots(dir)
 		if err != nil {
 			return "", false, err
 		}
-		if !found || !providerhome.SamePath(roots.ConfigRoot, configRoot) || (skipSharedHome && isSharedProviderHomeDir(configRoot, dir)) {
+		if !found || !providerhome.SamePath(roots.ConfigRoot, configRoot) || (skipSharedHome && providerhome.IsSharedHomeDir(configRoot, dir)) {
 			return "", false, nil
 		}
 		return roots.WorkspaceRoot, true, nil
@@ -135,22 +136,7 @@ func rootedMCPWorkspace(configRoot, fallbackWorkspace, fallbackWorkDir string, f
 	return fallbackWorkspace, fallbackWorkDir, nil
 }
 
-func isSharedProviderHomeDir(configRoot, dir string) bool {
-	canonicalDir := providerhome.ResolvePath(dir)
-	for _, homeName := range []string{
-		providerhome.AntigravityDirName, providerhome.CodexDirName, providerhome.GrokDirName,
-		providerhome.ClaudeDirName, providerhome.MuseDataDirName,
-	} {
-		homePath := providerhome.ResolvePath(filepath.Join(configRoot, homeName))
-		rel, err := filepath.Rel(homePath, canonicalDir)
-		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))) {
-			return true
-		}
-	}
-	return false
-}
-
-func newDispatchOptionsCmd() *cobra.Command {
+func newDispatchOptionsCmd(deps cliDeps) *cobra.Command {
 	var noLiveModels bool
 	cmd := &cobra.Command{
 		Use:          messages.DispatchOptionsUse,
@@ -159,7 +145,7 @@ func newDispatchOptionsCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -173,7 +159,7 @@ func newDispatchOptionsCmd() *cobra.Command {
 	return cmd
 }
 
-func newDispatchReserveCmd() *cobra.Command {
+func newDispatchReserveCmd(deps cliDeps) *cobra.Command {
 	var continueHandle string
 	cmd := &cobra.Command{
 		Use:          "reserve",
@@ -182,7 +168,7 @@ func newDispatchReserveCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -199,7 +185,7 @@ func newDispatchReserveCmd() *cobra.Command {
 	return cmd
 }
 
-func newDispatchStartCmd() *cobra.Command {
+func newDispatchStartCmd(deps cliDeps) *cobra.Command {
 	var agent, model, effort, role, skill, prompt, promptFile, reservation, sandbox string
 	var maxDepth int
 	var mcpConfigs, allowSkills []string
@@ -216,7 +202,7 @@ func newDispatchStartCmd() *cobra.Command {
 			if err := requireDispatchSandboxValue(cmd, sandbox); err != nil {
 				return err
 			}
-			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir(deps)
 			if err != nil {
 				return err
 			}
@@ -271,13 +257,13 @@ func requireDispatchSandboxValue(cmd *cobra.Command, sandbox string) error {
 	return nil
 }
 
-func newDispatchWaitCmd() *cobra.Command {
+func newDispatchWaitCmd(deps cliDeps) *cobra.Command {
 	var condition string
 	cmd := &cobra.Command{
 		Use: "wait <handle-or-invocation-id>", Short: messages.DispatchWaitShort, Long: messages.DispatchWaitLong,
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -290,14 +276,14 @@ func newDispatchWaitCmd() *cobra.Command {
 	return cmd
 }
 
-func newDispatchForkCmd() *cobra.Command {
+func newDispatchForkCmd(deps cliDeps) *cobra.Command {
 	var prompt, promptFile, from, sandbox string
 	cmd := &cobra.Command{Use: "fork <handle>", Short: "Start an independent conversation from a completed invocation", Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireDispatchSandboxValue(cmd, sandbox); err != nil {
 				return err
 			}
-			roots, _, err := resolveProjectRootsAndWorkingDir()
+			roots, _, err := resolveProjectRootsAndWorkingDir(deps)
 			if err != nil {
 				return err
 			}
@@ -313,7 +299,7 @@ func newDispatchForkCmd() *cobra.Command {
 	return cmd
 }
 
-func newDispatchContinueCmd() *cobra.Command {
+func newDispatchContinueCmd(deps cliDeps) *cobra.Command {
 	var prompt, promptFile, reservation, sandbox string
 	cmd := &cobra.Command{
 		Use: "continue [<handle>]", Short: "Continue a terminal agent conversation or launch a continuation reservation",
@@ -322,7 +308,7 @@ func newDispatchContinueCmd() *cobra.Command {
 			if err := requireDispatchSandboxValue(cmd, sandbox); err != nil {
 				return err
 			}
-			roots, workingDir, err := resolveProjectRootsAndWorkingDir()
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir(deps)
 			if err != nil {
 				return err
 			}
@@ -352,12 +338,12 @@ func newDispatchContinueCmd() *cobra.Command {
 	return cmd
 }
 
-func newDispatchCancelCmd() *cobra.Command {
+func newDispatchCancelCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use: "cancel <handle-or-invocation-id>", Short: "Cancel one running or unconfirmed invocation",
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -366,12 +352,12 @@ func newDispatchCancelCmd() *cobra.Command {
 	}
 }
 
-func newDispatchInspectCmd() *cobra.Command {
+func newDispatchInspectCmd(deps cliDeps) *cobra.Command {
 	return &cobra.Command{
 		Use: "inspect <handle-or-invocation-id>", Short: "Observe one invocation without waiting",
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -380,7 +366,7 @@ func newDispatchInspectCmd() *cobra.Command {
 	}
 }
 
-func newDispatchOutputCmd() *cobra.Command {
+func newDispatchOutputCmd(deps cliDeps) *cobra.Command {
 	var artifact string
 	var offset int64
 	var tail bool
@@ -388,7 +374,7 @@ func newDispatchOutputCmd() *cobra.Command {
 		Use: "output <handle-or-invocation-id>", Short: "Read bounded final or partial output",
 		Args: cobra.ExactArgs(1), SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			roots, err := resolveProjectRoots()
+			roots, err := resolveProjectRoots(deps)
 			if err != nil {
 				return err
 			}
@@ -409,7 +395,7 @@ func addDispatchPromptFlags(cmd *cobra.Command, prompt *string, promptFile *stri
 	cmd.Flags().StringVar(promptFile, "prompt-file", "", "Path to a file containing the prompt")
 }
 
-func newDispatchWorkerCmd() *cobra.Command {
+func newDispatchWorkerCmd(deps cliDeps) *cobra.Command {
 	var root, runID string
 	cmd := &cobra.Command{
 		Use:    "__dispatch-worker",
@@ -421,7 +407,7 @@ func newDispatchWorkerCmd() *cobra.Command {
 				return errors.New("dispatch worker gate is unavailable")
 			}
 			defer func() { _ = gate.Close() }()
-			return agentdispatch.RunWorker(root, runID, gate, Version)
+			return agentdispatch.RunWorker(root, runID, gate, deps.version)
 		},
 	}
 	cmd.Flags().StringVar(&root, "root", "", "")

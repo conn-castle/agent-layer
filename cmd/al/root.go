@@ -10,7 +10,7 @@ import (
 
 const affirmativeResponse = "yes"
 
-func newRootCmd() *cobra.Command {
+func newRootCmd(deps cliDeps) *cobra.Command {
 	root := &cobra.Command{
 		Use:           messages.RootUse,
 		Short:         messages.RootShort,
@@ -32,29 +32,29 @@ func newRootCmd() *cobra.Command {
 	root.PersistentFlags().BoolP("quiet", "q", false, messages.RootQuietFlag)
 
 	root.AddCommand(
-		newInitCmd(),
-		newUpdateCmd(),
-		newUpgradeCmd(),
-		newSyncCmd(),
-		newInspectCmd(),
-		newSkillsCmd(),
-		newInstructionsCmd(),
-		newHookCmd(),
+		newInitCmd(deps),
+		newUpdateCmd(deps),
+		newUpgradeCmd(deps),
+		newSyncCmd(deps),
+		newInspectCmd(deps),
+		newSkillsCmd(deps),
+		newInstructionsCmd(deps),
+		newHookCmd(deps),
 		newMcpPromptsCmd(),
-		newProbeCmd(),
+		newProbeCmd(deps),
 		newProbeMCPFixtureCmd(),
-		newDispatchCmd(),
-		newDispatchWorkerCmd(),
+		newDispatchCmd(deps),
+		newDispatchWorkerCmd(deps),
 		newDispatchSessionMCPCmd(),
-		newMCPExecCmd(),
+		newMCPExecCmd(deps),
 	)
-	root.AddCommand(newLaunchCmds()...)
+	root.AddCommand(newLaunchCmds(deps)...)
 	root.AddCommand(
-		newDoctorCmd(),
-		newWizardCmd(),
-		newBenchmarkCmd(),
-		newOrganizeScratchCmd(),
-		newCompletionCmd(),
+		newDoctorCmd(deps),
+		newWizardCmd(deps),
+		newBenchmarkCmd(deps),
+		newOrganizeScratchCmd(deps),
+		newCompletionCmd(deps),
 	)
 	return root
 }

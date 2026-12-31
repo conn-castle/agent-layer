@@ -15,19 +15,16 @@ import (
 
 func TestBenchmarkCompanionHandoff(t *testing.T) {
 	t.Setenv(config.EnvNoUserConfig, "")
-	originalExec, originalLookPath, originalReadVersion := benchmarkExec, benchmarkLookPath, benchmarkReadVersion
-	t.Cleanup(func() {
-		benchmarkExec, benchmarkLookPath, benchmarkReadVersion = originalExec, originalLookPath, originalReadVersion
-	})
-	benchmarkReadVersion = func(context.Context, string) (string, error) { return Version, nil }
-	benchmarkLookPath = func(name string) (string, error) {
+	deps := defaultCLIDeps()
+	deps.benchmarkReadVersion = func(context.Context, string) (string, error) { return deps.version, nil }
+	deps.lookPath = func(name string) (string, error) {
 		if name != "al-benchmark" {
 			t.Fatalf("unexpected executable: %s", name)
 		}
 		return "/optional/al-benchmark", nil
 	}
 	want := errors.New("handoff result")
-	benchmarkExec = func(path string, args, env []string) error {
+	deps.benchmarkExec = func(path string, args, env []string) error {
 		if path != "/optional/al-benchmark" || strings.Join(args, "|") != "al-benchmark|run|study with spaces.toml|--recover-only|--task|task-a" {
 			t.Fatalf("handoff: %s %q", path, args)
 		}
@@ -37,7 +34,7 @@ func TestBenchmarkCompanionHandoff(t *testing.T) {
 		}
 		return want
 	}
-	command := newRootCmd()
+	command := newRootCmd(deps)
 	command.SetArgs([]string{"benchmark", "run", "study with spaces.toml", "--recover-only", "--task", "task-a"})
 	if err := command.Execute(); !errors.Is(err, want) {
 		t.Fatalf("Execute() = %v", err)
@@ -45,13 +42,10 @@ func TestBenchmarkCompanionHandoff(t *testing.T) {
 }
 
 func TestBenchmarkMissingCompanionIsActionable(t *testing.T) {
-	originalVersion := Version
-	Version = "v1.1.0"
-	t.Cleanup(func() { Version = originalVersion })
-	original := benchmarkLookPath
-	t.Cleanup(func() { benchmarkLookPath = original })
-	benchmarkLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
-	command := newRootCmd()
+	deps := defaultCLIDeps()
+	deps.version = "v1.1.0"
+	deps.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	command := newRootCmd(deps)
 	command.SetArgs([]string{"benchmark", "--help"})
 	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "go install") || !strings.Contains(err.Error(), "optional al-benchmark") {
 		t.Fatalf("Execute() = %v", err)
@@ -59,12 +53,11 @@ func TestBenchmarkMissingCompanionIsActionable(t *testing.T) {
 }
 
 func TestBenchmarkCanceledBeforeHandoff(t *testing.T) {
-	original := benchmarkLookPath
-	t.Cleanup(func() { benchmarkLookPath = original })
-	benchmarkLookPath = func(string) (string, error) { return "/optional/al-benchmark", nil }
+	deps := defaultCLIDeps()
+	deps.lookPath = func(string) (string, error) { return "/optional/al-benchmark", nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	command := newRootCmd()
+	command := newRootCmd(deps)
 	command.SetArgs([]string{"benchmark", "run", "study.toml"})
 	if err := command.ExecuteContext(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ExecuteContext() = %v", err)
@@ -73,7 +66,7 @@ func TestBenchmarkCanceledBeforeHandoff(t *testing.T) {
 
 func TestBenchmarkHandoffPreservesProcessIOAndExit(t *testing.T) {
 	if os.Getenv("AL_TEST_BENCHMARK_HANDOFF") == "1" {
-		command := newRootCmd()
+		command := newRootCmd(defaultCLIDeps())
 		command.SetArgs([]string{"benchmark", "run", "study with spaces.toml", "--recover-only"})
 		if err := command.Execute(); err != nil {
 			panic(err)
@@ -106,9 +99,6 @@ func TestBenchmarkHandoffPreservesProcessIOAndExit(t *testing.T) {
 }
 
 func TestBenchmarkRequiresMatchingActiveVersion(t *testing.T) {
-	originalVersion, originalExec, originalLookPath := Version, benchmarkExec, benchmarkLookPath
-	t.Cleanup(func() { Version, benchmarkExec, benchmarkLookPath = originalVersion, originalExec, originalLookPath })
-	Version = "v1.1.0"
 	for _, test := range []struct {
 		name, response string
 		match          bool
@@ -121,14 +111,18 @@ func TestBenchmarkRequiresMatchingActiveVersion(t *testing.T) {
 		{"failed probe", "exit 2", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Not parallel: a concurrent fork can inherit the script's write
+			// descriptor and make its exec fail with ETXTBSY.
+			deps := defaultCLIDeps()
+			deps.version = "v1.1.0"
 			path := filepath.Join(t.TempDir(), "al-benchmark")
 			if err := os.WriteFile(path, []byte("#!/bin/sh\n"+test.response+"\n"), 0o700); err != nil { // #nosec G306 -- executable version-only test fixture.
 				t.Fatal(err)
 			}
-			benchmarkLookPath = func(string) (string, error) { return path, nil }
+			deps.lookPath = func(string) (string, error) { return path, nil }
 			called := false
-			benchmarkExec = func(string, []string, []string) error { called = true; return nil }
-			command := newRootCmd()
+			deps.benchmarkExec = func(string, []string, []string) error { called = true; return nil }
+			command := newRootCmd(deps)
 			command.SetArgs([]string{"benchmark", "run", "study.toml"})
 			err := command.Execute()
 			if called != test.match || (err == nil) != test.match {

@@ -84,10 +84,15 @@ args = ["-d", "${AL_REPO_ROOT}"]
 
 func runCLICmd(t *testing.T, dir string, args ...string) (string, string, error) {
 	t.Helper()
+	return runCLICmdWithDeps(t, defaultCLIDeps(), dir, args...)
+}
+
+func runCLICmdWithDeps(t *testing.T, deps cliDeps, dir string, args ...string) (string, string, error) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	var err error
 	testutil.WithWorkingDir(t, dir, func() {
-		err = execute(context.Background(), append([]string{"al"}, args...), &stdout, &stderr)
+		err = execute(context.Background(), deps, append([]string{"al"}, args...), &stdout, &stderr)
 	})
 	return stdout.String(), stderr.String(), err
 }
@@ -276,7 +281,8 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 		t.Fatalf("sync worktree: %v", err)
 	}
 
-	call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
+	deps := defaultCLIDeps()
+	call := testutil.CaptureExec(t, &deps.mcpExec, nil)
 	t.Setenv(config.EnvWorkspaceRoot, wtDir)
 	// Built-ins beat the process environment; an empty process value does not beat .env.
 	t.Setenv(config.BuiltinRepoRootEnvVar, "stale-root")
@@ -287,7 +293,7 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "fixture-native-gemini")
 
 	// Default subscription mode strips AL_*_API_KEY vars while preserving provider-native keys.
-	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
+	if _, _, err := runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
 		t.Fatalf("__mcp-exec subscription mode failed: %v", err)
 	}
 	call.AssertCalled(t, "/bin/echo", []string{"/bin/echo", wtDir})
@@ -303,8 +309,8 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 		}
 	}
 
-	padded := testutil.CaptureExec(t, &mcpExecSyscall, nil)
-	_, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", " repo-fs ")
+	padded := testutil.CaptureExec(t, &deps.mcpExec, nil)
+	_, _, err := runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "antigravity", "--server", " repo-fs ")
 	require.NoError(t, err)
 	padded.AssertCalled(t, "/bin/ls", []string{"/bin/ls", "-d", wtDir})
 
@@ -322,8 +328,8 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AL_SECRET_TOKEN", "process-secret")
-	apiCall := testutil.CaptureExec(t, &mcpExecSyscall, nil)
-	if _, _, err := runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
+	apiCall := testutil.CaptureExec(t, &deps.mcpExec, nil)
+	if _, _, err := runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs"); err != nil {
 		t.Fatalf("__mcp-exec api_key mode failed: %v", err)
 	}
 	apiEnv := strings.Join(apiCall.Env, "\n")
@@ -341,19 +347,19 @@ func TestWorktreeCLI_MCPExecResolvesWorktreeAndSecrets(t *testing.T) {
 		}
 	}
 
-	testutil.CaptureExec(t, &mcpExecSyscall, errors.New("exec failed: fixture-al-agy-secret"))
-	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+	testutil.CaptureExec(t, &deps.mcpExec, errors.New("exec failed: fixture-al-agy-secret"))
+	_, _, err = runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
 	require.EqualError(t, err, "exec failed: [REDACTED]")
-	testutil.ForbidExec(t, &mcpExecSyscall)
-	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity")
+	testutil.ForbidExec(t, &deps.mcpExec)
+	_, _, err = runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "antigravity")
 	require.ErrorContains(t, err, "requires --client and --server")
-	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "codex", "--server", "repo-fs")
+	_, _, err = runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "codex", "--server", "repo-fs")
 	require.ErrorContains(t, err, "not enabled for client")
 	base := config.DefaultPaths(mainDir).BaseDir
 	external := filepath.Join(t.TempDir(), "external")
 	require.NoError(t, os.Rename(base, external))
 	require.NoError(t, os.Symlink(external, base))
-	_, _, err = runCLICmd(t, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+	_, _, err = runCLICmdWithDeps(t, deps, mainDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
 	require.ErrorContains(t, err, ".agent-layer must be a real unlinked directory")
 }
 
@@ -369,8 +375,9 @@ func TestWorktreeCLI_MCPExecSources(t *testing.T) {
 			_, err := config.LoadProjectConfigForWorkspace(mainDir, wtDir)
 			require.ErrorContains(t, err, path)
 
-			call := testutil.CaptureExec(t, &mcpExecSyscall, nil)
-			_, _, err = runCLICmd(t, wtDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
+			deps := defaultCLIDeps()
+			call := testutil.CaptureExec(t, &deps.mcpExec, nil)
+			_, _, err = runCLICmdWithDeps(t, deps, wtDir, mcpExecCommand, "--client", "antigravity", "--server", "repo-fs")
 			if name == "config.toml" || name == ".env" {
 				require.ErrorContains(t, err, path)
 				require.False(t, call.Called)

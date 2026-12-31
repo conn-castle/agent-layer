@@ -15,6 +15,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -37,13 +38,7 @@ const (
 	codexSessionStartKey  = "SessionStart"
 	codexUserPromptKey    = "UserPromptSubmit"
 	codexTUIKey           = "tui"
-	codexTerminalTitleKey = "terminal_title"
-	codexTitleActivity    = "activity"
-	codexTitleSpinner     = "spinner"
-	codexTitleSessionID   = "session-id"
-	codexTitleThreadID    = "thread-id"
-	codexTitleThreadName  = "thread-name"
-	codexTitleProjectName = "project-name"
+	codexTerminalTitleKey = herdr.CodexTitleKey
 )
 
 const codexWorktreeTrustMarker = "Agent Layer managed linked worktree trust"
@@ -65,62 +60,19 @@ type codexPathValue struct {
 	value any
 }
 
-// codexManagedTerminalTitle preserves the explicit agent_specific order while
-// ensuring a non-empty native TUI title emits a sufficiently early thread
-// identifier for the HerdR recovery hook. An explicit empty list is Codex's
-// supported title opt-out and deliberately disables title-based recovery.
-func codexManagedTerminalTitle(agentSpecific, existingNative map[string]any) ([]string, error) {
+// Explicit agent settings take precedence over the existing native title.
+func codexManagedTerminalTitle(agentSpecific, existingNative map[string]any) ([]any, error) {
 	if tui, exists := agentSpecific[codexTUIKey]; exists {
 		if _, ok := tui.(map[string]any); !ok {
 			return nil, errors.New("agents.codex.agent_specific.tui must be a table")
 		}
 	}
 	path := []string{codexTUIKey, codexTerminalTitleKey}
-	if value, exists := tomlpatch.ValueAtPath(agentSpecific, path); exists {
-		return codexTitleWithThreadID(value)
+	value, exists := tomlpatch.ValueAtPath(agentSpecific, path)
+	if !exists {
+		value, exists = tomlpatch.ValueAtPath(existingNative, path)
 	}
-	if value, exists := tomlpatch.ValueAtPath(existingNative, path); exists {
-		return codexTitleWithThreadID(value)
-	}
-	return []string{codexTitleActivity, codexTitleThreadID, codexTitleThreadName, codexTitleProjectName}, nil
-}
-
-func codexTitleWithThreadID(value any) ([]string, error) {
-	items, ok := value.([]any)
-	if !ok {
-		return nil, errors.New("must be a list of non-empty title items")
-	}
-	if len(items) == 0 {
-		return []string{}, nil
-	}
-	title := make([]string, 0, len(items)+1)
-	for _, item := range items {
-		name, ok := item.(string)
-		if !ok || strings.TrimSpace(name) == "" {
-			return nil, errors.New("must contain only non-empty title items")
-		}
-		title = append(title, name)
-	}
-	identity := codexTitleThreadID
-	for index, item := range title {
-		if item != codexTitleThreadID && item != codexTitleSessionID {
-			continue
-		}
-		// Native titles are capped. Move an existing identity token into the
-		// same early position we use for a missing token while retaining the
-		// user's chosen alias and the relative order of every other item.
-		identity = item
-		title = append(title[:index], title[index+1:]...)
-		break
-	}
-	insert := 0
-	for insert < len(title) && (title[insert] == codexTitleActivity || title[insert] == codexTitleSpinner) {
-		insert++
-	}
-	title = append(title, "")
-	copy(title[insert+1:], title[insert:])
-	title[insert] = identity
-	return title, nil
+	return herdr.CodexTerminalTitle(value, exists)
 }
 
 func readExistingCodexConfig(sys system, path string) (string, error) {
@@ -229,11 +181,7 @@ func mergeCodexConfig(path string, existing string, managed codexManagedConfig) 
 		if err != nil {
 			return "", nil, fmt.Errorf("invalid Codex tui.terminal_title in %s: %w", path, err)
 		}
-		titleValue := make([]any, len(title))
-		for i := range title {
-			titleValue[i] = title[i]
-		}
-		if err := setManagedCodexPath(editor, existingMap, titlePath, titleValue); err != nil {
+		if err := setManagedCodexPath(editor, existingMap, titlePath, title); err != nil {
 			return "", nil, err
 		}
 	}

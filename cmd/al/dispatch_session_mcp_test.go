@@ -35,7 +35,7 @@ func TestDispatchCLISessionMCPValidationAndOptions(t *testing.T) {
 	t.Cleanup(func() { cleanupSessionMCPInvocations(t, root, "") })
 
 	// 1. `al dispatch options` reports per-agent session_mcp_servers support.
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -299,7 +299,7 @@ func TestDispatchSessionMCPCleanupCommand(t *testing.T) {
 	if os.Getenv(sessionMCPCleanupCommandEnv) != "1" {
 		return
 	}
-	cmd := newDispatchCmd()
+	cmd := newDispatchCmd(defaultCLIDeps())
 	cmd.SetArgs(flag.Args())
 	cmd.SetOut(os.Stdout)
 	cmd.SetErr(os.Stderr)
