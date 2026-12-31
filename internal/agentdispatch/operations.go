@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
@@ -90,7 +91,7 @@ func reconcileOrphanLocked(dir string, current *RunRecord, now time.Time) {
 		applyTerminationEvidenceInDir(dir, current, nil, false, now)
 		return
 	}
-	if !sessionRuntime.Stopped(dir, true) {
+	if !sessionruntime.Root.Stopped(dir, true) {
 		liveMCPErr := exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s lost its worker and provider leader but one or more session MCP server processes remain live; cannot prove termination, so the active claim is retained", current.ID))
 		applyTerminationEvidenceInDir(dir, current, liveMCPErr, false, now)
 		current.TerminationObservation = terminationObservationGroupLive
@@ -225,7 +226,7 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 		}
 	}
 	runDir := filepathForRun(request.Root, record.ID)
-	if sessionMCPErr := sessionRuntime.CloseAndTerminate(runDir, providerTerminationGrace); sessionMCPErr != nil {
+	if sessionMCPErr := sessionruntime.Root.CloseAndTerminate(runDir, providerTerminationGrace); sessionMCPErr != nil {
 		terminateErr = errors.Join(terminateErr, sessionMCPErr)
 	}
 	confirm := terminateErr == nil
@@ -235,7 +236,7 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 	}
 	record = updated
 	if terminateErr != nil {
-		if (!record.beforeLaunch() && !ownedprocess.ProvenDead(record.PID, record.ProcessStartIdentity)) || !ownedprocess.GroupDead(record.ProcessGroupID) || !sessionRuntime.Stopped(runDir, false) || (isolatedContainerTracked(record) && isolatedRunContainers(request.Env, record).VerifyAbsent() != nil) {
+		if (!record.beforeLaunch() && !ownedprocess.ProvenDead(record.PID, record.ProcessStartIdentity)) || !ownedprocess.GroupDead(record.ProcessGroupID) || !sessionruntime.Root.Stopped(runDir, false) || (isolatedContainerTracked(record) && isolatedRunContainers(request.Env, record).VerifyAbsent() != nil) {
 			result := publicResult(request.Root, record)
 			return &result, wrapExitError(ExitTargetFailure, "cancel dispatch process group", terminateErr)
 		}
@@ -317,7 +318,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedp
 				// If the provider already stopped and only tracked session MCP
 				// processes or isolated containers remain live, allow Cancel to
 				// clean them up.
-				if (!sessionRuntime.Stopped(dir, false) || isolatedContainerTracked(current)) &&
+				if (!sessionruntime.Root.Stopped(dir, false) || isolatedContainerTracked(current)) &&
 					(current.beforeLaunch() || current.processGroup().ProvenDead()) {
 					return nil
 				}
@@ -348,7 +349,7 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedp
 				// If the provider leader and its process group are already dead
 				// and only tracked session MCP processes or isolated containers
 				// remain, allow Cancel to transition to cancelled and remove them.
-				if (!sessionRuntime.Stopped(dir, false) || isolatedContainerTracked(current)) &&
+				if (!sessionruntime.Root.Stopped(dir, false) || isolatedContainerTracked(current)) &&
 					current.processGroup().ProvenDead() {
 					break
 				}

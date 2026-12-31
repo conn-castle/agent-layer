@@ -14,6 +14,7 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -255,7 +256,7 @@ type claudeSessionSkillsSettingsDoc struct {
 }
 
 func stageClaudeSessionSkillsSettings(runDir string, allSkills []string, allowed map[string]bool) (string, error) {
-	rtDir, err := sessionRuntime.EnsureDir(runDir)
+	rtDir, err := sessionruntime.Root.EnsureDir(runDir)
 	if err != nil {
 		return "", err
 	}
@@ -629,7 +630,7 @@ func readCanonicalConfigDoc(path, label string, unmarshal func([]byte, any) erro
 }
 
 func resetOverlayDir(runDir, subDir, extraSubDir, label string) (string, error) {
-	rtDir, err := sessionRuntime.EnsureDir(runDir)
+	rtDir, err := sessionruntime.Root.EnsureDir(runDir)
 	if err != nil {
 		return "", err
 	}

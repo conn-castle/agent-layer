@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -412,7 +413,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		rtDir, err := sessionRuntime.EnsureDir(run.Dir)
+		rtDir, err := sessionruntime.Root.EnsureDir(run.Dir)
 		if err != nil {
 			t.Fatal(err)
 		}

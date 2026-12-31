@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
@@ -535,11 +536,11 @@ func buildIsolatedProviderCommand(
 	if err != nil {
 		return providerCommand{}, err
 	}
-	staged, err := sessionRuntime.Stage(run.Dir, workDir, childEnv, overrides.MCP)
+	staged, err := sessionruntime.Root.Stage(run.Dir, workDir, childEnv, overrides.MCP)
 	if err != nil {
 		return providerCommand{}, err
 	}
-	rtDir, err := sessionRuntime.EnsureDir(run.Dir)
+	rtDir, err := sessionruntime.Root.EnsureDir(run.Dir)
 	if err != nil {
 		return providerCommand{}, err
 	}

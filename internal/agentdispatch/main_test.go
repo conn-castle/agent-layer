@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -37,7 +38,7 @@ const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
 // leaked when it ends.
 func TestMain(m *testing.M) {
 	if inheritedRTRoot := strings.TrimSpace(os.Getenv(testSessionMCPRuntimeRootEnv)); inheritedRTRoot != "" {
-		sessionRuntime = sessionmcp.RuntimeRoot(inheritedRTRoot)
+		sessionruntime.Root = sessionmcp.RuntimeRoot(inheritedRTRoot)
 	}
 	selfLeaseWorkerHelper()
 	if len(os.Args) > 1 && os.Args[1] == WorkerCommand {
@@ -59,7 +60,7 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		sessionMCPRTRoot, err = createIsolatedSessionMCPRuntimeRoot()
 		if err == nil {
-			sessionRuntime = sessionmcp.RuntimeRoot(sessionMCPRTRoot)
+			sessionruntime.Root = sessionmcp.RuntimeRoot(sessionMCPRTRoot)
 			err = os.Setenv(testSessionMCPRuntimeRootEnv, sessionMCPRTRoot)
 		}
 	}

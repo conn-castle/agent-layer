@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -612,7 +613,7 @@ func executeProviderWithTermination(
 		sessionMCPOnce.Do(func() {
 			go func() {
 				defer close(sessionMCPDone)
-				sessionMCPErr = sessionRuntime.CloseAndTerminate(run.Dir, providerTerminationGrace)
+				sessionMCPErr = sessionruntime.Root.CloseAndTerminate(run.Dir, providerTerminationGrace)
 			}()
 		})
 	}
