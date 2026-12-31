@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -101,8 +100,10 @@ func sessionMCPDurableStoreDir(root string) (string, error) {
 	return base, nil
 }
 
-// TestMain passes the isolated root to re-executed workers and MCP wrappers.
-const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
+// sessionMCPRuntimeRootFunc resolves the per-user private runtime root.
+// Production always uses canonical /tmp independent of TMPDIR. Only TestMain
+// replaces it, once before any test runs, to keep the suite hermetic.
+var sessionMCPRuntimeRootFunc = defaultSessionMCPRuntimeRoot
 
 // sessionMCPRuntimeRoot returns the per-user private runtime root under
 // canonical /tmp, independent of caller or provider TMPDIR overrides.
@@ -113,12 +114,7 @@ const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
 // ownership and MCP handshake proofs consistently across Start, wrapper,
 // Wait, Inspect, and Cancel processes.
 func sessionMCPRuntimeRoot() string {
-	if testing.Testing() {
-		if root := strings.TrimSpace(os.Getenv(testSessionMCPRuntimeRootEnv)); root != "" {
-			return root
-		}
-	}
-	return defaultSessionMCPRuntimeRoot()
+	return sessionMCPRuntimeRootFunc()
 }
 
 func defaultSessionMCPRuntimeRoot() string {

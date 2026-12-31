@@ -212,9 +212,7 @@ func TestValidateSessionMCPServersCollisionsAndPolicyConflicts(t *testing.T) {
 }
 
 func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T) {
-	executable, err := os.Executable()
-	mustNoErr(t, err)
-	executable, err = filepath.EvalSymlinks(executable)
+	executable, err := sessionMCPExecutable()
 	mustNoErr(t, err)
 	servers := []SessionMCPServer{
 		{Name: "beta-srv", Command: "/bin/beta", Args: []string{"--id", "2"}, Env: map[string]string{"PATH": "/b/bin"}},
