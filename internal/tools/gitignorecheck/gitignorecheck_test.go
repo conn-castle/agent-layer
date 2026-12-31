@@ -1,11 +1,11 @@
-package projectpaths
+package gitignorecheck
 
 import (
 	"strings"
 	"testing"
 )
 
-func TestCheckRepoGitignoreDirectChildRuns(t *testing.T) {
+func TestCheckDirectChildRuns(t *testing.T) {
 	const (
 		working   = ".agent-layer/working"
 		cache     = ".agent-layer/cache"
@@ -22,7 +22,7 @@ func TestCheckRepoGitignoreDirectChildRuns(t *testing.T) {
 		{name: "negated directory", content: base + "/runs\n!/runs/\n", want: "runs/probe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkRepoGitignore(tc.content, working, cache, worktrees, runs)
+			err := check(tc.content, working, cache, worktrees, runs)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("check: %v", err)

@@ -115,8 +115,8 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 	return cfg, nil
 }
 
-// DecodeConfig decodes config TOML data without validating it. strict rejects
-// unknown keys.
+// DecodeConfig decodes config TOML data and normalizes its MCP servers without
+// validating it. strict rejects unknown keys.
 func DecodeConfig(data []byte, strict bool) (*Config, error) {
 	var cfg Config
 	decoder := toml.NewDecoder(bytes.NewReader(data))
@@ -126,7 +126,27 @@ func DecodeConfig(data []byte, strict bool) (*Config, error) {
 	if err := decoder.Decode(&cfg); err != nil {
 		return nil, err
 	}
+	normalizeMCPServers(cfg.MCP.Servers)
 	return &cfg, nil
+}
+
+// normalizeMCPServers silently clears the fields each server's transport does
+// not use. Servers with an unknown transport are left for Validate to reject.
+func normalizeMCPServers(servers []MCPServer) {
+	for i := range servers {
+		server := &servers[i]
+		switch server.Transport {
+		case TransportHTTP:
+			server.Command = ""
+			server.Args = nil
+			server.Env = nil
+		case TransportStdio:
+			server.HTTPTransport = ""
+			server.URL = ""
+			server.Headers = nil
+			server.Auth = ""
+		}
+	}
 }
 
 const (

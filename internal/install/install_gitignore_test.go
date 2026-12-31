@@ -11,6 +11,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/tools/gitignorecheck"
 )
 
 func TestRenderGitignoreBlock_UsesSyncGuidance(t *testing.T) {
@@ -626,7 +627,7 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read agent-layer.gitignore template: %v", err)
 	}
-	if err := projectpaths.CheckRepoGitignore(string(data)); err != nil {
+	if err := gitignorecheck.Check(string(data)); err != nil {
 		t.Fatalf("agent-layer.gitignore template: %v", err)
 	}
 	lines := make(map[string]struct{})
@@ -755,7 +756,7 @@ func TestCheckRepoGitignore(t *testing.T) {
 		{"anchored state without slash", strings.Replace(valid, "\nstate/\n", "\n/state\n", 1), ""},
 		{"state without slash", strings.Replace(valid, "\nstate/\n", "\nstate\n", 1), ""},
 	} {
-		err := projectpaths.CheckRepoGitignore(tc.content)
+		err := gitignorecheck.Check(tc.content)
 		if tc.want == "" {
 			if err != nil {
 				t.Errorf("%s: %v", tc.name, err)
