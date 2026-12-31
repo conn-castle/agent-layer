@@ -3,14 +3,8 @@ package versiondispatch
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -21,33 +15,14 @@ func TestPrefetchVersion_DownloadsToConfiguredCache(t *testing.T) {
 
 	version := "1.2.3"
 	content := "prefetch-binary-content"
-	checksum := sha256.Sum256([]byte(content))
-	checksumStr := fmt.Sprintf("%x", checksum)
-
-	asset := assetName(runtime.GOOS, runtime.GOARCH)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case fmt.Sprintf("/download/v%s/%s", version, asset):
-			_, _ = w.Write([]byte(content))
-		case fmt.Sprintf("/download/v%s/checksums.txt", version):
-			_, _ = fmt.Fprintf(w, "%s %s\n", checksumStr, asset)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	origReleaseBaseURL := releaseBaseURL
-	releaseBaseURL = server.URL
-	t.Cleanup(func() { releaseBaseURL = origReleaseBaseURL })
+	serveRelease(t, version, releaseFiles(content, hostAsset))
 
 	var progress bytes.Buffer
 	if err := PrefetchVersion(context.Background(), "v1.2.3", &progress); err != nil {
 		t.Fatalf("PrefetchVersion: %v", err)
 	}
 
-	expectedPath := filepath.Join(cacheRoot, "versions", version, runtime.GOOS+"-"+runtime.GOARCH, asset)
-	data, err := os.ReadFile(expectedPath) // #nosec G304 -- path is constructed from test-controlled inputs.
+	data, err := os.ReadFile(cachedBinaryPath(cacheRoot, version)) // #nosec G304 -- path is constructed from test-controlled inputs.
 	if err != nil {
 		t.Fatalf("read prefetched binary: %v", err)
 	}
@@ -64,13 +39,7 @@ func TestPrefetchVersion_CanceledWithCachedBinary(t *testing.T) {
 	t.Setenv(EnvCacheDir, cacheRoot)
 
 	version := "1.2.3"
-	binPath := filepath.Join(cacheRoot, "versions", version, runtime.GOOS+"-"+runtime.GOARCH, assetName(runtime.GOOS, runtime.GOARCH))
-	if err := os.MkdirAll(filepath.Dir(binPath), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(binPath, []byte("cached"), 0o700); err != nil { // #nosec G306 -- executable cache fixture.
-		t.Fatal(err)
-	}
+	writeCachedBinary(t, cacheRoot, version)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

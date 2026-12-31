@@ -33,7 +33,7 @@ func TestSyncRechecksDevelopmentAfterAcquiringLock(t *testing.T) {
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 	t.Setenv("AL_DEV_SOURCE_ROOT", root)
 	t.Setenv("AL_DEV_EXECUTABLE", source)
-	if err := versiondispatch.ValidateDevelopmentExecutable(root); err != nil {
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(root); err != nil {
 		t.Fatal(err)
 	}
 	sys := &MockSystem{WriteFileAtomicFunc: func(path string, _ []byte, _ os.FileMode) error {

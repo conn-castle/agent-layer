@@ -39,16 +39,10 @@ func ConfigureDevelopmentEnvironment(sys System) error {
 	return os.Setenv("PATH", dir+string(os.PathListSeparator)+inherited)
 }
 
-// DevelopmentExecutable returns source selection only for its explicitly named
-// configuration root. A Make session inherited by another project cannot opt it in.
-// Resolve symlinks so alternate spellings of the same root retain provenance.
-func DevelopmentExecutable(root string) string {
-	return DevelopmentExecutableForRoots(root)
-}
-
 // DevelopmentExecutableForRoots returns source selection when
 // AL_DEV_SOURCE_ROOT matches any of the supplied roots (for example, either the
 // main checkout ConfigRoot or the linked worktree WorkspaceRoot).
+// Resolve symlinks so alternate spellings of the same root retain provenance.
 func DevelopmentExecutableForRoots(roots ...string) string {
 	if strings.TrimSpace(os.Getenv(EnvDevelopmentBypassVersionDispatch)) == "" {
 		return ""
@@ -85,14 +79,9 @@ func sameDevelopmentRoot(a, b string) bool {
 	return canonical(a) == canonical(b)
 }
 
-// ValidateDevelopmentExecutable prevents projecting an unusable source selection.
-// Callers that write project outputs invoke it while holding the project lock.
-func ValidateDevelopmentExecutable(root string) error {
-	return ValidateDevelopmentExecutableForRoots(root)
-}
-
 // ValidateDevelopmentExecutableForRoots validates the selected development
 // executable when AL_DEV_SOURCE_ROOT matches any of the supplied roots.
+// Callers that write project outputs invoke it while holding the project lock.
 func ValidateDevelopmentExecutableForRoots(roots ...string) error {
 	path := DevelopmentExecutableForRoots(roots...)
 	if path == "" {

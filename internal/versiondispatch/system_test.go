@@ -36,3 +36,9 @@ func TestRealSystem_ExecBinary(t *testing.T) {
 		t.Fatalf("subprocess failed: %v", err)
 	}
 }
+
+func TestRealSystem_StderrDefaultsToProcessStderr(t *testing.T) {
+	if got := (RealSystem{}).Stderr(); got != os.Stderr {
+		t.Fatalf("Stderr() = %v, want os.Stderr", got)
+	}
+}
