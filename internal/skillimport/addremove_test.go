@@ -519,16 +519,11 @@ func TestPushGroupsTwoSourcesIntoOneDestinationCommit(t *testing.T) {
 		`write_policy = "branch"`, `push_branch = "skill-updates"`, `push_repository = "`+destination.URL()+`"`))
 	proj.AppendConfig(importBlock(second.URL(), []string{"skills/beta"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`, `push_repository = "`+destination.URL()+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "alpha note\n")
 	proj.WriteImportedFile("beta", "notes.md", "beta note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
+	report := proj.MustPush()
 	alpha := requireOutcome(t, report, "alpha", OutcomePushed)
 	beta := requireOutcome(t, report, "beta", OutcomePushed)
 	if alpha.Detail != beta.Detail {

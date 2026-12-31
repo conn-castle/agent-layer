@@ -22,9 +22,7 @@ func TestPullConflictWorkspaceCoversBinaryAndDeleteModify(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	proj.WriteImportedFile("alpha", "data.bin", string([]byte{0, 1, 9}))
 	if err := os.Remove(filepath.Join(proj.paths.ImportedSkillsDir, "alpha", "gone.md")); err != nil {
@@ -34,11 +32,7 @@ func TestPullConflictWorkspaceCoversBinaryAndDeleteModify(t *testing.T) {
 	source.WriteFile("skills/alpha/gone.md", "changed\n", 0o644)
 	source.Commit("conflict")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("conflicted pull: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "al skills resolve alpha") {
 		t.Fatalf("conflict error is not actionable: %v", failed.Err)
 	}
@@ -66,22 +60,11 @@ func TestPullConflictWorkspaceCoversBinaryAndDeleteModify(t *testing.T) {
 
 func setupPullConflict(t *testing.T) (*project, *gitRepo, string) {
 	t.Helper()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n")
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	source.Commit("conflict")
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("conflicted pull: %v", err)
-	}
+	proj.MustPull()
 	workspace, err := conflictWorkspace(proj.root, "alpha")
 	if err != nil {
 		t.Fatalf("workspace: %v", err)
@@ -108,9 +91,7 @@ func TestResolveIgnoresUntrackedFilesAndRejectsStaleWorkspaces(t *testing.T) {
 	proj.WriteImportedFile("alpha", "notes.md", "local-again\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream-again\n", 0o644)
 	source.Commit("conflict again")
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("second conflicted pull: %v", err)
-	}
+	proj.MustPull()
 	workspace, err = conflictWorkspace(proj.root, "alpha")
 	if err != nil {
 		t.Fatalf("second workspace: %v", err)
@@ -119,9 +100,7 @@ func TestResolveIgnoresUntrackedFilesAndRejectsStaleWorkspaces(t *testing.T) {
 	runGit(t, workspace, "add", "--", "notes.md")
 
 	proj.WriteImportedFile("alpha", "notes.md", "upstream-again\n")
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("alignment pull: %v", err)
-	}
+	proj.MustPull()
 	if _, err := proj.Service().Resolve(context.Background(), "alpha"); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("stale workspace error = %v", err)
 	}
@@ -193,11 +172,7 @@ func TestRetryPreservesAnActiveConflictWorkspace(t *testing.T) {
 		t.Fatalf("publication-only change invalidated pull workspace: %+v", status.Entries)
 	}
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("retry pull: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "active pull conflict workspace") {
 		t.Fatalf("retry error = %v", failed.Err)
 	}
@@ -219,15 +194,7 @@ func TestRetryPreservesAnActiveConflictWorkspace(t *testing.T) {
 
 func TestStatusFailsForCorruptConflictMetadata(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 	if _, err := proj.Service().Resolve(context.Background(), "alpha"); err == nil || !strings.Contains(err.Error(), "no conflict workspace") {
 		t.Fatalf("Resolve without workspace = %v", err)
 	}
@@ -246,14 +213,7 @@ func TestStatusFailsForCorruptConflictMetadata(t *testing.T) {
 
 func TestResolveRejectsUnknownSkillAndWorkspaceKind(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 	if _, err := proj.Service().Resolve(context.Background(), "missing"); err == nil || !strings.Contains(err.Error(), "no lock entry") {
 		t.Fatalf("unknown skill resolve error = %v", err)
 	}
@@ -272,17 +232,8 @@ func TestResolveRejectsUnknownSkillAndWorkspaceKind(t *testing.T) {
 
 func TestResolveAppliesAConflictedPushWithoutMovingSource(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	locked, _ := proj.Lock().Entry("alpha")
 
 	source.Checkout("skill-updates", true)
@@ -291,11 +242,7 @@ func TestResolveAppliesAConflictedPushWithoutMovingSource(t *testing.T) {
 	source.Checkout("main", false)
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "al skills resolve alpha") {
 		t.Fatalf("conflict error is not actionable: %v", failed.Err)
 	}
@@ -316,7 +263,7 @@ func TestResolveAppliesAConflictedPushWithoutMovingSource(t *testing.T) {
 	writeProjectFile(t, filepath.Join(workspace, "notes.md"), "resolved\n")
 	runGit(t, workspace, "add", "--", "notes.md")
 
-	report, err = proj.Service().Resolve(context.Background(), "alpha")
+	report, err := proj.Service().Resolve(context.Background(), "alpha")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -335,11 +282,7 @@ func TestResolveAppliesAConflictedPushWithoutMovingSource(t *testing.T) {
 		t.Fatalf("push resolve did not checkpoint the destination: %+v", entry.Publication)
 	}
 
-	report, err = proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("rerun Push: %v\n%s", err, report.Render("push"))
-	}
-	requireOutcome(t, report, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if got := source.FileAt("skill-updates", "skills/alpha/notes.md"); got != "resolved" {
 		t.Fatalf("destination content = %q", got)
 	}
@@ -361,16 +304,10 @@ func TestResolvedPushConflictCanCreateAMissingContributionBranch(t *testing.T) {
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`,
 		`push_repository = "`+destination.URL()+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeFailed)
+	proj.MustPushOutcome("alpha", OutcomeFailed)
 	workspace, err := conflictWorkspace(proj.root, "alpha")
 	if err != nil {
 		t.Fatalf("workspace: %v", err)
@@ -381,11 +318,7 @@ func TestResolvedPushConflictCanCreateAMissingContributionBranch(t *testing.T) {
 	if _, err := proj.Service().Resolve(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	report, err = proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("rerun Push: %v\n%s", err, report.Render("push"))
-	}
-	requireOutcome(t, report, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if got := destination.FileAt("skill-updates", "skills/alpha/notes.md"); got != "resolved" {
 		t.Fatalf("destination content = %q", got)
 	}
@@ -393,26 +326,15 @@ func TestResolvedPushConflictCanCreateAMissingContributionBranch(t *testing.T) {
 
 func TestResetInvalidatesAConflictedPushWorkspace(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	source.Checkout("skill-updates", true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
 	source.Commit("destination change")
 	source.Checkout("main", false)
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	if _, err := proj.Service().Push(context.Background()); err != nil {
-		t.Fatalf("conflicted Push: %v", err)
-	}
+	proj.MustPush()
 	if _, err := proj.Service().Reset(context.Background(), "alpha"); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
@@ -439,11 +361,7 @@ func TestWriteConflictWorkspacePreservesAStaleWorkspace(t *testing.T) {
 	writeProjectFile(t, marker, "staged work\n")
 
 	proj.WriteImportedFile("alpha", "notes.md", "local-changed\n")
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("retry pull: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "stale") || !strings.Contains(failed.Err.Error(), "move or remove") {
 		t.Fatalf("retry pull error = %v", failed.Err)
 	}
@@ -464,25 +382,14 @@ func TestWriteConflictWorkspacePreservesAStaleWorkspace(t *testing.T) {
 
 func TestResolveRejectsPushWorkspaceAfterWritePolicyChange(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	source.Checkout("skill-updates", true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
 	source.Commit("destination change")
 	source.Checkout("main", false)
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
-	if _, err := proj.Service().Push(context.Background()); err != nil {
-		t.Fatalf("conflicted Push: %v", err)
-	}
+	proj.MustPush()
 	workspace, err := conflictWorkspace(proj.root, "alpha")
 	if err != nil {
 		t.Fatalf("workspace: %v", err)
@@ -498,26 +405,15 @@ func TestResolveRejectsPushWorkspaceAfterWritePolicyChange(t *testing.T) {
 
 func TestResolveRejectsPullWorkspaceAfterClearingPinnedTracking(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`tracking = "pinned"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`tracking = "pinned"`)
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.Checkout("other", true)
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	source.Commit("retarget conflict")
 	source.Checkout("main", false)
 	proj.ReplaceInConfig(`selectors = ["skills/alpha"]`, "selectors = [\"skills/alpha\"]\nref = \"other\"")
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("conflicted pull: %v", err)
-	}
+	proj.MustPull()
 	workspace, err := conflictWorkspace(proj.root, "alpha")
 	if err != nil {
 		t.Fatalf("workspace: %v", err)
@@ -534,27 +430,15 @@ func TestResolveRejectsPullWorkspaceAfterClearingPinnedTracking(t *testing.T) {
 func TestPushConflictMatchesLiteralUnicodeBranch(t *testing.T) {
 	t.Parallel()
 	branch := "review/castle\u00a0"
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "`+branch+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "`+branch+`"`)
 	source.Checkout(branch, true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
 	source.Commit("destination change")
 	source.Checkout("main", false)
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeFailed)
-	st, err := loadState(proj.root, false)
+	proj.MustPushOutcome("alpha", OutcomeFailed)
+	st, err := loadStateAs(proj.root, false, stateView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +451,7 @@ func TestPushConflictMatchesLiteralUnicodeBranch(t *testing.T) {
 		t.Fatalf("literal branch did not match its conflict workspace: %+v", metadata)
 	}
 	proj.ReplaceInConfig(`push_branch = "`+branch+`"`, `push_branch = "review/castle"`)
-	st, err = loadState(proj.root, false)
+	st, err = loadStateAs(proj.root, false, stateView{})
 	if err != nil {
 		t.Fatal(err)
 	}

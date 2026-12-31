@@ -33,9 +33,7 @@ func TestStatusReportsLocalStateWithoutNetworkAccess(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*", "!skills/skipped"},
 		`write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 
 	proj.WriteImportedFile("beta", "local.md", "modified\n")
 	if err := os.RemoveAll(filepath.Join(proj.paths.ImportedSkillsDir, "gone")); err != nil {
@@ -120,15 +118,7 @@ func TestStatusReportsMissingRefEvidence(t *testing.T) {
 // entry's recorded exact selector.
 func TestStatusMapsAManuallyReplacedSelectorToItsUniqueBlock(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body", `write_policy = "direct"`)
 	proj.ReplaceInConfig(`selectors = ["skills/alpha"]`, `selectors = ["skills/*"]`)
 
 	status, err := proj.Service().Status()
@@ -147,15 +137,7 @@ func TestStatusMapsAManuallyReplacedSelectorToItsUniqueBlock(t *testing.T) {
 // surfaced by status rather than only failing at projection time.
 func TestStatusDetectsUserManagedCollision(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 	proj.WriteUserSkill("alpha")
 
 	status, err := proj.Service().Status()
@@ -298,16 +280,11 @@ func TestPushReportsDestinationFailureForEveryGroupedSkill(t *testing.T) {
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`,
 		`push_repository = "`+missing+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "alpha note\n")
 	proj.WriteImportedFile("beta", "notes.md", "beta note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	requireOutcome(t, report, "alpha", OutcomeFailed)
 	requireOutcome(t, report, "beta", OutcomeFailed)
 }
@@ -316,15 +293,7 @@ func TestPushReportsDestinationFailureForEveryGroupedSkill(t *testing.T) {
 // unreadable imported skill fails only itself and is reported as invalid.
 func TestStatusPreservesLocalStateWhenTheImportedTierIsUnreadable(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 	if err := os.Symlink("/etc/hosts", filepath.Join(proj.paths.ImportedSkillsDir, "alpha", "link")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -338,11 +307,7 @@ func TestStatusPreservesLocalStateWhenTheImportedTierIsUnreadable(t *testing.T) 
 	}
 
 	// The same skill fails only itself on pull, and its content survives.
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeFailed)
+	proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(proj.ImportedFile("alpha", "SKILL.md"), "Alpha body") {
 		t.Fatal("an invalid import lost its local content")
 	}
@@ -376,15 +341,7 @@ func TestUserManagedNamesRejectNFKCCollisions(t *testing.T) {
 // merge base, and that local content survives.
 func TestPullFailsASkillWhoseRecordedBaseNoLongerMatches(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body")
 
 	// Corrupt the recorded upstream hash and advance upstream so a merge is
 	// attempted.
@@ -398,11 +355,7 @@ func TestPullFailsASkillWhoseRecordedBaseNoLongerMatches(t *testing.T) {
 	source.WriteSkill("skills/alpha", "alpha", "Alpha advanced")
 	source.Commit("advance")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "does not match commit") {
 		t.Fatalf("error = %q", failed.Err)
 	}
@@ -422,17 +375,12 @@ func TestPullRetiresSkillsWhoseBlockWasDeletedFromConfiguration(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("beta", "local.md", "work in progress\n")
 
 	writeProjectFile(t, proj.paths.ConfigPath, baseConfigTOML)
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "alpha", OutcomeRetired)
 	requireOutcome(t, report, "beta", OutcomeFailed)
 	if proj.ImportedExists("alpha") {
@@ -455,19 +403,14 @@ func TestPullReconcilesWildcardMembershipWhileAdvancing(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	source.RemovePath("skills/gone")
 	source.WriteSkill("skills/added", "added", "Added body")
 	source.WriteSkill("skills/alpha", "alpha", "Alpha advanced")
 	source.Commit("evolve the wildcard membership")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "added", OutcomeImported)
 	requireOutcome(t, report, "gone", OutcomeRetired)
 	requireOutcome(t, report, "alpha", OutcomeUpdated)
@@ -554,15 +497,7 @@ func TestAddReportsAProjectionFailureWithoutDiscardingSourceState(t *testing.T) 
 // can see what `al skills pull` is about to retire.
 func TestStatusReportsSkillsWhoseBlockIsNoLongerConfigured(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body", `write_policy = "direct"`)
 	writeProjectFile(t, proj.paths.ConfigPath, baseConfigTOML)
 
 	status, err := proj.Service().Status()

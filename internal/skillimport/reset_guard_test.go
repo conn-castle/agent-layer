@@ -49,15 +49,7 @@ func TestResetRefusesToDiscardLocalEditsItCannotReplace(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			source := newGitRepo(t, "main")
-			source.WriteSkill("skills/alpha", "alpha", "Alpha original")
-			source.Commit("add alpha")
-
-			proj := newProject(t)
-			proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-			if _, err := proj.Service().Pull(context.Background()); err != nil {
-				t.Fatalf("initial pull: %v", err)
-			}
+			source, proj := newPulledAlpha(t, "Alpha original")
 			proj.WriteImportedFile("alpha", "notes.md", "local work\n")
 			test.arrange(t, source, proj)
 

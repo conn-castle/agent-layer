@@ -10,16 +10,7 @@ import (
 
 func TestDiffComparesLiveLocalAndUpstreamTrees(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "base\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "base\n")
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	source.Commit("advance")
@@ -65,15 +56,7 @@ func TestDiffComparesLiveLocalAndUpstreamTrees(t *testing.T) {
 
 func TestDiffRejectsUnknownSidesAndMissingDestination(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 
 	if _, err := proj.Service().Diff(context.Background(), "alpha", "ours", "upstream"); err == nil || !strings.Contains(err.Error(), "unsupported diff side") {
 		t.Fatalf("unknown side error = %v", err)
@@ -99,9 +82,7 @@ func TestDiffRejectsBranchPolicyTargetingDefaultBranch(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "trunk"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	_, err := proj.Service().Diff(context.Background(), "alpha", "local", "destination")
 	if err == nil || !strings.Contains(err.Error(), "default branch") {
 		t.Fatalf("default-branch destination error = %v", err)
@@ -122,9 +103,7 @@ func TestDiffTreatsAbsentDestinationPathAsEmptyTree(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	diff, err := proj.Service().Diff(context.Background(), "alpha", "local", "destination")
 	if err != nil {
@@ -153,9 +132,7 @@ func TestDiffReadsAnExistingWritableDestination(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	diff, err := proj.Service().Diff(context.Background(), "alpha", "base", "destination")
 	if err != nil {
@@ -171,14 +148,7 @@ func TestDiffReadsAnExistingWritableDestination(t *testing.T) {
 
 func TestDiffReportsUnavailableLocalAndUpstreamSides(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 	if err := os.RemoveAll(filepath.Join(proj.paths.ImportedSkillsDir, "alpha")); err != nil {
 		t.Fatalf("remove local skill: %v", err)
 	}

@@ -21,9 +21,7 @@ func TestResetDiscardsLocalEditsAndAcceptsCurrentUpstream(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	source.WriteSkill("skills/beta", "beta", "Beta newly selectable")
@@ -56,14 +54,10 @@ func TestResetRepinsAPinnedBranch(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `ref = "main"`, `tracking = "pinned"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	source.WriteSkill("skills/alpha", "alpha", "Alpha two")
 	second := source.Commit("advance alpha")
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pinned pull: %v", err)
-	}
+	proj.MustPull()
 	if entry, _ := proj.Lock().Entry("alpha"); entry.Commit != first {
 		t.Fatalf("ordinary pull moved pin to %s", entry.Commit)
 	}
@@ -77,9 +71,7 @@ func TestResetRepinsAPinnedBranch(t *testing.T) {
 
 	source.WriteSkill("skills/alpha", "alpha", "Alpha three")
 	source.Commit("advance again")
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull after reset: %v", err)
-	}
+	proj.MustPull()
 	if entry, _ := proj.Lock().Entry("alpha"); entry.Commit != second {
 		t.Fatalf("ordinary pull moved the reset pin to %s", entry.Commit)
 	}
@@ -90,15 +82,7 @@ func TestResetRepinsAPinnedBranch(t *testing.T) {
 // with one unambiguous wildcard that still selects the same path.
 func TestResetUsesTheCurrentSelectorAfterManualReplacement(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha one")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha one")
 	proj.ReplaceInConfig(`selectors = ["skills/alpha"]`, `selectors = ["skills/*"]`)
 	proj.WriteImportedFile("alpha", "local.md", "discard me\n")
 	source.WriteSkill("skills/alpha", "alpha", "Alpha two")
@@ -124,15 +108,7 @@ func TestResetUsesTheCurrentSelectorAfterManualReplacement(t *testing.T) {
 // arbitrarily.
 func TestResetReportsAmbiguousSelectorOwnership(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body")
 	before, _ := proj.Lock().Entry("alpha")
 	proj.WriteImportedFile("alpha", "local.md", "keep me\n")
 	writeProjectFile(t, proj.paths.ConfigPath,
@@ -154,15 +130,7 @@ func TestResetReportsAmbiguousSelectorOwnership(t *testing.T) {
 // preflight: a missing upstream path cannot discard the user's local tree.
 func TestResetFailurePreservesLocalContentAndLock(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha original")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha original")
 	before, _ := proj.Lock().Entry("alpha")
 	proj.WriteImportedFile("alpha", "local.md", "keep me\n")
 	source.RemovePath("skills/alpha")

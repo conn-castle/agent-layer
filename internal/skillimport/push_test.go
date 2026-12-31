@@ -1,7 +1,6 @@
 package skillimport
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,15 +25,10 @@ func TestPushSkipsBlocksWithoutAWritePolicy(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "Local body"))
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	if len(report.Skills) != 0 || report.Failed() {
 		t.Fatalf("a none write policy produced results: %s", report.Render("push"))
 	}
@@ -48,23 +42,11 @@ func TestPushSkipsBlocksWithoutAWritePolicy(t *testing.T) {
 // exact tracked source repository and ref.
 func TestPushDirectPolicyCommitsToTheDestinationDefaultBranch(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body", `write_policy = "direct"`)
 	locked, _ := proj.Lock().Entry("alpha")
 
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
-	result := requireOutcome(t, report, "alpha", OutcomePushed)
+	result := proj.MustPushOutcome("alpha", OutcomePushed)
 	if !strings.Contains(result.Detail, "lock advanced") {
 		t.Fatalf("a push to the tracked source ref did not advance the lock: %q", result.Detail)
 	}
@@ -79,11 +61,7 @@ func TestPushDirectPolicyCommitsToTheDestinationDefaultBranch(t *testing.T) {
 	// A second push with no further local change reports unchanged and creates
 	// no commit.
 	head := source.Head("main")
-	report, err = proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeUnchanged)
+	proj.MustPushOutcome("alpha", OutcomeUnchanged)
 	if source.Head("main") != head {
 		t.Fatal("an unchanged push created a commit")
 	}
@@ -95,23 +73,10 @@ func TestPushDirectPolicyCommitsToTheDestinationDefaultBranch(t *testing.T) {
 // look like competing local and destination changes.
 func TestPushBranchUsesThePriorPublicationForFollowUpEdits(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Original body", `write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "First review body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	firstHead := source.Head("skill-updates")
 	locked, _ := proj.Lock().Entry("alpha")
 	if locked.Publication == nil || locked.Publication.Commit != firstHead {
@@ -119,11 +84,7 @@ func TestPushBranchUsesThePriorPublicationForFollowUpEdits(t *testing.T) {
 	}
 
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "Second review body"))
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
-	requireOutcome(t, second, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if got := source.FileAt("skill-updates", "skills/alpha/SKILL.md"); !strings.Contains(got, "Second review body") {
 		t.Fatalf("destination content = %q, want the follow-up edit", got)
 	}
@@ -134,33 +95,16 @@ func TestPushBranchUsesThePriorPublicationForFollowUpEdits(t *testing.T) {
 
 func TestPushRecreatesADeletedMergedBranchFromItsPublication(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Original body", `tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "First body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	firstPublication := source.Head("skill-updates")
 
 	source.run("merge", "--quiet", "--no-ff", "--no-edit", "skill-updates")
 	source.run("branch", "--delete", "skill-updates")
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "Second body"))
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
-	requireOutcome(t, second, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if got := source.FileAt("skill-updates", "skills/alpha/SKILL.md"); !strings.Contains(got, "Second body") {
 		t.Fatalf("recreated destination content = %q", got)
 	}
@@ -178,33 +122,16 @@ func TestPushRecreatesADeletedMergedBranchFromItsPublication(t *testing.T) {
 // branch.
 func TestPushPreservesADestinationDeletionWhenRecreatingACheckpointedBranch(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Original body", `tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "First body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 
 	source.run("merge", "--quiet", "--no-ff", "--no-edit", "skill-updates")
 	source.run("branch", "--delete", "skill-updates")
 	source.RemovePath("skills/alpha")
 	defaultHead := source.Commit("remove alpha from default")
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
-	alpha := requireOutcome(t, second, "alpha", OutcomeUnchanged)
+	alpha := proj.MustPushOutcome("alpha", OutcomeUnchanged)
 	if !strings.Contains(alpha.Detail, "removal is preserved") {
 		t.Fatalf("alpha detail = %q, want the preserved destination removal", alpha.Detail)
 	}
@@ -221,23 +148,10 @@ func TestPushPreservesADestinationDeletionWhenRecreatingACheckpointedBranch(t *t
 
 func TestPushReportsADeleteModifyConflictWhenRecreatingACheckpointedBranch(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Original body", "shared\n",
+		`tracking = "pinned"`, `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "First body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 
 	source.run("merge", "--quiet", "--no-ff", "--no-edit", "skill-updates")
 	source.run("branch", "--delete", "skill-updates")
@@ -246,11 +160,7 @@ func TestPushReportsADeleteModifyConflictWhenRecreatingACheckpointedBranch(t *te
 
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v", err)
-	}
-	failed := requireOutcome(t, second, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "delete/modify") {
 		t.Fatalf("failure %q does not report the delete/modify conflict", failed.Err)
 	}
@@ -268,32 +178,15 @@ func TestPushReportsADeleteModifyConflictWhenRecreatingACheckpointedBranch(t *te
 // local side as unchanged and silently retains the old destination edit.
 func TestPushBranchPublishesAReversionToTheSourceVersion(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Original body", `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	original := proj.ImportedFile("alpha", "SKILL.md")
 
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "Temporary body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	firstHead := source.Head("skill-updates")
 
 	proj.WriteImportedFile("alpha", "SKILL.md", original)
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("reversion Push: %v\n%s", err, second.Render("push"))
-	}
-	requireOutcome(t, second, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if got := source.FileAt("skill-updates", "skills/alpha/SKILL.md"); got != strings.TrimSuffix(original, "\n") {
 		t.Fatalf("destination content = %q, want original %q", got, strings.TrimSuffix(original, "\n"))
 	}
@@ -304,23 +197,10 @@ func TestPushBranchPublishesAReversionToTheSourceVersion(t *testing.T) {
 
 func TestPushReportsAReversionWithoutAPublicationCheckpoint(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Original body", `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	original := proj.ImportedFile("alpha", "SKILL.md")
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "Temporary body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v", err)
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	branchHead := source.Head("skill-updates")
 
 	lock := proj.Lock()
@@ -332,11 +212,7 @@ func TestPushReportsAReversionWithoutAPublicationCheckpoint(t *testing.T) {
 	}
 	proj.WriteImportedFile("alpha", "SKILL.md", original)
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v", err)
-	}
-	failed := requireOutcome(t, second, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "no publication checkpoint") {
 		t.Fatalf("failure = %q", failed.Err)
 	}
@@ -350,23 +226,10 @@ func TestPushReportsAReversionWithoutAPublicationCheckpoint(t *testing.T) {
 // made directly on the PR branch remain the remote side of the three-way merge.
 func TestPushBranchStillPreservesExternalChangesAfterAPriorPublication(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "one\ntwo\nthree\nfour\nfive\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "one\ntwo\nthree\nfour\nfive\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "notes.md", "published one\ntwo\nthree\nfour\nfive\n")
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 
 	source.Checkout("skill-updates", false)
 	source.WriteFile("skills/alpha/notes.md", "published one\ntwo\nthree\nfour\nexternal five\n", 0o644)
@@ -374,11 +237,7 @@ func TestPushBranchStillPreservesExternalChangesAfterAPriorPublication(t *testin
 	source.Checkout("main", false)
 	proj.WriteImportedFile("alpha", "notes.md", "published one\nlocal two\nthree\nfour\nfive\n")
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
-	requireOutcome(t, second, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	got := source.FileAt("skill-updates", "skills/alpha/notes.md")
 	if got != "published one\nlocal two\nthree\nfour\nexternal five" {
 		t.Fatalf("destination content = %q; external branch change was not preserved", got)
@@ -387,11 +246,7 @@ func TestPushBranchStillPreservesExternalChangesAfterAPriorPublication(t *testin
 		t.Fatalf("local content = %q, want merged destination content %q", local, got+"\n")
 	}
 	secondHead := source.Head("skill-updates")
-	third, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("third Push: %v\n%s", err, third.Render("push"))
-	}
-	requireOutcome(t, third, "alpha", OutcomeUnchanged)
+	proj.MustPushOutcome("alpha", OutcomeUnchanged)
 	if source.Head("skill-updates") != secondHead {
 		t.Fatal("an unchanged follow-up push reverted the synchronized external edit")
 	}
@@ -399,21 +254,8 @@ func TestPushBranchStillPreservesExternalChangesAfterAPriorPublication(t *testin
 
 func TestPushDoesNotCheckpointAMissingUnchangedBranch(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeUnchanged)
+	source, proj := newPulledAlpha(t, "Alpha body", `write_policy = "branch"`, `push_branch = "skill-updates"`)
+	proj.MustPushOutcome("alpha", OutcomeUnchanged)
 	entry, _ := proj.Lock().Entry("alpha")
 	if entry.Publication != nil {
 		t.Fatalf("missing branch produced publication checkpoint %+v", entry.Publication)
@@ -433,15 +275,10 @@ func TestGroupedPushAdvancesUnchangedSiblingPublication(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha", "skills/beta"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
+	report := proj.MustPush()
 	requireOutcome(t, report, "alpha", OutcomePushed)
 	requireOutcome(t, report, "beta", OutcomeUnchanged)
 	head := source.Head("skill-updates")
@@ -453,33 +290,16 @@ func TestGroupedPushAdvancesUnchangedSiblingPublication(t *testing.T) {
 
 func TestPushFallsBackSafelyWhenPublicationWasRebasedAway(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Original body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Original body", `write_policy = "branch"`, `push_branch = "skill-updates"`)
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "First body"))
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v", err)
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	oldPublication := source.Head("skill-updates")
 
 	source.run("tag", "keep-old-publication", oldPublication)
 	source.run("branch", "--force", "skill-updates", "main")
 	proj.WriteImportedFile("alpha", "SKILL.md", skillManifest("alpha", "Second body"))
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
-	requireOutcome(t, second, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	entry, _ := proj.Lock().Entry("alpha")
 	if entry.Publication == nil || entry.Publication.Commit == oldPublication {
 		t.Fatalf("publication = %+v, want replacement for unreachable %s", entry.Publication, oldPublication)
@@ -501,21 +321,13 @@ func TestPullIgnoresButPushRejectsDestinationArtifacts(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("pull: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeImported)
+	proj.MustPullOutcome("alpha", OutcomeImported)
 	if _, err := os.Stat(filepath.Join(proj.paths.ImportedSkillsDir, "alpha", ".DS_Store")); !os.IsNotExist(err) {
 		t.Fatalf("pull materialized an ignored source artifact: %v", err)
 	}
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err = proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	for _, want := range []string{"skills/alpha/.DS_Store", "remove", "destination repository"} {
 		if !strings.Contains(failed.Err.Error(), want) {
 			t.Fatalf("failure %q does not contain %q", failed.Err, want)
@@ -539,16 +351,11 @@ func TestPushBranchPolicyCreatesTheConfiguredBranchAndGroupsSkills(t *testing.T)
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "alpha note\n")
 	proj.WriteImportedFile("beta", "notes.md", "beta note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
+	report := proj.MustPush()
 	alpha := requireOutcome(t, report, "alpha", OutcomePushed)
 	beta := requireOutcome(t, report, "beta", OutcomePushed)
 	if alpha.Detail != beta.Detail {
@@ -584,17 +391,11 @@ func TestPushForkDestinationDoesNotAdvanceTheLock(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "direct"`, `push_repository = "`+fork.URL()+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	locked, _ := proj.Lock().Entry("alpha")
 
 	proj.WriteImportedFile("alpha", "notes.md", "fork note\n")
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
-	result := requireOutcome(t, report, "alpha", OutcomePushed)
+	result := proj.MustPushOutcome("alpha", OutcomePushed)
 	if strings.Contains(result.Detail, "lock advanced") {
 		t.Fatalf("a fork push advanced the source lock: %q", result.Detail)
 	}
@@ -611,25 +412,13 @@ func TestPushForkDestinationDoesNotAdvanceTheLock(t *testing.T) {
 // refused with instructions instead of producing a wrong upstream result.
 func TestPushRefusesWhenTheTrackedSourceAdvanced(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body", `write_policy = "direct"`)
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
 	source.WriteFile("skills/alpha/upstream.md", "upstream note\n", 0o644)
 	head := source.Commit("advance upstream")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "al skills pull") {
 		t.Fatalf("advance failure %q does not direct the user to pull", failed.Err)
 	}
@@ -651,9 +440,7 @@ func TestPushChecksSourceAdvancementForEveryEntry(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 
 	// Upstream advances. The alphabetically first skill is recorded at the new
 	// commit, as a partial pull would leave it; the later one stays behind.
@@ -670,11 +457,7 @@ func TestPushChecksSourceAdvancementForEveryEntry(t *testing.T) {
 	}
 	proj.WriteImportedFile("zulu", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "zulu", OutcomeFailed)
+	failed := proj.MustPushOutcome("zulu", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "al skills pull") {
 		t.Fatalf("stale entry failure %q does not direct the user to pull", failed.Err)
 	}
@@ -705,25 +488,16 @@ func TestPushNeverPublishesASkillAnExclusionDeselected(t *testing.T) {
 
 			proj := newProject(t)
 			proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}, `write_policy = "direct"`))
-			if _, err := proj.Service().Pull(context.Background()); err != nil {
-				t.Fatalf("pull: %v", err)
-			}
+			proj.MustPull()
 			proj.WriteImportedFile("alpha", "notes.md", "shared note\n")
 			proj.WriteImportedFile("secret", "private.md", "private note\n")
 			proj.ReplaceInConfig(`selectors = ["skills/*"]`, `selectors = ["skills/*", "!skills/secret"]`)
 			if pullFirst {
-				report, err := proj.Service().Pull(context.Background())
-				if err != nil {
-					t.Fatalf("pull: %v", err)
-				}
-				requireOutcome(t, report, "secret", OutcomeFailed)
+				proj.MustPullOutcome("secret", OutcomeFailed)
 			}
 			locked, _ := proj.Lock().Entry("secret")
 
-			report, err := proj.Service().Push(context.Background())
-			if err != nil {
-				t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-			}
+			report := proj.MustPush()
 			skipped := requireOutcome(t, report, "secret", OutcomeSkipped)
 			if !strings.Contains(skipped.Detail, "al skills pull") {
 				t.Fatalf("skip detail %q does not direct the user to pull", skipped.Detail)
@@ -756,18 +530,13 @@ func TestPushIgnoresABlockWhoseEveryEntryIsExcluded(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("secret", "private.md", "private note\n")
 	proj.ReplaceInConfig(`selectors = ["skills/*"]`, `selectors = ["skills/*", "!skills/sec*"]`)
 	source.WriteFile("skills/secret/upstream.md", "upstream note\n", 0o644)
 	head := source.Commit("advance upstream")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	if report.Failed() {
 		t.Fatalf("an excluded block failed the push:\n%s", report.Render("push"))
 	}
@@ -790,16 +559,10 @@ func TestPushRefusesToWriteToADestinationDefaultBranchUnderBranchPolicy(t *testi
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "develop"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), `write_policy = "branch" never writes`) {
 		t.Fatalf("failure %q does not name the primary-branch policy", failed.Err)
 	}
@@ -824,16 +587,10 @@ func TestPushCannotCreateABranchWithoutADestinationDefault(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`, `push_repository = "`+destination.URL()+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "could not determine the default branch") {
 		t.Fatalf("failure %q does not explain the missing destination base", failed.Err)
 	}
@@ -868,9 +625,7 @@ func TestPushRejectsOverlappingDestinationPathsInOneGroup(t *testing.T) {
 		`write_policy = "branch"`, `push_branch = "outer-updates"`, `push_repository = "`+destination.URL()+`"`))
 	proj.AppendConfig(importBlock(inner.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`, `push_repository = "`+destination.URL()+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("skills", "notes.md", "outer note\n")
 	proj.WriteImportedFile("alpha", "notes.md", "inner note\n")
 
@@ -878,10 +633,7 @@ func TestPushRejectsOverlappingDestinationPathsInOneGroup(t *testing.T) {
 	// group. Push never pulls, so only the runtime group check can catch it.
 	proj.ReplaceInConfig(`push_branch = "outer-updates"`, `push_branch = "skill-updates"`)
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	for _, name := range []string{"skills", "alpha"} {
 		failed := requireOutcome(t, report, name, OutcomeFailed)
 		if !strings.Contains(failed.Err.Error(), "overlap") {
@@ -914,17 +666,8 @@ func TestDestinationOverlapChecksAllAncestorPrefixes(t *testing.T) {
 // Agent Layer did not make is preserved rather than overwritten.
 func TestPushReconcilesCompatibleDestinationChanges(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "one\ntwo\nthree\nfour\nfive\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "one\ntwo\nthree\nfour\nfive\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	// The destination branch already carries an independent change.
 	source.Checkout("skill-updates", true)
@@ -934,11 +677,7 @@ func TestPushReconcilesCompatibleDestinationChanges(t *testing.T) {
 
 	proj.WriteImportedFile("alpha", "notes.md", "local one\ntwo\nthree\nfour\nfive\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
-	requireOutcome(t, report, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	got := source.FileAt("skill-updates", "skills/alpha/notes.md")
 	if got != "local one\ntwo\nthree\nfour\ndestination five" {
 		t.Fatalf("destination content = %q; a compatible destination change must be preserved", got)
@@ -949,17 +688,8 @@ func TestPushReconcilesCompatibleDestinationChanges(t *testing.T) {
 // is reported instead of being force-resolved.
 func TestPushReportsDestinationConflicts(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	source.Checkout("skill-updates", true)
 	source.WriteFile("skills/alpha/notes.md", "destination change\n", 0o644)
@@ -968,11 +698,7 @@ func TestPushReportsDestinationConflicts(t *testing.T) {
 
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "notes.md") {
 		t.Fatalf("conflict error %q does not name the path", failed.Err)
 	}
@@ -985,25 +711,13 @@ func TestPushReportsDestinationConflicts(t *testing.T) {
 // fails that skill instead of deleting the skill upstream.
 func TestPushNeverPropagatesWholeSkillDeletion(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body", `write_policy = "direct"`)
 	head := source.Head("main")
 	if err := os.RemoveAll(filepath.Join(proj.paths.ImportedSkillsDir, "alpha")); err != nil {
 		t.Fatalf("remove imported directory: %v", err)
 	}
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "requires an existing, valid imported skill") {
 		t.Fatalf("error = %q", failed.Err)
 	}
@@ -1016,25 +730,12 @@ func TestPushNeverPropagatesWholeSkillDeletion(t *testing.T) {
 // deletions inside an existing valid skill remain ordinary local changes.
 func TestPushPublishesFileLevelDeletionsWithinAValidSkill(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "remove me\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "remove me\n", `write_policy = "direct"`)
 	if err := os.Remove(filepath.Join(proj.paths.ImportedSkillsDir, "alpha", "notes.md")); err != nil {
 		t.Fatalf("remove resource: %v", err)
 	}
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
-	requireOutcome(t, report, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if source.HasPath("main", "skills/alpha/notes.md") {
 		t.Fatal("a file-level deletion was not published")
 	}
@@ -1055,17 +756,11 @@ func TestPushRefusesAPinnedLockAdvance(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`ref = "v1.0.0"`, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	locked, _ := proj.Lock().Entry("alpha")
 
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
-	result := requireOutcome(t, report, "alpha", OutcomePushed)
+	result := proj.MustPushOutcome("alpha", OutcomePushed)
 	if strings.Contains(result.Detail, "lock advanced") {
 		t.Fatalf("a pinned import advanced its lock: %q", result.Detail)
 	}
@@ -1088,15 +783,10 @@ func TestPushFailsWhenTheDestinationDefaultBranchCannotBeResolved(t *testing.T) 
 	missing := filepath.Join(t.TempDir(), "absent-destination")
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "direct"`, `push_repository = "`+missing+`"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	if len(report.Sources) != 1 {
 		t.Fatalf("expected one source failure: %s", report.Render("push"))
 	}
@@ -1120,16 +810,7 @@ func importedTreeHash(t *testing.T, proj *project, name string) string {
 // delta when the locked source tree cannot be read.
 func TestPushFailsASkillWithAnUnreadableMergeBase(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`ref = "main"`, `tracking = "pinned"`, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body", `ref = "main"`, `tracking = "pinned"`, `write_policy = "direct"`)
 
 	// Point the lock at a commit the source repository does not contain.
 	lock := proj.Lock()
@@ -1140,11 +821,7 @@ func TestPushFailsASkillWithAnUnreadableMergeBase(t *testing.T) {
 		t.Fatalf("save lock: %v", err)
 	}
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "no merge base exists") {
 		t.Fatalf("error = %q", failed.Err)
 	}
@@ -1161,10 +838,7 @@ func TestPushSkipsBlocksWithNoRecordedSkills(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	if report.Failed() || len(report.Skills) != 0 {
 		t.Fatalf("an unpulled block produced results: %s", report.Render("push"))
 	}
@@ -1179,17 +853,8 @@ func TestPushSkipsBlocksWithNoRecordedSkills(t *testing.T) {
 // would publish a directory that is no longer a skill at all.
 func TestPushRefusesToPublishAnInvalidMergedTree(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	// The destination branch dropped the manifest but kept the rest.
 	source.Checkout("skill-updates", true)
@@ -1199,11 +864,7 @@ func TestPushRefusesToPublishAnInvalidMergedTree(t *testing.T) {
 
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "would not be a valid skill") {
 		t.Fatalf("failure %q does not report the invalid result", failed.Err)
 	}
@@ -1237,14 +898,9 @@ func TestPushRefusesAnEmptyMergeFromComplementaryDeletions(t *testing.T) {
 			proj := newProject(t)
 			proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha", "skills/beta"},
 				`write_policy = "branch"`, `push_branch = "skill-updates"`))
-			if _, err := proj.Service().Pull(context.Background()); err != nil {
-				t.Fatalf("pull: %v", err)
-			}
+			proj.MustPull()
 			proj.WriteImportedFile("beta", "notes.md", "initial note\n")
-			first, err := proj.Service().Push(context.Background())
-			if err != nil {
-				t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-			}
+			first := proj.MustPush()
 			requireOutcome(t, first, "alpha", OutcomeUnchanged)
 			requireOutcome(t, first, "beta", OutcomePushed)
 			alphaBefore, _ := proj.Lock().Entry("alpha")
@@ -1272,10 +928,7 @@ func TestPushRefusesAnEmptyMergeFromComplementaryDeletions(t *testing.T) {
 				proj.WriteImportedFile("beta", "notes.md", "updated note\n")
 			}
 
-			second, err := proj.Service().Push(context.Background())
-			if err != nil {
-				t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-			}
+			second := proj.MustPush()
 			failed := requireOutcome(t, second, "alpha", OutcomeFailed)
 			wantError := "the result for " + source.URL() + " would not be a valid skill: skill skills/alpha has no SKILL.md"
 			if failed.Err == nil || failed.Err.Error() != wantError {
@@ -1331,15 +984,9 @@ func TestPushDoesNotSyncAnInvalidDestinationSkillLocally(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha", "skills/beta"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
-	first, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("first Push: %v\n%s", err, first.Render("push"))
-	}
-	requireOutcome(t, first, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	betaBefore, _ := proj.Lock().Entry("beta")
 	localBeta := proj.ImportedFile("beta", "SKILL.md")
 
@@ -1350,10 +997,7 @@ func TestPushDoesNotSyncAnInvalidDestinationSkillLocally(t *testing.T) {
 	destinationHead := source.Commit("review edits")
 	source.Checkout("main", false)
 
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
+	second := proj.MustPush()
 	requireOutcome(t, second, "alpha", OutcomeUnchanged)
 	if got := proj.ImportedFile("alpha", "notes.md"); got != "reviewed note\n" {
 		t.Fatalf("local alpha notes = %q, want the valid destination edit", got)
@@ -1386,16 +1030,10 @@ func TestPushRefusesALocallyInvalidImportedSkill(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "SKILL.md", "no frontmatter at all\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if failed.Err == nil {
 		t.Fatal("the failure carries no diagnostic")
 	}
@@ -1417,9 +1055,7 @@ func TestPushFailsEverySkillInARejectedGroup(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	// Only alpha changes. Beta is still a surviving member of the same atomic
 	// destination group, so the rejected publication must fail beta too rather
 	// than reporting it unchanged.
@@ -1429,10 +1065,7 @@ func TestPushFailsEverySkillInARejectedGroup(t *testing.T) {
 	// itself is rejected after the group's commit was built.
 	source.run("config", "receive.denyCurrentBranch", "refuse")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	alpha := requireOutcome(t, report, "alpha", OutcomeFailed)
 	beta := requireOutcome(t, report, "beta", OutcomeFailed)
 	if alpha.Err == nil || beta.Err == nil {
@@ -1465,9 +1098,7 @@ func TestPushPreservesADestinationDeletionOnAnExistingBranch(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 
 	// The destination branch exists and has removed alpha entirely.
 	source.Checkout("skill-updates", true)
@@ -1478,10 +1109,7 @@ func TestPushPreservesADestinationDeletionOnAnExistingBranch(t *testing.T) {
 	// Only beta carries a local change, so alpha still equals its locked base.
 	proj.WriteImportedFile("beta", "notes.md", "beta note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("push"))
-	}
+	report := proj.MustPush()
 	alpha := requireOutcome(t, report, "alpha", OutcomeUnchanged)
 	if !strings.Contains(alpha.Detail, "removal is preserved") {
 		t.Fatalf("alpha detail = %q, want the preserved destination removal", alpha.Detail)
@@ -1501,11 +1129,7 @@ func TestPushPreservesADestinationDeletionOnAnExistingBranch(t *testing.T) {
 		t.Fatal("preserving a destination deletion removed the managed local skill")
 	}
 	secondHead := source.Head("skill-updates")
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v\n%s", err, second.Render("push"))
-	}
-	requireOutcome(t, second, "alpha", OutcomeUnchanged)
+	proj.MustPushOutcome("alpha", OutcomeUnchanged)
 	if source.Head("skill-updates") != secondHead || source.HasPath("skill-updates", "skills/alpha/SKILL.md") {
 		t.Fatal("a follow-up push reverted the preserved destination deletion")
 	}
@@ -1518,17 +1142,8 @@ func TestPushPreservesADestinationDeletionOnAnExistingBranch(t *testing.T) {
 // re-added or silently dropped.
 func TestPushReportsADeleteModifyConflictAgainstADestinationDeletion(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.WriteFile("skills/alpha/notes.md", "shared\n", 0o644)
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
-		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	source, proj := newPulledAlphaWithNotes(t, "Alpha body", "shared\n",
+		`write_policy = "branch"`, `push_branch = "skill-updates"`)
 
 	source.Checkout("skill-updates", true)
 	source.RemovePath("skills/alpha")
@@ -1537,11 +1152,7 @@ func TestPushReportsADeleteModifyConflictAgainstADestinationDeletion(t *testing.
 
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "delete/modify") {
 		t.Fatalf("failure %q does not report the delete/modify conflict", failed.Err)
 	}
@@ -1572,16 +1183,11 @@ func TestPushAdvancesUnchangedSiblingsOnATrackedSourceRef(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}, `write_policy = "direct"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	// Only one of the two grouped skills has a local change to contribute.
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	requireOutcome(t, report, "alpha", OutcomePushed)
 	unchanged := requireOutcome(t, report, "zulu", OutcomeUnchanged)
 	if !strings.Contains(unchanged.Detail, "lock advanced") {
@@ -1605,10 +1211,7 @@ func TestPushAdvancesUnchangedSiblingsOnATrackedSourceRef(t *testing.T) {
 
 	// The proof that matters: pushing again is a clean no-op rather than a
 	// stale-source rejection demanding a pull.
-	second, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("second Push: %v", err)
-	}
+	second := proj.MustPush()
 	if second.Failed() {
 		t.Fatalf("the follow-up push failed:\n%s", second.Render("al skills push"))
 	}
@@ -1628,9 +1231,7 @@ func TestPushDoesNotAdvanceUnchangedSiblingsOnAnotherBranch(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"},
 		`write_policy = "branch"`, `push_branch = "skill-updates"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	// The baseline has to exist, or the comparison below would pass on two
 	// empty commits and prove nothing.
 	locked, ok := proj.Lock().Entry("zulu")
@@ -1639,11 +1240,7 @@ func TestPushDoesNotAdvanceUnchangedSiblingsOnAnotherBranch(t *testing.T) {
 	}
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
-	unchanged := requireOutcome(t, report, "zulu", OutcomeUnchanged)
+	unchanged := proj.MustPushOutcome("zulu", OutcomeUnchanged)
 	if strings.Contains(unchanged.Detail, "lock advanced") {
 		t.Fatalf("a push to a non-tracked branch advanced a lock: %q", unchanged.Detail)
 	}
@@ -1673,17 +1270,9 @@ func TestPushBranchPreservesLiteralUnicodeDestination(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 		`write_policy = "branch"`, `push_branch = "`+branch+`"`, `push_repository = "`+destination.URL()+`"`))
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeImported)
+	proj.MustPullOutcome("alpha", OutcomeImported)
 	proj.WriteImportedFile("alpha", "notes.md", "literal branch note\n")
-	report, err = proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireOutcome(t, report, "alpha", OutcomePushed)
+	proj.MustPushOutcome("alpha", OutcomePushed)
 	if destination.Head("review/castle") != siblingHead {
 		t.Fatal("push changed the trimmed sibling")
 	}
@@ -1712,17 +1301,9 @@ func TestPushDirectRecordsUnicodeDefaultBranchPublication(t *testing.T) {
 			proj := newProject(t)
 			proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"},
 				`write_policy = "direct"`, `push_repository = "`+remote.URL()+`"`))
-			report, err := proj.Service().Pull(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireOutcome(t, report, "alpha", OutcomeImported)
+			proj.MustPullOutcome("alpha", OutcomeImported)
 			proj.WriteImportedFile("alpha", "notes.md", "published note\n")
-			report, err = proj.Service().Push(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			requireOutcome(t, report, "alpha", OutcomePushed)
+			proj.MustPushOutcome("alpha", OutcomePushed)
 			head := remote.Head("refs/heads/" + branch)
 			if head == before || remote.FileAt("refs/heads/"+branch, "skills/alpha/notes.md") != "published note" {
 				t.Fatal("direct push did not publish the local change")

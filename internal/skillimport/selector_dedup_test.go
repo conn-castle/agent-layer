@@ -1,7 +1,6 @@
 package skillimport
 
 import (
-	"context"
 	"testing"
 )
 
@@ -24,10 +23,7 @@ func TestOverlappingSelectorsImportEachSkillOnce(t *testing.T) {
 		"skills/*",
 	}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "alpha", OutcomeImported)
 	requireOutcome(t, report, "beta", OutcomeImported)
 
