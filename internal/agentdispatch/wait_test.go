@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestWaitReturnsDurableCompletedResult(t *testing.T) {
@@ -86,7 +87,7 @@ func TestWaitBlocksUntilTerminal(t *testing.T) {
 	run, session := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	done := make(chan error, 1)
 	go func() { done <- Wait(WaitRequest{Root: root, ID: session.Name, Stdout: io.Discard}) }()
@@ -112,7 +113,7 @@ func TestWaitYieldsRunningWithoutChangingInvocation(t *testing.T) {
 	run, session := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	activity := time.Now().UTC().Add(-time.Minute)
 	output := activity.Add(-time.Minute)
 	run.Record.LastActivityAt = &activity
@@ -142,7 +143,7 @@ func TestWaitReturnsPromptlyWhenContextIsCancelled(t *testing.T) {
 	run, session := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -184,7 +185,7 @@ func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
 	run.Record.ProcessGroupID = reaped.Process.Pid
 	run.Record.ProcessStartIdentity = "reaped-provider"
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	record, err := tryReconcileOrphan(root, run.Record)
 	if err != nil {
@@ -202,7 +203,7 @@ func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
 	t.Cleanup(func() { _ = zombie.Wait() })
 	waitForProcessZombie(t, zombie.Process.Pid)
 	run.Record.SupervisorPID = zombie.Process.Pid
-	if run.Record.SupervisorStartIdentity = processStartIdentity(zombie.Process.Pid); run.Record.SupervisorStartIdentity == "" {
+	if run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(zombie.Process.Pid); run.Record.SupervisorStartIdentity == "" {
 		t.Fatal("could not read zombie worker start identity")
 	}
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))

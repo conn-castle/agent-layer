@@ -15,6 +15,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestACPPermissionPolicySelectiveApprovalAcrossModes(t *testing.T) {
@@ -252,7 +253,7 @@ func TestACPIsolatedPermissionPolicy(t *testing.T) {
 func writeTestHandshakeReady(t *testing.T, runDir string, server string, nonce string) {
 	t.Helper()
 	pid := os.Getpid()
-	startID := processStartIdentity(pid)
+	startID := ownedprocess.StartIdentity(pid)
 	rtDir := registerTestSessionMCPProcess(t, runDir, server, pid, startID)
 	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
 		Server:               server,
@@ -555,7 +556,7 @@ func TestSessionMCPHandshakeRelayRecordsSuccessAndFailure(t *testing.T) {
 	}
 	// Ready=false remains pending until startup handshake succeeds.
 	pid := os.Getpid()
-	startID := processStartIdentity(pid)
+	startID := ownedprocess.StartIdentity(pid)
 	if err := writeSessionMCPHandshakeStatus(rtDir, sessionMCPHandshakeStatus{
 		Server: "ok", Nonce: nonce, PID: pid, ProcessStartIdentity: startID, Ready: false,
 	}); err != nil {

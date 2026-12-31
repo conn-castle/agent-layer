@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestContinueValidatesPromptAndVersionBeforeLaunch(t *testing.T) {
@@ -129,7 +130,7 @@ func TestUnprovenProviderTerminationRetainsRunAndActiveClaim(t *testing.T) {
 	mustNoErr(t, writeRunRecord(run.Dir, &current))
 	run.Record.PID = os.Getpid()
 	run.Record.ProcessGroupID = os.Getpid()
-	run.Record.ProcessStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	if err := finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session, Mode: dispatchModeFresh}, cause); !errors.Is(err, cause) {
 		t.Fatalf("finishDispatchFailure error = %v, want unproven termination failure", err)
 	}

@@ -1,5 +1,6 @@
 // Package ownedprocess runs commands in owned process groups and stops and joins
-// the whole group before its wait returns.
+// the whole group before its wait returns. It also identifies and stops groups
+// recorded by an earlier process.
 package ownedprocess
 
 import (
@@ -22,6 +23,7 @@ const (
 	cleanupAllowance       = time.Second
 	firstObservationDelay  = 5 * time.Millisecond
 	steadyObservationDelay = 250 * time.Millisecond
+	stopPollInterval       = 10 * time.Millisecond
 )
 
 // nextObservationDelay doubles short initial waits up to the steady interval.
@@ -297,6 +299,6 @@ func stopGroup(leader *os.Process, sig syscall.Signal) error {
 		if sig == syscall.SIGKILL && err == nil {
 			signalErr = send()
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(stopPollInterval)
 	}
 }

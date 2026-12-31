@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
@@ -444,7 +446,7 @@ func TestCancelIsIdempotentOnlyForCancelledInvocation(t *testing.T) {
 	run, session := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	for range 2 {
 		result := mustCancel(t, CancelRequest{Root: root, ID: session.Name})
@@ -472,7 +474,7 @@ func TestRunWorkerUnauthorizedOnlySupervisorTerminalizes(t *testing.T) {
 	if current.State != dispatchStateRunning {
 		t.Fatalf("impostor worker terminalized a live run: %q", current.State)
 	}
-	current.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	current.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(filepathForRun(root, current.ID), &current))
 	if err := RunWorker(root, current.ID, bytes.NewReader(nil), "dev"); err == nil {
 		t.Fatal("unauthorized recorded worker reported success")

@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestStartAndContinueExposeImmutableInvocationIDs(t *testing.T) {
@@ -284,7 +286,7 @@ func TestWaitConditionTimeoutReportsConditionMetFalse(t *testing.T) {
 	run, _ := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	result := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
@@ -341,7 +343,7 @@ func TestFailedKillPersistsAttemptAndAllowsRetry(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.PID = proc.Pid
 	run.Record.ProcessGroupID = proc.Pid
-	run.Record.ProcessStartIdentity = processStartIdentity(proc.Pid)
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(proc.Pid)
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := syscall.Kill(proc.Pid, 0); err != nil {
 		t.Fatalf("test process is not alive: %v", err)
@@ -460,7 +462,7 @@ func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
 	run, _ := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -581,7 +583,7 @@ func TestWaitRespectsCancellationWhileRunLockHeld(t *testing.T) {
 	run, _ := newWaitTestRun(t, root)
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -638,7 +640,7 @@ func TestLegacyFenceDoesNotConfirmWhileSubmitterLives(t *testing.T) {
 	run.Record.ProcessGroupID = reaped.Process.Pid
 	run.Record.ProcessStartIdentity = "gone-provider"
 	run.Record.SupervisorPID = os.Getpid()
-	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
+	run.Record.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 	if err := writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record); err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +713,7 @@ func TestCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
 	run.Record.TerminalExitCode = ExitTargetFailure
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
-	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 	run.Record.TerminationAttemptError = "terminate dispatch provider process group"
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	result := mustCancel(t, CancelRequest{Root: root, ID: run.Record.ID})
@@ -947,7 +949,7 @@ func TestMCPCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
 	run.Record.TerminalExitCode = ExitTargetFailure
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
-	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 	run.Record.TerminationAttemptError = "terminate dispatch provider process group"
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session := newMCPTestSession(t, newMCPTestTools(root))

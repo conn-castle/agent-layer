@@ -21,6 +21,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 type captureWriter struct {
@@ -253,7 +254,7 @@ func startFencedProvider(root string, run *dispatchRun, cmd *exec.Cmd, command p
 		started := current
 		started.PID = cmd.Process.Pid
 		started.ProcessGroupID = cmd.Process.Pid
-		started.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
+		started.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 		started.State = dispatchStateRunning
 		started.RecoveryState = recoveryAcceptanceUnknown
 		now = time.Now().UTC()
@@ -308,7 +309,7 @@ func stopUnpublishedProvider(cmd *exec.Cmd, env []string, record RunRecord, prim
 	if isolatedContainerTracked(record) {
 		containerErr = isolatedRunContainers(env, record).RemoveAndVerify()
 	}
-	if !providerProcessGroupDead(record.ProcessGroupID) || containerErr != nil {
+	if !ownedprocess.GroupDead(record.ProcessGroupID) || containerErr != nil {
 		return newUnprovenProviderTerminationError(primary, proofMessage, errors.Join(killErr, waitErr, containerErr))
 	}
 	return primary
@@ -1219,7 +1220,7 @@ func (wait *providerWaitState) observeLeader(startShutdown func()) {
 	if wait.reaped || wait.terminationErr != nil || wait.cmd.Process == nil || wait.cmd.Process.Pid <= 0 {
 		return
 	}
-	if providerProcessGroupReused(wait.leader) {
+	if wait.leader.processGroup().Reused() {
 		wait.abandonIdentityMismatch()
 		return
 	}
@@ -1227,8 +1228,8 @@ func (wait *providerWaitState) observeLeader(startShutdown func()) {
 		_ = wait.reapLeader(startShutdown)
 		return
 	}
-	zombie := processIsZombie(wait.cmd.Process.Pid)
-	if !zombie && !providerProcessGroupDead(wait.leader.ProcessGroupID) {
+	state, _ := ownedprocess.ObservePID(wait.cmd.Process.Pid)
+	if state != ownedprocess.PIDZombie && !ownedprocess.GroupDead(wait.leader.ProcessGroupID) {
 		return
 	}
 	// On Linux an unreaped zombie leader still reserves its process group, so
@@ -1237,7 +1238,7 @@ func (wait *providerWaitState) observeLeader(startShutdown func()) {
 	if wait.terminationErr != nil {
 		return
 	}
-	if providerProcessGroupDead(wait.leader.ProcessGroupID) {
+	if ownedprocess.GroupDead(wait.leader.ProcessGroupID) {
 		wait.terminationDone = nil
 		return
 	}
@@ -1248,7 +1249,7 @@ func (wait *providerWaitState) observeLeader(startShutdown func()) {
 
 func (wait *providerWaitState) reapLeader(startShutdown func()) error {
 	reaped, err := reapOwnedProviderLeader(wait.cmd, wait.leader.ProcessStartIdentity)
-	if errors.Is(err, errProviderGroupIdentityMismatch) {
+	if errors.Is(err, ownedprocess.ErrGroupIdentityMismatch) {
 		wait.abandonIdentityMismatch()
 		return err
 	}
@@ -1260,7 +1261,7 @@ func (wait *providerWaitState) reapLeader(startShutdown func()) error {
 }
 
 func (wait *providerWaitState) abandonIdentityMismatch() {
-	wait.terminationErr = errProviderGroupIdentityMismatch
+	wait.terminationErr = ownedprocess.ErrGroupIdentityMismatch
 	wait.terminationDone = nil
 	releaseUnreapedProvider(wait.cmd)
 	wait.forceClosePipes()

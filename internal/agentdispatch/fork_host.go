@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
@@ -151,9 +152,8 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	// Retire only this host's identity, after its group and container have stopped.
 	// The revision check prevents racing cancellation from being overwritten.
 	r := req.Run.Record
-	if !providerProcessGroupDead(r.ProcessGroupID) {
-		group := ownedProviderProcessGroup{pid: r.PID, pgid: r.ProcessGroupID, start: r.ProcessStartIdentity}
-		if proofErr := group.terminate(providerTerminationGrace); proofErr != nil {
+	if !ownedprocess.GroupDead(r.ProcessGroupID) {
+		if proofErr := r.processGroup().Terminate(providerTerminationGrace); proofErr != nil {
 			return "", newUnprovenProviderTerminationError(err, "stop dispatch fork host", proofErr)
 		}
 	}

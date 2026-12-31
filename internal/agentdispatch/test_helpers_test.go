@@ -18,6 +18,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -256,7 +257,7 @@ func gatedWorker() (*os.File, launchedWorker, error) {
 	if err != nil {
 		return nil, launchedWorker{}, err
 	}
-	return read, launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+	return read, launchedWorker{gate: write, pid: os.Getpid(), startIdentity: ownedprocess.StartIdentity(os.Getpid())}, nil
 }
 
 type capturedWorker struct {
@@ -321,7 +322,7 @@ func runUnprovenTermination(t *testing.T, command providerCommand, prompt []byte
 				var status syscall.WaitStatus
 				_, _ = syscall.Wait4(pid, &status, 0, nil)
 			})
-			group := ownedProviderProcessGroup{pid: record.PID, pgid: record.ProcessGroupID, start: record.ProcessStartIdentity + "-unproven"}
+			group := ownedprocess.Group{PID: record.PID, PGID: record.ProcessGroupID, Start: record.ProcessStartIdentity + "-unproven"}
 			termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
 			if ready != nil {
 				trigger.Go(func() {
@@ -349,8 +350,8 @@ func runUnprovenTermination(t *testing.T, command providerCommand, prompt []byte
 	}
 	requireDispatchExitCode(t, err, ExitTargetFailure)
 	var unproven *unprovenProviderTerminationError
-	if !errors.As(err, &unproven) || !errors.Is(err, errProviderGroupIdentityMismatch) {
-		t.Fatalf("expected unproven termination caused by %v, got %T: %v", errProviderGroupIdentityMismatch, err, err)
+	if !errors.As(err, &unproven) || !errors.Is(err, ownedprocess.ErrGroupIdentityMismatch) {
+		t.Fatalf("expected unproven termination caused by %v, got %T: %v", ownedprocess.ErrGroupIdentityMismatch, err, err)
 	}
 	for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
 		if strings.Contains(err.Error(), forbidden) {

@@ -8,11 +8,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func defaultProviderCommandFactory(name string, args ...string) *exec.Cmd {
@@ -27,48 +27,8 @@ func prepareProviderProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
-func processStartIdentity(pid int) string {
-	if pid <= 0 {
-		return ""
-	}
-	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil { // #nosec G703 -- pid is a positive integer; it cannot introduce path components.
-		if start := procStatStartTime(string(data)); start != "" {
-			return "proc:" + start
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output() // #nosec G204,G702 -- pid is an Agent Layer-owned integer; fixed argv, no shell.
-	if err != nil {
-		return ""
-	}
-	return "ps:" + strings.TrimSpace(string(out))
-}
-
-// procStatStartTime extracts starttime (field 22) from /proc/<pid>/stat. The
-// parenthesized comm field may itself contain spaces or parentheses, so
-// fields are indexed after the last ")": the remainder starts at field 3
-// (state), putting starttime at remainder index 19.
-func procStatStartTime(content string) string {
-	closeParen := strings.LastIndexByte(content, ')')
-	if closeParen == -1 {
-		return ""
-	}
-	fields := strings.Fields(content[closeParen+1:])
-	if len(fields) <= 19 {
-		return ""
-	}
-	return fields[19]
-}
-
-func processIsZombie(pid int) bool {
-	status, _ := observeProcessStatus(pid)
-	return status == processStatusZombie
-}
-
 const (
 	providerTerminationGrace        = time.Second
-	providerKillProofGrace          = 5 * time.Second
 	providerTerminationPollInterval = 10 * time.Millisecond
 	// Darwin's identity probe invokes ps. Pre-terminal observation is slower
 	// there; termination still uses the 10ms poll.
@@ -82,208 +42,12 @@ func providerObservePollInterval() time.Duration {
 	return providerTerminationPollInterval
 }
 
-var (
-	errProviderGroupDead             = errors.New("provider process group is already dead")
-	errProviderGroupIdentityMismatch = errors.New("provider process group ownership identity no longer matches")
-)
-
-type ownedProviderProcessGroup struct {
-	pid   int
-	pgid  int
-	start string
-}
-
-// verifiedProviderProcessGroup returns a process-group capability only when
-// the live leader still has the start identity and process group recorded by
-// Agent Layer. Once verified, the capability remains safe to use if the leader
-// exits during the grace period because its descendants keep that process
-// group ID reserved until they also exit.
-func verifiedProviderProcessGroup(record RunRecord) (ownedProviderProcessGroup, error) {
-	if record.PID <= 0 || record.ProcessGroupID <= 0 || record.ProcessStartIdentity == "" {
-		return ownedProviderProcessGroup{}, errors.New("provider process group has incomplete ownership identity")
-	}
-	group := ownedProviderProcessGroup{pid: record.PID, pgid: record.ProcessGroupID, start: record.ProcessStartIdentity}
-	if err := group.verifyLiveIdentity(); err != nil {
-		return ownedProviderProcessGroup{}, err
-	}
-	return group, nil
-}
-
-func (group ownedProviderProcessGroup) verifyLiveIdentity() error {
-	current := processStartIdentity(group.pid)
-	if current == "" {
-		return fmt.Errorf("read provider process group: %w", syscall.ESRCH)
-	}
-	if current != group.start {
-		return errProviderGroupIdentityMismatch
-	}
-	pgid, err := syscall.Getpgid(group.pid)
-	if err != nil {
-		return fmt.Errorf("read provider process group: %w", err)
-	}
-	if pgid != group.pgid || pgid != group.pid {
-		return fmt.Errorf("%w: pid %d, recorded group %d, live group %d", errProviderGroupIdentityMismatch, group.pid, group.pgid, pgid)
-	}
-	return nil
-}
-
-func providerProcessGroupDead(pgid int) bool {
-	if pgid <= 0 {
-		return true
-	}
-	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
-}
-
-// providerProcessGroupReused proves that a live group leader is a different
-// process. A PID cannot be allocated again while its original process group
-// still reserves that ID. Never signal the new owner's group.
-func providerProcessGroupReused(record RunRecord) bool {
-	if record.PID <= 0 || record.PID != record.ProcessGroupID || record.ProcessStartIdentity == "" {
-		return false
-	}
-	current := processStartIdentity(record.PID)
-	if current == "" || current == record.ProcessStartIdentity {
-		return false
-	}
-	pgid, err := syscall.Getpgid(record.PID)
-	return err == nil && pgid == record.PID
-}
-
-// prepareSignal proves it is still safe to signal this process group.
-// A live leader must match the captured start identity. After that leader
-// becomes a zombie or is reaped, descendants keep the process-group ID
-// reserved until they exit, so a still-live group is safe to signal. A live
-// replacement leader with a different start identity must not be signalled.
-func (group ownedProviderProcessGroup) prepareSignal() error {
-	record := RunRecord{PID: group.pid, ProcessGroupID: group.pgid, ProcessStartIdentity: group.start}
-	if providerProcessGroupReused(record) {
-		return errProviderGroupIdentityMismatch
-	}
-	if providerProcessGroupDead(group.pgid) {
-		return errProviderGroupDead
-	}
-	current := processStartIdentity(group.pid)
-	switch {
-	case current == group.start && current != "":
-		if processIsZombie(group.pid) {
-			return nil
-		}
-		err := group.verifyLiveIdentity()
-		if errors.Is(err, syscall.ESRCH) {
-			// The leader exited between processStartIdentity and Getpgid.
-			if providerProcessGroupDead(group.pgid) {
-				return errProviderGroupDead
-			}
-			if processIsZombie(group.pid) {
-				return nil
-			}
-			if after := processStartIdentity(group.pid); after == "" {
-				return nil
-			} else if after != group.start {
-				return errProviderGroupIdentityMismatch
-			}
-		}
-		return err
-	case current != "":
-		return errProviderGroupIdentityMismatch
-	default:
-		if providerProcessGroupDead(group.pgid) {
-			return errProviderGroupDead
-		}
-		if current := processStartIdentity(group.pid); current != "" && current != group.start {
-			return errProviderGroupIdentityMismatch
-		}
-		return nil
-	}
-}
-
-func (group ownedProviderProcessGroup) signal(sig syscall.Signal) error {
-	if err := group.prepareSignal(); err != nil {
-		if errors.Is(err, errProviderGroupDead) {
-			return nil
-		}
-		return err
-	}
-	if err := syscall.Kill(-group.pgid, sig); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			return nil
-		}
-		return err
-	}
-	return nil
-}
-
-// terminate sends SIGTERM to one verified Agent Layer-owned process group,
-// escalates to SIGKILL after the bounded grace period, and returns only after
-// group death is proven or the bounded post-SIGKILL proof window expires.
-func (group ownedProviderProcessGroup) terminate(grace time.Duration) error {
-	return group.terminateWithProof(grace, providerKillProofGrace)
-}
-
-func (group ownedProviderProcessGroup) terminateWithProof(grace, killProof time.Duration) error {
-	var signalErr error
-	if err := group.signal(syscall.SIGTERM); err != nil {
-		if errors.Is(err, errProviderGroupIdentityMismatch) {
-			return err
-		}
-		// Darwin can report EPERM for a group containing only zombies.
-		// Reaping runs concurrently, so retain the error but still allow the
-		// bounded death-proof window. A signal error alone is not that proof.
-		signalErr = fmt.Errorf("send SIGTERM to provider process group: %w", err)
-	}
-	if providerProcessGroupDead(group.pgid) {
-		return nil
-	}
-	if grace <= 0 {
-		grace = providerTerminationGrace
-	}
-	if killProof <= 0 {
-		killProof = providerKillProofGrace
-	}
-	timer := time.NewTimer(grace)
-	ticker := time.NewTicker(providerTerminationPollInterval)
-	defer timer.Stop()
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			if providerProcessGroupDead(group.pgid) {
-				return nil
-			}
-		case <-timer.C:
-			if providerProcessGroupDead(group.pgid) {
-				return nil
-			}
-			if err := group.signal(syscall.SIGKILL); err != nil {
-				if errors.Is(err, errProviderGroupIdentityMismatch) {
-					return errors.Join(signalErr, err)
-				}
-				signalErr = errors.Join(signalErr, fmt.Errorf("send SIGKILL to provider process group after %s grace: %w", grace, err))
-			}
-			if providerProcessGroupDead(group.pgid) {
-				return nil
-			}
-			proofTimer := time.NewTimer(killProof)
-			defer proofTimer.Stop()
-			for {
-				select {
-				case <-ticker.C:
-					if providerProcessGroupDead(group.pgid) {
-						return nil
-					}
-				case <-proofTimer.C:
-					if providerProcessGroupDead(group.pgid) {
-						return nil
-					}
-					return errors.Join(signalErr, fmt.Errorf("provider process group %d remained live %s after SIGKILL", group.pgid, killProof))
-				}
-			}
-		}
-	}
+func (r RunRecord) processGroup() ownedprocess.Group {
+	return ownedprocess.Group{PID: r.PID, PGID: r.ProcessGroupID, Start: r.ProcessStartIdentity}
 }
 
 type providerTermination struct {
-	group        ownedProviderProcessGroup
+	group        ownedprocess.Group
 	grace        time.Duration
 	done         chan struct{}
 	err          error
@@ -306,7 +70,7 @@ func newStartedProviderTermination(cmd *exec.Cmd, record RunRecord, grace time.D
 	if record.ProcessStartIdentity == "" {
 		return nil, errors.New("started provider process has no durable start identity")
 	}
-	if current := processStartIdentity(record.PID); current != "" && current != record.ProcessStartIdentity {
+	if current := ownedprocess.StartIdentity(record.PID); current != "" && current != record.ProcessStartIdentity {
 		return nil, errors.New("started provider process identity changed before ownership capture")
 	}
 	if pgid, err := syscall.Getpgid(record.PID); err == nil {
@@ -316,8 +80,7 @@ func newStartedProviderTermination(cmd *exec.Cmd, record RunRecord, grace time.D
 	} else if !errors.Is(err, syscall.ESRCH) {
 		return nil, fmt.Errorf("read started provider process group: %w", err)
 	}
-	group := ownedProviderProcessGroup{pid: record.PID, pgid: record.ProcessGroupID, start: record.ProcessStartIdentity}
-	return &providerTermination{group: group, grace: grace, done: make(chan struct{})}, nil
+	return &providerTermination{group: record.processGroup(), grace: grace, done: make(chan struct{})}, nil
 }
 
 func (termination *providerTermination) request() {
@@ -332,7 +95,7 @@ func (termination *providerTermination) request() {
 		if termination.onBeforeStop != nil {
 			termination.onBeforeStop()
 		}
-		termErr := termination.group.terminate(termination.grace)
+		termErr := termination.group.Terminate(termination.grace)
 		if termination.onStop != nil {
 			termErr = errors.Join(termErr, termination.onStop())
 		}
@@ -355,8 +118,8 @@ func (termination *providerTermination) providerStopped() error {
 		<-termination.done
 		return termination.err
 	}
-	if err := termination.group.prepareSignal(); err != nil {
-		if errors.Is(err, errProviderGroupDead) {
+	if err := termination.group.CheckSignal(); err != nil {
+		if errors.Is(err, ownedprocess.ErrGroupDead) {
 			return nil
 		}
 		return err
@@ -402,11 +165,11 @@ func reapOwnedProviderLeader(cmd *exec.Cmd, start string) (bool, error) {
 		return true, nil
 	}
 	pid := cmd.Process.Pid
-	if providerProcessGroupReused(RunRecord{PID: pid, ProcessGroupID: pid, ProcessStartIdentity: start}) {
-		return false, errProviderGroupIdentityMismatch
+	if (ownedprocess.Group{PID: pid, PGID: pid, Start: start}).Reused() {
+		return false, ownedprocess.ErrGroupIdentityMismatch
 	}
-	if current := processStartIdentity(pid); current != "" && start != "" && current != start {
-		return false, errProviderGroupIdentityMismatch
+	if current := ownedprocess.StartIdentity(pid); current != "" && start != "" && current != start {
+		return false, ownedprocess.ErrGroupIdentityMismatch
 	}
 	var (
 		status syscall.WaitStatus

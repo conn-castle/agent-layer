@@ -24,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -964,7 +965,7 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 			<-reaped
 		}
 	})
-	startID := processStartIdentity(sleeper.Process.Pid)
+	startID := ownedprocess.StartIdentity(sleeper.Process.Pid)
 	if startID == "" {
 		t.Fatal("could not capture sleeper start identity")
 	}
@@ -1003,7 +1004,7 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for cancelled session MCP process to be reaped")
 	}
-	if !providerProcessGroupDead(sleeper.Process.Pid) {
+	if !ownedprocess.GroupDead(sleeper.Process.Pid) {
 		t.Fatal("session MCP process group still alive after termination_confirmed")
 	}
 }
@@ -1207,7 +1208,7 @@ func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 	t.Cleanup(func() { _ = zombieCmd.Wait() })
 	waitForProcessZombie(t, zombieCmd.Process.Pid)
 	wrapperPID := os.Getpid()
-	wrapperStart := processStartIdentity(wrapperPID)
+	wrapperStart := ownedprocess.StartIdentity(wrapperPID)
 	zombieRT := registerTestSessionMCPProcess(t, zombieRunDir, "z", wrapperPID, wrapperStart)
 	if err := writeSessionMCPHandshakeStatus(zombieRT, sessionMCPHandshakeStatus{
 		Server:               "z",
@@ -1215,7 +1216,7 @@ func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 		PID:                  wrapperPID,
 		ProcessStartIdentity: wrapperStart,
 		ChildPID:             zombieCmd.Process.Pid,
-		ChildStartIdentity:   processStartIdentity(zombieCmd.Process.Pid),
+		ChildStartIdentity:   ownedprocess.StartIdentity(zombieCmd.Process.Pid),
 		Ready:                true,
 	}); err != nil {
 		t.Fatal(err)
@@ -1238,7 +1239,7 @@ func TestSessionMCPProcessExitsDuringIdentityLookup(t *testing.T) {
 		_ = child.Wait()
 	})
 	pid := child.Process.Pid
-	start := processStartIdentity(pid)
+	start := ownedprocess.StartIdentity(pid)
 	if start == "" {
 		t.Fatal("could not read child start identity")
 	}
@@ -1281,7 +1282,7 @@ func TestCancelTerminatesSurvivingSessionMCPFromRunningState(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadPID := deadCmd.Process.Pid
-	deadStart := processStartIdentity(deadPID)
+	deadStart := ownedprocess.StartIdentity(deadPID)
 	_ = deadCmd.Wait()
 
 	// Spawn a detached live MCP server process group and reap asynchronously
@@ -1292,7 +1293,7 @@ func TestCancelTerminatesSurvivingSessionMCPFromRunningState(t *testing.T) {
 		t.Fatal(err)
 	}
 	sleeperPID := sleeper.Process.Pid
-	sleeperStart := processStartIdentity(sleeperPID)
+	sleeperStart := ownedprocess.StartIdentity(sleeperPID)
 	reaped := make(chan struct{})
 	go func() {
 		defer close(reaped)

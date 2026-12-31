@@ -34,6 +34,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
@@ -225,7 +226,7 @@ exit 7
 	mustNoErr(t, inputErr)
 	require.False(t, drained)
 	require.NotZero(t, <-done)
-	if !providerProcessGroupDead(pid) {
+	if !ownedprocess.GroupDead(pid) {
 		t.Fatalf("child process group %d survived mux close", pid)
 	}
 
@@ -282,7 +283,7 @@ exit 7
 		if hpid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && hpid > 0 {
 			_ = syscall.Kill(-hpid, syscall.SIGKILL)
 			deadline := time.Now().Add(2 * time.Second)
-			for !providerProcessGroupDead(hpid) && time.Now().Before(deadline) {
+			for !ownedprocess.GroupDead(hpid) && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
@@ -297,11 +298,11 @@ exit 7
 	}
 	helperPID, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, helperPIDFile)))
 	mustNoErr(t, err)
-	if providerProcessGroupDead(helperPID) {
+	if ownedprocess.GroupDead(helperPID) {
 		t.Fatalf("expected separate-pgid helper %d to remain alive holding inherited fds", helperPID)
 	}
 	stopInherited()
-	if providerProcessGroupDead(helperPID) {
+	if ownedprocess.GroupDead(helperPID) {
 		t.Fatalf("expected separate-pgid helper %d to still be alive after bounded shutdown", helperPID)
 	}
 
@@ -714,7 +715,7 @@ case "$1" in
 esac
 `, dockerLog, liveMarker, hangMarker, failRM, swapMarker))
 	t.Setenv("PATH", fakeDocker+string(os.PathListSeparator)+os.Getenv("PATH"))
-	serve, _, err := isolatedMuseServeCommand(t.Context(), cmd, root)
+	serve, _, err := isolatedMuseServeCommand(cmd, root)
 	mustNoErr(t, err)
 	created := readTestFile(t, dockerLog)
 	for _, want := range []string{
@@ -861,7 +862,7 @@ esac
 	mustNoErr(t, err)
 	record.LaunchFenced = true
 	mustNoErr(t, writeRunRecord(launch.RunDir, &record))
-	_, _, err = isolatedMuseServeCommand(t.Context(), cmd, root)
+	_, _, err = isolatedMuseServeCommand(cmd, root)
 	require.ErrorContains(t, err, "launch is fenced")
 	require.Equal(t, 5, strings.Count(readTestFile(t, dockerLog), "create "))
 }
@@ -1516,7 +1517,7 @@ esac
 		return s, home
 	}
 	dead, deadHome := seedingFork(99999999, "dead-launcher")
-	_, liveHome := seedingFork(os.Getpid(), processStartIdentity(os.Getpid()))
+	_, liveHome := seedingFork(os.Getpid(), ownedprocess.StartIdentity(os.Getpid()))
 	mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
 	require.NoDirExists(t, deadHome)
 	_, err = loadSession(root, dead.Name)

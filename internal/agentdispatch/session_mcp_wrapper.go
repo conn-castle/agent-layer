@@ -22,6 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 const (
@@ -70,7 +71,7 @@ func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath s
 				Server:               serverName,
 				Nonce:                specNonce,
 				PID:                  os.Getpid(),
-				ProcessStartIdentity: processStartIdentity(os.Getpid()),
+				ProcessStartIdentity: ownedprocess.StartIdentity(os.Getpid()),
 				Failed:               true,
 				Error:                safeReason,
 			})
@@ -211,23 +212,23 @@ func checkSessionMCPHandshakesReady(runDir string, servers []string, expectedNon
 }
 
 func verifySessionMCPProcessLive(pid int, startIdentity, serverName, role string) error {
-	ownership, err := ownershipForIdentity(pid, startIdentity)
-	if ownership == ownershipOwned {
+	ownership, err := ownedprocess.ObserveOwnership(pid, startIdentity)
+	if ownership == ownedprocess.OwnershipOwned {
 		// The process may have exited while its start identity was read.
-		var status string
-		status, err = processAlive(pid)
-		switch status {
-		case processStatusAlive:
+		var state ownedprocess.PIDState
+		state, err = ownedprocess.ObservePID(pid)
+		switch state {
+		case ownedprocess.PIDAlive:
 			return nil
-		case processStatusDead:
-			ownership = ownershipDead
+		case ownedprocess.PIDDead, ownedprocess.PIDZombie:
+			ownership = ownedprocess.OwnershipDead
 		}
 	}
 	subject := fmt.Sprintf("session MCP server %q", serverName)
 	if role != "" {
 		subject += " " + role
 	}
-	if ownership == ownershipDead {
+	if ownership == ownedprocess.OwnershipDead {
 		return fmt.Errorf("%s exited before inference started", subject)
 	}
 	if err != nil {
@@ -276,7 +277,7 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 		Server:               serverName,
 		Nonce:                nonce,
 		PID:                  pid,
-		ProcessStartIdentity: processStartIdentity(pid),
+		ProcessStartIdentity: ownedprocess.StartIdentity(pid),
 	}
 	// Reset any stale handshake file for this server immediately on startup.
 	_ = writeSessionMCPHandshakeStatus(rtDir, status)
@@ -308,7 +309,7 @@ func runSessionMCPServerWithHandshake(rtDir, serverName, nonce, resolvedBinary s
 	}
 	_ = childStdoutW.Close()
 	status.ChildPID = cmd.Process.Pid
-	status.ChildStartIdentity = processStartIdentity(cmd.Process.Pid)
+	status.ChildStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 	_ = writeSessionMCPHandshakeStatus(rtDir, status)
 
 	const childShutdownGrace = 2 * time.Second
@@ -462,7 +463,7 @@ func registerSessionMCPProcess(rtDir string, serverName string) error {
 				return mcpprocs.Process{}, wrapExitError(ExitTargetFailure, "isolate session MCP process group", err)
 			}
 		}
-		startIdentity := processStartIdentity(pid)
+		startIdentity := ownedprocess.StartIdentity(pid)
 		if startIdentity == "" {
 			return mcpprocs.Process{}, exitError(ExitTargetFailure, "capture session MCP process start identity")
 		}
@@ -512,29 +513,20 @@ func terminateSessionMCPProcess(proc mcpprocs.Process, grace time.Duration) erro
 	if proc.PID <= 0 || proc.ProcessGroupID <= 0 || proc.PID != proc.ProcessGroupID || proc.ProcessStartIdentity == "" {
 		return fmt.Errorf("session MCP server %q has invalid process group ownership identity", proc.Server)
 	}
-	record := RunRecord{
-		PID:                  proc.PID,
-		ProcessGroupID:       proc.ProcessGroupID,
-		ProcessStartIdentity: proc.ProcessStartIdentity,
-	}
-	if providerProcessGroupReused(record) {
+	group := ownedprocess.Group{PID: proc.PID, PGID: proc.ProcessGroupID, Start: proc.ProcessStartIdentity}
+	if group.Reused() {
 		return nil
 	}
-	if providerProcessGroupDead(proc.ProcessGroupID) && processProvenDead(proc.PID, proc.ProcessStartIdentity) {
+	if ownedprocess.GroupDead(proc.ProcessGroupID) && ownedprocess.ProvenDead(proc.PID, proc.ProcessStartIdentity) {
 		return nil
 	}
-	group := ownedProviderProcessGroup{
-		pid:   proc.PID,
-		pgid:  proc.ProcessGroupID,
-		start: proc.ProcessStartIdentity,
-	}
-	if err := group.terminate(grace); err != nil {
-		if errors.Is(err, errProviderGroupIdentityMismatch) && providerProcessGroupReused(record) {
+	if err := group.Terminate(grace); err != nil {
+		if errors.Is(err, ownedprocess.ErrGroupIdentityMismatch) && group.Reused() {
 			return nil
 		}
 		return fmt.Errorf("terminate session MCP server %q (pgid %d): %w", proc.Server, proc.ProcessGroupID, err)
 	}
-	if !providerProcessGroupDead(proc.ProcessGroupID) && !providerProcessGroupReused(record) {
+	if !ownedprocess.GroupDead(proc.ProcessGroupID) && !group.Reused() {
 		return fmt.Errorf("session MCP server %q (pgid %d) remained live after termination", proc.Server, proc.ProcessGroupID)
 	}
 	return nil
@@ -564,18 +556,13 @@ func trySessionMCPProcessesStoppedAndFenced(runDir string, fence bool) bool {
 		if proc.PID <= 0 || proc.ProcessGroupID <= 0 || proc.PID != proc.ProcessGroupID || proc.ProcessStartIdentity == "" {
 			return false
 		}
-		record := RunRecord{
-			PID:                  proc.PID,
-			ProcessGroupID:       proc.ProcessGroupID,
-			ProcessStartIdentity: proc.ProcessStartIdentity,
-		}
-		if providerProcessGroupReused(record) {
+		if (ownedprocess.Group{PID: proc.PID, PGID: proc.ProcessGroupID, Start: proc.ProcessStartIdentity}).Reused() {
 			continue
 		}
-		if !providerProcessGroupDead(proc.ProcessGroupID) {
+		if !ownedprocess.GroupDead(proc.ProcessGroupID) {
 			return false
 		}
-		if !processProvenDead(proc.PID, proc.ProcessStartIdentity) {
+		if !ownedprocess.ProvenDead(proc.PID, proc.ProcessStartIdentity) {
 			return false
 		}
 	}

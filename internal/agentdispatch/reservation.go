@@ -12,6 +12,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
 
@@ -725,7 +726,7 @@ func claimContinuationReservationWithMaxDepth(ctx context.Context, root string, 
 				next := *r
 				launch(&next, session, prevRun)
 				next.LauncherPID = os.Getpid()
-				next.LauncherStartIdentity = processStartIdentity(next.LauncherPID)
+				next.LauncherStartIdentity = ownedprocess.StartIdentity(next.LauncherPID)
 				now := time.Now().UTC()
 				expireReservation(r, now)
 				if r.State == dispatchStateReserved {
@@ -828,7 +829,7 @@ func claimReservation(ctx context.Context, root string, id string, launch func(*
 		current.RecoveryState = recoveryRetrySafe
 		current.StartedAt = now
 		current.LauncherPID = os.Getpid()
-		current.LauncherStartIdentity = processStartIdentity(os.Getpid())
+		current.LauncherStartIdentity = ownedprocess.StartIdentity(os.Getpid())
 		claimed = true
 		return nil
 	})

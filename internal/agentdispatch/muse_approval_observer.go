@@ -68,27 +68,13 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		return nil, errors.New("muse approval observer requires a Muse command with a session ID")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd, release, err := newMuseServeCommand(ctx, command, root)
+	cmd, release, err := newMuseServeCommand(command, root)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("prepare Muse approval observer: %w", err)
 	}
-	// Bound Wait after the host exits or is killed: orphaned host children can
-	// keep the observer pipes open, and without this the error-path wait below
-	// hangs the same way the handshake once did. This complements the explicit
-	// pipe closes on the readiness-timeout path.
-	cmd.WaitDelay = providerShutdownGrace
-	stdin, err := cmd.StdinPipe()
+	stdin, stdout, wait, err := startMuseHost(ctx, cmd)
 	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("open Muse approval observer stdin: %w", err), release())
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return nil, errors.Join(fmt.Errorf("open Muse approval observer stdout: %w", err), release())
-	}
-	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, errors.Join(fmt.Errorf("start Muse approval observer: %w", err), release())
 	}
@@ -110,7 +96,9 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 			// when the protocol has reached a terminal finding or failure.
 			cancel()
 		}
-		waitErr := cmd.Wait()
+		waitErr := wait()
+		_ = stdin.Close()
+		_ = stdout.Close()
 		releaseErr := release()
 		switch {
 		case stopped:
@@ -133,9 +121,9 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		}
 	case <-time.After(museObserverReadyTimeout):
 		cancel()
-		// Close the pipes as well as killing the host: orphaned host
-		// children can keep the pipe write ends open, which would leave
-		// the goroutine blocked in Decode and wait() hung in turn.
+		// Close the pipes as well as stopping the host: a descendant that
+		// left its process group can keep the pipe write ends open, which would
+		// leave the goroutine blocked in Decode and wait() hung in turn.
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = observer.wait()

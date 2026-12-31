@@ -46,6 +46,15 @@ func TestParseProcStat(t *testing.T) {
 	}
 }
 
+func TestParseProcStatStartTime(t *testing.T) {
+	const rest = " S 1 456 456 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 777 123456 0"
+	for _, comm := range []string{"(codex)", "(tmux: server)", "(a) (b)"} {
+		if _, _, _, start, ok := parseProcStat("123 " + comm + rest); !ok || start != "777" {
+			t.Errorf("comm %q: start = %q, %t", comm, start, ok)
+		}
+	}
+}
+
 // TestProcProcessLive covers a zombie main thread with a live thread, stopped
 // threads, vanished tasks, and unobservable relevant tasks using a fake /proc.
 func TestProcProcessLive(t *testing.T) {

@@ -3,9 +3,14 @@
 package ownedprocess
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,6 +30,19 @@ func pidLive(pid int) (bool, error) {
 		return false, syscall.ESRCH
 	}
 	return anyLive(procs, nil), nil
+}
+
+// startIdentity reads ps rather than P_starttime. Recorded identities hold the
+// locale-dependent ps text, and any other form would make a live process that
+// another al version recorded look like a reused PID.
+func startIdentity(pid int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output() // #nosec G204 -- numeric PID; fixed argv, no shell.
+	if err != nil {
+		return ""
+	}
+	return "ps:" + strings.TrimSpace(string(out))
 }
 
 // RetainChildProcesses is a no-op on Darwin, which has no child subreaper.

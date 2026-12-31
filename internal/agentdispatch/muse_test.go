@@ -16,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestMuseReducerUsesLinkedRootTerminal(t *testing.T) {
@@ -147,7 +148,7 @@ while :; do sleep 1; done
 	if !strings.Contains(err.Error(), "waiting for human approval approval-1 for tool bash") {
 		t.Fatalf("dispatch error = %v", err)
 	}
-	if !providerProcessGroupDead(run.Record.ProcessGroupID) {
+	if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 		t.Fatalf("provider process group %d remained live after approval failure", run.Record.ProcessGroupID)
 	}
 }

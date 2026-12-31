@@ -8,6 +8,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 type agentLayerBuildIdentity struct {
@@ -55,7 +56,7 @@ type providerLifecycleSnapshot struct {
 	PendingWorkflow      bool                    `json:"pending_workflow"`
 	LeaderReaped         bool                    `json:"leader_reaped"`
 	LeaderReapedKnown    bool                    `json:"leader_reaped_known"`
-	LeaderObservation    string                  `json:"leader_observation"`
+	LeaderObservation    ownedprocess.PIDState   `json:"leader_observation"`
 	ExitStatus           string                  `json:"exit_status,omitempty"`
 	GroupProof           string                  `json:"group_proof,omitempty"`
 	GroupObservation     string                  `json:"group_observation"`
@@ -78,20 +79,20 @@ type providerLifecycleSnapshot struct {
 	Build                agentLayerBuildIdentity `json:"agent_layer_build"`
 }
 
-func processStatus(pid int, start string) string {
+func processStatus(pid int, start string) ownedprocess.PIDState {
 	if pid <= 0 || start == "" {
-		return statusUnknown
+		return ownedprocess.PIDUnknown
 	}
-	current := processStartIdentity(pid)
+	current := ownedprocess.StartIdentity(pid)
 	if current != "" && current != start {
-		return processStatusDead
+		return ownedprocess.PIDDead
 	}
-	status, _ := observeProcessStatus(pid)
+	state, _ := ownedprocess.ObservePID(pid)
 	if current == "" {
-		if status == processStatusDead || status == processStatusZombie {
-			return processStatusDead
+		if state == ownedprocess.PIDDead || state == ownedprocess.PIDZombie {
+			return ownedprocess.PIDDead
 		}
-		return statusUnknown
+		return ownedprocess.PIDUnknown
 	}
-	return status
+	return state
 }

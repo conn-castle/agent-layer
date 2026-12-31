@@ -37,9 +37,6 @@ const (
 	dispatchModeResume     = dispatchcontract.ModeResume
 	dispatchModeFork       = dispatchcontract.ModeFork
 	statusUnknown          = "unknown"
-	processStatusAlive     = "alive"
-	processStatusDead      = "dead"
-	processStatusZombie    = "zombie"
 	providerVersionTimeout = 10 * time.Second
 	maxRetainedAnswerBytes = 256 * 1024 * 1024
 	// claudePrintBackgroundWaitCeilingEnv removes headless Claude's wait limit

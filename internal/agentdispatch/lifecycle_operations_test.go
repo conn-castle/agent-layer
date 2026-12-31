@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestReconcileDoesNotTerminalizeRunWithUnprovableOwnership(t *testing.T) {
@@ -154,7 +156,7 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 	run.Record.State = dispatchStateRunning
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
-	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
+	run.Record.ProcessStartIdentity = ownedprocess.StartIdentity(cmd.Process.Pid)
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	waitStarted = true
 	go func() { waitDone <- cmd.Wait() }()
@@ -166,8 +168,8 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 		t.Fatalf("cancelled record = %#v", record)
 	}
 	retainedDuringGrace := mustLoadSession(t, root, session.Name)
-	ownership, err := ownershipForIdentity(record.PID, record.ProcessStartIdentity)
-	if retainedDuringGrace.ActiveRunID != run.Record.ID || err != nil || ownership != ownershipOwned {
+	ownership, err := ownedprocess.ObserveOwnership(record.PID, record.ProcessStartIdentity)
+	if retainedDuringGrace.ActiveRunID != run.Record.ID || err != nil || ownership != ownedprocess.OwnershipOwned {
 		t.Fatalf("cancel released a claim during the graceful shutdown window: session = %#v, record = %#v", retainedDuringGrace, record)
 	}
 	select {

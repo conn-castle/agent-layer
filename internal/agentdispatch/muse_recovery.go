@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
@@ -146,27 +147,56 @@ func readMuseRecoveryBaseline(command providerCommand, root string, read museBas
 
 // newMuseServeCommand returns an unstarted `muse serve` for the dispatch,
 // attached to a freshly created offline helper container when the dispatch is
-// isolated. Cancelling ctx kills the started process; release removes any
-// helper container after it exits.
-func newMuseServeCommand(ctx context.Context, command providerCommand, root string) (*exec.Cmd, func() error, error) {
+// isolated. Run it with startMuseHost; release removes any helper container
+// after it exits.
+func newMuseServeCommand(command providerCommand, root string) (*exec.Cmd, func() error, error) {
 	if command.Isolated != nil {
-		return isolatedMuseServeCommand(ctx, command, root)
+		return isolatedMuseServeCommand(command, root)
 	}
 	// #nosec G204 -- command.Path is the already resolved, version-checked Muse binary.
-	cmd := exec.CommandContext(ctx, command.Path, "serve")
+	//nolint:noctx // ownedprocess.Start owns cancellation while retaining the leader until cleanup.
+	cmd := exec.Command(command.Path, "serve")
 	cmd.Dir = command.WorkDir
 	if cmd.Dir == "" {
 		cmd.Dir = root
 	}
 	cmd.Env = command.Env
+	// Muse's launcher updates in the background, and stopping the host's group
+	// would kill that update. Leave updates to the provider itself.
+	cmd.Env = append(cmd.Environ(), "MUSE_NO_AUTO_UPDATE=1")
 	return cmd, func() error { return nil }, nil
+}
+
+// startMuseHost starts a `muse serve` host whose process group stops when ctx
+// ends or the host exits. The caller closes both pipes. They are not exec's own
+// pipes, which are closed once the host exits: a read must then see its
+// remaining output and EOF, not a pipe closed on this side.
+func startMuseHost(ctx context.Context, cmd *exec.Cmd) (stdin, stdout *os.File, wait func() error, err error) {
+	hostIn, stdin, err := os.Pipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer func() { _ = hostIn.Close() }()
+	stdout, hostOut, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, nil, nil, err
+	}
+	defer func() { _ = hostOut.Close() }()
+	cmd.Stdin, cmd.Stdout = hostIn, hostOut
+	wait, err = ownedprocess.Start(ctx, cmd)
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return nil, nil, nil, err
+	}
+	return stdin, stdout, wait, nil
 }
 
 func readMuseRecoveryBaselineOnce(command providerCommand, root string, read museBaselineRead) (baseline *museRecoveryBaseline, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), read.timeout)
 	defer cancel()
-	// The deadline is enforced by the watcher goroutine and Kill below, not by this context.
-	cmd, release, err := newMuseServeCommand(context.Background(), command, root)
+	cmd, release, err := newMuseServeCommand(command, root)
 	if err != nil {
 		return nil, err
 	}
@@ -182,18 +212,16 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 		defer func() { _ = stderr.Close() }()
 		cmd.Stderr = stderr
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
+	// The deadline must not stop the host itself: its EOF could then arrive
+	// before the watcher closes the pipes and look like the host's own exit.
+	hostCtx, stopHost := context.WithCancel(context.Background())
+	defer stopHost()
 	started := time.Now()
-	if err := cmd.Start(); err != nil {
+	stdin, stdout, wait, err := startMuseHost(hostCtx, cmd)
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = stdin.Close(); _ = stdout.Close() }()
 	// On the deadline, close both protocol pipes even if a host descendant
 	// keeps them open. Only an I/O failed by that close is a timeout; an EOF
 	// that arrived first is a host that exited on its own.
@@ -215,25 +243,19 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 	timedOut := deadlineClosed.Load() && errors.Is(err, os.ErrClosed)
 	elapsed := time.Since(started).Round(time.Millisecond)
 	_ = stdin.Close()
-	waited := make(chan struct{})
-	go func() {
-		defer close(waited)
-		_ = cmd.Wait()
-	}()
-	exited := false
 	if err != nil && !timedOut && isMuseTransportError(err) {
 		// A host that closed its pipes is likely exiting; keep its exit status.
-		select {
-		case <-waited:
-			exited = true
-		case <-time.After(museHostExitGrace):
-		}
+		defer time.AfterFunc(museHostExitGrace, stopHost).Stop()
+	} else {
+		stopHost()
 	}
-	if !exited {
-		_ = cmd.Process.Kill()
-		<-waited
-	}
+	waitErr := wait()
 	if err == nil {
+		// This read stopped the host itself, so only a failed stop is reported.
+		var cleanupErr *ownedprocess.CleanupError
+		if errors.As(waitErr, &cleanupErr) {
+			return nil, cleanupErr
+		}
 		return baseline, nil
 	}
 	step := "the recovery baseline query"
@@ -248,8 +270,11 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 	if isMuseTransportError(err) {
 		// Report the host's own exit code; a kill by this read's cleanup is not one.
 		status := ""
-		if state := cmd.ProcessState; state != nil && state.Exited() {
-			status = fmt.Sprintf(" (exit status %d)", state.ExitCode())
+		var exitErr *exec.ExitError
+		if waitErr == nil {
+			status = " (exit status 0)"
+		} else if errors.As(waitErr, &exitErr) && exitErr.Exited() {
+			status = fmt.Sprintf(" (exit status %d)", exitErr.ExitCode())
 		}
 		return nil, fmt.Errorf("muse serve stopped before answering %s after %s%s: %w%s", step, elapsed, status, err, detail)
 	}

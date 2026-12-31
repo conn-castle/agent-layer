@@ -13,6 +13,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
 func TestStateRejectsMalformedMappingsAndRecords(t *testing.T) {
@@ -252,7 +253,7 @@ func TestDispatchSessionRetentionPrunesOnlyExpiredInactiveMappings(t *testing.T)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: runtimeSessionID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: runtimeSessionID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: ownedprocess.StartIdentity(os.Getpid())}); err != nil {
 		t.Fatalf("write active run: %v", err)
 	}
 	cancelledRunDir := filepath.Join(dispatchRunPath(root), cancelledRunID)
@@ -636,7 +637,7 @@ func TestReserveSessionReportsClassifiedExhaustionForActiveAndRetainedOccupants(
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: ownedprocess.StartIdentity(os.Getpid())}); err != nil {
 		t.Fatalf("write active run: %v", err)
 	}
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
@@ -677,7 +678,7 @@ func TestReserveSessionActiveOnlyExhaustionDoesNotRecommendShorteningRetention(t
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)
 	}
-	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: processStartIdentity(os.Getpid())}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: ownedprocess.StartIdentity(os.Getpid())}); err != nil {
 		t.Fatalf("write active run: %v", err)
 	}
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)

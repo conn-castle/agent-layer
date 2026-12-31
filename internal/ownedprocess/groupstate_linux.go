@@ -43,15 +43,32 @@ func RetainChildProcesses() (func() error, error) {
 }
 
 func pidLive(pid int) (bool, error) {
-	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
+	state, _, err := readProcStat(pid)
 	if err != nil {
-		return false, fmt.Errorf("observe process %d (requires /proc): %w", pid, err)
-	}
-	statPID, state, _, _, ok := parseProcStat(string(content))
-	if !ok || statPID != pid {
-		return false, fmt.Errorf("observe process %d: malformed stat", pid)
+		return false, err
 	}
 	return procProcessLive("/proc", pid, state)
+}
+
+// startIdentity is the start time in clock ticks since boot.
+func startIdentity(pid int) string {
+	_, start, err := readProcStat(pid)
+	if err != nil || start == "" {
+		return ""
+	}
+	return "proc:" + start
+}
+
+func readProcStat(pid int) (state byte, start string, err error) {
+	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")) // #nosec G304 -- /proc path built from a numeric PID.
+	if err != nil {
+		return 0, "", fmt.Errorf("observe process %d (requires /proc): %w", pid, err)
+	}
+	statPID, state, _, start, ok := parseProcStat(string(content))
+	if !ok || statPID != pid {
+		return 0, "", fmt.Errorf("observe process %d: malformed stat", pid)
+	}
+	return state, start, nil
 }
 
 // groupState observes the leader and its original group without reaping.
