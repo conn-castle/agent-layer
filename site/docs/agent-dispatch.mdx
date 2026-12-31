@@ -212,6 +212,8 @@ al dispatch cancel <handle-or-invocation-id>
 
 Every successful CLI command writes exactly one JSON object to standard output. Diagnostics go to standard error.
 
+The background worker writes its own diagnostics to `.agent-layer/state/runs/<invocation_id>/worker.log`, for CLI and MCP calls alike. With `local_config_dir = true`, check it for a warning that an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` redirected provider storage away from the repository.
+
 A typical CLI flow looks like this:
 
 ```bash

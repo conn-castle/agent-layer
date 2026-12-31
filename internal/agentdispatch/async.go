@@ -807,7 +807,8 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 		Root: root, WorkDir: workDir, Project: project, Target: target,
 		Version: record.ProviderVersion, ALVersion: alVersion, Prompt: request.Prompt, Mode: request.Mode,
 		Run: &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}, Session: session,
-		Stdout: io.Discard, Stderr: io.Discard, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
+		// launchDetachedWorker redirects this process's stderr to worker.log.
+		Stdout: io.Discard, Stderr: os.Stderr, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
 		Model: request.Model, Effort: request.Effort, TargetPinned: request.TargetPinned, Skill: request.Skill,
 	})
 }

@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Fixed
+- Host Agent Dispatch now records a warning in the invocation's `worker.log` when an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` overrides `local_config_dir = true`. Other worker diagnostics, such as provider version warnings, are recorded there too.
 - Editing a skill import's selectors, or a managed Codex setting, now keeps a comment that follows a multi-line value.
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.

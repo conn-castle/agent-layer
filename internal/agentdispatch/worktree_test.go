@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -50,6 +52,7 @@ enabled = true
 local_config_dir = true
 [agents.muse]
 enabled = true
+local_config_dir = true
 [agents.vscode]
 enabled = false
 [agents.copilot_cli]
@@ -245,6 +248,35 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 		if err := Output(OutputRequest{Root: mainDir, ID: h, Artifact: "final_answer", Stdout: &bytes.Buffer{}}); err != nil {
 			t.Fatalf("Output(%s) after remove: %v", h, err)
 		}
+	}
+}
+
+func TestDetachedWorkerLogsProviderHomeOverride(t *testing.T) {
+	root, _, binDir, homeDir, xdgDir := setupWorktreeDispatchFixture(t)
+	t.Setenv("PATH", testPath(binDir))
+	writeTestFile(t, filepath.Join(xdgDir, "muse", "auth.json"), "{}", 0o600)
+	launchWorker, waitForWorkers := trackWorktreeDispatchWorkers(t)
+	for _, p := range []struct{ agent, body, key, local string }{
+		{AgentClaude, stubClaudeOK, "CLAUDE_CONFIG_DIR", ".claude-config"},
+		{AgentCodex, stubCodexOK, "CODEX_HOME", ".codex"},
+		{AgentGrok, antigravityStructuredOK, "GROK_HOME", ".grok-config"},
+		{AgentMuse, stubMuseOK, "MUSE_SESSIONS_DIR", ".muse-data/muse/sessions"},
+	} {
+		t.Run(p.agent, func(t *testing.T) {
+			writeDispatchProviderStub(t, binDir, p.agent, p.body)
+			foreign := t.TempDir()
+			// Grok refuses to start in a folder its selected home does not trust.
+			writeTestFile(t, filepath.Join(foreign, "trusted_folders.toml"), fmt.Sprintf("[folders.%q]\ntrusted = true\ndecided_at = 1\n", testutil.PhysicalPath(t, root)), 0o600)
+			t.Setenv(p.key, foreign)
+			res := mustStart(t, StartOptions{
+				Root: root, Agent: p.agent, Prompt: "hello", launchWorker: launchWorker,
+				Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", p.key+"="+foreign),
+			})
+			waitForWorkers()
+			log := readTestFile(t, filepath.Join(filepathForRun(root, res.InvocationID), workerLogFile))
+			require.Contains(t, log, fmt.Sprintf("Warning: %s is set to %s; expected %s\n", p.key, foreign, filepath.Join(root, p.local)))
+			require.Equal(t, dispatchStateCompleted, mustLoadRun(t, root, res.InvocationID).State)
+		})
 	}
 }
 
