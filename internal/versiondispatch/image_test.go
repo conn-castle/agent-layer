@@ -223,6 +223,23 @@ func TestImageHandoffReusesOnlyVerifiedEntries(t *testing.T) {
 	}
 }
 
+// A umask can leave a new temporary file unreadable by its owner.
+func TestImageHandoffWithOwnerReadMasked(t *testing.T) {
+	f := newImageHandoffFixture(t, "1.2.3")
+	sys := f.system()
+	sys.CreateTempFunc = func(dir, pattern string) (*os.File, error) {
+		tmp, err := os.CreateTemp(dir, pattern)
+		if err == nil {
+			err = tmp.Chmod(0o200)
+		}
+		return tmp, err
+	}
+	err := maybeExecWithOptions(t.Context(), sys, []string{"al"}, "1.2.3", f.root, execOptions{
+		runningImage: func() (string, string, error) { return f.source, f.running, nil },
+	})
+	require.ErrorIs(t, err, ErrDispatched, f.stderr.String())
+}
+
 func TestImageHandoffFailureRunsInPlace(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

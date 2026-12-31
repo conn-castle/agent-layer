@@ -214,11 +214,12 @@ func writeVerifiedExecutable(sys System, path string, write func(tmp *os.File) e
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf(messages.DispatchCloseTempFileFmt, err)
 	}
-	if err := verify(tmpName); err != nil {
-		return err
-	}
+	// Chmod first: a restrictive umask can leave the file unreadable to verify.
 	if err := sys.Chmod(tmpName, 0o755); err != nil {
 		return fmt.Errorf(messages.DispatchChmodCachedBinaryFmt, err)
+	}
+	if err := verify(tmpName); err != nil {
+		return err
 	}
 	if err := sys.Rename(tmpName, path); err != nil {
 		return fmt.Errorf(messages.DispatchMoveCachedBinaryFmt, err)
