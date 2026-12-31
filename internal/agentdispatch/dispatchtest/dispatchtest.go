@@ -21,6 +21,22 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
+// ClaudeHandshake makes a shell stub answer Claude's startup requests until
+// the prompt arrives in $prompt. It reports $mcp, by default one connected
+// server named fixture. AL_TEST_CLAUDE_STARTUP is run before each reply.
+const ClaudeHandshake = `
+[ -n "${mcp:-}" ] || mcp='{"name":"fixture","status":"connected"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"control_request"'*)
+      eval "${AL_TEST_CLAUDE_STARTUP:-}"
+      reply=${line#*'"request_id":"'}
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[%s]}}}\n' "${reply%%'"'*}" "$mcp" ;;
+    *) prompt=${line#*'"content":"'}; prompt=$(printf '%b' "${prompt%%'","role"'*}"); break ;;
+  esac
+done
+`
+
 // RepoConfig selects the config values a fixture repository varies.
 type RepoConfig struct {
 	AntigravityModel             string

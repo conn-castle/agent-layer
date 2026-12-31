@@ -122,10 +122,10 @@ func TestClaudeResumeKeepsFreshTargetAfterConfigurationChanges(t *testing.T) {
 	}, name); err != nil {
 		t.Fatalf("continue Claude dispatch: %v", err)
 	}
-	assertFileContains(t, logPath, "ARG_7=--model")
-	assertFileContains(t, logPath, "ARG_8=fable")
-	assertFileContains(t, logPath, "ARG_9=--effort")
-	assertFileContains(t, logPath, "ARG_10=medium")
+	assertFileContains(t, logPath, "ARG_9=--model")
+	assertFileContains(t, logPath, "ARG_10=fable")
+	assertFileContains(t, logPath, "ARG_11=--effort")
+	assertFileContains(t, logPath, "ARG_12=medium")
 	assertFileDoesNotContain(t, logPath, "opus")
 	assertFileDoesNotContain(t, logPath, "high")
 }

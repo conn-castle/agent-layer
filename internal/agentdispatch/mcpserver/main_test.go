@@ -109,7 +109,7 @@ while [ "$#" -gt 0 ]; do
  case "$1" in --session-id) id=$2;; --resume) id=${id:-$2};; esac
  shift
 done
-turn=$(cat)
+`+dispatchtest.ClaudeHandshake+`turn=$prompt
 printf '{"type":"assistant","session_id":"%s","uuid":"%s","message":{"content":[{"type":"text","text":"done"}]}}\n' "$id" "$turn"
 case "$args" in *--fork-session*) turn="fork $turn";; esac
 printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s","model_usage_since_last_result":{"claude-opus-5-5":{"inputTokens":17,"outputTokens":23,"costUSD":0.25}}}\n' "$id" "$turn"

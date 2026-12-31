@@ -176,8 +176,10 @@ const (
 	eventComplete     = "complete"
 	eventFailure      = "failure"
 	eventContinuation = "continuation"
-	museRootLinked    = "session.run.linked"
-	museSessionRead   = "session/read"
+	// eventHandoff precedes a prompt sent without a confirmed session.
+	eventHandoff    = "handoff"
+	museRootLinked  = "session.run.linked"
+	museSessionRead = "session/read"
 
 	museRecoveredRoot = "session/read_after_launch"
 	museRunStreamKind = "run"
@@ -381,7 +383,7 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+	args := []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
 		args = append(args, "--forward-subagent-text")
 	}
@@ -904,7 +906,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	case jsonResultKey:
 		isErr, _ := fields["is_error"].(bool)
 		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
-		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && len(claude.Denials) == 0 && turnsOK &&
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == claudeSuccessSubtype && len(claude.Denials) == 0 && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
 		if rejected {
 			events[0].preExecutionRejection = true
@@ -1279,11 +1281,28 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	return events
 }
 
+// claudeSessionMCPFailure explains why a required session server is unusable,
+// or returns an empty string if it is connected.
+func claudeSessionMCPFailure(name string, servers []claudeMCPServerStatus) string {
+	i := slices.IndexFunc(servers, func(s claudeMCPServerStatus) bool { return s.Name == name })
+	if i < 0 {
+		return fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude's MCP servers); check the server command and configuration", name)
+	}
+	if servers[i].Status == claudeMCPConnected {
+		return ""
+	}
+	status := fmt.Sprintf("status: %q", servers[i].Status)
+	if servers[i].Error != "" {
+		status += ", error: " + servers[i].Error
+	}
+	return fmt.Sprintf("Claude session MCP server %q failed to start (%s); check the server command, arguments, and environment", name, status)
+}
+
 // claudeSessionMCPTracker enforces no silent degradation for Claude
-// session-scoped MCP servers. Claude Code continues running even when an
-// --mcp-config server fails to start; this tracker inspects system/init and
-// immediately fails the invocation if any required session server is missing or
-// not connected, or if Claude finishes without confirming startup.
+// session-scoped MCP servers. claudeHandoff verifies them before the prompt is
+// sent, but Claude keeps running if one then disconnects. This tracker fails
+// the invocation if system/init reports a required server missing or not
+// connected, or if Claude finishes without confirming startup.
 type claudeSessionMCPTracker struct {
 	expected  []string
 	confirmed bool
@@ -1296,23 +1315,9 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	subtype, _ := record.Fields["subtype"].(string)
 	if eventType == claudeSystemEventType && subtype == "init" {
-		statuses := make(map[string]string, len(record.Claude.MCPServers))
-		for _, srv := range record.Claude.MCPServers {
-			statuses[srv.Name] = srv.Status
-		}
 		for _, name := range t.expected {
-			status, ok := statuses[name]
-			if !ok {
-				return []providerEvent{{
-					Kind:   eventFailure,
-					Reason: fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude init mcp_servers); check the server command and configuration", name),
-				}}
-			}
-			if status != "connected" {
-				return []providerEvent{{
-					Kind:   eventFailure,
-					Reason: fmt.Sprintf("Claude session MCP server %q failed to start (status: %q); check the server command, arguments, and environment", name, status),
-				}}
+			if failure := claudeSessionMCPFailure(name, record.Claude.MCPServers); failure != "" {
+				return []providerEvent{{Kind: eventFailure, Reason: failure}}
 			}
 		}
 		t.confirmed = true

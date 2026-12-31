@@ -348,9 +348,9 @@ environment unless the server's own `--mcp-config` `env` explicitly sets them. T
 permitted without interactive approval prompts in every `approvals.mode` without
 changing approvals for any other tool. Startup or tool-discovery failures fail
 the invocation with an actionable error instead of running without the server
-(Codex, Muse, Grok, and Antigravity fail before inference; Claude fails fast as
-soon as its `system/init` event reports any required session server missing or
-not connected, and rejects completion without startup confirmation). Session
+(all providers fail before inference; Claude receives the prompt only after it
+reports every required session server connected, within two minutes of starting,
+and rejects completion if one disconnects before the turn starts). Session
 server processes are tracked in isolated process groups and terminated and
 proven dead before `termination_confirmed` becomes true.
 
@@ -777,7 +777,9 @@ locally assigned Claude or Muse ID alone does not confirm a session.
 After `termination_confirmed=true`, ordinary and reserved continuations resume
 a confirmed conversation. A first turn with proven non-delivery can retry fresh
 on the same handle, using the newly supplied prompt. This includes ACP setup
-failures before `session/prompt`, even after `session/new`, and fresh Claude
+failures before `session/prompt`, even after `session/new`, fresh Claude
+invocations that fail, exit or are cancelled before Claude has started and
+connected its required session MCP servers, and fresh Claude
 invocations that fail immediately with structured `"error": "authentication_failed"`
 and a terminal error `result` (`is_error: true`, `subtype: "success"`) before
 any model turn, streaming output, tool activity, or usage. With missing default

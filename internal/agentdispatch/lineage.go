@@ -12,6 +12,8 @@ const (
 	claudeTaskTypeAgent     = "local_agent"
 	claudeTaskStatusStopped = "stopped"
 	claudeSystemEventType   = "system"
+	claudeUserEventType     = "user"
+	claudeSuccessSubtype    = "success"
 
 	lineageReasonEvidenceMalformed     = "lineage_evidence_malformed"
 	lineageReasonStructureInvalid      = "lineage_structure_invalid"

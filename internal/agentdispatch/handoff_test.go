@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // Exercise the published worker and public wait/continue boundary, including
@@ -569,6 +570,69 @@ echo 'Not logged in' >&2; exit 1`
 				assertFileContains(t, log, "--resume")
 			} else {
 				assertFileDoesNotContain(t, log, "resume")
+			}
+		})
+	}
+}
+
+// Claude holds the prompt back until startup succeeds. A failure before that
+// must leave the same handle free to retry fresh.
+func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
+	server := func(status string) string {
+		return `mcp='{"name":"fixture","status":"` + status + `","error":"spawn failed","config":{"headers":{"Authorization":"project-secret"}}}'` + "\n"
+	}
+	// The first mcp_status reply is always pending.
+	thenSettle := func(settled string) string {
+		return server("pending") + `case "$line" in *mcp_status*) if [ -n "${polled:-}" ]; then ` + settled + `fi; polled=1 ;; esac`
+	}
+	for _, tc := range []struct{ name, startup, state, reason string }{
+		{"server failed", thenSettle(server("failed")), dispatchStateFailed, `"fixture" failed to start (status: "failed", error: spawn failed)`},
+		{"server missing", thenSettle(`mcp='{"name":"other","status":"connected"}'` + "\n"), dispatchStateFailed, `"fixture" was not initialized`},
+		{"request rejected", `echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"error","error":"unsupported"}}'; continue`, dispatchStateFailed, `rejected the startup request "initialize" (unsupported)`},
+		{"process exit", "exit 3", dispatchStateFailed, "exited with code 3"},
+		// The provider outlives the cancellation, so only the handoff step stops the prompt.
+		{"cancelled", `touch "$AL_RUN_DIR/starting"; while [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done`, dispatchStateCancelled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.IsolateUserCacheDir(t)
+			root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
+			log := filepath.Join(root, "calls")
+			t.Setenv("PATH", testPath(bin))
+			t.Setenv("AL_TEST_LOG", log)
+			t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture")
+			t.Setenv("AL_TEST_CLAUDE_STARTUP", tc.startup)
+			writeDispatchProviderStub(t, bin, "claude", `printf 'PROMPT=%s\n' "$prompt" >> "$AL_TEST_LOG"
+printf '{"type":"system","subtype":"init","mcp_servers":[%s]}\n' "$mcp"
+`+stubClaudeOK)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+			first := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "first", launchWorker: launch,
+				SessionMCPServers: []SessionMCPServer{{Name: "fixture", Command: "test-command"}}})
+			if tc.state == dispatchStateCancelled {
+				dir := filepathForRun(root, first.InvocationID)
+				require.Eventually(t, func() bool { _, err := os.Stat(filepath.Join(dir, "starting")); return err == nil }, 10*time.Second, 10*time.Millisecond)
+				_, _, _, err := beginCancellation(root, first.InvocationID, nil)
+				mustNoErr(t, err)
+				writeTestFile(t, filepath.Join(dir, "cancelled"), "", 0o600)
+			}
+			wait()
+			got := mustInspect(t, InspectRequest{Root: root, InvocationID: first.InvocationID})
+			require.Equal(t, tc.state, got.State)
+			require.Contains(t, got.Error, tc.reason)
+			require.Equal(t, promptNotDelivered, got.PromptDelivery)
+			require.True(t, got.TerminationConfirmed)
+			assertFileDoesNotContain(t, log, "PROMPT=first")
+
+			t.Setenv("AL_TEST_CLAUDE_STARTUP", thenSettle(server("connected")))
+			second := mustContinue(t, ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "retry", launchWorker: launch})
+			wait()
+			got = mustInspect(t, InspectRequest{Root: root, InvocationID: second.InvocationID})
+			require.Equal(t, dispatchStateCompleted, got.State, got.Error)
+			require.Equal(t, promptDelivered, got.PromptDelivery)
+			require.True(t, got.ResumableSessionConfirmed)
+			assertFileContains(t, log, "PROMPT=retry")
+			assertFileDoesNotContain(t, log, "--resume")
+			for path, data := range testutil.SnapshotEvidence(t, dispatchStatePath(root)) {
+				require.NotContains(t, data, "project-secret", path)
 			}
 		})
 	}
