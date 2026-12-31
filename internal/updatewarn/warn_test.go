@@ -73,6 +73,13 @@ func TestWarnIfOutdated(t *testing.T) {
 			WarnIfOutdatedWithOptions(t.Context(), "1.0.0", &stderr, Options{Check: check})
 			warnCached(t.Context(), "1.0.0", &stderr, check, func() { t.Fatal("suppressed refresh") })
 			require.Empty(t, stderr.String())
+
+			checked := false
+			WarnIfOutdatedWithOptions(t.Context(), "1.0.0", &stderr, Options{IgnoreSuppress: true, Check: func(context.Context, string) (update.CheckResult, error) {
+				checked = true
+				return update.CheckResult{}, nil
+			}})
+			require.Equal(t, env == EnvSuppress, checked)
 		})
 	}
 }

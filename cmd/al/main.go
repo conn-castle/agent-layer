@@ -265,26 +265,44 @@ func firstCommandArg(args []string) string {
 	return ""
 }
 
+// cobraCommandArg returns the command Cobra selects from root arguments. Before
+// the command, any flag the root does not define consumes the next argument.
+func cobraCommandArg(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return ""
+		case arg == "" || arg == "--quiet" || arg == "-q" || arg == "--version" || strings.Contains(arg, "=") && arg[0] == '-':
+		case strings.HasPrefix(arg, "--") || len(arg) == 2 && arg[0] == '-':
+			i++
+		case arg[0] != '-':
+			return arg
+		}
+	}
+	return ""
+}
+
 // hasQuietFlag reads startup flags without constructing the Cobra tree.
 func hasQuietFlag(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
 	args = args[1:]
-	quiet, sawCommand := false, false
+	command := cobraCommandArg(args)
+	switch command {
+	case messages.ClaudeUse, messages.CodexUse, messages.VSCodeUse, messages.AntigravityUse,
+		messages.CopilotUse, messages.GrokUse, agentMuse, "benchmark":
+		_, quiet, _, _ := splitLaunchArgs(args, false)
+		return quiet
+	}
+	quiet := false
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch arg {
+		switch arg := args[i]; arg {
 		case "--", "--help", "-h":
 			return quiet
-		case messages.ClaudeUse, messages.CodexUse, messages.VSCodeUse, messages.AntigravityUse,
-			messages.CopilotUse, messages.GrokUse, agentMuse, "benchmark":
-			if !sawCommand {
-				_, quiet, _, _ := splitLaunchArgs(args, false)
-				return quiet
-			}
 		case "--version":
-			if sawCommand { // Only the root's --version is boolean.
+			if command != "" { // Only the root's --version is boolean.
 				i++
 			}
 		// Skip separate values even when they look like flags, e.g. --prompt "-q".
@@ -297,14 +315,15 @@ func hasQuietFlag(args []string) bool {
 			"--to", "--tracking", "--write":
 			i++
 		default:
+			for strings.HasPrefix(arg, "-qq") { // Cobra reads -qq as -q -q.
+				arg = "-" + arg[2:]
+			}
 			enabled, valid, err := quietflag.Parse(arg)
 			if err != nil {
 				return false
 			}
 			if valid {
 				quiet = enabled
-			} else if arg != "" && !strings.HasPrefix(arg, "-") {
-				sawCommand = true
 			}
 		}
 	}

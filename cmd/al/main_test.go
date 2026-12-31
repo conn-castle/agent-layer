@@ -295,6 +295,9 @@ func TestHasQuietFlag(t *testing.T) {
 		{name: "value then quiet", args: []string{"al", "dispatch", "start", "--prompt", "--agent", "-q"}, want: true},
 		{name: "malformed assignment", args: []string{"al", "-q", "doctor", "--quiet=maybe"}},
 		{name: "help stops", args: []string{"al", "doctor", "--help", "-q"}},
+		{name: "help before launcher", args: []string{"al", "--help", "-q", "codex"}, want: true},
+		{name: "flag value before launcher", args: []string{"al", "--settings", "foo.json", "claude", "--continue", "-q"}, want: true},
+		{name: "clustered quiet", args: []string{"al", "--quiet=false", "doctor", "-qq"}, want: true},
 		{name: "separator stops", args: []string{"al", "--", "--quiet"}, want: false},
 	}
 
@@ -315,6 +318,9 @@ func TestStartupQuietMatchesCommands(t *testing.T) {
 		require.Equal(t, cmd.DisableFlagParsing, hasQuietFlag(append(args, "--prompt", "-q")), cmd.CommandPath())
 		cmd.LocalFlags().VisitAll(func(f *pflag.Flag) {
 			require.Equal(t, f.NoOptDefVal != "", hasQuietFlag(append(args, "--"+f.Name, "-q")), "%s --%s", cmd.CommandPath(), f.Name)
+			if f.Shorthand != "" {
+				require.Equal(t, f.NoOptDefVal != "", hasQuietFlag(append(args, "-"+f.Shorthand, "-q")), "%s -%s", cmd.CommandPath(), f.Shorthand)
+			}
 		})
 		for _, child := range cmd.Commands() {
 			visit(child)
