@@ -10,6 +10,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/envfile"
+	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -61,9 +62,18 @@ func LoadEnv(path string) (map[string]string, error) {
 		return nil, fmt.Errorf(messages.ConfigFailedReadEnvFileFmt, path, err)
 	}
 
-	env, err := envfile.Parse(string(data))
+	env, err := ParseEnv(data)
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigInvalidEnvFileFmt, path, err)
+	}
+	return env, nil
+}
+
+// ParseEnv parses .env content and filters keys to the AL_ namespace.
+func ParseEnv(data []byte) (map[string]string, error) {
+	env, err := envfile.Parse(string(data))
+	if err != nil {
+		return nil, err
 	}
 	return filterAgentLayerEnv(env), nil
 }
@@ -71,35 +81,44 @@ func LoadEnv(path string) (map[string]string, error) {
 // filterAgentLayerEnv restricts .env values to the AL_ namespace.
 func filterAgentLayerEnv(env map[string]string) map[string]string {
 	if len(env) == 0 {
-		return env
+		return map[string]string{}
 	}
 	filtered := make(map[string]string, len(env))
 	for key, value := range env {
-		if strings.HasPrefix(key, "AL_") {
+		if envref.IsAgentLayerName(key) {
 			filtered[key] = value
 		}
 	}
 	return filtered
 }
 
+// DecodeConfigStrict decodes config TOML data with unknown fields rejected and
+// without running semantic validation.
+func DecodeConfigStrict(data []byte) (*Config, error) {
+	var cfg Config
+	decoder := toml.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
 // ParseConfig parses and validates config TOML data from a source identifier.
 // data is the TOML content; source is used in error messages.
 func ParseConfig(data []byte, source string) (*Config, error) {
 	raw := decodeRawConfig(data)
-	retired := hasRetiredAliases(raw)
-	var cfg Config
-	decoder := toml.NewDecoder(bytes.NewReader(data))
-	// Syntax and type errors take precedence, but a retired alias supersedes
-	// unknown keys. Avoid building diagnostics for keys we won't report.
-	if !retired {
-		decoder.DisallowUnknownFields()
+	if hasRetiredAliases(raw) {
+		// Syntax and type errors take precedence, but a retired alias supersedes
+		// unknown keys. Avoid building diagnostics for keys we won't report.
+		if _, err := ParseConfigLenient(data, source); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w: "+messages.TransitionConfigFmt, ErrConfigValidation, ErrConfigNeedsUpgrade, source)
 	}
-	err := decoder.Decode(&cfg)
+	cfg, err := DecodeConfigStrict(data)
 	if _, unknown := errors.AsType[*toml.StrictMissingError](err); err != nil && !unknown {
 		return nil, fmt.Errorf(messages.ConfigInvalidConfigFmt, source, err)
-	}
-	if retired {
-		return nil, fmt.Errorf("%w: %w: "+messages.TransitionConfigFmt, ErrConfigValidation, ErrConfigNeedsUpgrade, source)
 	}
 	if err != nil {
 		if hasLegacyGemini(raw) {
@@ -120,7 +139,7 @@ func ParseConfig(data []byte, source string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("%w: %w "+messages.ConfigValidationGuidance, ErrConfigValidation, err)
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 const (

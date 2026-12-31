@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,11 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/envfile"
+	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -109,15 +107,16 @@ func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCh
 	}
 
 	checks := make([]UpgradeReadinessCheck, 0, 9)
-	if strictErr := decodeConfigStrict(configBytes); strictErr != nil {
+	cfg, strictErr := config.DecodeConfigStrict(configBytes)
+	if strictErr != nil {
+		var parseErr error
+		cfg, parseErr = config.ParseConfigLenient(configBytes, configRelPath)
+		if parseErr != nil {
+			checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErr.Error()}))
+			sortReadinessChecks(checks)
+			return checks, nil
+		}
 		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{strictErr.Error()}))
-	}
-
-	cfg, parseErrDetail := decodeConfigLoose(configBytes)
-	if parseErrDetail != "" {
-		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErrDetail}))
-		sortReadinessChecks(checks)
-		return checks, nil
 	}
 
 	if validateErr := cfg.Validate(configRelPath); validateErr != nil {
@@ -129,35 +128,35 @@ func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCh
 		return nil, err
 	}
 
-	if check := detectUnresolvedConfigPlaceholders(&cfg, envValues, project.root, project.sys); check != nil {
+	if check := detectUnresolvedConfigPlaceholders(cfg, envValues, project.root, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectProcessEnvOverridesDotenv(&cfg, envValues, project.sys); check != nil {
+	if check := detectProcessEnvOverridesDotenv(cfg, envValues, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectIgnoredEmptyDotenvAssignments(&cfg, envValues, project.sys); check != nil {
+	if check := detectIgnoredEmptyDotenvAssignments(cfg, envValues, project.sys); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectPathExpansionAnomalies(project, &cfg, envValues); err != nil {
+	if check, err := detectPathExpansionAnomalies(project, cfg, envValues); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectVSCodeNoSyncStaleness(project, &cfg, configInfo.ModTime()); err != nil {
+	if check, err := detectVSCodeNoSyncStaleness(project, cfg, configInfo.ModTime()); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check := detectFloatingDependencies(&cfg); check != nil {
+	if check := detectFloatingDependencies(cfg); check != nil {
 		checks = append(checks, *check)
 	}
 
-	if check, err := detectDisabledAgentArtifacts(project, &cfg); err != nil {
+	if check, err := detectDisabledAgentArtifacts(project, cfg); err != nil {
 		return nil, err
 	} else if check != nil {
 		checks = append(checks, *check)
@@ -176,34 +175,22 @@ func readAgentLayerEnvForReadiness(project readinessProject) (map[string]string,
 		}
 		return nil, readinessErr("read", envPath, err)
 	}
-	parsed, parseErr := envfile.Parse(string(data))
+	parsed, parseErr := config.ParseEnv(data)
 	if parseErr != nil {
 		return nil, readinessErr("parse", envPath, parseErr)
 	}
-	return filterAgentLayerEnvForReadiness(parsed), nil
-}
-
-func filterAgentLayerEnvForReadiness(env map[string]string) map[string]string {
-	if len(env) == 0 {
-		return map[string]string{}
-	}
-	filtered := make(map[string]string, len(env))
-	for key, value := range env {
-		if strings.HasPrefix(key, "AL_") {
-			filtered[key] = value
-		}
-	}
-	return filtered
+	return parsed, nil
 }
 
 func detectUnresolvedConfigPlaceholders(cfg *config.Config, env map[string]string, repoRoot string, sys readinessSystem) *UpgradeReadinessCheck {
+	lookup := lookupEnvFunc(sys)
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
 		if server.Enabled == nil || !*server.Enabled {
 			continue
 		}
 		for _, name := range config.RequiredEnvVarsForMCPServer(server) {
-			if _, ok := readinessEnvValue(name, env, repoRoot, sys); ok {
+			if _, ok := config.ResolvePlaceholderValue(name, env, repoRoot, lookup); ok {
 				continue
 			}
 			details = append(details, fmt.Sprintf("mcp.servers[%d] id=%q missing ${%s}", i, server.ID, name))
@@ -276,7 +263,7 @@ func checkPathExpansionValue(project readinessProject, env map[string]string, se
 	if !config.ShouldExpandPath(rawValue) {
 		return "", nil
 	}
-	substEnv := readinessSubstitutionEnv(rawValue, env, project.root, project.sys)
+	substEnv := config.ResolvePlaceholderEnv(config.ExtractEnvVarNames(rawValue), env, project.root, lookupEnvFunc(project.sys))
 	resolved, err := config.SubstituteEnvVars(rawValue, substEnv)
 	if err != nil {
 		return fmt.Sprintf("mcp.servers[%d] id=%q %s has unresolved path placeholder: %v", serverIndex, serverID, field, err), nil
@@ -302,48 +289,26 @@ func checkPathExpansionValue(project readinessProject, env map[string]string, se
 }
 
 func requiredAgentLayerEnvVarsForEnabledServers(cfg *config.Config) []string {
-	seen := make(map[string]struct{})
+	enabled := make([]config.MCPServer, 0, len(cfg.MCP.Servers))
 	for _, server := range cfg.MCP.Servers {
-		if server.Enabled == nil || !*server.Enabled {
-			continue
-		}
-		for _, key := range config.RequiredEnvVarsForMCPServer(server) {
-			if strings.HasPrefix(key, "AL_") {
-				seen[key] = struct{}{}
-			}
+		if server.Enabled != nil && *server.Enabled {
+			enabled = append(enabled, server)
 		}
 	}
-	return slices.Sorted(maps.Keys(seen))
+	var required []string
+	for _, key := range config.RequiredEnvVarsForMCPServers(enabled) {
+		if envref.IsAgentLayerName(key) {
+			required = append(required, key)
+		}
+	}
+	return required
 }
 
-func readinessSubstitutionEnv(raw string, env map[string]string, repoRoot string, sys readinessSystem) map[string]string {
-	names := config.ExtractEnvVarNames(raw)
-	if len(names) == 0 {
-		return map[string]string{}
+func lookupEnvFunc(sys readinessSystem) func(string) (string, bool) {
+	if sys == nil {
+		return nil
 	}
-	out := make(map[string]string, len(names))
-	for _, name := range names {
-		if value, ok := readinessEnvValue(name, env, repoRoot, sys); ok {
-			out[name] = value
-		}
-	}
-	return out
-}
-
-func readinessEnvValue(name string, env map[string]string, repoRoot string, sys readinessSystem) (string, bool) {
-	if config.IsBuiltInEnvVar(name) {
-		if repoRoot == "" {
-			return "", false
-		}
-		return repoRoot, true
-	}
-	if value, ok := processEnvValue(sys, name); ok && value != "" {
-		return value, true
-	}
-	if value, ok := env[name]; ok && value != "" {
-		return value, true
-	}
-	return "", false
+	return sys.LookupEnv
 }
 
 func processEnvValue(sys readinessSystem, key string) (string, bool) {
@@ -355,21 +320,6 @@ func processEnvValue(sys readinessSystem, key string) (string, bool) {
 		return "", false
 	}
 	return value, true
-}
-
-func decodeConfigStrict(data []byte) error {
-	var cfg config.Config
-	decoder := toml.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(&cfg)
-}
-
-func decodeConfigLoose(data []byte) (config.Config, string) {
-	var cfg config.Config
-	if err := toml.Unmarshal(data, &cfg); err != nil {
-		return config.Config{}, err.Error()
-	}
-	return cfg, ""
 }
 
 func detectVSCodeNoSyncStaleness(project readinessProject, cfg *config.Config, configMTime time.Time) (*UpgradeReadinessCheck, error) {

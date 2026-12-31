@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 const (
@@ -18,21 +20,49 @@ const (
 	pinVersionRelPath = ".agent-layer/al.version"
 )
 
-// catalogSkillRelPathPrefixes lists the .agent-layer/skills/<id>/ prefixes that
-// are managed by current or historical skill catalogs. Paths under these prefixes are
-// assigned ownershipPolicyCatalogSkills for manifest hashing and validation.
-// Pre-rename ids (playwright-cli, agent-dispatch) stay listed so a repo that
-// has not yet run the renaming upgrade still receives the catalog policy.
-var catalogSkillRelPathPrefixes = []string{
+// legacyCatalogSkillRelPathPrefixes lists retired or pre-rename catalog skill
+// prefixes that are no longer in cli-skills-catalog.toml but remain classified
+// under ownershipPolicyCatalogSkills so repos that have not yet converted or
+// renamed those directories still receive the catalog policy.
+var legacyCatalogSkillRelPathPrefixes = []string{
 	".agent-layer/skills/tavily-web/",
 	".agent-layer/skills/playwright/",
 	".agent-layer/skills/playwright-cli/",
 	".agent-layer/skills/find-docs/",
 	".agent-layer/skills/agent-dispatch/",
-	".agent-layer/skills/dispatch-agent/",
-	".agent-layer/skills/skill-sync/",
-	".agent-layer/skills/instruction-sync/",
-	".agent-layer/skills/benchmark/",
+}
+
+// catalogSkillRelPathPrefixes lists the .agent-layer/skills/<id>/ prefixes that
+// are managed by current or historical skill catalogs. Current catalog entries
+// are derived from templates.LoadCLISkillCatalog(); legacy entries stay listed
+// for repos that have not yet run the renaming or conversion upgrade.
+var catalogSkillRelPathPrefixes = mustCatalogSkillRelPathPrefixes()
+
+func mustCatalogSkillRelPathPrefixes() []string {
+	entries, err := templates.LoadCLISkillCatalog()
+	if err != nil {
+		panic(fmt.Sprintf("load embedded CLI skills catalog: %v", err))
+	}
+	return buildCatalogSkillRelPathPrefixes(entries)
+}
+
+func buildCatalogSkillRelPathPrefixes(entries []templates.CLISkillCatalogEntry) []string {
+	seen := make(map[string]struct{}, len(entries)+len(legacyCatalogSkillRelPathPrefixes))
+	prefixes := make([]string, 0, len(entries)+len(legacyCatalogSkillRelPathPrefixes))
+	add := func(prefix string) {
+		if _, ok := seen[prefix]; ok {
+			return
+		}
+		seen[prefix] = struct{}{}
+		prefixes = append(prefixes, prefix)
+	}
+	for _, entry := range entries {
+		add(".agent-layer/skills/" + entry.ID + "/")
+	}
+	for _, prefix := range legacyCatalogSkillRelPathPrefixes {
+		add(prefix)
+	}
+	return prefixes
 }
 
 const (

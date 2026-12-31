@@ -114,6 +114,40 @@ func IsBuiltInEnvVar(name string) bool {
 	return name == BuiltinRepoRootEnvVar
 }
 
+// ResolvePlaceholderValue resolves one ${VAR} placeholder using the canonical
+// precedence: built-in placeholders (AL_REPO_ROOT) win, then non-empty values
+// from lookupEnv (process environment), then non-empty values from env
+// (.agent-layer/.env).
+func ResolvePlaceholderValue(name string, env map[string]string, repoRoot string, lookupEnv func(string) (string, bool)) (string, bool) {
+	if IsBuiltInEnvVar(name) {
+		if repoRoot == "" {
+			return "", false
+		}
+		return repoRoot, true
+	}
+	if lookupEnv != nil {
+		if value, ok := lookupEnv(name); ok && value != "" {
+			return value, true
+		}
+	}
+	if value, ok := env[name]; ok && value != "" {
+		return value, true
+	}
+	return "", false
+}
+
+// ResolvePlaceholderEnv returns resolved placeholder values for names using
+// ResolvePlaceholderValue. Unresolved names are omitted.
+func ResolvePlaceholderEnv(names []string, env map[string]string, repoRoot string, lookupEnv func(string) (string, bool)) map[string]string {
+	out := make(map[string]string, len(names))
+	for _, name := range names {
+		if value, ok := ResolvePlaceholderValue(name, env, repoRoot, lookupEnv); ok {
+			out[name] = value
+		}
+	}
+	return out
+}
+
 // ShouldExpandPath reports whether value requests path expansion.
 // Path expansion is enabled when the value starts with "~" or "${AL_REPO_ROOT}".
 func ShouldExpandPath(value string) bool {
