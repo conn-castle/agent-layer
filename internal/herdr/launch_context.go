@@ -206,7 +206,7 @@ func dispatchBoundaryName(pid int, start string) string {
 	return dispatchBoundaryPrefix + launchGeneration(pid, start) + launchContextSuffix
 }
 
-func resolveLaunchContext(root, provider string) (launchContext, bool, error) {
+func (h hookHandler) resolveLaunchContext(root, provider string) (launchContext, bool, error) {
 	canonicalRoot, err := canonicalDirectory(root)
 	if err != nil {
 		return launchContext{}, false, fmt.Errorf("resolve HerdR project root: %w", err)
@@ -230,7 +230,7 @@ func resolveLaunchContext(root, provider string) (launchContext, bool, error) {
 	}
 	// Scan each existing run once, rather than once for every ancestor and
 	// record kind. Records remain in their canonical owning run directory.
-	records, err := runRecordPaths(canonicalRoot, func(name string) bool { return names[name] })
+	records, err := h.runRecordPaths(canonicalRoot, func(name string) bool { return names[name] })
 	if err != nil {
 		return launchContext{}, false, fmt.Errorf("find HerdR launch records: %w", err)
 	}
@@ -257,15 +257,11 @@ func resolveLaunchContext(root, provider string) (launchContext, bool, error) {
 	return launchContext{}, false, nil
 }
 
-// readDirFunc is overridable for tests that remove a run between the outer
-// run snapshot and the per-run scan.
-var readDirFunc = os.ReadDir
-
-func runRecordPaths(root string, include func(string) bool) (map[string][]string, error) {
+func (h hookHandler) runRecordPaths(root string, include func(string) bool) (map[string][]string, error) {
 	paths := map[string][]string{}
 	for _, relative := range []string{projectpaths.Runs, projectpaths.LegacyRuns} {
 		runsDir := filepath.Join(root, relative)
-		entries, err := readDirFunc(runsDir)
+		entries, err := h.readDir(runsDir)
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -277,7 +273,7 @@ func runRecordPaths(root string, include func(string) bool) (map[string][]string
 				continue
 			}
 			directory := filepath.Join(runsDir, entry.Name())
-			records, err := readDirFunc(directory)
+			records, err := h.readDir(directory)
 			if os.IsNotExist(err) {
 				// A concurrent cleanup removed this run after the outer snapshot.
 				continue

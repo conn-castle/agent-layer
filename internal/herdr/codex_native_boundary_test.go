@@ -20,8 +20,13 @@ const boundaryOther = "01a1138f-7df1-7fa0-94ae-820334783a29"
 
 func codexBoundaryHook(t *testing.T, root, payload string) error {
 	t.Helper()
+	return codexBoundaryHookWith(t, newHookHandler(), root, payload)
+}
+
+func codexBoundaryHookWith(t *testing.T, handler hookHandler, root, payload string) error {
+	t.Helper()
 	var out, errOut bytes.Buffer
-	err := HandleForRoot(providerCodex, root, strings.NewReader(payload), &out, &errOut, []string{
+	err := handler.handleForRoot(providerCodex, root, strings.NewReader(payload), &out, &errOut, []string{
 		EnvEnabled + "=1", EnvSocketPath + "=/stale.sock", EnvPaneID + "=stale", EnvDispatch + "=1",
 		"CODEX_THREAD_ID=stale", EnvDevBypass + "=1", EnvDevExecutable + "=/stale/al",
 	})
@@ -190,9 +195,7 @@ func TestHandleForRootCodexPaintAndSelectionRaces(t *testing.T) {
 		{name: "optout", title: boundaryThread, optout: true, wantReports: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			oldPoll, oldWait := persistPollEvery, persistWait
-			persistPollEvery, persistWait = time.Millisecond, 5*time.Millisecond
-			t.Cleanup(func() { persistPollEvery, persistWait = oldPoll, oldWait })
+			handler := handlerWithPersistTiming(time.Millisecond, 5*time.Millisecond)
 			root := t.TempDir()
 			tui := startCodexBoundaryTUI(t)
 			opts := fakeHerdROptions{workingDir: root, socketPath: "session/herdr.sock", requestsExpected: 30, staleFirst: tc.stale, codexPanes: []fakeCodexPane{{paneID: "w1:p1", title: tc.title, processPID: tui.PID}}}
@@ -212,7 +215,7 @@ func TestHandleForRootCodexPaintAndSelectionRaces(t *testing.T) {
 				}
 			}
 			begun := time.Now()
-			if err := codexBoundaryHook(t, root, codexBoundaryPayload(boundaryThread)); err != nil {
+			if err := codexBoundaryHookWith(t, handler, root, codexBoundaryPayload(boundaryThread)); err != nil {
 				t.Fatal(err)
 			}
 			if len(reports) != tc.wantReports {
@@ -315,11 +318,10 @@ func TestHandleForRootCodexCanonicalRecordsAndNewerLiveSession(t *testing.T) {
 	}
 	want := []string{"al", providerCodex, resumeVerb, boundaryThread}
 	writeCodexStoredResume(t, root, "w1", 1, "1", want)
-	original := readDirFunc
 	reads := map[string]int{}
-	readDirFunc = func(p string) ([]os.DirEntry, error) { reads[p]++; return original(p) }
-	t.Cleanup(func() { readDirFunc = original })
-	if err := codexBoundaryHook(t, root, codexBoundaryPayload(boundaryThread)); err != nil {
+	handler := newHookHandler()
+	handler.readDir = func(p string) ([]os.DirEntry, error) { reads[p]++; return os.ReadDir(p) }
+	if err := codexBoundaryHookWith(t, handler, root, codexBoundaryPayload(boundaryThread)); err != nil {
 		t.Fatal(err)
 	}
 	if len(reports) != 1 {
@@ -420,9 +422,7 @@ func writeCodexStoredResume(t *testing.T, root, workspace string, publicNumber i
 
 func TestHandleForRootCodexUsesPreexistingBijectiveBase32PersistedRecipes(t *testing.T) {
 	// HerdR v0.9.3 src/workspace.rs: literal public numbers, independent internal keys.
-	oldPoll, oldWait := persistPollEvery, persistWait
-	persistPollEvery, persistWait = time.Millisecond, 25*time.Millisecond
-	t.Cleanup(func() { persistPollEvery, persistWait = oldPoll, oldWait })
+	handler := handlerWithPersistTiming(time.Millisecond, 25*time.Millisecond)
 	for _, tc := range []struct {
 		name, paneID, workspace, internalPane string
 		publicNumber                          int
@@ -458,7 +458,7 @@ func TestHandleForRootCodexUsesPreexistingBijectiveBase32PersistedRecipes(t *tes
 			want := []string{"al", providerCodex, resumeVerb, boundaryThread}
 			writeCodexBoundaryLaunch(t, root, "bijective_base32-"+tc.name, socket, tc.paneID, "", tui)
 			writeCodexStoredResume(t, root, tc.workspace, tc.publicNumber, tc.internalPane, want)
-			if err := codexBoundaryHook(t, root, codexBoundaryPayload(boundaryThread)); err != nil {
+			if err := codexBoundaryHookWith(t, handler, root, codexBoundaryPayload(boundaryThread)); err != nil {
 				t.Fatal(err)
 			}
 			if len(reports) != 0 {
