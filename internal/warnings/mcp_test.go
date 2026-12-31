@@ -52,13 +52,6 @@ func (m *MockConnector) ConnectAndDiscover(ctx context.Context, server projectio
 	return DiscoveryResult{ServerID: server.ID, Error: fmt.Errorf("mock not found")}
 }
 
-// receivingAgents enables a client so user-configured servers reach generated
-// config. It also adds the built-in Agent Dispatch server, which MockConnector
-// reports as reachable with no tools.
-func receivingAgents() config.AgentsConfig {
-	return config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: new(true)}}
-}
-
 func stdioServer(id string) config.MCPServer {
 	return config.MCPServer{ID: id, Enabled: new(true), Transport: config.TransportStdio, Command: "echo"}
 }
@@ -67,12 +60,12 @@ func httpServer(id, url string) config.MCPServer {
 	return config.MCPServer{ID: id, Enabled: new(true), Transport: config.TransportHTTP, URL: url}
 }
 
-// mcpProject returns a project whose servers reach a receiving agent.
+// Enabling Claude includes both configured servers and built-in Agent Dispatch.
 func mcpProject(servers ...config.MCPServer) *config.ProjectConfig {
-	return &config.ProjectConfig{
-		Config: config.Config{Agents: receivingAgents(), MCP: config.MCPConfig{Servers: servers}},
-		Env:    map[string]string{},
-	}
+	cfg := &config.ProjectConfig{Env: map[string]string{}}
+	cfg.Config.Agents.Claude.Enabled = new(true)
+	cfg.Config.MCP.Servers = servers
+	return cfg
 }
 
 func toolResult(id string, schemaTokens int, toolNames ...string) DiscoveryResult {
@@ -91,33 +84,31 @@ func mockResults(results ...DiscoveryResult) *MockConnector {
 	return mock
 }
 
-func warningCodes(warnings []Warning) map[string]bool {
-	codes := make(map[string]bool)
+func warningCodes(warnings []Warning) []string {
+	var codes []string
 	for _, w := range warnings {
-		codes[w.Code] = true
+		codes = append(codes, w.Code)
 	}
 	return codes
 }
 
-// checkRecordingEvents runs CheckMCPServers and also returns its progress
-// events, which arrive from concurrent workers.
-func checkRecordingEvents(cfg *config.ProjectConfig, connector Connector) ([]Warning, MCPSummary, []MCPDiscoveryEvent) {
-	var mu sync.Mutex
-	var events []MCPDiscoveryEvent
-	warnings, summary := CheckMCPServers(context.Background(), cfg, connector, func(event MCPDiscoveryEvent) {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-	})
-	return warnings, summary, events
+// Discovery workers report concurrently. Read events only after discovery returns.
+type discoveryLog struct {
+	mu     sync.Mutex
+	events []MCPDiscoveryEvent
 }
 
-// checkRecordingErrors runs CheckMCPServers and also returns the error each
-// server's progress event reported.
+func (log *discoveryLog) record(event MCPDiscoveryEvent) {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	log.events = append(log.events, event)
+}
+
 func checkRecordingErrors(cfg *config.ProjectConfig, connector Connector) ([]Warning, map[string]error) {
-	warnings, _, events := checkRecordingEvents(cfg, connector)
+	var log discoveryLog
+	warnings, _ := CheckMCPServers(context.Background(), cfg, connector, log.record)
 	errs := make(map[string]error)
-	for _, event := range events {
+	for _, event := range log.events {
 		if event.Status == MCPDiscoveryStatusError {
 			errs[event.ServerID] = event.Err
 		}
@@ -125,15 +116,10 @@ func checkRecordingErrors(cfg *config.ProjectConfig, connector Connector) ([]War
 	return warnings, errs
 }
 
-// TestCheckMCPServers_NoEnabledServers verifies that a config whose servers are
-// all disabled produces an *available* summary with EnabledServers == 0. The
-// unavailable summary (MCPSummary{}) is reserved for genuine resolution failures
-// of an enabled server; "no enabled servers" resolves cleanly. This guards the
-// doctor size summary against reporting "size unavailable" when there is simply
-// nothing to discover.
 func TestCheckMCPServers_NoEnabledServers(t *testing.T) {
-	cfg := mcpProject(stdioServer("s1"))
-	cfg.Config.Agents = config.AgentsConfig{} // Also drops the built-in server.
+	// No receiving agent, so the built-in server is absent too.
+	cfg := &config.ProjectConfig{}
+	cfg.Config.MCP.Servers = []config.MCPServer{stdioServer("s1")}
 	cfg.Config.MCP.Servers[0].Enabled = new(false)
 
 	warnings, summary := CheckMCPServers(context.Background(), cfg, &MockConnector{}, nil)
@@ -141,38 +127,36 @@ func TestCheckMCPServers_NoEnabledServers(t *testing.T) {
 	assert.Equal(t, MCPSummary{Available: true}, summary, "no enabled servers is not a discovery failure")
 }
 
-func TestCheckMCPServers_Summary(t *testing.T) {
-	cfg := mcpProject(stdioServer("s1"), httpServer("s2", "http://localhost"))
-	for _, tc := range []struct {
-		name      string
-		s2        DiscoveryResult
-		wantCodes map[string]bool
-		want      MCPSummary
-	}{
-		// Counts include the built-in server.
-		{"all reachable", toolResult("s2", 100, "tool2"), map[string]bool{},
-			MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 2, TotalSchemaTokens: 200}},
-		{"excludes unreachable", DiscoveryResult{ServerID: "s2", Error: fmt.Errorf("connection refused")}, map[string]bool{CodeMCPServerUnreachable: true},
-			MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 2, TotalTools: 1, TotalSchemaTokens: 100}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			warnings, summary := CheckMCPServers(context.Background(), cfg, mockResults(toolResult("s1", 100, "tool1"), tc.s2), nil)
-			assert.Equal(t, tc.wantCodes, warningCodes(warnings))
-			assert.Equal(t, tc.want, summary)
-		})
-	}
+func TestCheckMCPServers(t *testing.T) {
+	s1 := stdioServer("s1")
+	s1.Args = []string{"hello"}
+	cfg := mcpProject(s1, httpServer("s2", "http://localhost"))
+	mock := mockResults(toolResult("s1", 100, "tool1"), toolResult("s2", 100, "tool2"))
+
+	warnings, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
+	assert.Empty(t, warnings)
+	assert.Equal(t, MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 3, TotalTools: 2, TotalSchemaTokens: 200}, summary)
+}
+
+func TestCheckMCPServers_SummaryExcludesUnreachableServers(t *testing.T) {
+	cfg := mcpProject(stdioServer("s1"), stdioServer("s2"))
+	mock := mockResults(toolResult("s1", 100, "tool1"), DiscoveryResult{ServerID: "s2", Error: fmt.Errorf("connection refused")})
+
+	warnings, summary := CheckMCPServers(context.Background(), cfg, mock, nil)
+	assert.Equal(t, []string{CodeMCPServerUnreachable}, warningCodes(warnings))
+	assert.Equal(t, MCPSummary{Available: true, EnabledServers: 3, ReachableServers: 2, TotalTools: 1, TotalSchemaTokens: 100}, summary)
 }
 
 func TestCheckMCPServers_Thresholds(t *testing.T) {
-	manyTools := make([]string, 26)
+	manyTools := make([]ToolDef, 26)
 	for i := range manyTools {
-		manyTools[i] = fmt.Sprintf("t%d", i)
+		manyTools[i].Name = fmt.Sprintf("t%d", i)
 	}
 	for _, tc := range []struct {
 		name       string
 		thresholds config.WarningsConfig
 		results    []DiscoveryResult
-		want       map[string]bool
+		want       []string
 	}{
 		{
 			name: "every threshold exceeded",
@@ -185,27 +169,22 @@ func TestCheckMCPServers_Thresholds(t *testing.T) {
 			},
 			results: []DiscoveryResult{
 				{ServerID: "s0", Error: fmt.Errorf("connection refused")},
-				toolResult("s1", 100, manyTools...),
+				{ServerID: "s1", Tools: manyTools, SchemaTokens: 100},
 				{ServerID: "s2", Tools: []ToolDef{{Name: "t", Tokens: 7501}}, SchemaTokens: 8000},
 				toolResult("s3", 0, "collision"),
 				toolResult("s4", 0, "collision"),
-				toolResult("s5", 0),
-				toolResult("s6", 0),
+				{ServerID: "s5"}, {ServerID: "s6"},
 			},
-			want: map[string]bool{
-				CodeMCPTooManyServers:        true, // 7 > 6
-				CodeMCPServerUnreachable:     true, // s0
-				CodeMCPServerTooManyTools:    true, // s1
-				CodeMCPToolSchemaBloatServer: true, // s2
-				CodeMCPToolNameCollision:     true, // s3, s4
-				CodeMCPTooManyToolsTotal:     true, // 29 > 28
-				CodeMCPToolSchemaBloatTotal:  true, // 8100 > 8000
+			want: []string{
+				CodeMCPTooManyServers, CodeMCPServerUnreachable, CodeMCPServerTooManyTools,
+				CodeMCPToolSchemaBloatServer, CodeMCPToolNameCollision,
+				CodeMCPTooManyToolsTotal, CodeMCPToolSchemaBloatTotal,
 			},
 		},
 		{
 			name:    "thresholds unset",
 			results: []DiscoveryResult{toolResult("s1", 9000, "collision"), toolResult("s2", 9000, "collision")},
-			want:    map[string]bool{CodeMCPToolNameCollision: true},
+			want:    []string{CodeMCPToolNameCollision},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,7 +194,7 @@ func TestCheckMCPServers_Thresholds(t *testing.T) {
 				cfg.Config.MCP.Servers = append(cfg.Config.MCP.Servers, stdioServer(result.ServerID))
 			}
 			warnings, _ := CheckMCPServers(context.Background(), cfg, mockResults(tc.results...), nil)
-			assert.Equal(t, tc.want, warningCodes(warnings))
+			assert.ElementsMatch(t, tc.want, warningCodes(warnings))
 			for _, w := range warnings {
 				switch w.Code {
 				case CodeMCPServerUnreachable:
@@ -248,7 +227,7 @@ func TestCheckMCPServers_ToolNameCollisionWarningsDeterministicOrder(t *testing.
 
 func TestCheckMCPServers_ResolveServerError(t *testing.T) {
 	cfg := mcpProject(httpServer("bad-server", "${XYZZY_NONEXISTENT_VAR_12345}"))
-	warnings, _ := CheckMCPServers(context.Background(), cfg, mockResults(), nil)
+	warnings, _ := CheckMCPServers(context.Background(), cfg, &MockConnector{}, nil)
 	require.Len(t, warnings, 1)
 	assert.Equal(t, CodeMCPServerUnreachable, warnings[0].Code)
 	assert.Equal(t, "bad-server", warnings[0].Subject)
@@ -270,13 +249,8 @@ func TestDiscoverTools(t *testing.T) {
 	want := []DiscoveryResult{toolResult("s1", 0, "tool1"), toolResult("s2", 0, "tool2"), {ServerID: "s3", Error: boom}}
 	servers := []projection.ResolvedMCPServer{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}}
 
-	var mu sync.Mutex
-	var events []MCPDiscoveryEvent
-	results := discoverTools(context.Background(), servers, mockResults(want...), func(event MCPDiscoveryEvent) {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-	}, nil)
+	var log discoveryLog
+	results := discoverTools(t.Context(), servers, mockResults(want...), log.record, nil)
 
 	assert.Equal(t, want, results, "results keep server order")
 	assert.ElementsMatch(t, []MCPDiscoveryEvent{
@@ -286,7 +260,7 @@ func TestDiscoverTools(t *testing.T) {
 		{ServerID: "s2", Status: MCPDiscoveryStatusDone},
 		{ServerID: "s3", Status: MCPDiscoveryStatusStart},
 		{ServerID: "s3", Status: MCPDiscoveryStatusError, Err: boom},
-	}, events)
+	}, log.events)
 }
 
 type blockingConnector struct {
@@ -542,8 +516,9 @@ func TestWarningString(t *testing.T) {
 			[]string{"WARNING MCP_TOOL_NAME_COLLISION", "source: network", "severity: critical", "details: server1", "details: server2"},
 		},
 	} {
+		got := tc.warning.String()
 		for _, text := range tc.want {
-			assert.Contains(t, tc.warning.String(), text)
+			assert.Contains(t, got, text)
 		}
 	}
 }
@@ -775,28 +750,35 @@ func discoverFromServer(t *testing.T, server *mcp.Server) DiscoveryResult {
 }
 
 func TestDiscoverMCPTools_ListsToolsAndEstimatesTokens(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		pageSize int
-		tools    []string
-	}{
-		{"single page", 0, []string{"tool1", "tool2"}},
-		{"follows pagination", 1, []string{"tool1", "tool2", "tool3"}},
-		{"no tools", 0, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result := discoverFromServer(t, newToolServer(tc.pageSize, tc.tools...))
-			require.NoError(t, result.Error)
-			assert.Equal(t, "test-server", result.ServerID)
-			var names []string
-			for _, tool := range result.Tools {
-				names = append(names, tool.Name)
-				assert.Greater(t, tool.Tokens, 0)
-			}
-			assert.Equal(t, tc.tools, names)
-			assert.Equal(t, len(tc.tools) > 0, result.SchemaTokens > 0, "schema tokens = %d", result.SchemaTokens)
-		})
+	result := discoverFromServer(t, newToolServer(0, "tool1", "tool2"))
+	require.NoError(t, result.Error)
+	assert.Equal(t, "test-server", result.ServerID)
+	require.Len(t, result.Tools, 2)
+	assert.Equal(t, "tool1", result.Tools[0].Name)
+	assert.Equal(t, "tool2", result.Tools[1].Name)
+	assert.Greater(t, result.Tools[0].Tokens, 0)
+	assert.Greater(t, result.Tools[1].Tokens, 0)
+	assert.Greater(t, result.SchemaTokens, 0)
+}
+
+func TestDiscoverMCPTools_FollowsPagination(t *testing.T) {
+	result := discoverFromServer(t, newToolServer(1, "tool1", "tool2", "tool3"))
+	require.NoError(t, result.Error)
+	assert.Equal(t, "test-server", result.ServerID)
+	assert.Greater(t, result.SchemaTokens, 0)
+	require.Len(t, result.Tools, 3)
+	for i, tool := range result.Tools {
+		assert.Equal(t, fmt.Sprintf("tool%d", i+1), tool.Name)
+		assert.Greater(t, tool.Tokens, 0)
 	}
+}
+
+func TestDiscoverMCPTools_EmptyTools(t *testing.T) {
+	result := discoverFromServer(t, newToolServer(0))
+	require.NoError(t, result.Error)
+	assert.Equal(t, "test-server", result.ServerID)
+	assert.Empty(t, result.Tools)
+	assert.Equal(t, 0, result.SchemaTokens, "empty tools should have 0 schema tokens")
 }
 
 func TestDiscoverMCPTools_ListToolsError(t *testing.T) {
@@ -900,15 +882,22 @@ func TestDiscoverMCPTools_FollowsAdvancingEmptyPages(t *testing.T) {
 
 func TestRealConnector_OAuthNotVerifiable(t *testing.T) {
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
 		http.Error(w, "unexpected request", http.StatusInternalServerError)
 	}))
-	defer server.Close()
+	defer httpServer.Close()
 
-	result := (&RealConnector{}).ConnectAndDiscover(context.Background(), projection.ResolvedMCPServer{
-		ID: "figma", Transport: config.TransportHTTP, HTTPTransport: config.HTTPTransportStreamable, URL: server.URL, Auth: config.MCPAuthOAuth,
-	})
+	connector := &RealConnector{}
+	server := projection.ResolvedMCPServer{
+		ID:            "figma",
+		Transport:     config.TransportHTTP,
+		HTTPTransport: "streamable",
+		URL:           httpServer.URL,
+		Auth:          config.MCPAuthOAuth,
+	}
+
+	result := connector.ConnectAndDiscover(context.Background(), server)
 	assert.NoError(t, result.Error)
 	assert.True(t, result.OAuthUnvalidated)
 	assert.Zero(t, requests.Load(), "OAuth discovery must not connect without the client-managed credentials")
@@ -918,11 +907,12 @@ func TestCheckMCPServers_OAuthServerNotValidated(t *testing.T) {
 	server := httpServer("figma", "https://mcp.figma.com/mcp")
 	server.HTTPTransport, server.Auth = config.HTTPTransportStreamable, config.MCPAuthOAuth
 
-	warnings, summary, events := checkRecordingEvents(mcpProject(server), &MockConnector{Next: &RealConnector{}})
+	var log discoveryLog
+	warnings, summary := CheckMCPServers(t.Context(), mcpProject(server), &MockConnector{Next: &RealConnector{}}, log.record)
 	assert.Empty(t, warnings, "OAuth server with AuthStatusNotVerifiable should not produce warnings")
 	// figma and the built-in server are enabled; only the built-in one is reachable.
 	assert.Equal(t, MCPSummary{Available: true, EnabledServers: 2, ReachableServers: 1, OAuthUnvalidatedServers: 1}, summary)
-	assert.Contains(t, events, MCPDiscoveryEvent{ServerID: "figma", Status: MCPDiscoveryStatusAuthNotValidated})
+	assert.Contains(t, log.events, MCPDiscoveryEvent{ServerID: "figma", Status: MCPDiscoveryStatusAuthNotValidated})
 }
 
 // echoingConnector fails every user-configured server with an error that quotes
@@ -973,6 +963,7 @@ func TestCheckMCPServers_RedactsResolvedSecretsFromDiscoveryErrors(t *testing.T)
 		// The repo root is a built-in, non-secret path and stays readable.
 		"local": {"--key=${AL_ARG_KEY}", "TOKEN:${AL_ENV_TOKEN}", repoRoot + "/bin/server"},
 	} {
+		require.Error(t, eventErrs[id], "server %s", id)
 		for _, text := range []string{eventErrs[id].Error(), messages[id]} {
 			for _, secret := range []string{"url-secret-value", "shell-secret-value", "header-secret-value", "arg-secret", "and-more"} {
 				assert.NotContains(t, text, secret, "server %s", id)

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -109,9 +111,8 @@ func stubCLIVersion(t *testing.T, output string, err error) {
 
 func requireSingleResult(t *testing.T, results []Result, status Status) Result {
 	t.Helper()
-	if len(results) != 1 || results[0].Status != status {
-		t.Fatalf("results = %#v, want one with status %s", results, status)
-	}
+	require.Len(t, results, 1)
+	require.Equal(t, status, results[0].Status, "%+v", results[0])
 	return results[0]
 }
 
@@ -260,101 +261,84 @@ func TestCheckAgentsCancellationSkipsLaterVersionChecks(t *testing.T) {
 	}
 }
 
-// binaryCase is one --version outcome and the single result it must produce.
 type binaryCase struct {
-	name          string
-	output        string
-	outputErr     error
-	status        Status
-	message       string // Exact message, when set.
-	contains      string
-	omits         string
-	recommendHint string
+	name, output           string
+	missing                bool
+	outputErr              error
+	status                 Status
+	message, recommendHint string
 }
 
-// runBinaryCases checks the missing-binary result and each --version outcome.
-func runBinaryCases(t *testing.T, check func(context.Context) []Result, missing binaryCase, cases []binaryCase) {
+func runBinaryCases(t *testing.T, check func(context.Context) []Result, cases []binaryCase) {
 	t.Helper()
-	verify := func(t *testing.T, tc binaryCase) {
-		t.Helper()
-		result := requireSingleResult(t, check(context.Background()), tc.status)
-		if (tc.message != "" && result.Message != tc.message) || !strings.Contains(result.Message, tc.contains) ||
-			(tc.omits != "" && strings.Contains(result.Message, tc.omits)) || !strings.Contains(result.Recommendation, tc.recommendHint) {
-			t.Fatalf("unexpected result: %#v", result)
-		}
-	}
-	t.Run("missing", func(t *testing.T) {
-		stubCLI(t, func(string) (string, error) { return "", os.ErrNotExist }, nil)
-		verify(t, missing)
-	})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stubCLIVersion(t, tc.output, tc.outputErr)
-			verify(t, tc)
+			if tc.missing {
+				stubCLI(t, func(string) (string, error) { return "", os.ErrNotExist }, nil)
+			} else {
+				stubCLIVersion(t, tc.output, tc.outputErr)
+			}
+			result := requireSingleResult(t, check(t.Context()), tc.status)
+			require.Equal(t, tc.message, result.Message)
+			if tc.recommendHint != "" {
+				require.Contains(t, result.Recommendation, tc.recommendHint)
+			}
 		})
 	}
 }
 
 func TestCheckAntigravityBinary(t *testing.T) {
-	const unparseable = "Could not parse Antigravity version"
-	runBinaryCases(t, CheckAntigravityBinary, binaryCase{status: StatusFail, message: messages.DoctorAntigravityNotFound}, []binaryCase{
-		{name: "too old", output: "agy 0.9.9\n", status: StatusFail, contains: "below required"},
+	const tooOld = "Antigravity version 0.9.9 is below required 1.0.0"
+	const unknown = "Could not parse Antigravity version from agy --version output"
+	runBinaryCases(t, CheckAntigravityBinary, []binaryCase{
+		{name: "missing", missing: true, status: StatusFail, message: messages.DoctorAntigravityNotFound},
+		{name: "too old", output: "agy 0.9.9\n", status: StatusFail, message: tooOld},
 		{name: "ok", output: "agy 1.0.1\n", status: StatusOK, message: "Antigravity version OK: 1.0.1"},
-		{name: "ok at boundary 1.0.0", output: "agy 1.0.0\n", status: StatusOK},
-		{name: "ok at large major", output: "agy 12.0.0\n", status: StatusOK},
-		// Antigravity 1.0.x's `agy --version` prints just the bare triple with no
-		// `agy` prefix. The parser must accept it.
-		{name: "ok with bare version output", output: "1.0.2\n", status: StatusOK, message: "Antigravity version OK: 1.0.2"},
-		{name: "ok with bare v-prefixed version output", output: "v1.0.2\n", status: StatusOK, message: "Antigravity version OK: 1.0.2"},
-		{name: "too old with bare version output", output: "0.9.9\n", status: StatusFail, contains: "below required"},
-		// The bare-version path only accepts output whose ENTIRE trimmed content
-		// is a version triple, so trailing content must not be silently accepted.
-		{name: "rejects bare version with trailing content", output: "1.0.2 (build 99)\n", status: StatusFail, contains: unparseable},
-		{name: "version command failed", output: "agy", outputErr: errors.New("boom"), status: StatusFail, contains: "Failed to read Antigravity version", recommendHint: "agy"},
-		{name: "unparseable version output", output: "agy custom-build\n", status: StatusFail, contains: unparseable, omits: "agy custom-build"},
-		// Locks in current behavior: a calendar version after `agy` is treated as a
-		// real semver (2026 > 1). A future tightening should be a conscious choice.
-		{name: "calendar version after agy keyword is accepted", output: "agy 2026.05.21\n", status: StatusOK},
-		// `build` sits between `agy` and the digits, so this must be unparseable
-		// rather than "below required": a build timestamp is not a version.
-		{name: "rejects dotted-numeric build noise without version keyword", output: "agy build 2026.05.21\n", status: StatusFail, contains: unparseable},
+		{name: "at boundary", output: "agy 1.0.0\n", status: StatusOK, message: "Antigravity version OK: 1.0.0"},
+		{name: "large major", output: "agy 12.0.0\n", status: StatusOK, message: "Antigravity version OK: 12.0.0"},
+		// agy 1.0.x can print a bare version, which must occupy the whole line.
+		{name: "bare version", output: "1.0.2\n", status: StatusOK, message: "Antigravity version OK: 1.0.2"},
+		{name: "bare v-prefixed version", output: "v1.0.2\n", status: StatusOK, message: "Antigravity version OK: 1.0.2"},
+		{name: "bare version too old", output: "0.9.9\n", status: StatusFail, message: tooOld},
+		{name: "bare version with trailing content", output: "1.0.2 (build 99)\n", status: StatusFail, message: unknown},
+		{name: "version command failed", output: "agy", outputErr: errors.New("boom"), status: StatusFail, message: "Failed to read Antigravity version: boom", recommendHint: "agy"},
+		{name: "unparseable output is hidden", output: "agy custom-build\n", status: StatusFail, message: unknown},
+		{name: "calendar version", output: "agy 2026.05.21\n", status: StatusOK, message: "Antigravity version OK: 2026.05.21"},
+		{name: "ignores build timestamp", output: "agy build 2026.05.21\n", status: StatusFail, message: unknown},
 	})
 }
 
-// Every Grok binary problem is a warning, never a failure.
 func TestCheckGrokBinary(t *testing.T) {
-	runBinaryCases(t, CheckGrokBinary, binaryCase{status: StatusWarn, message: messages.DoctorGrokNotFound}, []binaryCase{
-		{name: "too old", output: "grok 1.0.2 (deadbeef) [stable]\n", status: StatusWarn, contains: "below tested"},
-		{name: "version command failure", outputErr: errors.New("version failed"), status: StatusWarn, contains: "Failed to read Grok version"},
-		{name: "unparseable version", output: "grok development build sentinel-raw-output", status: StatusWarn, contains: "Could not parse", omits: "sentinel-raw-output"},
-		{name: "ok at tested pin", output: "grok " + grok.SupportedVersion + " (deadbeef) [stable]\n", status: StatusOK, message: "Grok version OK: " + grok.SupportedVersion},
+	runBinaryCases(t, CheckGrokBinary, []binaryCase{
+		{name: "missing", missing: true, status: StatusWarn, message: messages.DoctorGrokNotFound},
+		{name: "too old", output: "grok 1.0.2 (deadbeef) [stable]\n", status: StatusWarn, message: "Grok version 1.0.2 is below tested " + grok.SupportedVersion},
+		{name: "version command failure", outputErr: errors.New("version failed"), status: StatusWarn, message: "Failed to read Grok version: version failed"},
+		{name: "unparseable output is hidden", output: "grok development build sentinel-raw-output", status: StatusWarn, message: "Could not parse Grok version from grok --version output"},
+		{name: "at tested pin", output: "grok " + grok.SupportedVersion + " (deadbeef) [stable]\n", status: StatusOK, message: "Grok version OK: " + grok.SupportedVersion},
 	})
-}
 
-func TestVersionProbeStripsBillingEnvVars(t *testing.T) {
-	const fixtureKey = "fixture-doctor-probe-key-123"
-	t.Setenv("AL_ANTIGRAVITY_API_KEY", fixtureKey)
-	t.Setenv("GEMINI_API_KEY", fixtureKey)
-	stub := filepath.Join(t.TempDir(), "probe-bin")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'al=%s native=%s\\n' \"$AL_ANTIGRAVITY_API_KEY\" \"$GEMINI_API_KEY\"\n"), 0o700); err != nil { // #nosec G306 -- test fixture script.
-		t.Fatal(err)
-	}
-	out, err := commandOutputWithTimeout(context.Background(), 5*time.Second, stub, "--version")
-	if err != nil || string(out) != "al= native=\n" {
-		t.Fatalf("commandOutputWithTimeout = (%q, %v), want stripped env", out, err)
-	}
+	t.Run("version probe strips billing env vars", func(t *testing.T) {
+		const fixtureKey = "fixture-doctor-probe-key-123"
+		t.Setenv("AL_ANTIGRAVITY_API_KEY", fixtureKey)
+		t.Setenv("GEMINI_API_KEY", fixtureKey)
+		stub := filepath.Join(t.TempDir(), "probe-bin")
+		if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf 'al=%s native=%s\\n' \"$AL_ANTIGRAVITY_API_KEY\" \"$GEMINI_API_KEY\"\n"), 0o700); err != nil { // #nosec G306 -- test fixture script.
+			t.Fatal(err)
+		}
+		out, err := commandOutputWithTimeout(context.Background(), 5*time.Second, stub, "--version")
+		if err != nil || string(out) != "al= native=\n" {
+			t.Fatalf("commandOutputWithTimeout = (%q, %v), want stripped env", out, err)
+		}
+	})
 }
 
 func TestCheckMuseBinary(t *testing.T) {
 	stubCLI(t, func(file string) (string, error) {
-		if file != "muse" {
-			t.Fatalf("lookup = %q", file)
-		}
+		require.Equal(t, "muse", file)
 		return "/test/bin/muse", nil
 	}, func(context.Context, string, ...string) ([]byte, error) { return []byte("muse 1.3.0-R3401.1\n"), nil })
-	if result := requireSingleResult(t, CheckMuseBinary(context.Background()), StatusOK); !strings.Contains(result.Message, "Muse 1.3.0") {
-		t.Fatalf("unexpected result: %#v", result)
-	}
+	result := requireSingleResult(t, CheckMuseBinary(t.Context()), StatusOK)
+	require.Contains(t, result.Message, "Muse 1.3.0")
 }
 
 // TestCheckBinaries_OverflowingVersionSegment pins the exact results each
@@ -448,9 +432,8 @@ func TestCheckAgents_DisabledAntigravitySkipsBinaryCheck(t *testing.T) {
 
 func TestCheckSkills_NoSkills(t *testing.T) {
 	result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{}), StatusOK)
-	if result.CheckName != messages.DoctorCheckNameSkills || result.Message != messages.DoctorSkillsNoneConfigured {
-		t.Fatalf("unexpected result: %#v", result)
-	}
+	require.Equal(t, messages.DoctorCheckNameSkills, result.CheckName)
+	require.Equal(t, messages.DoctorSkillsNoneConfigured, result.Message)
 }
 
 // writeTestSkill writes a directory-format project skill, appending any extra
@@ -458,13 +441,9 @@ func TestCheckSkills_NoSkills(t *testing.T) {
 func writeTestSkill(t *testing.T, root, name, description, extraFrontmatter string) config.Skill {
 	t.Helper()
 	path := filepath.Join(root, ".agent-layer", "skills", name, "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir skill %s: %v", name, err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	content := fmt.Sprintf("---\nname: %s\ndescription: %s\n%s---\nBody.\n", name, description, extraFrontmatter)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write skill %s: %v", name, err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	return config.Skill{Name: name, Description: description, SourcePath: path}
 }
 
@@ -483,68 +462,33 @@ func TestCheckSkills_Frontmatter(t *testing.T) {
 			skill := writeTestSkill(t, root, "alpha", tc.description, tc.extra)
 			result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{Root: root, Skills: []config.Skill{skill}}), tc.status)
 			for _, text := range tc.contains {
-				if !strings.Contains(result.Message, text) {
-					t.Fatalf("message %q lacks %q", result.Message, text)
-				}
+				require.Contains(t, result.Message, text)
 			}
 		})
 	}
 }
 
-// writeCatalogSkillsTotalingChars writes directory-format skills whose names
-// (a fixed 6 chars each, "cat000"..) plus descriptions sum to exactly totalChars
-// of ASCII, with each description kept under the 1,024-char per-skill limit so no
-// per-skill findings fire. EstimateTokens of the concatenated catalog depends only
-// on the total ASCII length, so callers can pin the doctor token-budget boundary.
-func writeCatalogSkillsTotalingChars(t *testing.T, root string, totalChars int) []config.Skill {
-	t.Helper()
-	const nameLen = 6    // "cat000"
-	const maxDesc = 1000 // stays under the 1,024 per-skill description limit
-	if totalChars < nameLen {
-		t.Fatalf("totalChars %d too small for one skill", totalChars)
-	}
-	n := (totalChars + (nameLen + maxDesc) - 1) / (nameLen + maxDesc)
-	descTotal := totalChars - nameLen*n
-	if descTotal < 0 {
-		t.Fatalf("totalChars %d too small for %d skill names", totalChars, n)
-	}
-	base, extra := descTotal/n, descTotal%n
-	skills := make([]config.Skill, 0, n)
-	for i := 0; i < n; i++ {
-		descLen := base
-		if i < extra {
-			descLen++
-		}
-		name := fmt.Sprintf("cat%03d", i)
-		description := strings.Repeat("a", descLen)
-		skills = append(skills, writeTestSkill(t, root, name, description, ""))
-	}
-	return skills
-}
-
 func TestCheckSkills_CatalogMetadataBoundary(t *testing.T) {
-	for _, tc := range []struct{ chars, wantWarnings int }{
-		// EstimateTokens == 4,000 (ceil(ceil(10908/3)*1.1)), exactly the budget.
-		{10908, 0},
-		// EstimateTokens == 4,001, one token over the budget.
-		{10909, 1},
+	// 10,908 ASCII characters cost exactly 4,000 tokens. One more costs 4,001.
+	for _, tc := range []struct {
+		chars  int
+		status Status
+	}{
+		{10908, StatusOK},
+		{10909, StatusWarn},
 	} {
 		t.Run(strconv.Itoa(tc.chars), func(t *testing.T) {
 			root := t.TempDir()
-			results := CheckSkills(&config.ProjectConfig{Root: root, Skills: writeCatalogSkillsTotalingChars(t, root, tc.chars)})
-			warnings := 0
-			for _, result := range results {
-				if !strings.Contains(result.Message, "Skill catalog metadata exceeds") {
-					continue
-				}
-				warnings++
-				if result.Status != StatusWarn {
-					t.Fatalf("status = %s, want %s (%#v)", result.Status, StatusWarn, result)
-				}
+			var skills []config.Skill
+			// Keep each description under the per-skill limit.
+			for remaining := tc.chars; remaining > 0; {
+				name := fmt.Sprintf("cat%03d", len(skills))
+				description := strings.Repeat("a", min(1000, remaining-len(name)))
+				skills = append(skills, writeTestSkill(t, root, name, description, ""))
+				remaining -= len(name) + len(description)
 			}
-			if warnings != tc.wantWarnings {
-				t.Fatalf("catalog-size warnings = %d, want %d: %#v", warnings, tc.wantWarnings, results)
-			}
+			result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{Root: root, Skills: skills}), tc.status)
+			require.Equal(t, tc.status == StatusWarn, strings.Contains(result.Message, "Skill catalog metadata exceeds"), "%s", result.Message)
 		})
 	}
 }
@@ -568,7 +512,5 @@ func TestCheckSkills_ParseFailure(t *testing.T) {
 		Root:   root,
 		Skills: []config.Skill{{Name: "missing", SourcePath: filepath.Join(root, ".agent-layer", "skills", "missing", "SKILL.md")}},
 	}), StatusFail)
-	if result.Recommendation != messages.DoctorSkillValidationRecommend {
-		t.Fatalf("recommendation = %q, want %q", result.Recommendation, messages.DoctorSkillValidationRecommend)
-	}
+	require.Equal(t, messages.DoctorSkillValidationRecommend, result.Recommendation)
 }

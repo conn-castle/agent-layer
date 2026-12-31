@@ -69,7 +69,7 @@ enabled = false
 
 func TestPatchConfig_UpdatesMuseSection(t *testing.T) {
 	choices := NewChoices()
-	chooseAgent(AgentMuse, true)(choices)
+	choices.EnabledAgentsTouched, choices.EnabledAgents[AgentMuse] = true, true
 	choices.AgentModels[AgentMuse] = AgentModelChoice{ModelTouched: true, Model: "muse-spark", ReasoningTouched: true, Reasoning: "high"}
 	choices.MuseLocalConfigDir, choices.MuseLocalConfigDirTouched = true, true
 	out, err := PatchConfig("[agents.muse]\nenabled = false\n# model = \"\"\n# reasoning_effort = \"\"\n", choices)
@@ -133,8 +133,7 @@ func runPatchCases(t *testing.T, cases []patchCase) {
 			last := -1
 			for _, text := range tc.order {
 				index := strings.Index(out, text)
-				require.NotEqual(t, -1, index, text)
-				assert.Greater(t, index, last, "%q is out of order", text)
+				require.Greater(t, index, last, "%q is missing or out of order", text)
 				last = index
 			}
 			if tc.check != nil {
@@ -278,9 +277,14 @@ func TestPatchConfig_UpdatesTemplateKeys(t *testing.T) {
 	cases := []patchCase{
 		{
 			name: "approval mode", choose: chooseApproveAll,
-			content: "\n[approvals]\n# This comment should be preserved\nmode = \"none\"\n",
-			want:    []string{"# This comment should be preserved", `mode = "all"`},
+			content: "\n[approvals]\nmode = \"none\"\n",
+			want:    []string{`mode = "all"`},
 			reject:  []string{`mode = "none"`},
+		},
+		{
+			name: "preserve leading comment", choose: chooseApproveAll,
+			content: "\n[approvals]\n# This comment should be preserved\nmode = \"mcp\"\n",
+			want:    []string{"# This comment should be preserved", `mode = "all"`},
 		},
 		{
 			name: "enable agent", choose: chooseAgent(AgentClaude, true),
@@ -324,15 +328,6 @@ func TestPatchConfig_UpdatesTemplateKeys(t *testing.T) {
 }
 
 func TestPatchConfig_PreservesUserContent(t *testing.T) {
-	const spacedServer = `[[mcp.servers]]
-id = "alpha"
-transport = "http"
-url = "https://a.example"
-
-# auth for alpha
-[mcp.servers.headers]
-Authorization = "Bearer ${AL_ALPHA}"
-X-Team = "alpha"`
 	runPatchCases(t, []patchCase{
 		{
 			name:    "inline comment on custom key",
@@ -383,7 +378,7 @@ prevent_idle_sleep = true
 `,
 			choose: func(c *Choices) {
 				chooseApproveAll(c)
-				chooseAgent(AgentCodex, true)(c)
+				c.EnabledAgentsTouched, c.EnabledAgents[AgentCodex] = true, true
 				c.AgentModels[AgentCodex] = AgentModelChoice{ModelTouched: true, Model: "gpt-5.3-codex", ReasoningTouched: true, Reasoning: "xhigh"}
 			},
 			want: []string{
@@ -412,23 +407,6 @@ id = "item1"
 			check: func(t *testing.T, out string) {
 				assert.Equal(t, 2, strings.Count(out, "[[custom.items]]"), "both custom.items blocks should be preserved")
 			},
-		},
-		{
-			name:    "mcp key after servers",
-			content: spacedServer + "\n\n[mcp]\nuser_key = \"keep\"\n",
-			values: map[string]any{
-				"mcp.user_key": "keep",
-				"mcp.servers": []any{map[string]any{
-					"id": "alpha", "transport": "http", "url": "https://a.example",
-					"headers": map[string]any{"Authorization": "Bearer ${AL_ALPHA}", "X-Team": "alpha"},
-				}},
-			},
-			check: func(t *testing.T, out string) { assert.Equal(t, 1, strings.Count(out, `user_key = "keep"`)) },
-		},
-		{
-			name:    "array sub-table spacing",
-			content: spacedServer + "\n",
-			want:    []string{spacedServer},
 		},
 		{
 			name: "next server comment after dropped sub-table",
@@ -473,7 +451,7 @@ func TestPatchConfig_Idempotent(t *testing.T) {
 			chooseModel(AgentCodex, AgentModelChoice{ModelTouched: true, Model: "gpt-5", ReasoningTouched: true, Reasoning: "high"}),
 		},
 		{"codex apps toggle on", "[agents.codex]\nenabled = true\n", func(c *Choices) {
-			chooseAgent(AgentCodex, true)(c)
+			c.EnabledAgentsTouched, c.EnabledAgents[AgentCodex] = true, true
 			c.CodexAppsTouched, c.CodexApps = true, true
 		}},
 		{"claude disable toggles on", "[agents.claude]\nenabled = true\n", func(c *Choices) {
@@ -607,63 +585,89 @@ url = "https://api.example.com"
 
 func TestPatchConfig_ArraySubTablesStayWithOwningElement(t *testing.T) {
 	httpServer := func(id, url, token string) string {
-		return fmt.Sprintf("\n[[mcp.servers]]\nid = %q\nenabled = true\ntransport = \"http\"\nurl = %q\n[mcp.servers.headers]\nAuthorization = \"Bearer ${%s}\"\n", id, url, token)
+		return fmt.Sprintf(`
+[[mcp.servers]]
+id = %q
+enabled = true
+transport = "http"
+url = %q
+[mcp.servers.headers]
+Authorization = "Bearer ${%s}"
+`, id, url, token)
 	}
-	stdioServer := func(id string) string {
-		return fmt.Sprintf("\n[[mcp.servers]]\nid = %q\ntransport = \"stdio\"\ncommand = %q\n", id, id)
-	}
-	const alphaEnv = "[mcp.servers.env]\nALPHA_TOKEN = \"${AL_ALPHA}\"\n"
-	alpha, beta := stdioServer("alpha"), stdioServer("beta")
-	alphaHTTP, betaHTTP := httpServer("alpha", "https://a.example", "AL_ALPHA"), httpServer("beta", "https://b.example", "AL_BETA")
+	alphaHTTP := httpServer("alpha", "https://a.example", "AL_ALPHA")
+	betaHTTP := httpServer("beta", "https://b.example", "AL_BETA")
 	tavily := httpServer("tavily", "https://mcp.tavily.com/mcp/", "AL_TAVILY_API_KEY")
+	twoHTTPServers := alphaHTTP + betaHTTP
 	multilineHeaders := func(quote string, extraQuotes int) string {
 		triple := strings.Repeat(quote, 3)
 		headers := "Authorization = " + triple + "Bearer ${AL_ALPHA}" + strings.Repeat(quote, extraQuotes) + triple + "\n" +
 			"Notes = " + triple + "\n[[mcp.servers]]\n[mcp.servers.headers]\n" + triple
-		return strings.Replace(alphaHTTP, `Authorization = "Bearer ${AL_ALPHA}"`, headers, 1) + betaHTTP
+		return strings.Replace(twoHTTPServers, `Authorization = "Bearer ${AL_ALPHA}"`, headers, 1)
 	}
-	firstServer := func(decoded map[string]any) map[string]any {
-		return decoded["mcp"].(map[string]any)["servers"].([]any)[0].(map[string]any)
-	}
-	disableFirst := func(decoded map[string]any) { firstServer(decoded)["enabled"] = false }
+	const alpha = "\n[[mcp.servers]]\nid = \"alpha\"\ntransport = \"stdio\"\ncommand = \"alpha\"\n"
+	const beta = "\n[[mcp.servers]]\nid = \"beta\"\ntransport = \"stdio\"\ncommand = \"beta\"\n"
+	const remote = `[[mcp.servers]]
+id = "alpha"
+transport = "http"
+url = "https://a.example"
+`
+	const headers = `[mcp.servers.headers]
+Authorization = "Bearer ${AL_ALPHA}"`
+	const spacedServer = remote + "\n# auth for alpha\n" + headers + "\nX-Team = \"alpha\""
+	const alphaEnv = "[mcp.servers.env]\nALPHA_TOKEN = \"${AL_ALPHA}\"\n"
+	const warnings = "\n[warnings]\ninstruction_token_threshold = 50000\n"
+	const otherSettings = "noise_mode = \"quiet\"\nversion_update_on_sync = true\n\n"
 
-	tests := []struct {
-		name    string
-		content string
-		choose  func(*Choices)
-		// expect adjusts the decoded input into the expected decoded output.
-		expect          func(decoded map[string]any)
-		wantServerOrder []string
-	}{
-		{name: "http headers", content: alphaHTTP + betaHTTP},
+	// Compare complete decoded tables, including each server's nested values and position.
+	tables := func(content string) map[string]any {
+		t.Helper()
+		want := map[string]any{"extra": nil}
+		require.NoError(t, toml.Unmarshal([]byte(content), &want))
+		return want
+	}
+	disabled := func(server string) string {
+		return strings.Replace(server, "enabled = true", "enabled = false", 1)
+	}
+	cases := []patchCase{
+		{
+			name:    "array sub-table spacing",
+			content: spacedServer + "\n",
+			want:    []string{spacedServer},
+		},
+		{
+			name:    "mcp key after servers",
+			content: remote + headers + "\n\n[mcp]\nuser_key = \"keep\"\n",
+			check:   func(t *testing.T, out string) { assert.Equal(t, 1, strings.Count(out, `user_key = "keep"`)) },
+		},
+		{name: "http headers", content: twoHTTPServers},
 		{name: "basic header string closes with four quotes", content: multilineHeaders(`"`, 1)},
 		{name: "basic header string closes with five quotes", content: multilineHeaders(`"`, 2)},
 		{name: "literal header string closes with four quotes", content: multilineHeaders(`'`, 1)},
 		{name: "literal header string closes with five quotes", content: multilineHeaders(`'`, 2)},
 		{name: "stdio env followed by another server", content: alpha + alphaEnv + beta},
-		{
-			name:    "sub-table after an unrelated table",
-			content: alpha + "\n[warnings]\ninstruction_token_threshold = 50000\n\n" + alphaEnv + beta,
-		},
+		{name: "sub-table after an unrelated table", content: alpha + warnings + "\n" + alphaEnv + beta},
 		{
 			name:    "warnings disabled keeps other settings and intervening server sub-table",
-			content: alpha + "\n[warnings]\ninstruction_token_threshold = 50000\nnoise_mode = \"quiet\"\nversion_update_on_sync = true\n\n" + alphaEnv + beta,
+			content: alpha + warnings + otherSettings + alphaEnv + beta,
 			choose:  chooseWarningsOff,
-			expect: func(decoded map[string]any) {
-				delete(decoded["warnings"].(map[string]any), "instruction_token_threshold")
-			},
+			values:  tables(alpha + alphaEnv + beta + "\n[warnings]\n" + otherSettings),
 		},
-		{name: "custom server reordered after catalog default", content: betaHTTP + tavily, wantServerOrder: []string{"tavily", "beta"}},
+		{
+			name:    "custom server reordered after catalog default",
+			content: betaHTTP + tavily,
+			values:  tables(tavily + betaHTTP),
+		},
 		{
 			name:    "catalog default disabled",
 			content: tavily + betaHTTP,
 			choose:  chooseMCP([]DefaultMCPServer{{ID: "tavily"}}, "tavily", false),
-			expect:  disableFirst,
+			values:  tables(disabled(tavily) + betaHTTP),
 		},
 		{
 			name:    "stdio drops incompatible headers sub-table",
-			content: alpha + "[mcp.servers.headers]\nAuthorization = \"Bearer ${AL_ALPHA}\"\n" + alphaEnv,
-			expect:  func(decoded map[string]any) { delete(firstServer(decoded), "headers") },
+			content: alpha + headers + "\n" + alphaEnv,
+			values:  tables(alpha + alphaEnv),
 		},
 		{
 			name: "non-MCP array",
@@ -681,45 +685,19 @@ owner = "two"
 		},
 		{
 			name:    "custom server disabled",
-			content: alphaHTTP + betaHTTP,
+			content: twoHTTPServers,
 			choose: func(c *Choices) {
 				c.CustomMCPServersTouched, c.CustomMCPServersEnabled["alpha"] = true, false
 			},
-			expect: disableFirst,
+			values: tables(disabled(alphaHTTP) + betaHTTP),
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			choices := NewChoices()
-			if tt.choose != nil {
-				tt.choose(choices)
-			}
-			out, err := PatchConfig(tt.content, choices)
-			require.NoError(t, err)
-
-			var want, got map[string]any
-			require.NoError(t, toml.Unmarshal([]byte(tt.content), &want))
-			require.NoError(t, toml.Unmarshal([]byte(out), &got))
-			if tt.expect != nil {
-				tt.expect(want)
-			}
-			if mcp, ok := want["mcp"].(map[string]any); ok {
-				gotServers := got["mcp"].(map[string]any)["servers"].([]any)
-				assert.ElementsMatch(t, mcp["servers"], gotServers)
-				if tt.wantServerOrder != nil {
-					var ids []string
-					for _, server := range gotServers {
-						ids = append(ids, server.(map[string]any)["id"].(string))
-					}
-					assert.Equal(t, tt.wantServerOrder, ids)
-				}
-			}
-			if warnings, ok := want["warnings"]; ok {
-				assert.Equal(t, warnings, got["warnings"])
-			}
-			assert.Equal(t, want["extra"], got["extra"])
-		})
+	for i, tc := range cases {
+		if tc.values == nil {
+			cases[i].values = tables(tc.content)
+		}
 	}
+	runPatchCases(t, cases)
 }
 
 func TestSanitizeMCPServerBlock(t *testing.T) {
@@ -931,144 +909,183 @@ func TestPatchConfig_CodexFeatures(t *testing.T) {
 		specific       = enabled + "\n" + specificHeader + "\n"
 		features       = enabled + "\n" + featuresHeader + "\n"
 		appsOn         = features + "apps = true\nmulti_agent = true\n"
-		dottedOther    = "features.multi_agent = true"
+		dotted         = specific + "features.multi_agent = true\n"
 		inline         = "features = { multi_agent = true }"
-		inlineAppsOff  = "features = { apps = false, multi_agent = true }"
+		inlineFeatures = specific + inline + "\n"
 		inlineAppsOn   = "features = { apps = true, multi_agent = true }"
+		inlineAppsOff  = "features = { apps = false, multi_agent = true }"
 	)
-	apps := func(on bool) func(*Choices) {
-		return func(c *Choices) { c.CodexAppsTouched, c.CodexApps = true, on }
-	}
-	plugins := func(on bool) func(*Choices) {
-		return func(c *Choices) { c.CodexPluginsTouched, c.CodexPlugins = true, on }
-	}
-	disableBrowser := func(disable bool) func(*Choices) {
-		return func(c *Choices) { c.CodexDisableBrowserTouched, c.CodexDisableBrowser = true, disable }
-	}
-	all := func(chooses ...func(*Choices)) func(*Choices) {
-		return func(c *Choices) {
-			for _, choose := range chooses {
-				choose(c)
-			}
-		}
-	}
+	disableApps := func(c *Choices) { c.CodexAppsTouched, c.CodexApps = true, false }
+	enableApps := func(c *Choices) { c.CodexAppsTouched, c.CodexApps = true, true }
+	disablePlugins := func(c *Choices) { c.CodexPluginsTouched, c.CodexPlugins = true, false }
+	enablePlugins := func(c *Choices) { c.CodexPluginsTouched, c.CodexPlugins = true, true }
+	disableBrowser := func(c *Choices) { c.CodexDisableBrowserTouched, c.CodexDisableBrowser = true, true }
+	clearBrowser := func(c *Choices) { c.CodexDisableBrowserTouched, c.CodexDisableBrowser = true, false }
 	codexOff := chooseAgent(AgentCodex, false)
 
-	cases := []patchCase{
+	runPatchCases(t, []patchCase{
 		{
-			name: "apps disabled on fresh config", content: enabled, choose: apps(false),
-			want: []string{featuresHeader, "apps = false"},
-			// The new section must stay with the Codex config, before the next agent.
-			order: []string{"[agents.codex]\n", featuresHeader + "\n", "[agents.vscode]\n"},
+			name: "apps disabled on fresh config", choose: disableApps,
+			content: enabled,
+			want:    []string{featuresHeader, "apps = false"},
+			order:   []string{"[agents.codex]\n", featuresHeader + "\n", "[agents.vscode]\n"},
 		},
 		{
-			name: "apps enabled is written explicitly", content: enabled, choose: apps(true),
-			want: []string{featuresHeader, "apps = true"},
+			name: "apps enabled is written explicitly", choose: enableApps,
+			content: enabled,
+			want:    []string{featuresHeader, "apps = true"},
 		},
 		{
-			name: "apps adds to existing features", content: features + "multi_agent = true\nprevent_idle_sleep = true\n", choose: apps(false),
-			want: []string{featuresHeader, "apps = false", "multi_agent = true", "prevent_idle_sleep = true"},
+			name: "apps adds to existing features", choose: disableApps,
+			content: features + "multi_agent = true\nprevent_idle_sleep = true\n",
+			want:    []string{featuresHeader, "apps = false", "multi_agent = true", "prevent_idle_sleep = true"},
 		},
 		{
-			name: "apps updates existing value", content: appsOn, choose: apps(false),
-			want: []string{"apps = false", "multi_agent = true"}, reject: []string{"apps = true"},
+			name: "apps updates existing value", choose: disableApps,
+			content: appsOn,
+			want:    []string{"apps = false", "multi_agent = true"},
+			reject:  []string{"apps = true"},
 		},
 		{
-			name: "apps untouched preserves existing value", content: appsOn,
-			want: []string{"apps = true", "multi_agent = true"}, reject: []string{"apps = false"},
+			name:    "apps untouched preserves existing value",
+			content: appsOn,
+			want:    []string{"apps = true", "multi_agent = true"},
+			reject:  []string{"apps = false"},
 		},
 		{
-			name: "apps updates existing dotted value", content: specific + "features.apps = true\n" + dottedOther + "\n", choose: apps(false),
-			want:   []string{specificHeader, "features.apps = false", dottedOther},
-			reject: []string{"features.apps = true", featuresHeader},
+			name: "apps updates existing dotted value", choose: disableApps,
+			content: specific + "features.apps = true\nfeatures.multi_agent = true\n",
+			want:    []string{specificHeader, "features.apps = false", "features.multi_agent = true"},
+			reject:  []string{"features.apps = true", featuresHeader},
 		},
 		{
-			name: "apps uses dotted value beside other dotted features", content: specific + dottedOther + "\n", choose: apps(false),
-			want: []string{specificHeader, "features.apps = false", dottedOther}, reject: []string{featuresHeader},
+			name: "apps uses dotted value beside other dotted features", choose: disableApps,
+			content: dotted,
+			want:    []string{specificHeader, "features.apps = false", "features.multi_agent = true"},
+			reject:  []string{featuresHeader},
 		},
 		{
-			name: "apps same value in inline features preserved", content: specific + inlineAppsOff + "\n", choose: apps(false),
-			want: []string{inlineAppsOff}, reject: []string{featuresHeader},
+			name: "apps change in inline features errors", choose: disableApps,
+			content: specific + inlineAppsOn + "\n",
+			wantErr: "inline table syntax",
 		},
 		{
-			name: "apps default false absent from inline features preserved", content: specific + inline + "\n", choose: apps(false),
-			want: []string{inline}, reject: []string{"apps = false", featuresHeader},
+			name: "apps same value in inline features preserved", choose: disableApps,
+			content: specific + inlineAppsOff + "\n",
+			want:    []string{inlineAppsOff},
+			reject:  []string{featuresHeader},
 		},
 		{
-			name: "apps ignores commented inline features", content: specific + "# " + inlineAppsOn + "\n", choose: apps(false),
-			want: []string{"# " + inlineAppsOn, featuresHeader, "apps = false"},
+			name: "apps default false absent from inline features preserved", choose: disableApps,
+			content: inlineFeatures,
+			want:    []string{inline},
+			reject:  []string{"apps = false", featuresHeader},
 		},
 		{
-			name: "apps skipped when codex disabled", content: enabled, choose: all(codexOff, apps(false)),
-			want: []string{"[agents.codex]", "enabled = false"}, reject: []string{featuresHeader, "apps = false"},
+			name: "apps ignores commented inline features", choose: disableApps,
+			content: specific + "# " + inlineAppsOn + "\n",
+			want:    []string{"# " + inlineAppsOn, featuresHeader, "apps = false"},
 		},
 		{
-			name: "plugins disabled on fresh config", content: enabled, choose: plugins(false),
-			want: []string{featuresHeader, "plugins = false"},
+			name:    "apps skipped when codex disabled",
+			content: enabled,
+			choose:  func(c *Choices) { codexOff(c); disableApps(c) },
+			want:    []string{"[agents.codex]", "enabled = false"},
+			reject:  []string{featuresHeader, "apps = false"},
 		},
 		{
-			name: "plugins updates existing dotted value", content: specific + "features.plugins = true\n" + dottedOther + "\n", choose: plugins(false),
-			want:   []string{specificHeader, "features.plugins = false", dottedOther},
-			reject: []string{"features.plugins = true", featuresHeader},
+			name: "plugins disabled on fresh config", choose: disablePlugins,
+			content: enabled,
+			want:    []string{featuresHeader, "plugins = false"},
+		},
+		{
+			name: "plugins updates existing dotted value", choose: disablePlugins,
+			content: specific + "features.plugins = true\nfeatures.multi_agent = true\n",
+			want:    []string{specificHeader, "features.plugins = false", "features.multi_agent = true"},
+			reject:  []string{"features.plugins = true", featuresHeader},
+		},
+		{
+			name: "plugins change in inline features errors", choose: disablePlugins,
+			content: specific + "features = { plugins = true, multi_agent = true }\n",
+			wantErr: "inline table syntax",
+		},
+		{
+			// Plugins default to enabled, so omitting them leaves them on: a requested
+			// disable needs an inline-table edit and must not be silently dropped.
+			name: "plugins disable absent from inline features errors", choose: disablePlugins,
+			content: inlineFeatures,
+			wantErr: "inline table syntax",
 		},
 		{
 			// Keeping plugins enabled already matches the native default.
-			name: "plugins keep enabled absent from inline features preserved", content: specific + inline + "\n", choose: plugins(true),
-			want: []string{inline}, reject: []string{"features.plugins = true", featuresHeader},
+			name: "plugins keep enabled absent from inline features preserved", choose: enablePlugins,
+			content: inlineFeatures,
+			want:    []string{inline},
+			reject:  []string{"features.plugins = true", featuresHeader},
 		},
 		{
-			name: "browser disabled on fresh config", content: enabled, choose: disableBrowser(true),
-			want: []string{featuresHeader, "browser_use = false", "in_app_browser = false", "computer_use = false"},
+			name: "browser disabled on fresh config", choose: disableBrowser,
+			content: enabled,
+			want:    []string{featuresHeader, "browser_use = false", "in_app_browser = false", "computer_use = false"},
 		},
 		{
-			name: "browser disabled alongside existing apps", content: features + "apps = false\n", choose: disableBrowser(true),
-			want: []string{"apps = false", "browser_use = false", "in_app_browser = false", "computer_use = false"},
+			name: "browser disabled alongside existing apps", choose: disableBrowser,
+			content: features + "apps = false\n",
+			want:    []string{"apps = false", "browser_use = false", "in_app_browser = false", "computer_use = false"},
 		},
 		{
-			name: "browser and apps both disabled on fresh config", content: enabled, choose: all(apps(false), disableBrowser(true)),
-			want: []string{featuresHeader, "apps = false", "browser_use = false"},
+			name:    "browser and apps both disabled on fresh config",
+			content: enabled,
+			choose:  func(c *Choices) { disableApps(c); disableBrowser(c) },
+			want:    []string{featuresHeader, "apps = false", "browser_use = false"},
 		},
 		{
-			name: "browser writes dotted features into parent section", content: specific + dottedOther + "\n", choose: disableBrowser(true),
-			want: []string{"features.browser_use = false", dottedOther}, reject: []string{featuresHeader},
+			name: "browser writes dotted features into parent section", choose: disableBrowser,
+			content: dotted,
+			want:    []string{"features.browser_use = false", "features.multi_agent = true"},
+			reject:  []string{featuresHeader},
 		},
 		{
-			name: "browser clear absent from inline features preserved", content: specific + inline + "\n", choose: disableBrowser(false),
-			want: []string{inline}, reject: []string{"browser_use"},
+			name: "browser disable in inline features errors", choose: disableBrowser,
+			content: inlineFeatures,
+			wantErr: "inline table syntax",
 		},
 		{
-			name: "browser not disabled adds no features section", content: enabled, choose: disableBrowser(false),
-			reject: []string{featuresHeader, "browser_use"},
+			// Clearing the pinned key needs an inline-table edit, so surface the
+			// limitation instead of silently leaving the pin in place.
+			name: "browser clear pinned in inline features errors", choose: clearBrowser,
+			content: specific + "features = { browser_use = false, multi_agent = true }\n",
+			wantErr: "inline table syntax",
 		},
 		{
-			name: "browser skipped when codex disabled", content: enabled, choose: all(codexOff, disableBrowser(true)),
-			reject: []string{"browser_use"},
+			name: "browser clear absent from inline features preserved", choose: clearBrowser,
+			content: inlineFeatures,
+			want:    []string{inline},
+			reject:  []string{"browser_use"},
+		},
+		{
+			name: "browser not disabled adds no features section", choose: clearBrowser,
+			content: enabled,
+			reject:  []string{featuresHeader, "browser_use"},
+		},
+		{
+			name:    "browser skipped when codex disabled",
+			content: enabled,
+			choose:  func(c *Choices) { codexOff(c); disableBrowser(c) },
+			reject:  []string{"browser_use"},
 		},
 		{
 			name:    "all toggles apply under VS Code only",
 			content: "\n[agents.codex]\nenabled = false\n\n[agents.vscode]\nenabled = true\n",
-			choose:  all(chooseAgent(AgentVSCode, true), apps(true), plugins(false), disableBrowser(true)),
-			want:    []string{"apps = true", "plugins = false", "browser_use = false"},
+			choose: func(c *Choices) {
+				c.EnabledAgentsTouched, c.EnabledAgents[AgentVSCode] = true, true
+				enableApps(c)
+				disablePlugins(c)
+				disableBrowser(c)
+			},
+			want: []string{"apps = true", "plugins = false", "browser_use = false"},
 		},
-	}
-	// Changes that need an inline-table edit surface the limitation instead of
-	// silently leaving the old value in place.
-	for _, tc := range []struct {
-		name, inline string
-		choose       func(*Choices)
-	}{
-		{"apps change", inlineAppsOn, apps(false)},
-		{"plugins change", "features = { plugins = true, multi_agent = true }", plugins(false)},
-		// Plugins default to enabled, so omitting them leaves them on.
-		{"plugins disable absent", inline, plugins(false)},
-		{"browser disable", inline, disableBrowser(true)},
-		{"browser clear pinned", "features = { browser_use = false, multi_agent = true }", disableBrowser(false)},
-	} {
-		cases = append(cases, patchCase{
-			name: tc.name + " in inline features errors", content: specific + tc.inline + "\n", choose: tc.choose, wantErr: "inline table syntax",
-		})
-	}
-	runPatchCases(t, cases)
+	})
 }
 
 func TestReadCodexFeatureValueOr(t *testing.T) {
@@ -1193,22 +1210,26 @@ func TestPatchConfig_ClaudeDisableToggles(t *testing.T) {
 }
 
 func TestPatchConfig_GrokDisableMemory(t *testing.T) {
-	content := "\n[agents.grok]\nenabled = true\nmodel = \"grok-4.6\"\n"
-	disable := func(disabled bool) func(*Choices) {
-		return func(c *Choices) { c.GrokDisableMemoryTouched, c.GrokDisableMemory = true, disabled }
-	}
-	runPatchCases(t, []patchCase{
-		{
-			name: "disabled", content: content, choose: disable(true),
-			order: []string{`model = "grok-4.6"`, "disable_memory = true"},
-			check: func(t *testing.T, out string) {
-				runPatchCases(t, []patchCase{{
-					name: "then enabled", content: out, choose: disable(false),
-					want: []string{"# disable_memory = true"}, reject: []string{"\ndisable_memory = true"},
-				}})
-			},
-		},
-	})
+	content := `
+[agents.grok]
+enabled = true
+model = "grok-4.6"
+`
+	choices := NewChoices()
+	choices.GrokDisableMemoryTouched = true
+	choices.GrokDisableMemory = true
+
+	out, err := PatchConfig(content, choices)
+	require.NoError(t, err)
+	require.Contains(t, out, `model = "grok-4.6"`)
+	assert.Contains(t, out, "disable_memory = true")
+	assert.Less(t, strings.Index(out, `model = "grok-4.6"`), strings.Index(out, "disable_memory = true"))
+
+	choices.GrokDisableMemory = false
+	out, err = PatchConfig(out, choices)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "\ndisable_memory = true")
+	assert.Contains(t, out, "# disable_memory = true")
 }
 
 // Assembly must leave source documents intact when mutating selected sections,
