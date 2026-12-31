@@ -70,6 +70,7 @@ type dispatchToolServer struct {
 	root             string
 	workspaceRoot    string
 	version          string
+	sha256           string
 	workDir          string
 	env              []string
 	waitTimeout      time.Duration
@@ -171,11 +172,14 @@ func newDispatchToolServer(opts Options) (*dispatchToolServer, error) {
 		return nil, err
 	}
 	root, workspaceRoot := opts.Root, project.EffectiveWorkspaceRoot()
+	// Capture before discovery can overlap image replacement on platforms without procfs.
+	executable, sha256 := agentdispatch.ExecutableIdentity()
 	tools := &dispatchToolServer{
 		root:          root,
 		workspaceRoot: workspaceRoot,
 		// MCP initialization includes display metadata; CLI selection uses the version alone.
 		version:          strings.SplitN(opts.Version, " ", 2)[0],
+		sha256:           sha256,
 		workDir:          opts.WorkDir,
 		env:              env,
 		waitTimeout:      config.DispatchMCPWaitTimeout(project.Config),
@@ -188,7 +192,7 @@ func newDispatchToolServer(opts Options) (*dispatchToolServer, error) {
 		tools.workDir = workspaceRoot
 	}
 	tools.start = selectReleaseForRoots(root, workspaceRoot, tools.version)
-	tools.development = selectDevelopmentForRoots(root, workspaceRoot, tools.snapshot)
+	tools.development = tools.selectDevelopment(executable)
 	return tools, nil
 }
 
@@ -407,12 +411,7 @@ func (s *dispatchToolServer) handleCancel(_ context.Context, _ *mcp.CallToolRequ
 		Root: s.root, Handle: strings.TrimSpace(input.Handle),
 		InvocationID: strings.TrimSpace(input.InvocationID), Env: s.env,
 	})
-	if err != nil {
-		// Unlike wait, a cancellation error is an operation failure even when
-		// its durable outcome is already cancelled or failed.
-		return nil, nil, err
-	}
-	return nil, result, nil
+	return nil, result, err
 }
 
 func (s *dispatchToolServer) handleInspect(_ context.Context, _ *mcp.CallToolRequest, input selectorInput) (*mcp.CallToolResult, *agentdispatch.InspectResult, error) {

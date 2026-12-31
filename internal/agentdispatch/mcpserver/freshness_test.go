@@ -52,18 +52,18 @@ func assertStaleProviderTools(t *testing.T, session *mcp.ClientSession, handle s
 func assertStaleControls(t *testing.T, session *mcp.ClientSession, root string) {
 	t.Helper()
 	conversation := reserve(t, root)
-	freshnessWrite(t, loadRun(t, root, conversation.InvocationID).EventsPath, "durable event\n")
-	selector := selectorInput{Handle: conversation.Handle}
+	freshnessWrite(t, conversation.EventsPath, "durable event\n")
+	selector := selectorInput{Handle: conversation.Name}
 	if result := callMCPTool(t, session, ToolInspect, selector); result.IsError {
 		t.Fatalf("stale inspect: %s", toolResultText(result))
 	}
-	if result := callMCPTool(t, session, ToolOutput, outputInput{Handle: conversation.Handle, Artifact: "events"}); result.IsError || !strings.Contains(toolResultText(result), "durable event") {
+	if result := callMCPTool(t, session, ToolOutput, outputInput{Handle: conversation.Name, Artifact: "events"}); result.IsError || !strings.Contains(toolResultText(result), "durable event") {
 		t.Fatalf("stale output: %s", toolResultText(result))
 	}
 	if result := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selector)); result.State != dispatchcontract.StateCancelled {
 		t.Fatalf("stale cancel: %+v", result)
 	}
-	if result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: conversation.Handle})); result.State != dispatchcontract.StateCancelled {
+	if result := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: conversation.Name})); result.State != dispatchcontract.StateCancelled {
 		t.Fatalf("stale wait: %+v", result)
 	}
 }
@@ -80,7 +80,7 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 	t.Setenv("AL_TEST_NATIVE_MARKER", marker)
 	pin := filepath.Join(root, ".agent-layer", "al.version")
 	freshnessWrite(t, pin, "v1.2.3\n")
-	tools := newMCPTestTools(root)
+	tools := newMCPTestTools(t, root)
 	tools.version = "v1.2.3"
 	tools.start = selectReleaseForRoots(root, root, tools.version)
 	session := newMCPTestSession(t, tools)

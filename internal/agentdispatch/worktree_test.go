@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -501,39 +500,4 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 	// Without Git there are no linked worktrees to trust.
 	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
 	check(nonGit, nonGit, "")
-}
-
-// Use a fresh process so no earlier test can initialize the build-identity cache.
-func TestLoadServerProjectCapturesBuildIdentity(t *testing.T) {
-	const helper = "AL_TEST_CONSTRUCT_BUILD_IDENTITY"
-	if os.Getenv(helper) == "1" {
-		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		if _, err := LoadServerProject(root, "", nil); err != nil {
-			t.Fatal(err)
-		}
-		if len(executingBuild.SHA256) != 64 {
-			t.Fatalf("server startup did not capture code identity before discovery: %+v", executingBuild)
-		}
-		return
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := t.TempDir()
-	cmd := exec.Command(self, "-test.run=^TestLoadServerProjectCapturesBuildIdentity$")
-	cmd.Env = []string{
-		helper + "=1", "HOME=" + base, "AL_CACHE_DIR=" + filepath.Join(base, "cache"),
-		"PATH=" + testPath(t.TempDir()),
-		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"), "XDG_CACHE_HOME=" + filepath.Join(base, "xdg-cache"),
-		"XDG_DATA_HOME=" + filepath.Join(base, "data"), "XDG_STATE_HOME=" + filepath.Join(base, "state"),
-	}
-	for _, key := range []string{"TMPDIR", "GOCOVERDIR", "GOMAXPROCS"} {
-		if value := os.Getenv(key); value != "" {
-			cmd.Env = append(cmd.Env, key+"="+value)
-		}
-	}
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("server identity helper: %v\n%s", err, output)
-	}
 }

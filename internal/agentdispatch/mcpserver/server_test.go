@@ -1,14 +1,20 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,6 +25,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 // newMCPTestSession serves the Agent Dispatch tools over the SDK's in-memory
@@ -29,17 +38,12 @@ func newMCPTestSession(t *testing.T, tools *dispatchToolServer) *mcp.ClientSessi
 	return newMCPTestSessionWithClient(t, tools, mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "test"}, nil))
 }
 
-func newMCPTestTools(root string, env ...string) *dispatchToolServer {
-	return &dispatchToolServer{
-		root:          root,
-		workspaceRoot: root,
-		version:       "dev",
-		workDir:       root,
-		env:           env,
-		waitTimeout:   200 * time.Millisecond,
-		toolTimeout:   30 * time.Second,
-		start:         selectReleaseForRoots(root, root, "dev"),
-	}
+func newMCPTestTools(t *testing.T, root string, env ...string) *dispatchToolServer {
+	t.Helper()
+	tools, err := newDispatchToolServer(Options{Root: root, Version: "dev", Env: env})
+	require.NoError(t, err)
+	tools.waitTimeout = 200 * time.Millisecond
+	return tools
 }
 
 // newMCPTestSessionWithClient serves the tools to a caller-supplied client so a
@@ -103,7 +107,7 @@ func toolResultText(result *mcp.CallToolResult) string {
 // can modify the repository or terminate provider work are advertised as
 // destructive while discovery, waiting, inspect, and output remain read-only.
 func TestMCPToolsDeclareTheCanonicalDispatchSurface(t *testing.T) {
-	session := newMCPTestSession(t, newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
+	session := newMCPTestSession(t, newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
 	listed, err := session.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
@@ -149,7 +153,7 @@ func TestMCPToolDescriptionsComeFromTheEditableCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools := newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}))
+	tools := newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}))
 	tools.waitTimeout = waitMinutes * time.Minute
 	session := newMCPTestSession(t, tools)
 	listed, err := session.ListTools(context.Background(), nil)
@@ -201,7 +205,7 @@ func TestMCPToolDescriptionsComeFromTheEditableCatalog(t *testing.T) {
 // wording changes but not a verbose schema.
 func TestMCPToolSchemaFootprintStaysSmall(t *testing.T) {
 	const maxSchemaBytes = 5500
-	session := newMCPTestSession(t, newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
+	session := newMCPTestSession(t, newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
 	listed, err := session.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
@@ -223,7 +227,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	binDir := t.TempDir()
 	dispatchtest.WriteExecutable(t, filepath.Join(binDir, "agy"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.1; fi\nif [ \"$2\" = models ]; then printf 'live\\tLive Model\\n'; fi\n")
 	t.Setenv("PATH", testPath(binDir))
-	session := newMCPTestSession(t, newMCPTestTools(root))
+	session := newMCPTestSession(t, newMCPTestTools(t, root))
 	result := callMCPTool(t, session, ToolOptions, map[string]any{})
 	if result.IsError {
 		t.Fatalf("dispatch_options failed: %s", toolResultText(result))
@@ -236,6 +240,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	if err := json.Unmarshal(data, &response); err != nil {
 		t.Fatal(err)
 	}
+	require.Equal(t, "all", response.ApprovalsMode)
 	// CLI-only capabilities are absent.
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil || len(fields) != 3 || fields["approvals_mode"] == nil || fields["agents"] == nil || fields["server"] == nil {
@@ -258,6 +263,7 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(agents), string(fields["agents"]))
 	for _, agent := range response.Agents {
+		require.True(t, agent.SessionSkills.Supported, agent.Agent)
 		if agent.Available != (agent.Agent == agentdispatch.AgentAntigravity) {
 			t.Fatalf("%s availability = %v; want only the stub agy available", agent.Agent, agent.Available)
 		}
@@ -267,13 +273,153 @@ func TestMCPOptionsReportsDiscovery(t *testing.T) {
 	}
 }
 
+func checkWaitParity(t *testing.T, root, handle, condition string, exit int) agentdispatch.Result {
+	t.Helper()
+	var out bytes.Buffer
+	err := agentdispatch.Wait(agentdispatch.WaitRequest{Root: root, Handle: handle, Condition: condition, Stdout: &out, Timeout: 50 * time.Millisecond})
+	if exit == 0 {
+		require.NoError(t, err)
+	} else {
+		require.Equal(t, exit, dispatchcontract.ExitCode(err))
+	}
+	session := newMCPTestSession(t, newMCPTestTools(t, root))
+	call := callMCPTool(t, session, ToolWait, waitInput{Handle: handle, Condition: condition})
+	got := decodeToolResult(t, call)
+	var expected agentdispatch.Result
+	require.NoError(t, json.Unmarshal(out.Bytes(), &expected))
+	require.Equal(t, expected, got)
+	return got
+}
+
+// TestMCPWaitReportsRunningWithoutTouchingTheDispatch proves the bounded MCP
+// wait behaves like the CLI wait: expiry is reported as `running` and the
+// provider invocation is left exactly as it was.
+func TestMCPWaitReportsRunningWithoutTouchingTheDispatch(t *testing.T) {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	run := newRunningMCPTestRun(t, root)
+	result := checkWaitParity(t, root, run.Name, "", 0)
+	require.Equal(t, new(false), result.ConditionMet)
+	require.False(t, result.TerminationConfirmed)
+	if result.Handle != run.Name || result.State != dispatchcontract.StateRunning {
+		t.Fatalf("dispatch_wait result = %#v, want running handle %q", result, run.Name)
+	}
+	current := loadRun(t, root, run.ID)
+	if current.State != dispatchcontract.StateRunning {
+		t.Fatalf("invocation state = %q, want running", current.State)
+	}
+}
+
+func TestMCPWaitReportsTerminalFailureAsData(t *testing.T) {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	now := time.Now().UTC()
+	run := reserve(t, root)
+	run.State, run.CompletedAt = dispatchcontract.StateFailed, &now
+	run.TerminalReason, run.TerminalExitCode = "authentication failed", agentdispatch.ExitUnavailable
+	require.NoError(t, writeRunRecord(root, run))
+	failed := checkWaitParity(t, root, run.Name, "", agentdispatch.ExitUnavailable)
+	require.Equal(t, dispatchcontract.StateFailed, failed.State)
+	require.Equal(t, "authentication failed", failed.Error)
+	require.Equal(t, new(true), failed.ConditionMet)
+	require.True(t, failed.TerminationConfirmed)
+	require.Equal(t, failed, checkWaitParity(t, root, run.Name, "termination_confirmed", 0))
+
+	run = reserve(t, root)
+	run.State, run.CompletedAt = dispatchcontract.StateInterrupted, &now
+	require.NoError(t, writeRunRecord(root, run))
+	interrupted := checkWaitParity(t, root, run.Name, "", agentdispatch.ExitTargetFailure)
+	require.Equal(t, dispatchcontract.StateFailed, interrupted.State)
+	require.Equal(t, "dispatch invocation failed without a recorded reason", interrupted.Error)
+	require.Equal(t, new(true), interrupted.ConditionMet)
+	require.True(t, interrupted.TerminationConfirmed)
+}
+
+func TestMCPWaitTerminationTimeoutKeepsFailure(t *testing.T) {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	run := newRunningMCPTestRun(t, root)
+	now := time.Now().UTC()
+	run.State, run.CompletedAt, run.TerminalReason = dispatchcontract.StateFailed, &now, "still stopping"
+	run.PID, run.ProcessGroupID = os.Getpid(), os.Getpid()
+	run.ProcessStartIdentity, run.ProviderLaunchIntent = ownedprocess.StartIdentity(os.Getpid()), true
+	require.NoError(t, writeRunRecord(root, run))
+	got := checkWaitParity(t, root, run.Name, "termination_confirmed", 0)
+	require.Equal(t, dispatchcontract.StateFailed, got.State)
+	require.Equal(t, "still stopping", got.Error)
+	require.Equal(t, new(false), got.ConditionMet)
+	require.False(t, got.TerminationConfirmed)
+}
+
+// TestWaitHonorsTransitionDuringFinalPoll changes the record while the CLI wait
+// sleeps in its only poll. The result must match the MCP wait that follows,
+// which starts after the transition.
+func TestWaitHonorsTransitionDuringFinalPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, condition, state string
+		exit                   int
+		confirmed, met         bool
+	}{
+		{"completed", "terminal", dispatchcontract.StateCompleted, 0, false, true},
+		{"failed", "terminal", dispatchcontract.StateFailed, agentdispatch.ExitUnavailable, false, true},
+		{"termination confirmed", "termination_confirmed", dispatchcontract.StateCompleted, 0, true, true},
+		{"termination unconfirmed", "termination_confirmed", dispatchcontract.StateFailed, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+				run := newRunningMCPTestRun(t, root)
+				require.NoError(t, os.WriteFile(run.AnswerPath, []byte("done"), 0o600))
+				// A live provider keeps termination unconfirmed unless the record says otherwise.
+				run.PID, run.ProcessGroupID = os.Getpid(), os.Getpid()
+				run.ProcessStartIdentity, run.ProviderLaunchIntent = ownedprocess.StartIdentity(os.Getpid()), true
+				time.AfterFunc(25*time.Millisecond, func() {
+					now := time.Now().UTC()
+					run.State, run.CompletedAt, run.RecoveryState = tc.state, &now, "resume_required"
+					run.TerminalExitCode = tc.exit
+					if tc.confirmed {
+						run.LaunchFenced, run.TerminationConfirmed, run.TerminationConfirmedAt = true, true, &now
+					}
+					if err := writeRunRecord(root, run); err != nil {
+						t.Error(err)
+					}
+				})
+				got := checkWaitParity(t, root, run.Name, tc.condition, tc.exit)
+				require.Equal(t, tc.state, got.State)
+				require.Equal(t, &tc.met, got.ConditionMet)
+				require.Equal(t, tc.confirmed, got.TerminationConfirmed)
+				require.Equal(t, tc.state == dispatchcontract.StateCompleted, got.ResultPath == run.AnswerPath)
+			})
+		})
+	}
+}
+
+func TestWaitRejectsInvalidCondition(t *testing.T) {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	run := reserve(t, root)
+	var out bytes.Buffer
+	err := agentdispatch.Wait(agentdispatch.WaitRequest{Root: root, Handle: run.Name, Condition: "invalid", Stdout: &out})
+	require.Equal(t, agentdispatch.ExitUsage, dispatchcontract.ExitCode(err))
+	require.Empty(t, out.String())
+	call := callMCPTool(t, newMCPTestSession(t, newMCPTestTools(t, root)), ToolWait, waitInput{Handle: run.Name, Condition: "invalid"})
+	requireToolError(t, call, agentdispatch.ExitUsage)
+	require.Contains(t, toolResultText(call), "condition")
+}
+
+// TestMCPWaitRejectsUnknownHandleAsToolError proves malformed or unresolvable
+// input is a tool error, keeping it distinct from a real dispatch failure.
+func TestMCPWaitRejectsUnknownHandleAsToolError(t *testing.T) {
+	session := newMCPTestSession(t, newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
+	result := callMCPTool(t, session, ToolWait, waitInput{Handle: "missing-handle"})
+	if !result.IsError {
+		t.Fatalf("expected a tool error for an unknown handle, got %#v", result.StructuredContent)
+	}
+}
+
 // TestMCPRequestCancellationLeavesTheDispatchRunning proves the central safety
 // property of the long wait: a client that gives up on the MCP request stops
 // only its own wait. Provider work keeps running and stays resumable.
 func TestMCPRequestCancellationLeavesTheDispatchRunning(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	conversation := reserve(t, root)
-	tools := newMCPTestTools(root)
+	conversation := newRunningMCPTestRun(t, root)
+	tools := newMCPTestTools(t, root)
 	tools.waitTimeout = time.Minute
 	session := newMCPTestSession(t, tools)
 
@@ -281,7 +427,7 @@ func TestMCPRequestCancellationLeavesTheDispatchRunning(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := session.CallTool(ctx, &mcp.CallToolParams{
-			Name: ToolWait, Arguments: waitInput{Handle: conversation.Handle},
+			Name: ToolWait, Arguments: waitInput{Handle: conversation.Name},
 		})
 		done <- err
 	}()
@@ -295,8 +441,8 @@ func TestMCPRequestCancellationLeavesTheDispatchRunning(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled dispatch_wait did not return")
 	}
-	current := loadRun(t, root, conversation.InvocationID)
-	if current.State != dispatchcontract.StateReserved {
+	current := loadRun(t, root, conversation.ID)
+	if current.State != dispatchcontract.StateRunning {
 		t.Fatalf("invocation state = %q after MCP request cancellation, want it untouched", current.State)
 	}
 }
@@ -304,7 +450,7 @@ func TestMCPRequestCancellationLeavesTheDispatchRunning(t *testing.T) {
 // TestMCPStartRejectsAmbiguousPromptSource proves the MCP start enforces the
 // CLI's exactly-one-prompt-source contract instead of silently picking one.
 func TestMCPStartRejectsAmbiguousPromptSource(t *testing.T) {
-	session := newMCPTestSession(t, newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
+	session := newMCPTestSession(t, newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
 	result := callMCPTool(t, session, ToolStart, startInput{
 		Agent: agentdispatch.AgentCodex, Prompt: "hello", PromptFile: "/tmp/prompt.md",
 	})
@@ -327,7 +473,7 @@ func TestMCPPromptFileKeepsLiteralPath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	session := newMCPTestSession(t, newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
+	session := newMCPTestSession(t, newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
 	for name, args := range map[string]any{
 		ToolStart:    startInput{Agent: agentdispatch.AgentCodex, PromptFile: literal},
 		ToolContinue: continueInput{Handle: "missing-handle", PromptFile: literal},
@@ -347,7 +493,7 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	policyEnv := []string{
 		config.EnvBenchmarkDispatchTargets + `=[{"agent":"claude","model":"locked-model","reasoning_effort":"low"}]`,
 	}
-	tools := newMCPTestTools(root, policyEnv...)
+	tools := newMCPTestTools(t, root, policyEnv...)
 	session := newMCPTestSession(t, tools)
 
 	data, err := json.Marshal(callMCPTool(t, session, ToolOptions, map[string]any{}).StructuredContent)
@@ -379,6 +525,65 @@ func TestMCPBenchmarkPolicyLocksTheExecutionTarget(t *testing.T) {
 	}
 }
 
+func TestMCPBenchmarkOptionsMatchCLI(t *testing.T) {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	for _, raw := range []string{"", "not-json", "[]", `[{"agent":"codex","model":"m"}]`, `[{"agent":"unknown-agent","model":"m","reasoning_effort":"low"}]`} {
+		_, err := newDispatchToolServer(Options{Root: root, Env: []string{config.EnvBenchmarkDispatchTargets + "=" + raw}})
+		require.Equal(t, agentdispatch.ExitConfig, dispatchcontract.ExitCode(err), "malformed policy %q", raw)
+	}
+
+	stubProviders(t)
+	policyEnv := []string{
+		config.EnvBenchmarkDispatchTargets + `=[{"agent":" codex ","model":" gpt-luna ","reasoning_effort":" high "},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
+	}
+	var lookedUpMu sync.Mutex
+	var lookedUp []string
+	opts, err := agentdispatch.BuildOptions(agentdispatch.OptionsRequest{
+		Root: root,
+		Env:  policyEnv,
+		LookPath: func(binary string) (string, error) {
+			lookedUpMu.Lock()
+			lookedUp = append(lookedUp, binary)
+			lookedUpMu.Unlock()
+			return exec.LookPath(binary)
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildOptions: %v", err)
+	}
+	if opts.Reservations == nil || !opts.Reservations.Start || !opts.Reservations.Continue {
+		t.Fatalf("CLI BuildOptions missing reservations: %#v", opts.Reservations)
+	}
+	if len(opts.Agents) != 2 || !opts.Agents[0].Available || opts.Agents[1].Available || opts.Agents[1].UnavailableReason == "" {
+		t.Fatalf("BuildOptions real availability mismatch: %#v", opts.Agents)
+	}
+	if !opts.Agents[0].Model.OverrideSupported || !opts.Agents[0].ReasoningEffort.OverrideSupported ||
+		!opts.Agents[1].Model.OverrideSupported || opts.Agents[1].ReasoningEffort.OverrideSupported {
+		t.Fatalf("BuildOptions override support mismatch: %#v", opts.Agents)
+	}
+	table, err := pricing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range opts.Agents {
+		want := slices.Sorted(maps.Keys(table.Providers[agent.Agent]))
+		if len(agent.Model.Suggestions) != 1 || agent.Pricing.Kind != agentdispatch.CostEstimatedAPIEquivalent || !slices.Equal(agent.Pricing.Models, want) {
+			t.Fatalf("locked %s suggestions = %v, pricing = %+v, want full table %v", agent.Agent, agent.Model.Suggestions, agent.Pricing, want)
+		}
+	}
+	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "claude") {
+		t.Fatalf("BuildOptions probed non-policy binaries: %v", lookedUp)
+	}
+
+	session := newMCPTestSession(t, newMCPTestTools(t, root, policyEnv...))
+	result := callMCPTool(t, session, ToolOptions, optionsInput{})
+	require.False(t, result.IsError, toolResultText(result))
+	var response agentdispatch.OptionsResponse
+	require.NoError(t, json.Unmarshal([]byte(toolResultText(result)), &response))
+	require.Equal(t, opts.Agents, response.Agents)
+	require.Nil(t, response.Reservations)
+}
+
 // TestMCPServerRejectsMissingRoot proves the stdio entry point fails before
 // serving when it cannot resolve an Agent Layer root.
 func TestMCPServerRejectsMissingRoot(t *testing.T) {
@@ -398,6 +603,7 @@ func TestMCPServerResolvesConfiguredTimeouts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new tool server: %v", err)
 	}
+	require.Len(t, tools.sha256, 64, "server must capture its image before discovery")
 	if tools.waitTimeout != 3*time.Minute {
 		t.Fatalf("wait timeout = %s, want 3m", tools.waitTimeout)
 	}
@@ -413,8 +619,8 @@ func TestMCPServerResolvesConfiguredTimeouts(t *testing.T) {
 func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
 	t.Parallel()
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	conversation := reserve(t, root)
-	tools := newMCPTestTools(root)
+	conversation := newRunningMCPTestRun(t, root)
+	tools := newMCPTestTools(t, root)
 	tools.waitTimeout = 2 * time.Second
 	tools.progressInterval = 20 * time.Millisecond
 
@@ -429,7 +635,7 @@ func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
 	})
 	session := newMCPTestSessionWithClient(t, tools, client)
 
-	params := &mcp.CallToolParams{Name: ToolWait, Arguments: waitInput{Handle: conversation.Handle}}
+	params := &mcp.CallToolParams{Name: ToolWait, Arguments: waitInput{Handle: conversation.Name}}
 	params.SetProgressToken("probe-token")
 	if _, err := session.CallTool(context.Background(), params); err != nil {
 		t.Fatalf("dispatch_wait: %v", err)
@@ -448,15 +654,15 @@ func TestMCPWaitRelaysProgressWhenTheClientAsksForIt(t *testing.T) {
 func TestMCPHardGuardReleasesAWedgedHandler(t *testing.T) {
 	t.Parallel()
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	conversation := reserve(t, root)
-	tools := newMCPTestTools(root)
+	conversation := newRunningMCPTestRun(t, root)
+	tools := newMCPTestTools(t, root)
 	tools.waitTimeout = time.Hour
 	tools.toolTimeout = 150 * time.Millisecond
 	session := newMCPTestSession(t, tools)
 
 	start := time.Now()
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: ToolWait, Arguments: waitInput{Handle: conversation.Handle},
+		Name: ToolWait, Arguments: waitInput{Handle: conversation.Name},
 	})
 	if err != nil {
 		t.Fatalf("dispatch_wait: %v", err)
@@ -467,8 +673,8 @@ func TestMCPHardGuardReleasesAWedgedHandler(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 30*time.Second {
 		t.Fatalf("hard guard took %s to release the caller", elapsed)
 	}
-	current := loadRun(t, root, conversation.InvocationID)
-	if current.State != dispatchcontract.StateReserved {
+	current := loadRun(t, root, conversation.ID)
+	if current.State != dispatchcontract.StateRunning {
 		t.Fatalf("invocation state = %q after the hard guard fired, want it untouched", current.State)
 	}
 }
@@ -518,7 +724,7 @@ func TestMCPHardGuardBoundsAContextFreeHandler(t *testing.T) {
 func TestMCPConversationLifecycle(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 	stubProviders(t)
-	session := newMCPTestSession(t, newMCPTestTools(root))
+	session := newMCPTestSession(t, newMCPTestTools(t, root))
 
 	first := complete(t, root, session, startInput{Agent: agentdispatch.AgentCodex, Prompt: "hello"})
 	call := callMCPTool(t, session, ToolWait, waitInput{Handle: first.Handle})
@@ -532,17 +738,22 @@ func TestMCPConversationLifecycle(t *testing.T) {
 	require.True(t, callMCPTool(t, session, ToolCancel, selectorInput{Handle: first.Handle}).IsError)
 	require.Equal(t, dispatchcontract.StateCompleted, loadRun(t, root, first.InvocationID).State)
 
-	t.Setenv("AL_TEST_HOLD", "1")
 	next := launch(t, root, session, ToolContinue, continueInput{Handle: first.Handle, Prompt: "follow up"})
 	require.Equal(t, first.Handle, next.Handle)
-	require.Equal(t, first.InvocationID, loadRun(t, root, next.InvocationID).PreviousRunID)
+	// Wait for the provider to start before exercising cancellation.
+	current := loadRun(t, root, next.InvocationID)
+	for deadline := time.Now().Add(15 * time.Second); current.PID == 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		current = loadRun(t, root, next.InvocationID)
+	}
+	require.Positive(t, current.PID, current.TerminalReason)
+	require.Equal(t, first.InvocationID, current.PreviousRunID)
 	waited = decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: first.Handle}))
 	require.Equal(t, next.InvocationID, waited.InvocationID)
 	require.Equal(t, new(false), waited.ConditionMet)
 	cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selectorInput{Handle: first.Handle}))
 	require.Equal(t, dispatchcontract.StateCancelled, cancelled.State)
 	require.Equal(t, dispatchcontract.StateCancelled, loadRun(t, root, next.InvocationID).State)
-	t.Setenv("AL_TEST_HOLD", "")
 
 	refused := launch(t, root, session, ToolStart, startInput{Agent: agentdispatch.AgentCodex, Prompt: "refuse"})
 	awaitTerminal(t, root, refused.InvocationID)
@@ -551,6 +762,12 @@ func TestMCPConversationLifecycle(t *testing.T) {
 	require.Contains(t, failed.Error, "provider refused")
 
 	source := complete(t, root, session, startInput{Agent: agentdispatch.AgentClaude, Prompt: "one"})
+	require.NotNil(t, source.Usage)
+	require.Equal(t, new(0.25), source.Usage.CostUSD)
+	for _, name := range []string{ToolWait, ToolInspect} {
+		got := decodeToolResult(t, callMCPTool(t, session, name, selectorInput{InvocationID: source.InvocationID}))
+		require.Equal(t, source.Usage, got.Usage, name)
+	}
 	for _, from := range []*string{nil, &source.InvocationID} {
 		child := launch(t, root, session, ToolFork, forkInput{Handle: source.Handle, FromInvocationID: from, Prompt: "two"})
 		require.NotEqual(t, source.Handle, child.Handle)
@@ -565,41 +782,48 @@ func TestMCPConversationLifecycle(t *testing.T) {
 // from an empty one across the JSON boundary.
 func TestMCPStartPersistsAllowedSkills(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	other := filepath.Join(config.DefaultPaths(root).SkillsDir, "other")
+	require.NoError(t, os.MkdirAll(other, 0o700))
+	freshnessWrite(t, filepath.Join(other, "SKILL.md"), "---\nname: other\ndescription: Other skill.\n---\nTest.\n")
 	stubProviders(t)
-	session := newMCPTestSession(t, newMCPTestTools(root))
+	session := newMCPTestSession(t, newMCPTestTools(t, root))
 	for _, allowed := range []*[]string{nil, {}, {"review-plan"}} {
 		started := complete(t, root, session, startInput{Agent: agentdispatch.AgentCodex, Prompt: "x", AllowedSkills: allowed})
 		var conversation agentdispatch.Session
 		readRecord(t, filepath.Join(root, ".agent-layer/state/dispatch", started.Handle+".json"), &conversation)
 		require.Equal(t, allowed, conversation.SessionSkills)
+		args, err := os.ReadFile(filepath.Join(filepath.Dir(started.ResultPath), "observed-args.txt"))
+		require.NoError(t, err)
+		if allowed == nil {
+			require.NotContains(t, string(args), "skills.config=")
+		} else {
+			require.Contains(t, string(args), `{path=".agents/skills/other/SKILL.md",enabled=false}`)
+			require.Contains(t, string(args), fmt.Sprintf(`{path=".agents/skills/review-plan/SKILL.md",enabled=%t}`, len(*allowed) > 0))
+		}
 	}
 }
 
 func TestMCPRejectsInvalidInput(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	stubProviders(t)
 	conversation := reserve(t, root)
-	session := newMCPTestSession(t, newMCPTestTools(root))
+	session := newMCPTestSession(t, newMCPTestTools(t, root))
 	for _, tc := range []struct {
 		tool, want string
 		args       map[string]any
 	}{
-		{ToolWait, "missing-handle", map[string]any{"handle": "missing-handle"}},
-		{ToolWait, "condition", map[string]any{"handle": conversation.Handle, "condition": "finished"}},
-		{ToolInspect, "exactly one", map[string]any{"handle": conversation.Handle, "invocation_id": conversation.InvocationID}},
+		{ToolInspect, "exactly one", map[string]any{"handle": conversation.Name, "invocation_id": conversation.ID}},
 		{ToolStart, "--max-depth", map[string]any{"agent": "codex", "prompt": "x", "max_depth": 0}},
 		{ToolStart, "--max-depth", map[string]any{"agent": "codex", "prompt": "x", "max_depth": -1}},
 		{ToolStart, "unknown", map[string]any{"agent": "codex", "prompt": "x", "allowed_skills": []string{"unknown"}}},
 		{ToolStart, "review-plan", map[string]any{"agent": "codex", "prompt": "x", "allowed_skills": []string{}, "skill": "review-plan"}},
-		{ToolFork, "model", map[string]any{"handle": conversation.Handle, "prompt": "x", "model": "opus"}},
-		{ToolFork, "sandbox", map[string]any{"handle": conversation.Handle, "prompt": "x", "sandbox": "isolated"}},
-		{ToolContinue, "sandbox", map[string]any{"handle": conversation.Handle, "prompt": "x", "sandbox": "host"}},
+		{ToolFork, "model", map[string]any{"handle": conversation.Name, "prompt": "x", "model": "opus"}},
+		{ToolFork, "sandbox", map[string]any{"handle": conversation.Name, "prompt": "x", "sandbox": "isolated"}},
+		{ToolContinue, "sandbox", map[string]any{"handle": conversation.Name, "prompt": "x", "sandbox": "host"}},
 	} {
 		call := callMCPTool(t, session, tc.tool, tc.args)
 		require.True(t, call.IsError, "%s accepted %v", tc.tool, tc.args)
 		require.Contains(t, toolResultText(call), tc.want)
 	}
-	requireToolError(t, callMCPTool(t, session, ToolWait, waitInput{Handle: conversation.Handle, Condition: "finished"}), agentdispatch.ExitUsage)
 }
 
 // TestMCPDepthCap proves the nested-dispatch cap rejects state changes while
@@ -607,8 +831,8 @@ func TestMCPRejectsInvalidInput(t *testing.T) {
 func TestMCPDepthCap(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{DispatchMaxDepth: 3})
 	conversation := reserve(t, root)
-	freshnessWrite(t, loadRun(t, root, conversation.InvocationID).EventsPath, "hello")
-	capped := newMCPTestSession(t, newMCPTestTools(root, clients.EnvDispatchActive+"=1", clients.EnvDispatchMaxDepth+"=1"))
+	freshnessWrite(t, conversation.EventsPath, "hello")
+	capped := newMCPTestSession(t, newMCPTestTools(t, root, clients.EnvDispatchActive+"=1", clients.EnvDispatchMaxDepth+"=1"))
 	listed, err := capped.ListTools(t.Context(), nil)
 	require.NoError(t, err)
 	require.Len(t, listed.Tools, 8)
@@ -619,25 +843,31 @@ func TestMCPDepthCap(t *testing.T) {
 		requireToolError(t, call, agentdispatch.ExitNested)
 	}
 	requireNested(capped, ToolStart, startInput{Agent: agentdispatch.AgentCodex, Prompt: "x"})
-	requireNested(capped, ToolContinue, continueInput{Handle: conversation.Handle, Prompt: "x"})
-	requireNested(capped, ToolFork, forkInput{Handle: conversation.Handle, Prompt: "x"})
-	requireNested(capped, ToolCancel, selectorInput{Handle: conversation.Handle})
+	requireNested(capped, ToolContinue, continueInput{Handle: conversation.Name, Prompt: "x"})
+	requireNested(capped, ToolFork, forkInput{Handle: conversation.Name, Prompt: "x"})
+	requireNested(capped, ToolCancel, selectorInput{Handle: conversation.Name})
 	// The tool argument lowers the configured cap.
-	requireNested(newMCPTestSession(t, newMCPTestTools(root, clients.EnvDispatchActive+"=1")), ToolStart,
+	requireNested(newMCPTestSession(t, newMCPTestTools(t, root, clients.EnvDispatchActive+"=1")), ToolStart,
 		startInput{Agent: agentdispatch.AgentCodex, Prompt: "x", MaxDepth: new(1)})
 
 	require.False(t, callMCPTool(t, capped, ToolOptions, optionsInput{}).IsError)
-	require.False(t, callMCPTool(t, capped, ToolWait, waitInput{Handle: conversation.Handle}).IsError)
-	inspected := decodeToolResult(t, callMCPTool(t, capped, ToolInspect, selectorInput{InvocationID: conversation.InvocationID}))
-	require.Equal(t, conversation.Handle, inspected.Handle)
+	require.False(t, callMCPTool(t, capped, ToolWait, waitInput{Handle: conversation.Name}).IsError)
+	inspect := callMCPTool(t, capped, ToolInspect, selectorInput{InvocationID: conversation.ID})
+	inspected := decodeToolResult(t, inspect)
+	require.Equal(t, conversation.Name, inspected.Handle)
+	require.Equal(t, conversation.ID, inspected.InvocationID)
+	require.NotContains(t, inspect.StructuredContent, "launch_protocol")
 	for _, tc := range []struct {
 		input outputInput
 		want  string
 	}{{outputInput{}, "hello"}, {outputInput{Offset: 2}, "llo"}, {outputInput{Tail: true}, "hello"}} {
-		tc.input.InvocationID, tc.input.Artifact = conversation.InvocationID, "events"
+		tc.input.InvocationID, tc.input.Artifact = conversation.ID, "events"
 		call := callMCPTool(t, capped, ToolOutput, tc.input)
 		var page agentdispatch.OutputResult
 		require.NoError(t, json.Unmarshal([]byte(toolResultText(call)), &page))
+		require.Equal(t, conversation.ID, page.InvocationID)
+		require.Equal(t, int64(5), page.NextOffset)
+		require.Equal(t, page.NextOffset, page.SizeBytes)
 		require.Equal(t, tc.want, page.Content)
 		require.Equal(t, tc.input.Offset, page.Offset)
 	}
@@ -647,15 +877,31 @@ func TestMCPDepthCap(t *testing.T) {
 // not make cancellation succeed while the provider may still be running.
 func TestMCPUnconfirmedCancellationIsAnError(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	session := newMCPTestSession(t, newMCPTestTools(root))
 	t.Setenv("PATH", t.TempDir()) // without Docker the isolated worker stays unconfirmed
+	session := newMCPTestSession(t, newMCPTestTools(t, root))
 	for _, state := range []string{dispatchcontract.StateCancelled, dispatchcontract.StateFailed} {
-		record := loadRun(t, root, reserve(t, root).InvocationID)
+		record := reserve(t, root)
 		record.State, record.CompletedAt = state, new(time.Now().UTC())
 		record.Sandbox, record.IsolatedCreateIntent = agentdispatch.SandboxIsolated, true
-		data, err := json.Marshal(record)
-		require.NoError(t, err)
-		freshnessWrite(t, runPath(root, record.ID), string(data))
+		require.NoError(t, writeRunRecord(root, record))
 		requireToolError(t, callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: record.ID}), agentdispatch.ExitTargetFailure)
 	}
+}
+
+func writeRunRecord(root string, run agentdispatch.RunRecord) error {
+	data, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(runPath(root, run.ID), data, 0o600)
+}
+
+func newRunningMCPTestRun(t *testing.T, root string) agentdispatch.RunRecord {
+	t.Helper()
+	run := reserve(t, root)
+	run.State = dispatchcontract.StateRunning
+	run.SupervisorPID = os.Getpid()
+	run.SupervisorStartIdentity = ownedprocess.StartIdentity(os.Getpid())
+	require.NoError(t, writeRunRecord(root, run))
+	return run
 }

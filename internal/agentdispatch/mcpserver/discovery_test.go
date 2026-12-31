@@ -72,17 +72,16 @@ func assertClaudeOptions(t *testing.T, result *mcp.CallToolResult) {
 
 func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	bin := stubProviders(t)
-	setup := newMCPTestSession(t, newMCPTestTools(root))
+	path := os.Getenv("PATH")
+	stubProviders(t)
+	setup := newMCPTestSession(t, newMCPTestTools(t, root))
 	conversation := complete(t, root, setup, startInput{Agent: agentdispatch.AgentClaude, Prompt: "fixture"}).Handle
 	codexConversation := complete(t, root, setup, startInput{Agent: agentdispatch.AgentCodex, Prompt: "fixture"}).Handle
-	if err := os.RemoveAll(bin); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("PATH", path)
 	saved, release := heldClaudeDiscovery(t)
 	var cleanup agentoptions.DiscoveryCleanup
 	defer func() { release(); _ = cleanup.Close() }()
-	tools := newMCPTestTools(root)
+	tools := newMCPTestTools(t, root)
 	tools.discoveryCleanup = &cleanup
 	session := newMCPTestSession(t, tools)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -118,6 +117,7 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	if err != nil || !result.IsError || strings.Contains(toolResultText(result), "Claude") {
 		t.Fatalf("unrelated provider waited for Claude cleanup: result=%v error=%v", result, err)
 	}
+	requireToolError(t, result, agentdispatch.ExitUnavailable)
 	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolContinue, Arguments: continueInput{Handle: codexConversation, Prompt: "fixture"}})
 	if err != nil || !result.IsError || strings.Contains(toolResultText(result), "Claude") {
 		t.Fatalf("unrelated continuation waited for Claude cleanup: result=%v error=%v", result, err)
@@ -198,7 +198,7 @@ func TestMCPReportsLateShutdownErrorOnlyToClaudeConsumers(t *testing.T) {
 	t.Setenv("AL_TEST_CLEANUP_EXIT", "2")
 	var cleanup agentoptions.DiscoveryCleanup
 	defer func() { release(); _ = cleanup.Close() }()
-	tools := newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}))
+	tools := newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}))
 	tools.discoveryCleanup = &cleanup
 	session := newMCPTestSession(t, tools)
 	assertClaudeOptions(t, callMCPTool(t, session, ToolOptions, optionsInput{}))

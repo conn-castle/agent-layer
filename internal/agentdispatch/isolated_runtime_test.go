@@ -1336,7 +1336,7 @@ esac
 	require.DirExists(t, filepath.Join(run.Dir, isolatedsession.CheckpointDir))
 	finished, err := loadRunRecord(root, rec.ID)
 	mustNoErr(t, err)
-	require.Equal(t, CurrentBuildIdentity(), finished.AgentLayerBuild)
+	require.Equal(t, currentBuildIdentity(), finished.AgentLayerBuild)
 	if !finished.TerminationConfirmed {
 		t.Fatal("expected confirmed termination after container removal")
 	}
@@ -1529,7 +1529,7 @@ esac
 	<-execDone
 	cancelled, err := loadRunRecord(root, rec2.ID)
 	mustNoErr(t, err)
-	require.Equal(t, CurrentBuildIdentity(), cancelled.AgentLayerBuild)
+	require.Equal(t, currentBuildIdentity(), cancelled.AgentLayerBuild)
 	if cancelRes.State != dispatchStateCancelled {
 		t.Fatalf("cancel result = %+v", cancelRes)
 	}
@@ -1602,7 +1602,7 @@ esac
 			t.Helper()
 			saved, loadErr := loadRunRecord(root, run.Record.ID)
 			mustNoErr(t, loadErr)
-			require.Equal(t, CurrentBuildIdentity(), saved.AgentLayerBuild)
+			require.Equal(t, currentBuildIdentity(), saved.AgentLayerBuild)
 			require.NotNil(t, saved.MuseRecovery)
 			require.Equal(t, "before", saved.MuseRecovery.ViewCursor)
 			return saved
@@ -1648,7 +1648,7 @@ esac
 			require.ErrorIs(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run, Env: env}, err), err)
 			failed, err := loadRunRecord(root, run.Record.ID)
 			mustNoErr(t, err)
-			require.Equal(t, CurrentBuildIdentity(), failed.AgentLayerBuild)
+			require.Equal(t, currentBuildIdentity(), failed.AgentLayerBuild)
 			if failed.ProviderLaunchIntent || failed.IsolatedContainerID != wantID || failed.TerminationConfirmed || (stage == "start" && failed.PromptDelivery != promptNotDelivered) {
 				t.Fatalf("unexpected launch evidence: %+v", failed)
 			}

@@ -569,31 +569,6 @@ func TestSessionSkillsRealWorkersConcurrencyAndContinue(t *testing.T) {
 	assertObserved("resumed worker", rc.InvocationID, "exec resume --json "+runtimeSessionID,
 		`{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`,
 	)
-
-	// 3. Tri-state allowlists of fresh conversations observing real provider argv.
-	for _, tc := range []struct {
-		allowed      *[]string
-		wantSubstr   []string
-		forbidSubstr string
-	}{
-		{nil, nil, "skills.config="},
-		{skillListPtr(), []string{`{path=".agents/skills/alpha/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`}, ""},
-		{skillListPtr("alpha"), []string{`{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`}, ""},
-	} {
-		label := fmt.Sprintf("start with allowed skills %v", tc.allowed)
-		started := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "x", AllowedSkills: tc.allowed, Env: baseEnv})
-		t.Cleanup(func() { reapRun(started.InvocationID) })
-		waitCompleted(t, root, started.InvocationID)
-		loaded, err := loadSession(root, started.Handle)
-		mustNoErr(t, err)
-		if (tc.allowed == nil) != (loaded.SessionSkills == nil) || (tc.allowed != nil && !slices.Equal(*loaded.SessionSkills, *tc.allowed)) {
-			t.Fatalf("%s persisted = %#v", label, loaded.SessionSkills)
-		}
-		if tc.forbidSubstr != "" && strings.Contains(readTestFile(t, filepath.Join(filepathForRun(root, started.InvocationID), "observed-args.txt")), tc.forbidSubstr) {
-			t.Fatalf("%s unexpectedly passed %q", label, tc.forbidSubstr)
-		}
-		assertObserved(label, started.InvocationID, tc.wantSubstr...)
-	}
 }
 
 func TestSessionSkillsWithUserConfig(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -51,8 +52,8 @@ func TestMain(m *testing.M) {
 func testPath(bin string) string { return bin + string(os.PathListSeparator) + os.Getenv("PATH") }
 
 // stubProviders installs Claude and Codex stubs that complete every turn.
-// Claude answers with its own arguments. Codex sleeps when AL_TEST_HOLD is set.
-func stubProviders(t *testing.T) string {
+// Codex holds the follow-up turn open for cancellation.
+func stubProviders(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
 	t.Setenv("PATH", testPath(bin))
@@ -66,29 +67,29 @@ done
 turn=$(cat)
 printf '{"type":"assistant","session_id":"%s","uuid":"%s","message":{"content":[{"type":"text","text":"done"}]}}\n' "$id" "$turn"
 case "$args" in *--fork-session*) turn="fork $turn";; esac
-printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s"}\n' "$id" "$turn"
+printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s","model_usage_since_last_result":{"claude-opus-5-5":{"inputTokens":17,"outputTokens":23,"costUSD":0.25}}}\n' "$id" "$turn"
 `)
 	dispatchtest.WriteExecutable(t, filepath.Join(bin, "codex"), `#!/bin/sh
 if [ "$1" = --version ]; then echo `+codexVersion+`; exit; fi
 if [ "$*" = "login status" ]; then exit; fi
+echo "$*" > "$AL_RUN_DIR/observed-args.txt"
 prompt=$(cat)
-if [ -n "$AL_TEST_HOLD" ]; then exec sleep 60; fi
+case "$prompt" in *"follow up"*) exec sleep 60;; esac
 echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'
 case "$prompt" in *refuse*) echo '{"type":"turn.failed","message":"provider refused"}'; exit;; esac
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
 echo '{"type":"turn.completed"}'
 `)
-	return bin
 }
 
 // reserve creates a conversation that stays nonterminal without any process.
-func reserve(t *testing.T, root string) agentdispatch.Result {
+func reserve(t *testing.T, root string) agentdispatch.RunRecord {
 	t.Helper()
 	var out bytes.Buffer
 	require.NoError(t, agentdispatch.Reserve(agentdispatch.ReserveOptions{Root: root, Stdout: &out, Env: []string{}}))
 	var result agentdispatch.Result
 	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
-	return result
+	return loadRun(t, root, result.InvocationID)
 }
 
 func readRecord(t *testing.T, path string, record any) {
@@ -121,7 +122,7 @@ func launch(t *testing.T, root string, session *mcp.ClientSession, tool string, 
 // awaitTerminal waits outside MCP so tests can keep a short server wait.
 func awaitTerminal(t *testing.T, root, id string) agentdispatch.Result {
 	t.Helper()
-	result, err := agentdispatch.WaitInvocation(agentdispatch.WaitRequest{Root: root, InvocationID: id, Condition: "termination_confirmed"})
+	result, err := agentdispatch.WaitInvocation(agentdispatch.WaitRequest{Root: root, InvocationID: id, Condition: "termination_confirmed", Timeout: 15 * time.Second})
 	require.NoError(t, err)
 	require.True(t, result.TerminationConfirmed)
 	return *result

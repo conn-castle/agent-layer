@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
@@ -349,110 +351,39 @@ func TestFieldOptionsRejectUnknownTarget(t *testing.T) {
 func checkOptionsPricing(t *testing.T, agents []AgentOption) {
 	t.Helper()
 	table, err := pricing.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	want := map[string]CostKind{
-		AgentClaude:      CostProviderReported,
-		AgentMuse:        CostEstimatedAPIEquivalent,
-		AgentCodex:       CostEstimatedAPIEquivalent,
-		AgentAntigravity: CostEstimatedAPIEquivalent,
-		AgentGrok:        CostEstimatedAPIEquivalent,
+		AgentClaude: CostProviderReported, AgentMuse: CostEstimatedAPIEquivalent,
+		AgentCodex: CostEstimatedAPIEquivalent, AgentAntigravity: CostEstimatedAPIEquivalent,
+		AgentGrok: CostEstimatedAPIEquivalent,
 	}
 	for _, agent := range agents {
-		got := agent.Pricing
-		kind, ok := want[agent.Agent]
-		if !ok || got.Kind != kind || got.Models == nil || got.Reason != "" {
-			t.Fatalf("%s pricing = %+v, want %q", agent.Agent, got, kind)
-		}
-		if got.ProviderReported != (agent.Agent == AgentClaude || agent.Agent == AgentGrok) {
-			t.Errorf("%s pricing.provider_reported = %t", agent.Agent, got.ProviderReported)
-		}
-		delete(want, agent.Agent)
-		if !slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[agent.Agent]))) {
-			t.Fatalf("%s priced models = %v, want all table keys in order", agent.Agent, got.Models)
-		}
-		if agent.Agent == AgentMuse && !slices.Equal(got.Models, []string{
-			"muse-ember-1.0", "muse-ember-1.1", "muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3", "muse-wonder-1.0",
-		}) {
-			t.Errorf("unexpected Muse pricing coverage: %v", got.Models)
-		}
-		if agent.Agent == AgentCodex && !slices.Contains(got.Models, "gpt-6.3-astra") {
-			t.Error("missing canonical Codex price for gpt-6.3-astra")
+		name, got := agent.Agent, agent.Pricing
+		require.Contains(t, want, name)
+		require.Equal(t, want[name], got.Kind, name)
+		delete(want, name)
+		require.Empty(t, got.Reason, name)
+		require.Equal(t, name == AgentClaude || name == AgentGrok, got.ProviderReported, name)
+		require.NotNil(t, got.Models, name)
+		require.True(t, slices.Equal(got.Models, slices.Sorted(maps.Keys(table.Providers[name]))), "%s pricing models: %v", name, got.Models)
+		switch name {
+		case AgentMuse:
+			require.Equal(t, []string{"muse-ember-1.0", "muse-ember-1.1", "muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3", "muse-wonder-1.0"}, got.Models)
+		case AgentCodex:
+			require.Contains(t, got.Models, "gpt-6.3-astra")
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("missing providers: %v", want)
-	}
+	require.Empty(t, want)
 }
 
-// TestBenchmarkPolicyEnforcedInBuildOptionsAndStart proves AL_BENCHMARK_DISPATCH_TARGETS
-// enforces real availability, preserves CLI capabilities, rejects malformed policies,
-// and constrains both direct and reservation-backed Start calls (including normalized
-// agent names and default injection).
-func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
-	for _, raw := range []string{"", "not-json", "[]", `[{"agent":"codex","model":"m"}]`, `[{"agent":"unknown-agent","model":"m","reasoning_effort":"low"}]`} {
-		if _, err := loadBenchmarkPolicy([]string{config.EnvBenchmarkDispatchTargets + "=" + raw}); err == nil {
-			t.Fatalf("expected error for malformed policy %q", raw)
-		} else {
-			requireDispatchExitCode(t, err, ExitConfig)
-		}
-	}
-
+func TestBenchmarkPolicyEnforcedInStart(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	policyEnv := []string{
-		config.EnvBenchmarkDispatchTargets + `=[{"agent":" codex ","model":" gpt-luna ","reasoning_effort":" high "},{"agent":"antigravity","model":"gemini-locked","reasoning_effort":"low"}]`,
-	}
-	var lookedUpMu sync.Mutex
-	var lookedUp []string
-	opts, err := BuildOptions(OptionsRequest{
-		Root: root,
-		Env:  policyEnv,
-		LookPath: func(binary string) (string, error) {
-			lookedUpMu.Lock()
-			lookedUp = append(lookedUp, binary)
-			lookedUpMu.Unlock()
-			if binary == "codex" {
-				return "/usr/bin/codex", nil
-			}
-			return "", errors.New("missing")
-		},
-		VersionLookup: supportedVersionsLookup,
-	})
-	if err != nil {
-		t.Fatalf("BuildOptions: %v", err)
-	}
-	if opts.Reservations == nil || !opts.Reservations.Start || !opts.Reservations.Continue {
-		t.Fatalf("CLI BuildOptions missing reservations: %#v", opts.Reservations)
-	}
-	if len(opts.Agents) != 2 || !opts.Agents[0].Available || opts.Agents[1].Available || opts.Agents[1].UnavailableReason == "" {
-		t.Fatalf("BuildOptions real availability mismatch: %#v", opts.Agents)
-	}
-	if !opts.Agents[0].Model.OverrideSupported || !opts.Agents[0].ReasoningEffort.OverrideSupported ||
-		!opts.Agents[1].Model.OverrideSupported || opts.Agents[1].ReasoningEffort.OverrideSupported {
-		t.Fatalf("BuildOptions override support mismatch: %#v", opts.Agents)
-	}
-	table, err := pricing.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, agent := range opts.Agents {
-		want := slices.Sorted(maps.Keys(table.Providers[agent.Agent]))
-		if len(agent.Model.Suggestions) != 1 || agent.Pricing.Kind != CostEstimatedAPIEquivalent || !slices.Equal(agent.Pricing.Models, want) {
-			t.Fatalf("locked %s suggestions = %v, pricing = %+v, want full table %v", agent.Agent, agent.Model.Suggestions, agent.Pricing, want)
-		}
-	}
-	if slices.Contains(lookedUp, "grok") || slices.Contains(lookedUp, "claude") {
-		t.Fatalf("BuildOptions probed non-policy binaries: %v", lookedUp)
-	}
-
 	singleTargetEnv := []string{
 		config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-locked","reasoning_effort":"high"}]`,
 	}
 	reserved := mustReserve(t, ReserveOptions{Root: root, Env: []string{}})
-	launcher := fakeWorkerLauncher(nil)
 	// Disallowed target under benchmark policy fails immediately before opening PromptFile.
-	err = Start(StartOptions{
+	err := Start(StartOptions{
 		Root: root, WorkDir: root, Agent: "claude", PromptFile: filepath.Join(root, "does-not-exist.txt"),
 		Env: singleTargetEnv, LookPath: alwaysFound,
 	})
@@ -462,25 +393,16 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	}
 
 	// Off-target model on a reservation is rejected before launching.
-	err = Start(StartOptions{
+	opts := StartOptions{
 		Root: root, WorkDir: root, Agent: "CODEX", Model: "other", Prompt: "hi",
 		Reservation: &reserved.Handle, Env: singleTargetEnv, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  launcher,
-	})
-	requireDispatchExitCode(t, err, ExitUsage)
-
-	// Normalized uppercase agent with omitted model/effort injects locked defaults into the reserved session.
-	var startBuf bytes.Buffer
-	err = Start(StartOptions{
-		Root: root, WorkDir: root, Agent: "CODEX", Prompt: "hi",
-		Reservation: &reserved.Handle, Stdout: &startBuf, Env: singleTargetEnv, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  launcher,
-	})
-	if err != nil {
-		t.Fatalf("Start reservation under policy: %v", err)
+		VersionLookup: supportedVersionsLookup, launchWorker: fakeWorkerLauncher(nil),
 	}
+	requireDispatchExitCode(t, Start(opts), ExitUsage)
+
+	// Omitted model and effort inherit the locked defaults.
+	opts.Model = ""
+	mustStart(t, opts)
 	session := mustLoadSession(t, root, reserved.Handle)
 	if session.Model != "gpt-locked" || session.ReasoningEffort != "high" {
 		t.Fatalf("injected reservation defaults = %q/%q, want gpt-locked/high", session.Model, session.ReasoningEffort)

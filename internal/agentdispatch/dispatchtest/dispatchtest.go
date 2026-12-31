@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -37,11 +39,6 @@ func WriteRepo(t *testing.T, repoConfig RepoConfig) string {
 	t.Helper()
 	root := t.TempDir()
 	paths := config.DefaultPaths(root)
-	for _, dir := range []string{paths.InstructionsDir, paths.SkillsDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatalf("mkdir %s: %v", dir, err)
-		}
-	}
 	localConfigLine := ""
 	if repoConfig.ClaudeLocalConfigDir {
 		localConfigLine = "local_config_dir = true\n"
@@ -107,33 +104,18 @@ instruction_token_threshold = 50000
 mcp_server_threshold = 50
 `, dispatchBlock, antigravityModelLine, repoConfig.ClaudeModel, repoConfig.ClaudeReasoningEffort, localConfigLine,
 		repoConfig.CodexModel, repoConfig.CodexReasoningEffort, codexLocalConfigLine)
-	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	skillDir := filepath.Join(paths.SkillsDir, "review-plan")
-	if err := os.MkdirAll(skillDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill: %v", err)
-	}
-	skill := "---\nname: review-plan\ndescription: Review a plan.\n---\n\nReview it.\n"
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte(""), 0o600); err != nil {
-		t.Fatalf("write commands.allow: %v", err)
-	}
 	block, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read gitignore block: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), block, 0o600); err != nil {
-		t.Fatalf("write gitignore block: %v", err)
-	}
+	require.NoError(t, err)
+	skillDir := filepath.Join(paths.SkillsDir, "review-plan")
+	require.NoError(t, os.MkdirAll(paths.InstructionsDir, 0o700))
+	require.NoError(t, os.MkdirAll(skillDir, 0o700))
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600))
+	require.NoError(t, os.WriteFile(paths.EnvPath, nil, 0o600))
+	require.NoError(t, os.WriteFile(paths.CommandsAllow, nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600))
+	skill := "---\nname: review-plan\ndescription: Review a plan.\n---\n\nReview it.\n"
+	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), block, 0o600))
 	return root
 }
 

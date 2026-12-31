@@ -121,21 +121,20 @@ type developmentSelection struct {
 	err      error
 }
 
-// selectDevelopmentForRoots verifies a development snapshot across config and workspace roots.
-func selectDevelopmentForRoots(configRoot, workspaceRoot string, snapshot bool) developmentSelection {
-	d := developmentSelection{path: versiondispatch.DevelopmentExecutableForRoots(configRoot, workspaceRoot)}
-	if d.path == "" || !snapshot {
+// selectDevelopment verifies a development snapshot against the startup image.
+func (s *dispatchToolServer) selectDevelopment(executable string) developmentSelection {
+	d := developmentSelection{path: versiondispatch.DevelopmentExecutableForRoots(s.root, s.workspaceRoot)}
+	if d.path == "" || !s.snapshot {
 		return d
 	}
 	// Treat an unverifiable image-cache launch as an error, never as a
 	// successful snapshot just because its path lies somewhere in images/.
 	d.snapshot = true
-	build := agentdispatch.CurrentBuildIdentity()
-	if build.SHA256 == "" || filepath.Base(build.Executable) != "al" || filepath.Base(filepath.Dir(build.Executable)) != build.SHA256 {
+	if s.sha256 == "" || filepath.Base(executable) != "al" || filepath.Base(filepath.Dir(executable)) != s.sha256 {
 		d.err = errors.New("running snapshot identity cannot be verified")
 		return d
 	}
-	d.info, d.err = verifyDevelopmentExecutable(d.path, build.SHA256)
+	d.info, d.err = verifyDevelopmentExecutable(d.path, s.sha256)
 	return d
 }
 
@@ -188,8 +187,7 @@ func (d developmentSelection) changed() bool {
 
 // serverCode reports the running code and any change to its selected development source.
 func (s *dispatchToolServer) serverCode() *agentdispatch.ServerCode {
-	build := agentdispatch.CurrentBuildIdentity()
-	code := &agentdispatch.ServerCode{Version: s.version, SHA256: build.SHA256, Snapshot: s.snapshot}
+	code := &agentdispatch.ServerCode{Version: s.version, SHA256: s.sha256, Snapshot: s.snapshot}
 	if s.development.path != "" {
 		unusable := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, s.workspaceRoot) != nil
 		replaced := unusable || s.development.changed()

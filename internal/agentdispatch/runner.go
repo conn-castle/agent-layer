@@ -537,7 +537,7 @@ func executeProviderWithTermination(
 	}
 	stdoutPipe, stderrPipe := pipes.stdout, pipes.stderr
 	prepareProviderProcessGroup(cmd)
-	buildIdentity := CurrentBuildIdentity()
+	buildIdentity := currentBuildIdentity()
 	run.Record.AgentLayerBuild = buildIdentity
 	if err := recordIsolatedHelperIntent(root, run, command); err != nil {
 		return executionResult{}, err
@@ -694,7 +694,7 @@ type providerExecution struct {
 	root          string
 	run           *dispatchRun
 	persist       func(string) error
-	buildIdentity BuildIdentity
+	buildIdentity agentLayerBuildIdentity
 	leader        RunRecord
 	termination   *providerTermination
 	pipes         *providerPipes

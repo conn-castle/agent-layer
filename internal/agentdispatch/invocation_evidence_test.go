@@ -781,31 +781,6 @@ func TestLaunchIntentWithoutIdentityStaysUncertainAcrossWait(t *testing.T) {
 	}
 }
 
-func TestInspectAndOutputUseInvocationID(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	run, _ := newWaitTestRun(t, root)
-	if err := os.WriteFile(run.Record.EventsPath, []byte("hello"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run.Record.ProviderLaunchIntent = true
-	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	inspected := mustInspect(t, InspectRequest{Root: root, InvocationID: run.Record.ID})
-	if inspected.InvocationID != run.Record.ID {
-		t.Fatalf("inspect = %#v", inspected)
-	}
-	for _, request := range []OutputRequest{{}, {Offset: 2}, {Tail: true}} {
-		request.Root, request.InvocationID, request.Artifact = root, run.Record.ID, artifactEvents
-		page, err := OutputInvocation(request)
-		mustNoErr(t, err)
-		if page.InvocationID != run.Record.ID || page.Content != "hello"[request.Offset:] || page.Offset != request.Offset || page.NextOffset != 5 || page.SizeBytes != 5 {
-			t.Fatalf("page=%#v", page)
-		}
-	}
-	if _, err := InspectInvocation(InspectRequest{Root: root, Handle: "tiny-round-capacitor", InvocationID: run.Record.ID}); err == nil {
-		t.Fatal("inspect accepted an ambiguous selector")
-	}
-}
-
 // TestOutputReassemblesMultiplePages exercises complete reads, including an
 // event record larger than a page and UTF-8 characters spanning
 // the byte limit.

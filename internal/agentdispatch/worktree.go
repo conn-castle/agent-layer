@@ -146,11 +146,8 @@ func verifyLiveLinkedWorktree(configRoot, workspaceRoot string) (projectroot.Pro
 	return roots, nil
 }
 
-// LoadServerProject resolves what a long-lived dispatch server needs before it
-// serves requests. It rejects a stale linked worktree, an invalid project
-// config, and an invalid benchmark policy in env, then captures the build
-// identity while the executing path is still available on platforms without
-// procfs. The returned project carries the resolved roots.
+// LoadServerProject validates the workspace, configuration and benchmark policy
+// before the server accepts any requests.
 func LoadServerProject(root, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
 	if root == "" {
 		return nil, exitError(ExitConfig, "repository root is required")
@@ -170,7 +167,6 @@ func LoadServerProject(root, workspaceRoot string, env []string) (*config.Projec
 	if _, err := loadBenchmarkPolicy(env); err != nil {
 		return nil, err
 	}
-	CurrentBuildIdentity()
 	return project, nil
 }
 

@@ -647,7 +647,7 @@ func TestContinueRejectsAtSessionCapBeforeHousekeepingWrites(t *testing.T) {
 	}
 }
 
-func TestAtCapBlocksStateChangingOpsAndAllowsReadOnly(t *testing.T) {
+func TestAtCapBlocksStateChangingOps(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
 
@@ -660,7 +660,7 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnly(t *testing.T) {
 	contReserved := mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &completedRes.Handle, Env: []string{}})
 
 	// Also create a running invocation to ensure Cancel at cap cannot cancel it.
-	runningRun, runningSession := newRunningTestRun(t, root)
+	running := startDepthTest(t, root, StartOptions{Prompt: "Running", Env: []string{}})
 
 	atCapEnv := []string{clients.EnvDispatchActive + "=1", clients.EnvDispatchMaxDepth + "=1"}
 
@@ -672,7 +672,7 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnly(t *testing.T) {
 	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: completedRes.Handle, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
 	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: completedRes.Handle, Reservation: &contReserved.InvocationID, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
 	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: completedRes.Handle, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
-	requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, Handle: runningSession.Name, Env: atCapEnv}), ExitNested)
+	requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, Handle: running.Handle, Env: atCapEnv}), ExitNested)
 
 	// Verify reservations and running invocation were untouched.
 	if rec, err := loadRunRecord(root, startReserved.InvocationID); err != nil || rec.State != dispatchStateReserved {
@@ -681,8 +681,7 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnly(t *testing.T) {
 	if rec, err := loadRunRecord(root, contReserved.InvocationID); err != nil || rec.State != dispatchStateReserved {
 		t.Fatalf("continuation reservation mutated by blocked call: %+v, %v", rec, err)
 	}
-	if rec, err := loadRunRecord(root, runningRun.Record.ID); err != nil || rec.State != dispatchStateRunning {
+	if rec, err := loadRunRecord(root, running.InvocationID); err != nil || rec.State != dispatchStateRunning {
 		t.Fatalf("running invocation mutated by blocked cancel: %+v, %v", rec, err)
 	}
-
 }

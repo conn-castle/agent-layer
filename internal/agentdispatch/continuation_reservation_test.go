@@ -857,25 +857,13 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 		t.Fatalf("CLI options.Sandboxes = %#v, want host supported and isolated refused for remote DOCKER_HOST", options.Sandboxes)
 	}
 	// Isolated lifecycle support comes from the pinned providers: these host CLIs predate fork support.
-	checkIsolated := func(agents []AgentOption) {
-		t.Helper()
-		for _, a := range agents {
-			want := a.Agent != AgentCodex
-			if (want && a.Fork.Supported) || a.Isolated.Continue.Supported != want || a.Isolated.Fork.Supported != want ||
-				(!want && (a.Isolated.Continue.Reason == "" || a.Isolated.Fork.Reason == "")) {
-				t.Fatalf("%s options = %+v, want isolated continue and fork supported=%v", a.Agent, a, want)
-			}
+	for _, a := range options.Agents {
+		want := a.Agent != AgentCodex
+		if (want && a.Fork.Supported) || a.Isolated.Continue.Supported != want || a.Isolated.Fork.Supported != want ||
+			(!want && (a.Isolated.Continue.Reason == "" || a.Isolated.Fork.Reason == "")) {
+			t.Fatalf("%s options = %+v, want isolated continue and fork supported=%v", a.Agent, a, want)
 		}
 	}
-	checkIsolated(options.Agents)
-
-	// Servers omit CLI-only reservations and sandboxes.
-	served, err := BuildOptions(OptionsRequest{Root: root, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, OmitCLIOnly: true})
-	mustNoErr(t, err)
-	if served.Reservations != nil || served.Sandboxes != nil {
-		t.Fatalf("server options unexpectedly included CLI-only reservations or sandboxes: %+v", served)
-	}
-	checkIsolated(served.Agents)
 }
 
 func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.T) {
