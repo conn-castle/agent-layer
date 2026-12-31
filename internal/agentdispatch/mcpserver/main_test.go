@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+	_ "unsafe" // for go:linkname
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -28,25 +34,66 @@ const (
 
 func init() { testutil.IsolateGit() }
 
+// sessionRuntime is agentdispatch's session MCP runtime root. It is linked by
+// name so TestMain can isolate it without agentdispatch exporting a test setter.
+//
+//go:linkname sessionRuntime github.com/conn-castle/agent-layer/internal/agentdispatch.sessionRuntime
+var sessionRuntime sessionmcp.RuntimeRoot
+
+// sessionRuntimeEnv passes the isolated runtime root to re-executed workers.
+const sessionRuntimeEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
+
 // TestMain lets dispatch_start re-execute this binary as its detached worker.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 6 && os.Args[1] == agentdispatch.WorkerCommand {
-		if err := agentdispatch.RunWorker(os.Args[3], os.Args[5], os.NewFile(3, "dispatch-worker-gate"), "dev"); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+	if len(os.Args) > 1 && os.Args[1] == agentdispatch.WorkerCommand {
+		os.Exit(runTestWorker(os.Args[2:]))
 	}
 	cleanup, err := dispatchtest.Isolate("agy", "claude", "codex", "grok", "muse")
+	var runtimeRoot string
+	if err == nil {
+		runtimeRoot, err = isolateSessionRuntime()
+	}
 	code := 1
 	if err == nil {
 		code = m.Run()
+	}
+	if runtimeRoot != "" {
+		err = errors.Join(err, os.RemoveAll(runtimeRoot))
 	}
 	if err := errors.Join(err, cleanup()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		code = 1
 	}
 	os.Exit(code)
+}
+
+func isolateSessionRuntime() (string, error) {
+	// A renamed target would link to a separate, empty variable.
+	if sessionRuntime != sessionmcp.DefaultRuntimeRoot() {
+		return "", errors.New("sessionRuntime is not linked to agentdispatch's runtime root")
+	}
+	root, err := os.MkdirTemp(fsutil.CanonicalTempDir(), "mcpserver-session-mcp-rt-")
+	if err != nil {
+		return "", err
+	}
+	sessionRuntime = sessionmcp.RuntimeRoot(root)
+	return root, os.Setenv(sessionRuntimeEnv, root)
+}
+
+// runTestWorker mirrors cmd/al's hidden worker command.
+func runTestWorker(args []string) int {
+	flags := flag.NewFlagSet(agentdispatch.WorkerCommand, flag.ExitOnError)
+	root := flags.String("root", "", "")
+	runID := flags.String("run", "", "")
+	leaseFD := flags.Int("lease-fd", 0, "")
+	_ = flags.Parse(args) // ExitOnError
+	imagelease.AdoptFD(*leaseFD)
+	sessionRuntime = sessionmcp.RuntimeRoot(os.Getenv(sessionRuntimeEnv))
+	if err := agentdispatch.RunWorker(*root, *runID, os.NewFile(3, "dispatch-worker-gate"), "dev"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 func testPath(bin string) string { return bin + string(os.PathListSeparator) + os.Getenv("PATH") }
@@ -110,12 +157,20 @@ func loadRun(t *testing.T, root, id string) agentdispatch.RunRecord {
 	return record
 }
 
-// launch calls a tool that starts a worker and reaps that worker at cleanup.
+// launch calls a tool that starts a worker. Cleanup cancels an unfinished
+// invocation, because its provider outlives the worker, then reaps the worker.
 func launch(t *testing.T, root string, session *mcp.ClientSession, tool string, input any) agentdispatch.Result {
 	t.Helper()
 	result := decodeToolResult(t, callMCPTool(t, session, tool, input))
+	t.Cleanup(func() {
+		record := loadRun(t, root, result.InvocationID)
+		if !record.TerminationConfirmed {
+			_, err := agentdispatch.CancelInvocation(agentdispatch.CancelRequest{Root: root, InvocationID: record.ID})
+			assert.NoError(t, err)
+		}
+		dispatchtest.ReapWorker(t, record.SupervisorPID)
+	})
 	require.Equal(t, "running", result.State)
-	t.Cleanup(func() { dispatchtest.ReapWorker(t, loadRun(t, root, result.InvocationID).SupervisorPID) })
 	return result
 }
 
