@@ -151,10 +151,7 @@ func waitForProviderPID(t *testing.T, root, runID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		record, err := loadRunRecord(root, runID)
-		if err != nil {
-			t.Fatalf("load run %s while waiting for provider PID: %v", runID, err)
-		}
+		record := mustLoadRun(t, root, runID)
 		if record.PID > 0 {
 			return
 		}
@@ -203,19 +200,11 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 				return launchWorker(root, runID, workerLog)
 			}
 
-			var out bytes.Buffer
-			err := Start(StartOptions{
+			res := mustStart(t, StartOptions{
 				Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
-				Agent: p.agent, Prompt: "hello", Stdout: &out, Stderr: &bytes.Buffer{},
+				Agent: p.agent, Prompt: "hello", Stderr: &bytes.Buffer{},
 				Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: checkedLaunch,
 			})
-			if err != nil {
-				t.Fatalf("Start(%s): %v", p.agent, err)
-			}
-			var res Result
-			if err := json.Unmarshal(out.Bytes(), &res); err != nil {
-				t.Fatalf("decode start result: %v", err)
-			}
 			handles = append(handles, res.Handle)
 
 			if err := Wait(WaitRequest{Context: context.Background(), Root: mainDir, ID: res.Handle, Stdout: &bytes.Buffer{}, Timeout: 15 * time.Second, PollInterval: 20 * time.Millisecond}); err != nil {
@@ -282,18 +271,11 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	t.Setenv("AL_TEST_LOG", logPath)
 	startAndWait := func(ws, prompt string) string {
 		t.Helper()
-		var out bytes.Buffer
-		if err := Start(StartOptions{
+		res := mustStart(t, StartOptions{
 			Context: context.Background(), Root: mainDir, WorkspaceRoot: ws, WorkDir: ws,
-			Agent: AgentClaude, Prompt: prompt, Stdout: &out, Stderr: &bytes.Buffer{},
+			Agent: AgentClaude, Prompt: prompt, Stderr: &bytes.Buffer{},
 			Env: testWorktreeEnv(binDir, homeDir, xdgDir, logPath), launchWorker: launchWorker,
-		}); err != nil {
-			t.Fatalf("Start(%s): %v", prompt, err)
-		}
-		var res Result
-		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
-			t.Fatal(err)
-		}
+		})
 		if err := Wait(WaitRequest{Context: context.Background(), Root: mainDir, ID: res.Handle, Stdout: &bytes.Buffer{}, Timeout: 15 * time.Second, PollInterval: 20 * time.Millisecond}); err != nil {
 			t.Fatalf("Wait(%s): %v", prompt, err)
 		}
@@ -362,17 +344,11 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	}
 	slowCancelled = true
 	waitForWorkers()
-	cancelled, err := loadRunRecord(mainDir, slowRes.InvocationID)
-	if err != nil {
-		t.Fatalf("read cancelled invocation: %v", err)
-	}
+	cancelled := mustLoadRun(t, mainDir, slowRes.InvocationID)
 	if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed || cancelled.PID <= 0 {
 		t.Fatalf("cancelled invocation state = %q, termination confirmed = %t, pid = %d", cancelled.State, cancelled.TerminationConfirmed, cancelled.PID)
 	}
-	slowSession, err := loadSession(mainDir, slowRes.Handle)
-	if err != nil {
-		t.Fatalf("read cancelled session: %v", err)
-	}
+	slowSession := mustLoadSession(t, mainDir, slowRes.Handle)
 	if slowSession.ActiveRunID != "" {
 		t.Fatalf("cancelled session still holds active claim %q", slowSession.ActiveRunID)
 	}

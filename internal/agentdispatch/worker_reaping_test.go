@@ -1,8 +1,6 @@
 package agentdispatch
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -73,16 +71,9 @@ wait "$child"`)
 	t.Setenv("PATH", testPath(binDir))
 	t.Setenv("AL_TEST_LOG", filepath.Join(t.TempDir(), "provider.log"))
 	t.Setenv("AL_TEST_CHILD_PID", childPath)
-	var out bytes.Buffer
-	if err := Start(StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "test cleanup", Stdout: &out, Env: os.Environ(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var started Result
-	if err := json.Unmarshal(out.Bytes(), &started); err != nil {
-		t.Fatal(err)
-	}
+	started := mustStart(t, StartOptions{
+		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "test cleanup", Env: os.Environ(),
+	})
 	// Also clean up if an assertion fails before the guard under test runs.
 	t.Cleanup(func() {
 		if record, err := loadRunRecord(root, started.InvocationID); err == nil {
@@ -97,10 +88,7 @@ wait "$child"`)
 	})
 	childPID := waitForProviderChildPID(t, childPath)
 	waitForRunState(t, root, started.InvocationID, dispatchStateRunning, 2*time.Second)
-	record, err := loadRunRecord(root, started.InvocationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, started.InvocationID)
 	if record.SupervisorPID <= 0 || record.ProcessGroupID <= 0 || record.SupervisorPID == record.ProcessGroupID {
 		t.Fatalf("expected separate worker and provider groups: %+v", record)
 	}

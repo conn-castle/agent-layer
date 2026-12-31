@@ -771,9 +771,7 @@ func TestRunnerDerivesMissingEventsPath(t *testing.T) {
 		t.Fatalf("new run: %v", err)
 	}
 	run.Record.EventsPath = ""
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatalf("write legacy run record: %v", err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
 	result, err := executeProvider(providerCommand{
 		Path:      "/bin/sh",
@@ -1338,7 +1336,7 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 	opts, err := buildOptions(OptionsRequest{
 		Root: repo, Env: []string{"AL_CODEX_API_KEY=" + testKey, "AL_NO_NETWORK=1"},
 		LookPath:      alwaysFound,
-		VersionLookup: func(_, agent string) (string, error) { return supportedProviderVersions[agent], nil },
+		VersionLookup: supportedVersionsLookup,
 	})
 	mustNoErr(t, err)
 	optsJSON, err := json.Marshal(opts)

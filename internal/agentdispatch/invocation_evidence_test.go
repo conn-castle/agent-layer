@@ -19,41 +19,20 @@ func TestStartAndContinueExposeImmutableInvocationIDs(t *testing.T) {
 	if first.Record.ID == "" {
 		t.Fatal("first invocation ID is empty")
 	}
-	var stdout bytes.Buffer
-	err := Continue(ContinueOptions{
+	started := mustContinue(t, ContinueOptions{
 		Root: root, WorkDir: root, Handle: session.Name, Prompt: "next",
-		Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			read, write, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = read.Close() })
-			return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-		},
+		Env: []string{}, LookPath: alwaysFound,
+		VersionLookup: supportedVersionsLookup,
+		launchWorker:  captureWorker(t, nil),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var started Result
-	if err := json.Unmarshal(stdout.Bytes(), &started); err != nil {
-		t.Fatal(err)
-	}
 	if started.Handle != session.Name || started.InvocationID == "" || started.InvocationID == first.Record.ID {
 		t.Fatalf("continue result = %#v, first = %s", started, first.Record.ID)
 	}
-	old, err := loadRunRecord(root, first.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	old := mustLoadRun(t, root, first.Record.ID)
 	if old.ID != first.Record.ID || old.State != dispatchStateCompleted {
 		t.Fatalf("old invocation mutated: %#v", old)
 	}
-	current, err := loadRunRecord(root, started.InvocationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, started.InvocationID)
 	if current.PreviousRunID != first.Record.ID {
 		t.Fatalf("continued invocation = %#v", current)
 	}
@@ -70,35 +49,18 @@ func TestExactInvocationSelectorDoesNotFollowContinuation(t *testing.T) {
 	second.Record.PreviousRunID = first.Record.ID
 	second.Record.State = dispatchStateRunning
 	second.Record.RecoveryState = recoveryAcceptanceUnknown
-	if err := writeRunRecord(second.Dir, &second.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(second.Dir, &second.Record))
 	session.RunID = second.Record.ID
 	session.ActiveRunID = second.Record.ID
 	session.ActiveClaimKnown = true
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 
-	var byOldID bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, ID: first.Record.ID, Stdout: &byOldID}); err != nil {
-		t.Fatal(err)
-	}
-	var inspected inspectResult
-	if err := json.Unmarshal(byOldID.Bytes(), &inspected); err != nil {
-		t.Fatal(err)
-	}
+	inspected := mustInspect(t, InspectRequest{Root: root, ID: first.Record.ID})
 	if inspected.InvocationID != first.Record.ID || inspected.State != dispatchStateCompleted {
 		t.Fatalf("old invocation inspect = %#v", inspected)
 	}
 
-	var byHandle bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, Handle: session.Name, Stdout: &byHandle}); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(byHandle.Bytes(), &inspected); err != nil {
-		t.Fatal(err)
-	}
+	inspected = mustInspect(t, InspectRequest{Root: root, Handle: session.Name})
 	if inspected.InvocationID != second.Record.ID {
 		t.Fatalf("handle inspect followed the wrong invocation: %#v", inspected)
 	}
@@ -131,32 +93,17 @@ func TestCancelledUnconfirmedDoesNotReleaseClaim(t *testing.T) {
 	run.Record.ProviderLaunchIntent = true
 	run.Record.LauncherPID = 1
 	run.Record.LauncherStartIdentity = "stale-launcher"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Cancel(CancelRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustCancel(t, CancelRequest{Root: root, ID: run.Record.ID})
 	if result.State != dispatchStateCancelled || result.TerminationConfirmed || result.InvocationID != run.Record.ID || result.Error != "" ||
 		result.PromptDelivery != "unknown" || result.ResumableSessionConfirmed {
 		t.Fatalf("cancel result = %#v", result)
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.TerminationConfirmed || record.TerminationObservation != terminationObservationUncertainLaunch {
 		t.Fatalf("uncertain launch was confirmed: %#v", record)
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.ActiveRunID != run.Record.ID {
 		t.Fatalf("unconfirmed cancel released the claim: %#v", retained)
 	}
@@ -165,7 +112,7 @@ func TestCancelledUnconfirmedDoesNotReleaseClaim(t *testing.T) {
 	requireDispatchExitCode(t, Continue(ContinueOptions{
 		Root: root, Handle: handle, Prompt: "continue after uncertain launch", Env: []string{},
 	}), ExitUnavailable)
-	record, err = loadRunRecord(root, run.Record.ID)
+	record, err := loadRunRecord(root, run.Record.ID)
 	if err != nil || record.TerminationConfirmed || record.TerminationObservation != terminationObservationUncertainLaunch {
 		t.Fatalf("continuation changed uncertain launch evidence: %#v, %v", record, err)
 	}
@@ -185,9 +132,7 @@ func TestLegacyRecordWithoutLaunchProtocolStaysUnconfirmed(t *testing.T) {
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = terminalReasonCancelledByCaller
 	run.Record.TerminalExitCode = ExitTargetFailure
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	updated, err := persistTerminationEvidence(run.Dir, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
@@ -205,17 +150,8 @@ func TestInspectOmitsErrorForCancelledInvocation(t *testing.T) {
 	run.Record.RecoveryState = recoveryAcceptanceUnknown
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = terminalReasonCancelledByCaller
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result inspectResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustInspect(t, InspectRequest{Root: root, ID: run.Record.ID})
 	if result.State != dispatchStateCancelled || result.Error != "" {
 		t.Fatalf("cancelled inspect = %#v", result)
 	}
@@ -229,17 +165,8 @@ func TestInspectReportsErrorForFailedInvocation(t *testing.T) {
 	run.Record.RecoveryState = recoveryAcceptanceUnknown
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = "provider failed"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result inspectResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustInspect(t, InspectRequest{Root: root, ID: run.Record.ID})
 	if result.State != dispatchStateFailed || result.Error != "provider failed" {
 		t.Fatalf("failed inspect = %#v", result)
 	}
@@ -255,9 +182,7 @@ func TestInspectReturnsOnlyPublicInvocationState(t *testing.T) {
 	run.Record.LaunchFenced = true
 	run.Record.TerminationObservation = terminationObservationGroupLive
 	run.Record.TerminationAttemptError = "private failure"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	var stdout bytes.Buffer
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
@@ -287,25 +212,15 @@ func TestOutputReturnsPartialEventsOnFailedRun(t *testing.T) {
 	run.Record.TerminalExitCode = ExitTargetFailure
 	run.Record.LaunchFenced = true
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := os.WriteFile(run.Record.EventsPath, []byte(`{"kind":"answer","answer":"partial"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result outputResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents})
 	if !strings.Contains(result.Content, "partial") {
 		t.Fatalf("failed-run events = %#v", result)
 	}
-	stdout.Reset()
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &stdout}); err == nil {
+	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &bytes.Buffer{}}); err == nil {
 		t.Fatal("failed run returned a final answer")
 	}
 }
@@ -319,14 +234,7 @@ func TestOutputReadsLegacyEventsWithoutLaunchIntent(t *testing.T) {
 	if err := os.WriteFile(run.Record.EventsPath, []byte(`{"kind":"answer","answer":"legacy"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var stdout bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result outputResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents})
 	if !strings.Contains(result.Content, "legacy") {
 		t.Fatalf("legacy events = %#v", result)
 	}
@@ -364,17 +272,8 @@ func TestOutputBoundsTextWithoutPagination(t *testing.T) {
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &now
 	run.Record.LaunchFenced = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result outputResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer})
 	if !result.Truncated || len(result.Content) != maxOutputReadBytes-1 {
 		t.Fatalf("bounded output = %#v", result)
 	}
@@ -386,20 +285,11 @@ func TestWaitConditionTimeoutReportsConditionMetFalse(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Wait(WaitRequest{
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
-		Timeout: time.Millisecond, PollInterval: time.Millisecond, Stdout: &stdout,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+		Timeout: time.Millisecond, PollInterval: time.Millisecond,
+	})
 	if result.ConditionMet == nil || *result.ConditionMet || result.TerminationConfirmed {
 		t.Fatalf("timeout wait = %#v", result)
 	}
@@ -452,9 +342,7 @@ func TestFailedKillPersistsAttemptAndAllowsRetry(t *testing.T) {
 	run.Record.PID = proc.Pid
 	run.Record.ProcessGroupID = proc.Pid
 	run.Record.ProcessStartIdentity = processStartIdentity(proc.Pid)
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := syscall.Kill(proc.Pid, 0); err != nil {
 		t.Fatalf("test process is not alive: %v", err)
 	}
@@ -465,10 +353,7 @@ func TestFailedKillPersistsAttemptAndAllowsRetry(t *testing.T) {
 	if record.TerminationConfirmed || record.TerminationAttemptError == "" {
 		t.Fatalf("failed kill evidence = %#v", record)
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.ActiveRunID != run.Record.ID {
 		t.Fatalf("failed kill released the claim: %#v", retained)
 	}
@@ -485,9 +370,7 @@ func TestDeadSupervisorWithLiveProcessGroupStaysUnconfirmed(t *testing.T) {
 	run.Record.ProcessGroupID = proc.Pid
 	run.Record.ProcessStartIdentity = "dead-provider"
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	record, err := tryReconcileOrphan(root, run.Record)
 	if err != nil {
 		t.Fatal(err)
@@ -508,17 +391,8 @@ func TestOutputPreservesUTF8Text(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result outputResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents})
 	if result.Content != string(payload) || result.Truncated {
 		t.Fatalf("UTF-8 output = %#v", result)
 	}
@@ -533,17 +407,8 @@ func TestOutputResolvesRelativeArtifactPathInsideRun(t *testing.T) {
 	}
 	run.Record.EventsPath = filepath.Base(run.Record.EventsPath)
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result outputResult
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents})
 	if result.Content != content {
 		t.Fatalf("relative output = %#v", result)
 	}
@@ -562,9 +427,7 @@ func TestOutputRejectsSymlinkArtifacts(t *testing.T) {
 	}
 	run.Record.EventsPath = link
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	var stdout bytes.Buffer
 	err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Stdout: &stdout})
 	requireDispatchExitCode(t, err, ExitConfig)
@@ -582,9 +445,7 @@ func TestCompletedEmptyAnswerPathIsRetrievalFailure(t *testing.T) {
 	run.Record.CompletedAt = &now
 	run.Record.LaunchFenced = true
 	run.Record.AnswerPath = ""
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	var stdout bytes.Buffer
 	err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactFinalAnswer, Stdout: &stdout})
 	requireDispatchExitCode(t, err, ExitConfig)
@@ -600,9 +461,7 @@ func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
@@ -619,20 +478,13 @@ func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {
 		<-done
 	})
 	<-started
-	var stdout bytes.Buffer
 	began := time.Now()
-	if err := Wait(WaitRequest{
+	result := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
-		Timeout: 150 * time.Millisecond, PollInterval: 20 * time.Millisecond, Stdout: &stdout,
-	}); err != nil {
-		t.Fatal(err)
-	}
+		Timeout: 150 * time.Millisecond, PollInterval: 20 * time.Millisecond,
+	})
 	if elapsed := time.Since(began); elapsed > time.Second {
 		t.Fatalf("wait blocked on run lock for %s", elapsed)
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
 	}
 	if result.ConditionMet == nil || *result.ConditionMet {
 		t.Fatalf("busy-lock wait = %#v", result)
@@ -649,9 +501,7 @@ func TestWaitRespectsTimeoutAndConfirmsWithoutSessionLock(t *testing.T) {
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = terminalReasonCancelledByCaller
 	run.Record.TerminalExitCode = ExitTargetFailure
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
@@ -668,20 +518,13 @@ func TestWaitRespectsTimeoutAndConfirmsWithoutSessionLock(t *testing.T) {
 		<-done
 	})
 	<-started
-	var stdout bytes.Buffer
 	began := time.Now()
-	if err := Wait(WaitRequest{
+	result := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
-		Timeout: 150 * time.Millisecond, PollInterval: 20 * time.Millisecond, Stdout: &stdout,
-	}); err != nil {
-		t.Fatal(err)
-	}
+		Timeout: 150 * time.Millisecond, PollInterval: 20 * time.Millisecond,
+	})
 	if elapsed := time.Since(began); elapsed > time.Second {
 		t.Fatalf("wait blocked on session lock for %s", elapsed)
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
 	}
 	if result.ConditionMet == nil || !*result.ConditionMet || !result.TerminationConfirmed {
 		t.Fatalf("session-lock wait = %#v", result)
@@ -739,9 +582,7 @@ func TestWaitRespectsCancellationWhileRunLockHeld(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
@@ -818,24 +659,15 @@ func TestLaunchCrashWindowWithLiveProcessDoesNotConfirm(t *testing.T) {
 	run.Record.ProviderLaunchIntent = true
 	run.Record.LauncherPID = 1
 	run.Record.LauncherStartIdentity = "dead-launcher"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Wait(WaitRequest{
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	waited := mustWait(t, WaitRequest{
 		Root: root, ID: run.Record.ID, Condition: waitConditionTerminationConfirmed,
-		Timeout: 80 * time.Millisecond, PollInterval: 10 * time.Millisecond, Stdout: &stdout,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var waited Result
-	if err := json.Unmarshal(stdout.Bytes(), &waited); err != nil {
-		t.Fatal(err)
-	}
+		Timeout: 80 * time.Millisecond, PollInterval: 10 * time.Millisecond,
+	})
 	if waited.TerminationConfirmed || (waited.ConditionMet != nil && *waited.ConditionMet) {
 		t.Fatalf("wait confirmed a crash-window launch: %#v", waited)
 	}
-	stdout.Reset()
+	var stdout bytes.Buffer
 	if err := Inspect(InspectRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
 		t.Fatal(err)
 	}
@@ -881,35 +713,20 @@ func TestCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
 	run.Record.ProcessGroupID = cmd.Process.Pid
 	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
 	run.Record.TerminationAttemptError = "terminate dispatch provider process group"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Cancel(CancelRequest{Root: root, ID: run.Record.ID, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	result := mustCancel(t, CancelRequest{Root: root, ID: run.Record.ID})
 	if result.State != dispatchStateFailed || !result.TerminationConfirmed {
 		t.Fatalf("failed-unconfirmed cancel = %#v", result)
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.State != dispatchStateFailed || record.TerminationProof == "" {
 		t.Fatalf("retry did not preserve failed proof: %#v", record)
 	}
-	released, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	released := mustLoadSession(t, root, session.Name)
 	if released.ActiveRunID == run.Record.ID && !record.TerminationConfirmed {
 		t.Fatalf("unconfirmed failed retry released nothing: %#v", released)
 	}
-	err = Cancel(CancelRequest{Root: root, ID: run.Record.ID, Stdout: bytes.NewBuffer(nil)})
+	err := Cancel(CancelRequest{Root: root, ID: run.Record.ID, Stdout: bytes.NewBuffer(nil)})
 	requireDispatchExitCode(t, err, ExitUnavailable)
 }
 
@@ -922,16 +739,11 @@ func TestTerminationProofSurvivesReload(t *testing.T) {
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = terminalReasonCancelledByCaller
 	run.Record.TerminalExitCode = ExitTargetFailure
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := mustLoadRun(t, root, run.Record.ID)
 	if !reloaded.TerminationConfirmed || reloaded.TerminationProof != terminationProofPrelaunchNoIntent {
 		t.Fatalf("reloaded proof = %#v", reloaded)
 	}
@@ -944,9 +756,7 @@ func TestLaunchIntentWithoutIdentityStaysUncertainAcrossWait(t *testing.T) {
 	run.Record.ProviderLaunchIntent = true
 	run.Record.LauncherPID = 1
 	run.Record.LauncherStartIdentity = "dead-launcher"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	var stdout bytes.Buffer
@@ -976,9 +786,7 @@ func TestMCPInspectAndOutputUseInvocationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session := newMCPTestSession(t, newMCPTestTools(root))
 	inspectCall := callMCPTool(t, session, ToolInspect, selectorInput{InvocationID: run.Record.ID})
 	if inspectCall.IsError {
@@ -1064,9 +872,7 @@ func TestMCPOutputReassemblesMultiplePages(t *testing.T) {
 				path = run.Record.EventsPath
 				content = `{"Kind":"answer","Answer":"` + strings.Repeat("€𐀀abc", 18000) + "\"}\n" + `{"Kind":"failure","Reason":"late failure"}` + "\n"
 			}
-			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1143,9 +949,7 @@ func TestMCPCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
 	run.Record.ProcessGroupID = cmd.Process.Pid
 	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
 	run.Record.TerminationAttemptError = "terminate dispatch provider process group"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session := newMCPTestSession(t, newMCPTestTools(root))
 	call := callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: run.Record.ID})
 	if call.IsError {
@@ -1155,10 +959,7 @@ func TestMCPCancelRetriesFailedUnconfirmedOwnedExecution(t *testing.T) {
 	if result.State != dispatchStateFailed || !result.TerminationConfirmed {
 		t.Fatalf("mcp failed-unconfirmed cancel = %#v", result)
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.State != dispatchStateFailed || record.TerminationProof == "" {
 		t.Fatalf("mcp retry did not preserve failed proof: %#v", record)
 	}

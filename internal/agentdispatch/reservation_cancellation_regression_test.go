@@ -33,14 +33,11 @@ func TestCancelledReservationCannotReopenSession(t *testing.T) {
 			if _, err := claimReservedSession(root, reservation.Handle, reservation.InvocationID, AgentCodex, "", "", 3, nil, nil, "", ""); err == nil {
 				t.Fatal("cancelled reservation reopened its session")
 			}
-			session, err := loadSession(root, reservation.Handle)
-			if err != nil {
-				t.Fatal(err)
-			}
+			session := mustLoadSession(t, root, reservation.Handle)
 			if session.State != sessionStateReserved || (cleanup && session.ActiveRunID != "") {
 				t.Fatalf("cancelled reservation session = %#v", session)
 			}
-			err = Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
+			err := Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound})
 			var exitErr *ExitError
 			if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown || !strings.Contains(err.Error(), "reserved start") {
 				t.Fatalf("continue cancelled reservation = %v", err)
@@ -76,24 +73,15 @@ func TestCancelSettlesReservationExpiry(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			record, err := loadRunRecord(root, reservation.InvocationID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			record := mustLoadRun(t, root, reservation.InvocationID)
 			if record.TerminalReason != wantReason || !record.TerminationConfirmed || !record.LaunchFenced {
 				t.Fatalf("cancelled reservation = %#v", record)
 			}
-			session, err := loadSession(root, reservation.Handle)
-			if err != nil {
-				t.Fatal(err)
-			}
+			session := mustLoadSession(t, root, reservation.Handle)
 			if session.ActiveRunID != "" {
 				t.Fatalf("cancel retained active claim %q", session.ActiveRunID)
 			}
-			err = Start(StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Work", Reservation: &reservation.Handle, Env: []string{}, launchWorker: func(string, string, string) (launchedWorker, error) {
-				t.Fatal("cancelled reservation launched a worker")
-				return launchedWorker{}, nil
-			}})
+			err := Start(StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Work", Reservation: &reservation.Handle, Env: []string{}, launchWorker: refuseWorkerLaunch(t, "cancelled reservation launched a worker")})
 			var exitErr *ExitError
 			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
 				t.Fatalf("start cancelled reservation = %v, want exit %d", err, wantCode)

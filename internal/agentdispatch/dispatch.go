@@ -290,7 +290,7 @@ func executeDispatch(request dispatchExecution) error {
 }
 
 // removeDispatchPrompt also covers command construction failing after staging,
-// before buildProviderCommand returns a usable command.
+// before buildProviderCommandForSession returns a usable command.
 func removeDispatchPrompt(request dispatchExecution) error {
 	var errs []error
 	if request.Run != nil {

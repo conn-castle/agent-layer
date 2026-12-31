@@ -765,13 +765,9 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 	})
 }
 
-// loadWorkerProject loads the combined skill-source snapshot inside the project
-// lock so a background worker resolves `--skill` against the same validated set
-// the foreground command did.
-func loadWorkerProject(root string) (*config.ProjectConfig, error) {
-	return loadWorkerProjectForWorkspace(context.Background(), root, root, nil)
-}
-
+// loadWorkerProjectForWorkspace loads the combined skill-source snapshot inside
+// the project lock so a background worker resolves `--skill` against the same
+// validated set the foreground command did.
 func loadWorkerProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string, env []string) (*config.ProjectConfig, error) {
 	if ctx == nil {
 		ctx = context.Background()

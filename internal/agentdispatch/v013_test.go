@@ -36,10 +36,7 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 		t.Fatalf("fresh stdout = %q", freshOut.String())
 	}
 	name := identityName(t, freshErr.String())
-	session, err := loadSession(root, name)
-	if err != nil {
-		t.Fatalf("load durable session: %v", err)
-	}
+	session := mustLoadSession(t, root, name)
 	if session.Agent != AgentCodex || session.ProviderSessionID != "11111111-1111-4111-8111-111111111111" || session.State != "durable" {
 		t.Fatalf("unexpected fresh mapping: %#v", session)
 	}
@@ -67,10 +64,7 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 	assertFileContains(t, logPath, "ARG_2=--json")
 	assertFileContains(t, logPath, "ARG_3=11111111-1111-4111-8111-111111111111")
 
-	resumed, err := loadSession(root, name)
-	if err != nil {
-		t.Fatalf("load resumed session: %v", err)
-	}
+	resumed := mustLoadSession(t, root, name)
 	if resumed.ProviderSessionID != "11111111-1111-4111-8111-111111111111" || resumed.State != "durable" {
 		t.Fatalf("resumed mapping = %#v", resumed)
 	}
@@ -98,10 +92,7 @@ func TestClaudeResumeKeepsFreshTargetAfterConfigurationChanges(t *testing.T) {
 		t.Fatalf("fresh Claude dispatch: %v", err)
 	}
 	name := identityName(t, stderr.String())
-	session, err := loadSession(root, name)
-	if err != nil {
-		t.Fatalf("load Claude session: %v", err)
-	}
+	session := mustLoadSession(t, root, name)
 	if session.Model != "fable" || session.ReasoningEffort != "medium" {
 		t.Fatalf("fresh target metadata = %#v", session)
 	}
@@ -159,10 +150,7 @@ func TestClaudeResumeKeepsProviderDefaultsAfterConfigurationChanges(t *testing.T
 		t.Fatalf("fresh Claude dispatch: %v", err)
 	}
 	name := identityName(t, stderr.String())
-	session, err := loadSession(root, name)
-	if err != nil {
-		t.Fatalf("load Claude session: %v", err)
-	}
+	session := mustLoadSession(t, root, name)
 	if !session.TargetPinned || session.Model != "" || session.ReasoningEffort != "" {
 		t.Fatalf("fresh default target metadata = %#v", session)
 	}
@@ -259,12 +247,8 @@ func TestAntigravityResumePlainOutputFailsAndRetainsDurableMapping(t *testing.T)
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &completed
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatalf("complete prior run: %v", err)
-	}
-	if err := persistSession(root, session); err != nil {
-		t.Fatalf("persist session: %v", err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	mustNoErr(t, persistSession(root, session))
 
 	binDir := t.TempDir()
 	path := filepath.Join(binDir, "agy")
@@ -284,10 +268,7 @@ printf 'resumed answer without a provider id'
 	}, session.Name); err == nil {
 		t.Fatal("continue Antigravity dispatch accepted plain provider output")
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatalf("load retained session: %v", err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.ProviderSessionID != runtimeSessionID || retained.State != "durable" {
 		t.Fatalf("retained session = %#v", retained)
 	}
@@ -343,10 +324,7 @@ func TestAntigravityStructuredResumeReturnsPlainAnswerAndRetainsDurableMapping(t
 	assertFileContains(t, logPath, "ARG_1=--stdio")
 	assertFileHasACPSessionResume(t, logPath, "22222222-2222-4222-8222-222222222222")
 
-	retained, err := loadSession(root, name)
-	if err != nil {
-		t.Fatalf("load resumed session: %v", err)
-	}
+	retained := mustLoadSession(t, root, name)
 	if retained.ProviderSessionID != "22222222-2222-4222-8222-222222222222" || retained.State != "durable" {
 		t.Fatalf("retained session = %#v", retained)
 	}

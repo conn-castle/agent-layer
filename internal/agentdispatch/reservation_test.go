@@ -25,19 +25,12 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := filepath.Join(t.TempDir(), "bin")
 	writeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n'`)
-	var reserved bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: root, Stdout: &reserved}); err != nil {
-		t.Fatal(err)
-	}
-	var reservation Result
-	if err := json.Unmarshal(reserved.Bytes(), &reservation); err != nil {
-		t.Fatal(err)
-	}
+	reservation := mustReserve(t, ReserveOptions{Root: root})
 	start := func(stdout *bytes.Buffer, launcher workerLauncher) error {
 		return Start(StartOptions{
 			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Reserved work", Reservation: &reservation.Handle,
 			Stdout: stdout, Env: []string{}, LookPath: mockLookPath(binDir),
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			launchWorker:  launcher,
 		})
 	}
@@ -49,24 +42,16 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 			}
 		}()
 		_ = start(&bytes.Buffer{}, func(_ string, runID string, _ string) (launchedWorker, error) {
-			record, err := loadRunRecord(root, runID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			record := mustLoadRun(t, root, runID)
 			record.LauncherPID = 99999999
 			record.LauncherStartIdentity = "gone"
-			if err := writeRunRecord(filepathForRun(root, runID), &record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(filepathForRun(root, runID), &record))
 			panic("start process died before launching its worker")
 		})
 	}()
 
 	var repeated bytes.Buffer
-	err := start(&repeated, func(string, string, string) (launchedWorker, error) {
-		t.Fatal("repeated start launched a second worker")
-		return launchedWorker{}, nil
-	})
+	err := start(&repeated, refuseWorkerLaunch(t, "repeated start launched a second worker"))
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
 		t.Fatalf("repeated start error = %v, want exit %d", err, ExitReservationAlreadyStarted)
@@ -83,10 +68,7 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 	if err := json.Unmarshal(waited.Bytes(), &result); err != nil || result.State != dispatchStateFailed {
 		t.Fatalf("wait after interrupted launch = %q, %v", waited.String(), err)
 	}
-	record, err := loadRunRecord(root, reservation.InvocationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, reservation.InvocationID)
 	if record.RecoveryState != recoveryAcceptanceUnknown || !record.LaunchFenced {
 		t.Fatalf("interrupted reservation recovery = %q fenced=%t", record.RecoveryState, record.LaunchFenced)
 	}
@@ -94,15 +76,7 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 
 func reserveInTest(t *testing.T, root string) Result {
 	t.Helper()
-	var reserved bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: root, Stdout: &reserved}); err != nil {
-		t.Fatal(err)
-	}
-	var reservation Result
-	if err := json.Unmarshal(reserved.Bytes(), &reservation); err != nil {
-		t.Fatal(err)
-	}
-	return reservation
+	return mustReserve(t, ReserveOptions{Root: root})
 }
 
 func TestPreparationFailuresLeaveReservationStartable(t *testing.T) {
@@ -194,21 +168,13 @@ func TestReservedStartLaunchesOnce(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	reservation := reserveInTest(t, root)
 	var launches atomic.Int32
-	launcher := func(string, string, string) (launchedWorker, error) {
-		launches.Add(1)
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() { defer func() { _ = read.Close() }(); var token [1]byte; _, _ = read.Read(token[:]) }()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	launcher := fakeWorkerLauncher(&launches)
 	start := func(agent string, prompt string) (Result, error) {
 		var stdout bytes.Buffer
 		err := Start(StartOptions{
 			Root: root, WorkDir: root, Agent: agent, Prompt: prompt, Reservation: &reservation.Handle,
 			Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			launchWorker:  launcher,
 		})
 		var result Result
@@ -312,10 +278,7 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationExpired {
 		t.Fatalf("continue expired unretired reservation = %v, want exit %d", err, ExitReservationExpired)
 	}
-	retired, err := loadRunRecord(root, expiredRes.InvocationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retired := mustLoadRun(t, root, expiredRes.InvocationID)
 	if retired.State != dispatchStateCancelled || retired.TerminalReason != terminalReasonReservationExpired || !retired.TerminationConfirmed {
 		t.Fatalf("expired reservation not retired on disk: %#v", retired)
 	}
@@ -337,11 +300,8 @@ func TestRepeatedStartAfterInterruptedClaimGuidesInspect(t *testing.T) {
 	err := Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Reserved work", Reservation: &reservation.Handle,
 		Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("repeated start launched a worker")
-			return launchedWorker{}, nil
-		},
+		VersionLookup: supportedVersionsLookup,
+		launchWorker:  refuseWorkerLaunch(t, "repeated start launched a worker"),
 	})
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {

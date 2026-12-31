@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -48,41 +46,23 @@ done`
 			writeDispatchStub(t, binDir, "agy", tc.script)
 			t.Setenv("PATH", testPath(binDir))
 			t.Setenv("AL_TEST_LOG", filepath.Join(root, "provider-args"))
-			var gate *os.File
-			launcher := func(string, string, string) (launchedWorker, error) {
-				read, write, err := os.Pipe()
-				if err != nil {
-					return launchedWorker{}, err
-				}
-				gate = read
-				t.Cleanup(func() { _ = read.Close() })
-				return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-			}
-			var out bytes.Buffer
-			if err := Start(StartOptions{
-				Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "handoff", Stdout: &out,
+			var worker capturedWorker
+			launcher := captureWorker(t, &worker)
+			response := mustStart(t, StartOptions{
+				Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "handoff",
 				Env: os.Environ(), LookPath: mockLookPath(binDir), launchWorker: launcher,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentAntigravity], nil },
-			}); err != nil {
-				t.Fatal(err)
-			}
-			var response Result
-			if err := json.Unmarshal(out.Bytes(), &response); err != nil {
-				t.Fatal(err)
-			}
-			session, err := loadSession(root, response.Handle)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := RunWorker(root, session.RunID, gate, "dev"); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				VersionLookup: supportedVersionsLookup,
+			})
+			session := mustLoadSession(t, root, response.Handle)
+			if err := RunWorker(root, session.RunID, worker.gate, "dev"); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("worker failure = %v, want %q", err, tc.reason)
 			}
-			out.Reset()
+			var out bytes.Buffer
 			requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}), ExitTargetFailure)
 			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateFailed || response.ResultPath != "" || response.PromptDelivery != tc.delivery {
 				t.Fatalf("failed handoff published a result or wrong delivery: %s, %v", out.String(), err)
 			}
-			session, err = loadSession(root, session.Name)
+			session, err := loadSession(root, session.Name)
 			if err != nil || session.ProviderSessionID != id || session.ActiveRunID != "" {
 				t.Fatalf("lost conversation after failure: %#v, %v", session, err)
 			}
@@ -93,28 +73,21 @@ done`
 			if err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "continue", Env: os.Environ(),
 				LookPath: mockLookPath(binDir), launchWorker: launcher,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentAntigravity], nil },
+				VersionLookup: supportedVersionsLookup,
 			}); err != nil {
 				t.Fatal(err)
 			}
-			session, err = loadSession(root, session.Name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := RunWorker(root, session.RunID, gate, "dev"); err != nil {
+			session = mustLoadSession(t, root, session.Name)
+			if err := RunWorker(root, session.RunID, worker.gate, "dev"); err != nil {
 				t.Fatal(err)
 			}
 			assertFileHasACPSessionResume(t, filepath.Join(root, "provider-args"), id)
-			out.Reset()
-			if err := Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &out}); err != nil {
-				t.Fatal(err)
+			response = mustWait(t, WaitRequest{Root: root, ID: session.Name})
+			if response.State != dispatchStateCompleted {
+				t.Fatalf("continued handoff = %#v", response)
 			}
-			if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.State != dispatchStateCompleted {
-				t.Fatalf("continued handoff = %s, %v", out.String(), err)
-			}
-			answer, err := os.ReadFile(response.ResultPath) // #nosec G304 -- test-owned dispatch result.
-			if err != nil || string(answer) != "continued" {
-				t.Fatalf("continued answer = %q, %v", answer, err)
+			if answer := readTestFile(t, response.ResultPath); answer != "continued" {
+				t.Fatalf("continued answer = %q", answer)
 			}
 		})
 	}
@@ -129,16 +102,12 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 			run, session := newWaitTestRun(t, root)
 			session.ProviderSessionID = ""
 			session.State = sessionStatePending
-			if err := persistSession(root, session); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, persistSession(root, session))
 			run.Record.State = dispatchStateFailed
 			run.Record.RecoveryState = recovery
 			now := time.Now().UTC()
 			run.Record.CompletedAt = &now
-			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			if err := releaseConversation(root, run.Record); err != nil {
 				t.Fatal(err)
 			}
@@ -149,7 +118,7 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 			launched := false
 			err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "retry", Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker: func(string, string, string) (launchedWorker, error) {
 					launched = true
 					return launchedWorker{}, fmt.Errorf("test launcher reached")
@@ -323,10 +292,7 @@ done`
 			})
 			requireDispatchExitCode(t, err, ExitTargetFailure)
 			_ = finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session, Mode: mode}, err)
-			record, loadErr := loadRunRecord(root, run.Record.ID)
-			if loadErr != nil {
-				t.Fatal(loadErr)
-			}
+			record := mustLoadRun(t, root, run.Record.ID)
 			if expected == "" {
 				if !persistCalled || record.ProviderSessionID != observed || !strings.Contains(record.TerminalReason, "session store unavailable") {
 					t.Fatalf("lost observed identity on persistence failure: %#v", record)
@@ -343,23 +309,20 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 	const terminalPrefix = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
 
 	for _, tc := range []struct {
-		name           string
-		script         string
-		wantPrimary    string
-		waitForEvent   string
-		triggerFromEnd bool
+		name         string
+		script       string
+		wantPrimary  string
+		waitForEvent string
 	}{
 		{
-			name:           "abandon unproven with open stderr",
-			script:         terminalPrefix + `exec 1>&-; printf 'provider stderr line\n' >&2; sleep 30`,
-			waitForEvent:   `"complete"`,
-			triggerFromEnd: true,
+			name:         "abandon unproven with open stderr",
+			script:       terminalPrefix + `exec 1>&-; printf 'provider stderr line\n' >&2; sleep 30`,
+			waitForEvent: `"complete"`,
 		},
 		{
-			name:           "abandon unproven with open stdout and stderr",
-			script:         terminalPrefix + `printf 'provider stderr line\n' >&2; sleep 30`,
-			waitForEvent:   `"complete"`,
-			triggerFromEnd: true,
+			name:         "abandon unproven with open stdout and stderr",
+			script:       terminalPrefix + `printf 'provider stderr line\n' >&2; sleep 30`,
+			waitForEvent: `"complete"`,
 		},
 		{
 			name:        "abandon unproven preserves prior semantic failure",
@@ -374,100 +337,19 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var (
-				pid      int
-				observed atomic.Bool
-				timedOut atomic.Bool
-			)
-			triggerDone := make(chan struct{})
-			stopTrigger := make(chan struct{})
-			triggerStarted := false
-			t.Cleanup(func() {
-				close(stopTrigger)
-				if triggerStarted {
-					<-triggerDone
-				}
-				if pid > 0 {
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
-					var status syscall.WaitStatus
-					_, _ = syscall.Wait4(pid, &status, 0, nil)
-				}
-			})
-			_, err = executeProviderWithTermination(
-				providerCommand{
-					Path:     "/bin/sh",
-					Args:     []string{"-c", tc.script},
-					Env:      os.Environ(),
-					Provider: AgentCodex,
-				},
-				nil,
-				run,
-				root,
-				nil,
-				func(string) error { return nil },
-				func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
-					pid = record.PID
-					// Use a mismatched start identity so termination fails immediately
-					// and deterministically enters abandonUnproven() while pipes are open.
-					group := ownedProviderProcessGroup{
-						pid:   record.PID,
-						pgid:  record.ProcessGroupID,
-						start: record.ProcessStartIdentity + "-unproven",
-					}
-					termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
-					if tc.triggerFromEnd {
-						triggerStarted = true
-						go func() {
-							defer close(triggerDone)
-							deadline := time.Now().Add(5 * time.Second)
-							for time.Now().Before(deadline) {
-								stderrData, _ := os.ReadFile(record.StderrPath) // #nosec G304 -- test-owned run directory.
-								eventsData, _ := os.ReadFile(record.EventsPath) // #nosec G304 -- test-owned run directory.
-								if strings.Contains(string(stderrData), "provider stderr line") && strings.Contains(string(eventsData), tc.waitForEvent) {
-									observed.Store(true)
-									termination.request()
-									return
-								}
-								select {
-								case <-stopTrigger:
-									return
-								case <-time.After(10 * time.Millisecond):
-								}
-							}
-							timedOut.Store(true)
-							termination.request()
-						}()
-					}
-					return termination, nil
-				},
-			)
-			if triggerStarted {
-				<-triggerDone
-				if timedOut.Load() || !observed.Load() {
-					t.Fatalf("timed out waiting for stderr and %s before requesting termination (observed=%t timedOut=%t err=%v)", tc.waitForEvent, observed.Load(), timedOut.Load(), err)
+			var observed func(RunRecord) bool
+			if tc.waitForEvent != "" {
+				observed = func(record RunRecord) bool {
+					return fileContains(record.StderrPath, "provider stderr line") && fileContains(record.EventsPath, tc.waitForEvent)
 				}
 			}
-			requireDispatchExitCode(t, err, ExitTargetFailure)
-			var unproven *unprovenProviderTerminationError
-			if !errors.As(err, &unproven) {
-				t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
-			}
-			if !errors.Is(err, errProviderGroupIdentityMismatch) {
-				t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
-			}
+			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: os.Environ(), Provider: AgentCodex}
+			err = runUnprovenTermination(t, command, nil, run, root, observed)
 			if tc.wantPrimary != "" && !strings.Contains(err.Error(), tc.wantPrimary) {
 				t.Fatalf("expected primary failure %q in: %v", tc.wantPrimary, err)
 			}
-			for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
-				if strings.Contains(err.Error(), forbidden) {
-					t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
-				}
-			}
-			if tc.triggerFromEnd {
-				stderrCaptured, readErr := os.ReadFile(run.Record.StderrPath) // #nosec G304 -- test-owned run directory.
-				if readErr != nil || !strings.Contains(string(stderrCaptured), "provider stderr line") {
-					t.Fatalf("captured stderr = %q, %v", stderrCaptured, readErr)
-				}
+			if tc.waitForEvent != "" {
+				assertFileContains(t, run.Record.StderrPath, "provider stderr line")
 			}
 		})
 	}
@@ -535,99 +417,14 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
-			if err := os.WriteFile(fixturePath, []byte(tc.payload), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, fixturePath, tc.payload, 0o600)
 			wantSize := int64(len(tc.payload))
-			var (
-				pid      int
-				observed atomic.Bool
-				timedOut atomic.Bool
-			)
-			triggerDone := make(chan struct{})
-			stopTrigger := make(chan struct{})
-			triggerStarted := false
-			t.Cleanup(func() {
-				close(stopTrigger)
-				if triggerStarted {
-					<-triggerDone
-				}
-				if pid > 0 {
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
-					var status syscall.WaitStatus
-					_, _ = syscall.Wait4(pid, &status, 0, nil)
-				}
+			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath}, Env: os.Environ(), Provider: AgentCodex}
+			_ = runUnprovenTermination(t, command, nil, run, root, func(record RunRecord) bool {
+				info, statErr := os.Stat(record.StdoutPath)
+				return statErr == nil && info.Size() >= wantSize && fileContains(record.EventsPath, runtimeSessionID)
 			})
-			_, err = executeProviderWithTermination(
-				providerCommand{
-					Path:     "/bin/sh",
-					Args:     []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath},
-					Env:      os.Environ(),
-					Provider: AgentCodex,
-				},
-				nil,
-				run,
-				root,
-				nil,
-				func(string) error { return nil },
-				func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
-					pid = record.PID
-					group := ownedProviderProcessGroup{
-						pid:   record.PID,
-						pgid:  record.ProcessGroupID,
-						start: record.ProcessStartIdentity + "-unproven",
-					}
-					termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
-					triggerStarted = true
-					go func() {
-						defer close(triggerDone)
-						deadline := time.Now().Add(5 * time.Second)
-						for time.Now().Before(deadline) {
-							info, statErr := os.Stat(record.StdoutPath)
-							eventsData, _ := os.ReadFile(record.EventsPath) // #nosec G304 -- test-owned run directory.
-							if statErr == nil && info.Size() >= wantSize && strings.Contains(string(eventsData), runtimeSessionID) {
-								observed.Store(true)
-								termination.request()
-								return
-							}
-							select {
-							case <-stopTrigger:
-								return
-							case <-time.After(10 * time.Millisecond):
-							}
-						}
-						timedOut.Store(true)
-						termination.request()
-					}()
-					return termination, nil
-				},
-			)
-			if triggerStarted {
-				<-triggerDone
-			}
-			if timedOut.Load() || !observed.Load() {
-				t.Fatalf("timed out waiting to observe trailing JSONL bytes before requesting termination (observed=%t timedOut=%t err=%v)", observed.Load(), timedOut.Load(), err)
-			}
-			requireDispatchExitCode(t, err, ExitTargetFailure)
-			var unproven *unprovenProviderTerminationError
-			if !errors.As(err, &unproven) {
-				t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
-			}
-			if !errors.Is(err, errProviderGroupIdentityMismatch) {
-				t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
-			}
-			for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
-				if strings.Contains(err.Error(), forbidden) {
-					t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
-				}
-			}
-			eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
-			if readErr != nil {
-				t.Fatalf("read events: %v", readErr)
-			}
-			if strings.Contains(string(eventsData), invalidStructuredEvent) {
-				t.Fatalf("forced pipe close during trailing JSONL read emitted spurious %q diagnostic: %s", invalidStructuredEvent, eventsData)
-			}
+			assertFileDoesNotContain(t, run.Record.EventsPath, invalidStructuredEvent)
 		})
 	}
 
@@ -723,9 +520,7 @@ echo 'Not logged in' >&2; exit 1`
 			}
 			writeDispatchProviderStub(t, bin, target.Binary, tc.first)
 			launch, wait := trackWorktreeDispatchWorkers(t)
-			var out bytes.Buffer
-			mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: tc.agent, Prompt: "first", Stdout: &out, launchWorker: launch}))
-			first := decodeResultJSON(t, out.Bytes())
+			first := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: tc.agent, Prompt: "first", launchWorker: launch})
 			if first.PromptDelivery != "unknown" || first.TerminationConfirmed || first.ResumableSessionConfirmed {
 				t.Fatalf("active invocation = %+v", first)
 			}

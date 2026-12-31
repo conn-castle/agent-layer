@@ -23,6 +23,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/sync"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 func mustNoErr(t *testing.T, err error) {
@@ -216,7 +217,7 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	writeTestFile(t, filepath.Join(agyCfgDir, "skills.json"), origAgySkills, 0o600)
 
 	grokHome := filepath.Join(root, ".grok-config")
-	origGrokCfg := "[compat.claude]\nagents = false\n[skills]\nignore = [" + encodeTOMLBasicString(filepath.Join(root, ".agents", "skills", "alpha")) + ", \"/custom/keep\"]\n"
+	origGrokCfg := "[compat.claude]\nagents = false\n[skills]\nignore = [" + tomlpatch.FormatValue(filepath.Join(root, ".agents", "skills", "alpha")) + ", \"/custom/keep\"]\n"
 	writeTestFile(t, filepath.Join(grokHome, "auth.json"), `{"token":"t"}`, 0o600)
 	writeTestFile(t, filepath.Join(grokHome, "trusted_folders.toml"), "[folders]\n", 0o600)
 	writeTestFile(t, filepath.Join(grokHome, "hooks-paths"), "/opt/external/hook.sh\n", 0o600)

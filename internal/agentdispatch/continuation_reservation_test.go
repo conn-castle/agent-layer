@@ -56,9 +56,7 @@ func completedConversationForTest(t *testing.T, root string, agent string, provi
 	run.Record.TerminationConfirmed = true
 	run.Record.TerminationConfirmedAt = &now
 	run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session.Agent = agent
 	session.Model = "test-model"
 	session.ReasoningEffort = "high"
@@ -68,23 +66,13 @@ func completedConversationForTest(t *testing.T, root string, agent string, provi
 	session.RunID = run.Record.ID
 	session.ActiveRunID = ""
 	session.ActiveClaimKnown = true
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 	return session, run
 }
 
 func reserveContinuationInTest(t *testing.T, root string, handle string) Result {
 	t.Helper()
-	var buf bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: root, ContinueHandle: &handle, Stdout: &buf}); err != nil {
-		t.Fatalf("Reserve(--continue %q): %v", handle, err)
-	}
-	var res Result
-	if err := json.Unmarshal(buf.Bytes(), &res); err != nil {
-		t.Fatalf("decode reserve output %q: %v", buf.String(), err)
-	}
-	return res
+	return mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &handle})
 }
 
 func fakeWorkerLauncher(launches *atomic.Int32) workerLauncher {
@@ -92,16 +80,7 @@ func fakeWorkerLauncher(launches *atomic.Int32) workerLauncher {
 		if launches != nil {
 			launches.Add(1)
 		}
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() {
-			defer func() { _ = read.Close() }()
-			var token [1]byte
-			_, _ = read.Read(token[:])
-		}()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+		return drainedWorker()
 	}
 }
 
@@ -166,63 +145,28 @@ func TestContinuationReservationNoDisturbanceAndExclusivity(t *testing.T) {
 	reserved := reserveContinuationInTest(t, root, session.Name)
 
 	// While pending, inspect/wait/output by conversation handle report the latest launched invocation.
-	var inspectBuf bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, Handle: session.Name, Stdout: &inspectBuf}); err != nil {
-		t.Fatal(err)
-	}
-	var inspected inspectResult
-	if err := json.Unmarshal(inspectBuf.Bytes(), &inspected); err != nil {
-		t.Fatal(err)
-	}
+	inspected := mustInspect(t, InspectRequest{Root: root, Handle: session.Name})
 	if inspected.InvocationID != firstRun.Record.ID || inspected.State != dispatchStateCompleted {
 		t.Fatalf("inspect by handle while continuation reserved = %#v, want completed %s", inspected, firstRun.Record.ID)
 	}
 
-	var waitBuf bytes.Buffer
-	if err := Wait(WaitRequest{Root: root, Handle: session.Name, Stdout: &waitBuf, Timeout: time.Second}); err != nil {
-		t.Fatal(err)
-	}
-	var waited Result
-	if err := json.Unmarshal(waitBuf.Bytes(), &waited); err != nil {
-		t.Fatal(err)
-	}
+	waited := mustWait(t, WaitRequest{Root: root, Handle: session.Name, Timeout: time.Second})
 	if waited.InvocationID != firstRun.Record.ID || waited.State != dispatchStateCompleted || waited.ResultPath == "" {
 		t.Fatalf("wait by handle while continuation reserved = %#v, want completed %s", waited, firstRun.Record.ID)
 	}
 
-	var outBuf bytes.Buffer
-	if err := Output(OutputRequest{Root: root, Handle: session.Name, Artifact: artifactFinalAnswer, Stdout: &outBuf}); err != nil {
-		t.Fatal(err)
-	}
-	var out outputResult
-	if err := json.Unmarshal(outBuf.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
+	out := mustOutput(t, OutputRequest{Root: root, Handle: session.Name, Artifact: artifactFinalAnswer})
 	if out.InvocationID != firstRun.Record.ID || out.Content != "initial answer\n" {
 		t.Fatalf("output by handle while continuation reserved = %#v", out)
 	}
 
 	// Addressing the reserved continuation directly by invocation ID observes reserved state.
-	var resInspectBuf bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, InvocationID: reserved.InvocationID, Stdout: &resInspectBuf}); err != nil {
-		t.Fatal(err)
-	}
-	var resInspected inspectResult
-	if err := json.Unmarshal(resInspectBuf.Bytes(), &resInspected); err != nil {
-		t.Fatal(err)
-	}
+	resInspected := mustInspect(t, InspectRequest{Root: root, InvocationID: reserved.InvocationID})
 	if resInspected.InvocationID != reserved.InvocationID || resInspected.State != dispatchStateReserved || resInspected.ReservationExpiresAt == nil {
 		t.Fatalf("inspect reserved continuation = %#v", resInspected)
 	}
 
-	var resWaitBuf bytes.Buffer
-	if err := Wait(WaitRequest{Root: root, InvocationID: reserved.InvocationID, Stdout: &resWaitBuf, Timeout: 50 * time.Millisecond, PollInterval: 10 * time.Millisecond}); err != nil {
-		t.Fatal(err)
-	}
-	var resWaited Result
-	if err := json.Unmarshal(resWaitBuf.Bytes(), &resWaited); err != nil {
-		t.Fatal(err)
-	}
+	resWaited := mustWait(t, WaitRequest{Root: root, InvocationID: reserved.InvocationID, Timeout: 50 * time.Millisecond, PollInterval: 10 * time.Millisecond})
 	if resWaited.State != dispatchStateReserved || resWaited.ConditionMet == nil || *resWaited.ConditionMet {
 		t.Fatalf("bounded wait on reserved continuation = %#v", resWaited)
 	}
@@ -232,7 +176,7 @@ func TestContinuationReservationNoDisturbanceAndExclusivity(t *testing.T) {
 	err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Handle: session.Name, Prompt: "competing",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  fakeWorkerLauncher(&launches),
 	})
 	var exitErr *ExitError
@@ -269,7 +213,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 		err := Continue(ContinueOptions{
 			Context: ctx, Root: root, WorkDir: root, Handle: handle, Reservation: &selector, Prompt: prompt,
 			Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			beforeProvider: func(ctx context.Context, _ string) (func(), error) {
 				if arrived.Add(1) == concurrent {
 					close(ready)
@@ -325,10 +269,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 	}
 
 	// Verify the worker request preserved session metadata.
-	var req workerRequest
-	if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &req); err != nil {
-		t.Fatal(err)
-	}
+	req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 	if req.Mode != dispatchModeResume || req.Model != "test-model" || req.Effort != "high" || !req.TargetPinned {
 		t.Fatalf("worker request did not preserve session configuration: %#v", req)
 	}
@@ -360,7 +301,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 	if err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Handle: session.Name, Prompt: "Third turn",
 		Stdout: &thirdBuf, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
 	}); err != nil {
 		t.Fatalf("third continue failed: %v", err)
@@ -381,7 +322,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 	err = Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Replay start", Reservation: &startHandle,
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
 	})
 	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
@@ -402,7 +343,7 @@ func TestPlainStartConversationUnaffectedByContinuationReservation(t *testing.T)
 	if err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Follow up",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  fakeWorkerLauncher(&launches),
 	}); err != nil {
 		t.Fatal(err)
@@ -414,7 +355,7 @@ func TestPlainStartConversationUnaffectedByContinuationReservation(t *testing.T)
 	err := Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Replay start", Reservation: &handle,
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  fakeWorkerLauncher(&launches),
 	})
 	var exitErr *ExitError
@@ -441,14 +382,7 @@ func TestContinuationReservationCancelAndExpiryReturnToContinuable(t *testing.T)
 			switch mode {
 			case "cancel":
 				wantCode = ExitReservationCancelled
-				var cancelBuf bytes.Buffer
-				if err := Cancel(CancelRequest{Root: root, InvocationID: reserved.InvocationID, Stdout: &cancelBuf}); err != nil {
-					t.Fatal(err)
-				}
-				var cancelled Result
-				if err := json.Unmarshal(cancelBuf.Bytes(), &cancelled); err != nil {
-					t.Fatal(err)
-				}
+				cancelled := mustCancel(t, CancelRequest{Root: root, InvocationID: reserved.InvocationID})
 				if cancelled.State != dispatchStateCancelled || !cancelled.TerminationConfirmed || cancelled.InvocationID != reserved.InvocationID {
 					t.Fatalf("cancel result = %#v", cancelled)
 				}
@@ -480,7 +414,7 @@ func TestContinuationReservationCancelAndExpiryReturnToContinuable(t *testing.T)
 			err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Should not launch",
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker:  launcher,
 			})
 			var exitErr *ExitError
@@ -496,7 +430,7 @@ func TestContinuationReservationCancelAndExpiryReturnToContinuable(t *testing.T)
 			err = Start(StartOptions{
 				Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Replay start", Reservation: &startHandle,
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker:  launcher,
 			})
 			if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
@@ -514,7 +448,7 @@ func TestContinuationReservationCancelAndExpiryReturnToContinuable(t *testing.T)
 			if err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "Ordinary continue works",
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker:  launcher,
 			}); err != nil {
 				t.Fatalf("ordinary continue after retirement failed: %v", err)
@@ -542,17 +476,12 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 			_ = Continue(ContinueOptions{
 				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Crash mid-launch",
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker: func(_ string, runID string, _ string) (launchedWorker, error) {
-					rec, err := loadRunRecord(root, runID)
-					if err != nil {
-						t.Fatal(err)
-					}
+					rec := mustLoadRun(t, root, runID)
 					rec.LauncherPID = 99999999
 					rec.LauncherStartIdentity = "gone"
-					if err := writeRunRecord(filepathForRun(root, runID), &rec); err != nil {
-						t.Fatal(err)
-					}
+					mustNoErr(t, writeRunRecord(filepathForRun(root, runID), &rec))
 					panic("continue process died before spawning worker")
 				},
 			})
@@ -562,11 +491,8 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		err := Continue(ContinueOptions{
 			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-			launchWorker: func(string, string, string) (launchedWorker, error) {
-				t.Fatal("replayed interrupted continuation reservation launched a worker")
-				return launchedWorker{}, nil
-			},
+			VersionLookup: supportedVersionsLookup,
+			launchWorker:  refuseWorkerLaunch(t, "replayed interrupted continuation reservation launched a worker"),
 		})
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
@@ -593,7 +519,7 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		if err := Continue(ContinueOptions{
 			Root: root, WorkDir: root, Reservation: &next.InvocationID, Prompt: "Next turn",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			launchWorker:  fakeWorkerLauncher(&launches),
 		}); err != nil {
 			t.Fatalf("continue after crash recovery failed: %v", err)
@@ -623,11 +549,8 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		err := Continue(ContinueOptions{
 			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-			launchWorker: func(string, string, string) (launchedWorker, error) {
-				t.Fatal("replayed interrupted continuation reservation launched a worker")
-				return launchedWorker{}, nil
-			},
+			VersionLookup: supportedVersionsLookup,
+			launchWorker:  refuseWorkerLaunch(t, "replayed interrupted continuation reservation launched a worker"),
 		})
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
@@ -640,10 +563,7 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		if next.InvocationID == reserved.InvocationID {
 			t.Fatalf("reserve after crash window 1 reused %s", reserved.InvocationID)
 		}
-		rec, err := loadRunRecord(root, reserved.InvocationID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		rec := mustLoadRun(t, root, reserved.InvocationID)
 		if rec.State != dispatchStateFailed || !rec.TerminationConfirmed {
 			t.Fatalf("reconciled crash window 1 record = %#v", rec)
 		}
@@ -706,21 +626,15 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 		err := Continue(ContinueOptions{
 			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Should fail eligibility",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-			launchWorker: func(string, string, string) (launchedWorker, error) {
-				t.Fatal("ineligible continuation launched a worker")
-				return launchedWorker{}, nil
-			},
+			VersionLookup: supportedVersionsLookup,
+			launchWorker:  refuseWorkerLaunch(t, "ineligible continuation launched a worker"),
 		})
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != ExitConfig {
 			t.Fatalf("launch after missing result = %v, want ExitConfig", err)
 		}
 		// Reservation must remain unstarted/reserved because eligibility failed before claim.
-		rec, err := loadRunRecord(root, reserved.InvocationID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		rec := mustLoadRun(t, root, reserved.InvocationID)
 		if rec.State != dispatchStateReserved || rec.LaunchDigest != "" {
 			t.Fatalf("ineligible launch mutated reservation: %#v", rec)
 		}
@@ -755,16 +669,12 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 		run.Record.TerminationConfirmed = true
 		run.Record.TerminationConfirmedAt = &now
 		run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 		session.State = sessionStatePending
 		session.ProviderSessionID = ""
 		session.ActiveRunID = ""
 		session.ActiveClaimKnown = true
-		if err := persistSession(root, session); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, persistSession(root, session))
 		handle := session.Name
 		err = Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
 		var exitErr *ExitError
@@ -794,16 +704,12 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 		run.Record.TerminationConfirmed = true
 		run.Record.TerminationConfirmedAt = &now
 		run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 		session.State = sessionStateDurable
 		session.ProviderSessionID = "provider-sess-failed"
 		session.ActiveRunID = ""
 		session.ActiveClaimKnown = true
-		if err := persistSession(root, session); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, persistSession(root, session))
 		reserved := reserveContinuationInTest(t, root, session.Name)
 		if reserved.State != dispatchStateReserved || reserved.Handle != session.Name {
 			t.Fatalf("reserve on failed conversation with provider session = %#v", reserved)
@@ -832,31 +738,24 @@ func TestContinuationReservationRetrySafeFreshMode(t *testing.T) {
 	run.Record.TerminationConfirmed = true
 	run.Record.TerminationConfirmedAt = &now
 	run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session.State = sessionStatePending
 	session.ProviderSessionID = ""
 	session.ActiveRunID = ""
 	session.ActiveClaimKnown = true
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 
 	reserved := reserveContinuationInTest(t, root, session.Name)
 	var launches atomic.Int32
 	if err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry fresh",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  fakeWorkerLauncher(&launches),
 	}); err != nil {
 		t.Fatalf("continue retry-safe reservation failed: %v", err)
 	}
-	var req workerRequest
-	if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &req); err != nil {
-		t.Fatal(err)
-	}
+	req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 	if req.Mode != dispatchModeFresh || launches.Load() != 1 {
 		t.Fatalf("retry-safe continuation request = %#v, launches=%d, want fresh mode", req, launches.Load())
 	}
@@ -890,11 +789,8 @@ func TestContinuationReservationRejectsInvalidSelectorsAndMismatchedHandle(t *te
 			err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Handle: tc.handle, Reservation: &selector, Prompt: "Work",
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-				launchWorker: func(string, string, string) (launchedWorker, error) {
-					t.Fatal("invalid selector launched a worker")
-					return launchedWorker{}, nil
-				},
+				VersionLookup: supportedVersionsLookup,
+				launchWorker:  refuseWorkerLaunch(t, "invalid selector launched a worker"),
 			})
 			var exitErr *ExitError
 			if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationNotFound {
@@ -908,7 +804,7 @@ func TestContinuationReservationRejectsInvalidSelectorsAndMismatchedHandle(t *te
 	if err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Handle: session1.Name, Reservation: &contRes.InvocationID, Prompt: "Matching handle",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  fakeWorkerLauncher(&launches),
 	}); err != nil {
 		t.Fatalf("continue with matching handle + reservation failed: %v", err)
@@ -926,15 +822,10 @@ func TestPendingContinuationReservationProtectedFromRetentionPruning(t *testing.
 
 	// Age session past retention while continuation reservation is still unexpired.
 	old := time.Now().UTC().Add(-72 * time.Hour)
-	session, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session = mustLoadSession(t, root, session.Name)
 	session.CreatedAt = old
 	session.LastUsedAt = old
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 
 	if err := pruneDispatchEvidence(root, time.Now().UTC(), 24*time.Hour); err != nil {
 		t.Fatal(err)
@@ -952,7 +843,7 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	options, err := buildOptions(OptionsRequest{
 		Root: root, Env: []string{"DOCKER_HOST=tcp://docker.example:2375"}, LookPath: alwaysFound,
-		VersionLookup: func(_ string, agent string) (string, error) { return supportedProviderVersions[agent], nil },
+		VersionLookup: supportedVersionsLookup,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1049,10 +940,7 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 				t.Fatalf("%s launches = %d, want 1", tc.agent, launches.Load())
 			}
 
-			rec, err := loadRunRecord(root, reserved.InvocationID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			rec := mustLoadRun(t, root, reserved.InvocationID)
 			if rec.Agent != tc.agent || rec.ProviderVersion != tc.version || rec.ProviderSessionID != providerSessionID || rec.PreviousRunID != firstRun.Record.ID {
 				t.Fatalf("%s launched record = %#v", tc.agent, rec)
 			}
@@ -1060,10 +948,7 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 				t.Fatalf("claude continuation reservation did not populate LineagePath: %#v", rec)
 			}
 
-			var req workerRequest
-			if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &req); err != nil {
-				t.Fatal(err)
-			}
+			req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 			if req.Mode != dispatchModeResume || req.Model != "test-model" || req.Effort != "high" || !req.TargetPinned {
 				t.Fatalf("%s worker request = %#v", tc.agent, req)
 			}
@@ -1081,10 +966,7 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 				}); err != nil {
 					t.Fatal(err)
 				}
-				rec, err := loadRunRecord(root, reserved.InvocationID)
-				if err != nil {
-					t.Fatal(err)
-				}
+				rec := mustLoadRun(t, root, reserved.InvocationID)
 				reconciled, err := tryReconcileOrphan(root, rec)
 				if err != nil {
 					t.Fatal(err)
@@ -1109,28 +991,20 @@ func TestCancelledWorkerCannotClobberNewerContinuationReservation(t *testing.T) 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	session, firstRun := completedConversationForTest(t, root, AgentCodex, "provider-sess-clobber", false)
 	reserved := reserveContinuationInTest(t, root, session.Name)
-	session, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session = mustLoadSession(t, root, session.Name)
 	// Simulate a stale claim in the mapping so only the reservation guard
 	// blocks a write from the termination-confirmed predecessor.
 	session.ActiveRunID = firstRun.Record.ID
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 
-	_, err = persistOwnedSession(root, session.Name, firstRun.Record.ID, func(s *Session) {
+	_, err := persistOwnedSession(root, session.Name, firstRun.Record.ID, func(s *Session) {
 		s.Model = "stale-worker-model"
 	})
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
 		t.Fatalf("stale worker persistOwnedSession = %v, want ExitUnavailable", err)
 	}
-	reloaded, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := mustLoadSession(t, root, session.Name)
 	if reloaded.ContinuationReservationID != reserved.InvocationID || reloaded.Model != "test-model" {
 		t.Fatalf("stale worker clobbered session: %#v", reloaded)
 	}
@@ -1169,22 +1043,18 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 			firstRun.Record.TerminationConfirmed = true
 			firstRun.Record.TerminationConfirmedAt = &now
 			firstRun.Record.TerminationProof = terminationProofPrelaunchNoIntent
-			if err := writeRunRecord(firstRun.Dir, &firstRun.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(firstRun.Dir, &firstRun.Record))
 			session.State = sessionStatePending
 			session.ProviderSessionID = ""
 			session.ActiveRunID = ""
 			session.ActiveClaimKnown = true
-			if err := persistSession(root, session); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, persistSession(root, session))
 
 			reserved := reserveContinuationInTest(t, root, session.Name)
 			if err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry fresh",
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[agent], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker:  fakeWorkerLauncher(nil),
 			}); err != nil {
 				t.Fatal(err)
@@ -1235,17 +1105,11 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 			if err != nil || nextRun.Mode != dispatchModeFresh {
 				t.Fatalf("next reservation must start fresh: %#v, %v", nextRun, err)
 			}
-			reconciled, err := loadRunRecord(root, reserved.InvocationID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			reconciled := mustLoadRun(t, root, reserved.InvocationID)
 			if reconciled.State != tc.terminalState || reconciled.RecoveryState != recoveryRetrySafe || !reconciled.TerminationConfirmed {
 				t.Fatalf("reconciled fresh worker record = %#v", reconciled)
 			}
-			reloadedSession, err := loadSession(root, session.Name)
-			if err != nil {
-				t.Fatal(err)
-			}
+			reloadedSession := mustLoadSession(t, root, session.Name)
 			if reloadedSession.ProviderSessionID != "" || reloadedSession.State != sessionStatePending {
 				t.Fatalf("provisional provider session ID was not downgraded: %#v", reloadedSession)
 			}
@@ -1282,17 +1146,12 @@ func TestContinuationReservationPostSessionClaimCrashContinuableWithoutWait(t *t
 		_ = Continue(ContinueOptions{
 			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Crash",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			launchWorker: func(_ string, runID string, _ string) (launchedWorker, error) {
-				rec, err := loadRunRecord(root, runID)
-				if err != nil {
-					t.Fatal(err)
-				}
+				rec := mustLoadRun(t, root, runID)
 				rec.LauncherPID = 99999999
 				rec.LauncherStartIdentity = "gone"
-				if err := writeRunRecord(filepathForRun(root, runID), &rec); err != nil {
-					t.Fatal(err)
-				}
+				mustNoErr(t, writeRunRecord(filepathForRun(root, runID), &rec))
 				panic("crash before worker launch")
 			},
 		})
@@ -1304,10 +1163,7 @@ func TestContinuationReservationPostSessionClaimCrashContinuableWithoutWait(t *t
 	if next.InvocationID == reserved.InvocationID {
 		t.Fatalf("reserve after post-session-claim crash reused %s", reserved.InvocationID)
 	}
-	rec, err := loadRunRecord(root, reserved.InvocationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := mustLoadRun(t, root, reserved.InvocationID)
 	if rec.State != dispatchStateFailed || !rec.TerminationConfirmed {
 		t.Fatalf("reconciled post-session-claim crash record = %#v", rec)
 	}
@@ -1350,15 +1206,11 @@ func TestContinuationSlotRejectsForeignOrWrongKindInvocation(t *testing.T) {
 				}
 				run.Record.Name = session.Name
 				run.Record.PreviousRunID = initial.Record.ID
-				if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-					t.Fatal(err)
-				}
+				mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 				wrongID = run.Record.ID
 			}
 			session.ContinuationReservationID = wrongID
-			if err := persistSession(root, session); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, persistSession(root, session))
 			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitConfig)
 			requireDispatchExitCode(t, Continue(ContinueOptions{
 				Root: root, Handle: session.Name, Prompt: "second turn", Env: []string{},
@@ -1427,9 +1279,7 @@ func TestContinuationReservationKeepsSelectedAgedConversation(t *testing.T) {
 	other, _ := completedConversationForTest(t, root, AgentCodex, "other", false)
 	for _, session := range []Session{selected, other} {
 		session.LastUsedAt = time.Now().UTC().Add(-48 * time.Hour)
-		if err := persistSession(root, session); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, persistSession(root, session))
 	}
 	if reserved := reserveContinuationInTest(t, root, selected.Name); reserved.Handle != selected.Name {
 		t.Fatalf("reserve returned another conversation: %#v", reserved)
@@ -1446,9 +1296,7 @@ func TestMissingContinuationReservationDoesNotPreventPruning(t *testing.T) {
 	now := time.Now().UTC()
 	session.LastUsedAt = now.Add(-48 * time.Hour)
 	session.ContinuationReservationID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 	if err := pruneDispatchEvidence(root, now, 24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -1478,9 +1326,7 @@ func TestUnreadableContinuationReservationPreventsPruningAndSettlement(t *testin
 			}
 			now := time.Now().UTC()
 			session.LastUsedAt = now.Add(-48 * time.Hour)
-			if err := persistSession(root, session); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, persistSession(root, session))
 			if err := pruneDispatchEvidence(root, now, 24*time.Hour); err != nil {
 				t.Fatal(err)
 			}
@@ -1520,9 +1366,7 @@ func TestContinuationReservationRetirementSurvivesPruningBeforeSlotCleanup(t *te
 				t.Fatal(err)
 			}
 			session.LastUsedAt = retiredAt.Add(-48 * time.Hour)
-			if err := persistSession(root, session); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, persistSession(root, session))
 			dir := filepathForRun(root, reserved.InvocationID)
 			var record RunRecord
 			if outcome == "cancelled" {
@@ -1581,9 +1425,7 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 			}
 			session.State = sessionStateDurable
 			session.ProviderSessionID = "provisional-id"
-			if err := persistSession(root, session); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, persistSession(root, session))
 			now := time.Now().UTC()
 			run.Record.State = dispatchStateFailed
 			run.Record.RecoveryState = recoveryRetrySafe
@@ -1595,33 +1437,21 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 					t.Fatalf("expected applyTerminationConfirmationInDir to confirm termination")
 				}
 			}
-			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			// For ordinary continue, simulate a crash after the terminal
 			// write but before recording confirmation of the fenced run.
-			var stdout bytes.Buffer
 			opts := ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "Retry without provider ID",
-				Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentClaude], nil },
+				Env: []string{}, LookPath: alwaysFound,
+				VersionLookup: supportedVersionsLookup,
 				launchWorker:  fakeWorkerLauncher(nil),
 			}
 			if reserved {
 				reservation := reserveContinuationInTest(t, root, session.Name)
 				opts.Reservation = &reservation.InvocationID
 			}
-			if err := Continue(opts); err != nil {
-				t.Fatal(err)
-			}
-			var result Result
-			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-				t.Fatal(err)
-			}
-			var request workerRequest
-			if err := readJSON(filepath.Join(filepathForRun(root, result.InvocationID), workerRequestFile), &request); err != nil {
-				t.Fatal(err)
-			}
+			result := mustContinue(t, opts)
+			request := mustLoadWorkerRequest(t, root, result.InvocationID)
 			mapping, err := loadSession(root, session.Name)
 			if err != nil || mapping.ProviderSessionID != "" || mapping.State != sessionStatePending || request.Mode != dispatchModeFresh {
 				t.Fatalf("continued with a provisional provider ID: %#v, mode %s, err %v", mapping, request.Mode, err)
@@ -1647,7 +1477,7 @@ func TestContinuationReservationExpiresDuringClaimPreparation(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		record, _, claimed, err := claimContinuationReservation(root, session.Name, reserved.InvocationID, func(r *RunRecord, _ Session, _ RunRecord) {
+		record, _, claimed, err := claimContinuationReservationWithMaxDepth(t.Context(), root, session.Name, reserved.InvocationID, 0, 0, func(r *RunRecord, _ Session, _ RunRecord) {
 			time.Sleep(time.Until(deadline))
 			r.ProviderVersion = "launch metadata"
 		}, writeJSONAtomic)
@@ -1668,7 +1498,7 @@ func TestContinuationReservationMappingWriteFailureIsRetrySafe(t *testing.T) {
 	session, predecessor := completedConversationForTest(t, root, AgentCodex, "inherited", false)
 	reserved := reserveContinuationInTest(t, root, session.Name)
 	competing := make(chan error, 1)
-	result, _, claimed, err := claimContinuationReservation(root, session.Name, reserved.InvocationID, func(r *RunRecord, mapping Session, _ RunRecord) {
+	result, _, claimed, err := claimContinuationReservationWithMaxDepth(t.Context(), root, session.Name, reserved.InvocationID, 0, 0, func(r *RunRecord, mapping Session, _ RunRecord) {
 		r.ProviderSessionID = mapping.ProviderSessionID
 	}, func(string, any) error {
 		go func() {
@@ -1720,7 +1550,7 @@ func TestContinuationReservationReplayWithDeletedPromptFileReportsStatus(t *test
 	if err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Reservation: &reserved2.InvocationID, Prompt: "Launch once",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  fakeWorkerLauncher(nil),
 	}); err != nil {
 		t.Fatal(err)
@@ -1742,15 +1572,10 @@ func TestCancelContinuationReservationPreservesAgedConversation(t *testing.T) {
 
 	// Age session past 1-day retention while 7-day reservation is pending.
 	old := time.Now().UTC().Add(-48 * time.Hour)
-	loaded, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	loaded := mustLoadSession(t, root, session.Name)
 	loaded.CreatedAt = old
 	loaded.LastUsedAt = old
-	if err := persistSession(root, loaded); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, loaded))
 
 	if err := Cancel(CancelRequest{Root: root, InvocationID: reserved.InvocationID}); err != nil {
 		t.Fatal(err)
@@ -1773,7 +1598,7 @@ func TestContinuationReservationFailBeforePublicationRollsBackAndBlocksReplay(t 
 	err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Fail launcher",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker: func(string, string, string) (launchedWorker, error) {
 			return launchedWorker{}, errors.New("boom launcher")
 		},
@@ -1783,10 +1608,7 @@ func TestContinuationReservationFailBeforePublicationRollsBackAndBlocksReplay(t 
 	}
 
 	// Session rolled back to firstRun and released active claim; replay still exits 82.
-	reloaded, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := mustLoadSession(t, root, session.Name)
 	if reloaded.RunID != firstRun.Record.ID || reloaded.ActiveRunID != "" {
 		t.Fatalf("session after failBeforePublication = %#v", reloaded)
 	}
@@ -1814,25 +1636,19 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 		err := Continue(ContinueOptions{
 			Root: root, WorkDir: root, Handle: session.Name, Prompt: "Ordinary",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			beforeProvider: func(context.Context, string) (func(), error) {
-				// Simulate a continuation reservation landing after pre-check and before claimConversation.
+				// Simulate a continuation reservation landing after pre-check and before claimConversationWithMaxDepth.
 				reserved = reserveContinuationInTest(t, root, session.Name)
 				return func() {}, nil
 			},
-			launchWorker: func(string, string, string) (launchedWorker, error) {
-				t.Fatal("ordinary continue launched despite mid-prep reservation")
-				return launchedWorker{}, nil
-			},
+			launchWorker: refuseWorkerLaunch(t, "ordinary continue launched despite mid-prep reservation"),
 		})
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), reserved.InvocationID) {
 			t.Fatalf("ordinary continue racing reserve = %v, want ExitUnavailable mentioning %s", err, reserved.InvocationID)
 		}
-		reloaded, err := loadSession(root, session.Name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		reloaded := mustLoadSession(t, root, session.Name)
 		if reloaded.ContinuationReservationID != reserved.InvocationID || reloaded.RunID != firstRun.Record.ID {
 			t.Fatalf("session after racing ordinary continue = %#v", reloaded)
 		}
@@ -1844,14 +1660,14 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 		err := Continue(ContinueOptions{
 			Root: root, WorkDir: root, Handle: session.Name, Prompt: "Stale ordinary",
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			beforeProvider: func(context.Context, string) (func(), error) {
-				// Complete a reserved continuation after pre-check and before claimConversation.
+				// Complete a reserved continuation after pre-check and before claimConversationWithMaxDepth.
 				res := reserveContinuationInTest(t, root, session.Name)
 				if err := Continue(ContinueOptions{
 					Root: root, WorkDir: root, Reservation: &res.InvocationID, Prompt: "Reserved turn",
 					Env: []string{}, LookPath: alwaysFound,
-					VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+					VersionLookup: supportedVersionsLookup,
 					launchWorker:  fakeWorkerLauncher(nil),
 				}); err != nil {
 					t.Fatal(err)
@@ -1878,10 +1694,7 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 				}
 				return func() {}, nil
 			},
-			launchWorker: func(string, string, string) (launchedWorker, error) {
-				t.Fatal("stale ordinary continue launched")
-				return launchedWorker{}, nil
-			},
+			launchWorker: refuseWorkerLaunch(t, "stale ordinary continue launched"),
 		})
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), "advanced to invocation") {

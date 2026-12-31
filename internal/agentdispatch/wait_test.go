@@ -26,20 +26,11 @@ func TestWaitReturnsDurableCompletedResult(t *testing.T) {
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := releaseConversation(root, run.Record); err != nil {
 		t.Fatal(err)
 	}
-	var stdout bytes.Buffer
-	if err := Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var got Result
-	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	got := mustWait(t, WaitRequest{Root: root, ID: session.Name})
 	if got.Handle != session.Name || got.State != dispatchStateCompleted || got.ResultPath != run.Record.AnswerPath {
 		t.Fatalf("wait result = %#v", got)
 	}
@@ -77,9 +68,7 @@ func TestWaitReturnsFailedJSONAndExitCategory(t *testing.T) {
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = "authentication failed"
 	run.Record.TerminalExitCode = ExitUnavailable
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	var stdout bytes.Buffer
 	err := Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &stdout})
 	requireDispatchExitCode(t, err, ExitUnavailable)
@@ -98,9 +87,7 @@ func TestWaitBlocksUntilTerminal(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	done := make(chan error, 1)
 	go func() { done <- Wait(WaitRequest{Root: root, ID: session.Name, Stdout: io.Discard}) }()
 	select {
@@ -108,18 +95,13 @@ func TestWaitBlocksUntilTerminal(t *testing.T) {
 		t.Fatalf("wait returned early: %v", err)
 	case <-time.After(2 * dispatchWaitInterval):
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	now := time.Now().UTC()
 	current.State = dispatchStateCancelled
 	current.CompletedAt = &now
 	current.TerminalReason = "cancelled"
 	current.TerminalExitCode = ExitTargetFailure
-	if err := writeRunRecord(run.Dir, &current); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &current))
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -135,32 +117,19 @@ func TestWaitYieldsRunningWithoutChangingInvocation(t *testing.T) {
 	output := activity.Add(-time.Minute)
 	run.Record.LastActivityAt = &activity
 	run.Record.LastOutputAt = &output
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
-	var stdout bytes.Buffer
-	err := Wait(WaitRequest{
-		Root: root, ID: session.Name, Stdout: &stdout,
+	got := mustWait(t, WaitRequest{
+		Root: root, ID: session.Name,
 		Timeout: 2 * dispatchWaitInterval,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got Result
-	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
 	if got.Handle != session.Name || got.State != dispatchStateRunning {
 		t.Fatalf("wait result = %#v", got)
 	}
 	if got.LastActivityAt == nil || !got.LastActivityAt.Equal(activity) || got.LastOutputAt == nil || !got.LastOutputAt.Equal(output) {
 		t.Fatalf("wait lost recorded activity timestamps: %#v", got)
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateRunning {
 		t.Fatalf("invocation state = %q, want running", current.State)
 	}
@@ -174,9 +143,7 @@ func TestWaitReturnsPromptlyWhenContextIsCancelled(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -218,9 +185,7 @@ func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
 	run.Record.ProcessStartIdentity = "reaped-provider"
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	record, err := tryReconcileOrphan(root, run.Record)
 	if err != nil {
 		t.Fatal(err)
@@ -240,9 +205,7 @@ func TestReconcileOrphanKeepsReapedProviderWithLiveWorker(t *testing.T) {
 	if run.Record.SupervisorStartIdentity = processStartIdentity(zombie.Process.Pid); run.Record.SupervisorStartIdentity == "" {
 		t.Fatal("could not read zombie worker start identity")
 	}
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if record, err = tryReconcileOrphan(root, run.Record); err != nil {
 		t.Fatal(err)
 	}
@@ -267,9 +230,7 @@ func TestWaitFailsInvocationAbandonedBeforeWorkerLaunch(t *testing.T) {
 	}
 	run.Record.LauncherPID = 99999999
 	run.Record.LauncherStartIdentity = "gone"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	var stdout bytes.Buffer
 	err = Wait(WaitRequest{Root: root, ID: session.Name, Stdout: &stdout})
 	requireDispatchExitCode(t, err, ExitTargetFailure)
@@ -300,24 +261,12 @@ func TestWaitRetainsOrphanClaimWhileDescendantsSurvive(t *testing.T) {
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
 	run.Record.ProcessStartIdentity = "reaped-leader"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if err := Wait(WaitRequest{Root: root, ID: session.Name, Timeout: time.Millisecond, PollInterval: time.Millisecond, Stdout: &stdout}); err != nil {
-		t.Fatal(err)
-	}
-	var waited Result
-	if err := json.Unmarshal(stdout.Bytes(), &waited); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	waited := mustWait(t, WaitRequest{Root: root, ID: session.Name, Timeout: time.Millisecond, PollInterval: time.Millisecond})
 	if waited.TerminationConfirmed || (waited.ConditionMet != nil && *waited.ConditionMet) {
 		t.Fatalf("wait confirmed a live descendant group: %#v", waited)
 	}
-	observed, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	observed := mustLoadRun(t, root, run.Record.ID)
 	if observed.TerminationObservation != terminationObservationGroupLive || observed.TerminationAttemptError == "" {
 		t.Fatalf("live descendant evidence was not persisted: %#v", observed)
 	}
@@ -355,9 +304,7 @@ func TestWaitRecoversReusedProcessGroupWithoutSignallingIt(t *testing.T) {
 				now := time.Now().UTC()
 				run.Record.CompletedAt = &now
 			}
-			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			err := Wait(WaitRequest{Root: root, ID: session.Name, Timeout: time.Millisecond})
 			if state == dispatchStateRunning {
 				requireDispatchExitCode(t, err, ExitTargetFailure)
@@ -372,7 +319,7 @@ func TestWaitRecoversReusedProcessGroupWithoutSignallingIt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := claimConversation(root, session.Name, replacement.Record.ID); err != nil {
+				if _, err := claimConversationWithMaxDepth(root, session.Name, replacement.Record.ID, "", 0, 0); err != nil {
 					t.Fatal(err)
 				}
 				wantActive = replacement.Record.ID

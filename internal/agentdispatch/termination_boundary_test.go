@@ -64,9 +64,7 @@ func TestTerminationWaitsForProviderOutsideOriginalGroup(t *testing.T) {
 	run.Record.State = dispatchStateCancelled
 	now := time.Now().UTC()
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if !providerProcessGroupDead(cmd.Process.Pid) {
 		t.Fatal("provider did not leave its original group")
 	}
@@ -93,9 +91,7 @@ func TestOutputRejectsFIFOWithoutWaitingForWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	done := make(chan error, 1)
 	var out bytes.Buffer
 	go func() {
@@ -121,9 +117,7 @@ func TestMissingStartedCaptureIsRetrievalFailure(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	run, _ := newWaitTestRun(t, root)
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	var out bytes.Buffer
 	err := Output(OutputRequest{Root: root, InvocationID: run.Record.ID, Artifact: artifactEvents, Stdout: &out})
 	if err == nil {
@@ -183,21 +177,12 @@ func testCancelStoppedGroup(t *testing.T, state string) {
 		now := time.Now().UTC()
 		run.Record.CompletedAt = &now
 	}
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	var out bytes.Buffer
-	if err := Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
-		t.Fatal(err)
-	}
-	var result Result
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustCancel(t, CancelRequest{Root: root, InvocationID: run.Record.ID})
 	if !result.TerminationConfirmed || result.State != dispatchStateCancelled {
 		t.Fatal("cancellation did not confirm stopped provider")
 	}
@@ -217,14 +202,9 @@ func TestRefusedCancellationPreservesRunningWorkerRevision(t *testing.T) {
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, InvocationID: run.Record.ID}), ExitUnavailable)
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.Revision != run.Record.Revision || current.State != dispatchStateRunning || current.TerminationConfirmed {
 		t.Fatalf("refusal changed active worker state: %+v", current)
 	}

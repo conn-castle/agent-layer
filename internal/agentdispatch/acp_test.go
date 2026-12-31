@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -1366,25 +1364,6 @@ done`
 		if err != nil {
 			t.Fatal(err)
 		}
-		var (
-			pid      int
-			observed atomic.Bool
-			timedOut atomic.Bool
-		)
-		triggerDone := make(chan struct{})
-		stopTrigger := make(chan struct{})
-		triggerStarted := false
-		t.Cleanup(func() {
-			close(stopTrigger)
-			if triggerStarted {
-				<-triggerDone
-			}
-			if pid > 0 {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				var status syscall.WaitStatus
-				_, _ = syscall.Wait4(pid, &status, 0, nil)
-			}
-		})
 		command := providerCommand{
 			Path:     "/bin/sh",
 			Args:     []string{"-c", acpScript(`printf '%s' '` + partialFrame + `'; sleep 30`)},
@@ -1394,75 +1373,17 @@ done`
 			UseACP:   true,
 			ACP:      &acpLaunchConfig{WorkDir: root},
 		}
-		_, err = executeProviderWithTermination(
-			command,
-			[]byte("prompt"),
-			run,
-			root,
-			nil,
-			func(string) error { return nil },
-			func(cmd *exec.Cmd, record RunRecord, grace time.Duration) (*providerTermination, error) {
-				pid = record.PID
-				group := ownedProviderProcessGroup{
-					pid:   record.PID,
-					pgid:  record.ProcessGroupID,
-					start: record.ProcessStartIdentity + "-unproven",
-				}
-				termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
-				triggerStarted = true
-				go func() {
-					defer close(triggerDone)
-					deadline := time.Now().Add(5 * time.Second)
-					for time.Now().Before(deadline) {
-						// io.TeeReader writes into StdoutPath inside bufio.Reader.fill(), so
-						// seeing partialFrame here proves readACPFrames has buffered the half
-						// frame before abandonUnproven forces stdoutPipe closed.
-						stdoutData, _ := os.ReadFile(record.StdoutPath) // #nosec G304 -- test-owned run directory.
-						if strings.Contains(string(stdoutData), partialFrame) {
-							observed.Store(true)
-							termination.request()
-							return
-						}
-						select {
-						case <-stopTrigger:
-							return
-						case <-time.After(10 * time.Millisecond):
-						}
-					}
-					timedOut.Store(true)
-					termination.request()
-				}()
-				return termination, nil
-			},
-		)
-		if triggerStarted {
-			<-triggerDone
+		// io.TeeReader writes into StdoutPath inside bufio.Reader.fill(), so seeing
+		// partialFrame there proves readACPFrames has buffered the half frame
+		// before abandonUnproven forces stdoutPipe closed.
+		err = runUnprovenTermination(t, command, []byte("prompt"), run, root, func(record RunRecord) bool {
+			return fileContains(record.StdoutPath, partialFrame)
+		})
+		if strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
+			t.Fatalf("forced pipe close mid-frame leaked a spurious decode error: %v", err)
 		}
-		if timedOut.Load() || !observed.Load() {
-			t.Fatalf("timed out waiting to observe partial ACP frame before requesting termination (observed=%t timedOut=%t err=%v)", observed.Load(), timedOut.Load(), err)
-		}
-		requireDispatchExitCode(t, err, ExitTargetFailure)
-		var unproven *unprovenProviderTerminationError
-		if !errors.As(err, &unproven) {
-			t.Fatalf("expected unprovenProviderTerminationError, got %T: %v", err, err)
-		}
-		if !errors.Is(err, errProviderGroupIdentityMismatch) {
-			t.Fatalf("expected termination error %v, got: %v", errProviderGroupIdentityMismatch, err)
-		}
-		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
-			if strings.Contains(err.Error(), forbidden) {
-				t.Fatalf("forced pipe close mid-frame leaked spurious error %q in: %v", forbidden, err)
-			}
-		}
-		eventsData, readErr := os.ReadFile(run.Record.EventsPath) // #nosec G304 -- test-owned run directory.
-		if readErr != nil {
-			t.Fatalf("read events: %v", readErr)
-		}
-		for _, forbidden := range []string{"decode ACP JSON-RPC frame", "file already closed"} {
-			if strings.Contains(string(eventsData), forbidden) {
-				t.Fatalf("forced pipe close mid-frame recorded spurious event %q in: %s", forbidden, eventsData)
-			}
-		}
+		assertFileDoesNotContain(t, run.Record.EventsPath, "decode ACP JSON-RPC frame")
+		assertFileDoesNotContain(t, run.Record.EventsPath, "file already closed")
 	})
 
 	for _, tc := range []struct {

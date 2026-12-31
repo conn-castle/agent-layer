@@ -502,27 +502,6 @@ func selectIsolatedRunCredential(
 	return cred, err
 }
 
-// provisionIsolatedRun ensures the pinned provider image exists first, and
-// selects the stripped subscription credential only after image provisioning
-// finishes so token freshness is never stale at container launch.
-func provisionIsolatedRun(
-	root, runID, agent, alVersion string,
-	project *config.ProjectConfig,
-	workDir string,
-	env []string,
-	model string,
-) (isolatedimage.Image, providerauth.IsolatedCredential, error) {
-	image, err := provisionIsolatedImage(root, runID, agent, alVersion, env)
-	if err != nil {
-		return isolatedimage.Image{}, providerauth.IsolatedCredential{}, err
-	}
-	cred, err := selectIsolatedRunCredential(root, runID, agent, project, workDir, env, model)
-	if err != nil {
-		return isolatedimage.Image{}, providerauth.IsolatedCredential{}, err
-	}
-	return image, cred, nil
-}
-
 func buildIsolatedProviderCommand(
 	target targetMeta,
 	project *config.ProjectConfig,

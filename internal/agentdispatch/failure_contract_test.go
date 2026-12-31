@@ -15,9 +15,7 @@ import (
 func TestContinueRejectsUnclaimableDisabledAndUnavailableConversations(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	pending := Session{Name: "calm-steady-rectifier", Agent: AgentCodex, State: "pending"}
-	if err := persistSession(root, pending); err != nil {
-		t.Fatalf("persist pending: %v", err)
-	}
+	mustNoErr(t, persistSession(root, pending))
 	err := Continue(ContinueOptions{Root: root, Handle: pending.Name, Prompt: "Continue", Env: []string{}})
 	requireDispatchExitCode(t, err, ExitConfig)
 
@@ -96,13 +94,8 @@ func TestRunnerFailsLoudlyForProviderAndCaptureFailures(t *testing.T) {
 	_, err = executeProvider(providerCommand{
 		Path: "/bin/sh", Env: os.Environ(), Provider: AgentCodex, SessionID: runtimeSessionID,
 	}, nil, publicationRun, root, func(string, ...string) *exec.Cmd {
-		current, loadErr := loadRunRecord(root, publicationRun.Record.ID)
-		if loadErr != nil {
-			t.Fatal(loadErr)
-		}
-		if writeErr := writeRunRecord(publicationRun.Dir, &current); writeErr != nil {
-			t.Fatal(writeErr)
-		}
+		current := mustLoadRun(t, root, publicationRun.Record.ID)
+		mustNoErr(t, writeRunRecord(publicationRun.Dir, &current))
 		return exec.Command("/bin/sh", "-c", `printf '{"type":"error","message":"provider refused"}\n'; exit 1`) // #nosec G204 -- fixed test-only shell command.
 	}, func(string) error { return nil })
 	requireDispatchExitCode(t, err, ExitTargetFailure)

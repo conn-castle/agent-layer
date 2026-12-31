@@ -48,7 +48,7 @@ func TestOptionsExposeSelectionFactsAndQuotaCapability(t *testing.T) {
 			}
 			return "", exec.ErrNotFound
 		},
-		VersionLookup: func(_ string, agent string) (string, error) { return supportedProviderVersions[agent], nil },
+		VersionLookup: supportedVersionsLookup,
 	})
 	if err != nil {
 		t.Fatalf("BuildOptions: %v", err)
@@ -302,10 +302,7 @@ func TestStartRejectsUnknownTarget(t *testing.T) {
 
 func TestStartPreflightStopsBeforeWorkerLaunch(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	launcher := func(string, string, string) (launchedWorker, error) {
-		t.Fatal("preflight failure launched a worker")
-		return launchedWorker{}, nil
-	}
+	launcher := refuseWorkerLaunch(t, "preflight failure launched a worker")
 	err := Start(StartOptions{
 		Root: root, Agent: AgentCodex, Prompt: "Review",
 		Env: []string{"PATH=/missing"}, LookPath: func(string) (string, error) { return "", exec.ErrNotFound },

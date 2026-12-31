@@ -83,15 +83,12 @@ func TestProviderAssignedSessionPreservesResolvedSettings(t *testing.T) {
 			if err := Continue(ContinueOptions{
 				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Second turn",
 				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[tc.agent], nil },
+				VersionLookup: supportedVersionsLookup,
 				launchWorker:  fakeWorkerLauncher(nil),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			var request workerRequest
-			if err := readJSON(filepath.Join(filepathForRun(root, reserved.InvocationID), workerRequestFile), &request); err != nil {
-				t.Fatal(err)
-			}
+			request := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 			if request.Model != tc.model || request.Effort != tc.effort || !request.TargetPinned {
 				t.Fatalf("continuation did not inherit resolved settings: %#v", request)
 			}
@@ -572,10 +569,7 @@ func TestClaudeSkillPromptAndCommandConstruction(t *testing.T) {
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("list sessions = %#v, %v", sessions, err)
 	}
-	record, err := loadRunRecord(root, sessions[0].RunID)
-	if err != nil {
-		t.Fatalf("load run record: %v", err)
-	}
+	record := mustLoadRun(t, root, sessions[0].RunID)
 	if record.Model != "opus" || record.ReasoningEffort != "high" || record.Skill != "review-plan" {
 		t.Fatalf("run execution configuration = %#v", record)
 	}
@@ -658,10 +652,7 @@ done
 	if stdout.String() != "grok ok" {
 		t.Fatalf("resume stdout = %q", stdout.String())
 	}
-	resumed, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatalf("load resumed session: %v", err)
-	}
+	resumed := mustLoadSession(t, root, session.Name)
 	if resumed.ProviderSessionID != session.ProviderSessionID {
 		t.Fatalf("resume changed provider session ID from %q to %q", session.ProviderSessionID, resumed.ProviderSessionID)
 	}

@@ -1,8 +1,6 @@
 package agentdispatch
 
 import (
-	"bytes"
-	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -118,40 +116,20 @@ printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type"
 			t.Setenv("AL_TEST_CLEANUP_MODE", mode)
 			t.Setenv("XDG_CONFIG_HOME", root)
 			writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
-			var gate *os.File
-			var started bytes.Buffer
-			err := Start(StartOptions{Root: root, WorkDir: root, Agent: AgentMuse, Prompt: "private prompt", Stdout: &started, Env: os.Environ(), LookPath: mockLookPath(binDir), VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentMuse], nil }, launchWorker: func(string, string, string) (launchedWorker, error) {
-				read, write, err := os.Pipe()
-				gate = read
-				return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, err
-			}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = gate.Close() }()
-			var result Result
-			if err := json.Unmarshal(started.Bytes(), &result); err != nil {
-				t.Fatal(err)
-			}
-			err = RunWorker(root, result.InvocationID, gate, "dev")
+			var worker capturedWorker
+			result := mustStart(t, StartOptions{
+				Root: root, WorkDir: root, Agent: AgentMuse, Prompt: "private prompt", Env: os.Environ(),
+				LookPath: mockLookPath(binDir), VersionLookup: supportedVersionsLookup, launchWorker: captureWorker(t, &worker),
+			})
+			err := RunWorker(root, result.InvocationID, worker.gate, "dev")
 			if mode == "success" && err != nil {
 				t.Fatal(err)
 			}
 			if mode != "success" && (err == nil || !strings.Contains(err.Error(), "private prompt may remain")) {
 				t.Fatalf("cleanup failure not actionable: %v", err)
 			}
-			var inspected bytes.Buffer
-			if err := Inspect(InspectRequest{Root: root, InvocationID: result.InvocationID, Stdout: &inspected}); err != nil {
-				t.Fatal(err)
-			}
-			var inspection inspectResult
-			if err := json.Unmarshal(inspected.Bytes(), &inspection); err != nil {
-				t.Fatal(err)
-			}
-			record, err := loadRunRecord(root, result.InvocationID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			inspection := mustInspect(t, InspectRequest{Root: root, InvocationID: result.InvocationID})
+			record := mustLoadRun(t, root, result.InvocationID)
 			if mode == "success" {
 				if inspection.State != dispatchStateCompleted {
 					t.Fatalf("inspection: %+v", inspection)
@@ -209,14 +187,7 @@ func TestMusePreLaunchFailurePersistsPromptCleanupError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "private prompt may remain") {
 		t.Fatalf("cleanup error missing: %v", err)
 	}
-	var out bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
-		t.Fatal(err)
-	}
-	var inspected inspectResult
-	if err := json.Unmarshal(out.Bytes(), &inspected); err != nil {
-		t.Fatal(err)
-	}
+	inspected := mustInspect(t, InspectRequest{Root: root, InvocationID: run.Record.ID})
 	if inspected.State != dispatchStateFailed || !strings.Contains(inspected.Error, "private prompt may remain") || !strings.Contains(inspected.Error, "missing-provider") {
 		t.Fatalf("pre-launch and cleanup failures not persisted: %+v", inspected)
 	}
@@ -253,9 +224,7 @@ func TestMuseCancelledPromptCleanupFailureReleasesConversation(t *testing.T) {
 	run.Record.State = dispatchStateCancelled
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = terminalReasonCancelledByCaller
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	err = executeDispatch(dispatchExecution{Root: root, Project: project, Target: target, Run: run, Session: session})
 	if err == nil || !strings.Contains(err.Error(), "private prompt may remain") || strings.Contains(err.Error(), "cannot erase cancellation") {
 		t.Fatalf("cleanup failure = %v", err)
@@ -265,14 +234,7 @@ func TestMuseCancelledPromptCleanupFailureReleasesConversation(t *testing.T) {
 	if err != nil || released.ActiveRunID != "" {
 		t.Fatalf("conversation remains claimed: %+v, %v", released, err)
 	}
-	var out bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
-		t.Fatal(err)
-	}
-	var result inspectResult
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	result := mustInspect(t, InspectRequest{Root: root, InvocationID: run.Record.ID})
 	if result.State != dispatchStateCancelled || !result.TerminationConfirmed || !strings.Contains(result.Error, "private prompt may remain") {
 		t.Fatalf("cancellation cleanup evidence = %+v", result)
 	}

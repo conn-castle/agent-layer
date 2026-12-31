@@ -18,60 +18,39 @@ import (
 
 func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	var stdout bytes.Buffer
-	var gateRead *os.File
-	var runID string
-	launcher := func(_ string, id string, _ string) (launchedWorker, error) {
-		read, write, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = read.Close() })
-		gateRead, runID = read, id
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	var worker capturedWorker
 	opts := StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Model: "gpt-test",
-		ReasoningEffort: "high", Role: "plan-reviewer", Prompt: "Review this", Stdout: &stdout,
+		ReasoningEffort: "high", Role: "plan-reviewer", Prompt: "Review this",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup, launchWorker: launcher,
+		VersionLookup: supportedVersionsLookup, launchWorker: captureWorker(t, &worker),
 	}
-	mustNoErr(t, Start(opts))
+	response := mustStart(t, opts)
 	var token [1]byte
-	if _, err := gateRead.Read(token[:]); err != nil || token[0] != 1 {
+	if _, err := worker.gate.Read(token[:]); err != nil || token[0] != 1 {
 		t.Fatalf("worker authorization = %v, %v", token, err)
-	}
-	var response Result
-	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
-		t.Fatal(err)
 	}
 	if response.Handle == "" || response.State != dispatchStateRunning {
 		t.Fatalf("start response = %#v", response)
 	}
-	session, err := loadSession(root, response.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := mustLoadSession(t, root, response.Handle)
 	if session.Model != "gpt-test" || session.ReasoningEffort != "high" {
 		t.Fatalf("conversation settings were not durable: %#v", session)
 	}
-	record, err := loadRunRecord(root, session.RunID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, session.RunID)
 	if record.Role != "plan-reviewer" {
 		t.Fatalf("dispatch role = %q", record.Role)
 	}
 
 	opts.Stdout = failingWriter{}
 	requireDispatchExitCode(t, Start(opts), ExitTargetFailure)
-	if runID == session.RunID {
+	if worker.runID == session.RunID {
 		t.Fatal("failed publication did not reach a new worker")
 	}
-	if n, err := gateRead.Read(token[:]); n != 0 || !errors.Is(err, io.EOF) {
+	if n, err := worker.gate.Read(token[:]); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("failed CLI write authorized worker: n=%d err=%v", n, err)
 	}
-	if _, err := os.Stat(filepath.Join(filepathForRun(root, runID), workerRequestFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepathForRun(root, worker.runID), workerRequestFile)); !os.IsNotExist(err) {
 		t.Fatalf("worker request survived failed publication: %v", err)
 	}
 }
@@ -90,18 +69,7 @@ func TestStartUsesOneLockedSkillSnapshotForRootAndTargetProjection(t *testing.T)
 		t.Fatal(err)
 	}
 
-	launcher := func(string, string, string) (launchedWorker, error) {
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() {
-			defer func() { _ = read.Close() }()
-			var token [1]byte
-			_, _ = read.Read(token[:])
-		}()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	launcher := fakeWorkerLauncher(nil)
 	var lookups atomic.Int32
 	err := Start(StartOptions{
 		Root: root, WorkDir: workDir, Agent: AgentCodex, Skill: "snapshot", Prompt: "Use the skill",
@@ -211,11 +179,8 @@ func TestStartDoesNotCreateRunWhenRetentionFails(t *testing.T) {
 	err := Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("Start launched a worker after retention failed")
-			return launchedWorker{}, errors.New("unreachable")
-		},
+		VersionLookup: supportedVersionsLookup,
+		launchWorker:  refuseWorkerLaunch(t, "Start launched a worker after retention failed"),
 	})
 	if err == nil {
 		t.Fatal("Start ignored a corrupt mapping during retention")
@@ -237,20 +202,15 @@ func TestStartRemovesUnpublishedRunWhenReservationFails(t *testing.T) {
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	now := time.Now().UTC()
-	if err := persistSession(root, Session{
+	mustNoErr(t, persistSession(root, Session{
 		Name: "x-y-z", Agent: AgentCodex, State: sessionStateDurable,
 		ProviderSessionID: runtimeSessionID, CreatedAt: now, LastUsedAt: now,
-	}); err != nil {
-		t.Fatalf("persist occupying mapping: %v", err)
-	}
+	}))
 	err := Start(StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("Start launched a worker after reservation failed")
-			return launchedWorker{}, errors.New("unreachable")
-		},
+		VersionLookup: supportedVersionsLookup,
+		launchWorker:  refuseWorkerLaunch(t, "Start launched a worker after reservation failed"),
 	})
 	if err == nil {
 		t.Fatal("Start allocated a name from a full pool")
@@ -277,22 +237,13 @@ func TestStartUsesConfiguredRetentionWhenPruningMappings(t *testing.T) {
 			Name: "tiny-round-capacitor", Agent: AgentCodex, State: sessionStateDurable,
 			ProviderSessionID: runtimeSessionID, CreatedAt: lastUsed, LastUsedAt: lastUsed,
 		}
-		if err := persistSession(root, session); err != nil {
-			t.Fatalf("persist planted mapping: %v", err)
-		}
+		mustNoErr(t, persistSession(root, session))
 		var stdout bytes.Buffer
-		launcher := func(string, string, string) (launchedWorker, error) {
-			read, write, err := os.Pipe()
-			if err != nil {
-				return launchedWorker{}, err
-			}
-			go func() { defer func() { _ = read.Close() }(); var token [1]byte; _, _ = read.Read(token[:]) }()
-			return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-		}
+		launcher := fakeWorkerLauncher(nil)
 		err := Start(StartOptions{
 			Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this", Stdout: &stdout,
 			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+			VersionLookup: supportedVersionsLookup,
 			launchWorker:  launcher,
 		})
 		if err != nil {
@@ -314,32 +265,14 @@ func TestStartUsesConfiguredRetentionWhenPruningMappings(t *testing.T) {
 
 func TestStartAllowsOmittedOverrides(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	var stdout bytes.Buffer
-	launcher := func(string, string, string) (launchedWorker, error) {
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() { defer func() { _ = read.Close() }(); var token [1]byte; _, _ = read.Read(token[:]) }()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
-	err := Start(StartOptions{
-		Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "Review this", Stdout: &stdout,
+	launcher := fakeWorkerLauncher(nil)
+	response := mustStart(t, StartOptions{
+		Root: root, WorkDir: root, Agent: AgentAntigravity, Prompt: "Review this",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentAntigravity], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var response Result
-	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
-		t.Fatal(err)
-	}
-	session, err := loadSession(root, response.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := mustLoadSession(t, root, response.Handle)
 	if session.Model != "" || session.ReasoningEffort != "" {
 		t.Fatalf("optional overrides unexpectedly set: %#v", session)
 	}
@@ -360,14 +293,7 @@ func TestContinueUsesWorkDirForWorkerRequestAndTargetProjection(t *testing.T) {
 	launched := false
 	launcher := func(workerRoot string, runID string, _ string) (launchedWorker, error) {
 		launched = true
-		data, err := os.ReadFile(filepath.Join(filepathForRun(workerRoot, runID), workerRequestFile)) // #nosec G304 -- test-owned run path.
-		if err != nil {
-			t.Fatal(err)
-		}
-		var request workerRequest
-		if err := json.Unmarshal(data, &request); err != nil {
-			t.Fatal(err)
-		}
+		request := mustLoadWorkerRequest(t, workerRoot, runID)
 		if workerRoot != root || request.Root != root || request.WorkDir != workDir || request.Mode != dispatchModeResume {
 			t.Fatalf("continuation worker request = %#v at %s", request, workerRoot)
 		}
@@ -375,29 +301,13 @@ func TestContinueUsesWorkDirForWorkerRequestAndTargetProjection(t *testing.T) {
 		if err != nil || !bytes.Equal(projected, manifest) {
 			t.Fatalf("continuation target projection = %q, %v", projected, err)
 		}
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() {
-			defer func() { _ = read.Close() }()
-			var token [1]byte
-			_, _ = read.Read(token[:])
-		}()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+		return drainedWorker()
 	}
-	var stdout bytes.Buffer
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: workDir, Handle: session.Name, Prompt: "Continue", Stdout: &stdout,
+	result := mustContinue(t, ContinueOptions{
+		Root: root, WorkDir: workDir, Handle: session.Name, Prompt: "Continue",
 		Env: []string{}, LookPath: alwaysFound, launchWorker: launcher,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+		VersionLookup: supportedVersionsLookup,
+	})
 	if !launched || result.Handle != session.Name || result.State != dispatchStateRunning {
 		t.Fatalf("continuation response = %#v, launched = %t", result, launched)
 	}
@@ -407,19 +317,11 @@ func TestConcurrentContinueStartsOnlyOneInvocation(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	_, session := terminalConversationForAsyncTest(t, root)
 	var launches atomic.Int32
-	launcher := func(string, string, string) (launchedWorker, error) {
-		launches.Add(1)
-		read, write, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() { defer func() { _ = read.Close() }(); var token [1]byte; _, _ = read.Read(token[:]) }()
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	launcher := fakeWorkerLauncher(&launches)
 	options := ContinueOptions{
 		Root: root, WorkDir: root, Handle: session.Name, Prompt: "Continue",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
 	}
 	var wg sync.WaitGroup
@@ -453,7 +355,7 @@ func TestContinueFailureBeforeResponsePreservesCurrentInvocation(t *testing.T) {
 	err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Handle: session.Name, Prompt: "Continue",
 		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker: func(string, string, string) (launchedWorker, error) {
 			return launchedWorker{}, errors.New("worker unavailable")
 		},
@@ -461,10 +363,7 @@ func TestContinueFailureBeforeResponsePreservesCurrentInvocation(t *testing.T) {
 	if err == nil {
 		t.Fatal("continue unexpectedly succeeded")
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.RunID != current.Record.ID || retained.ActiveRunID != "" {
 		t.Fatalf("failed continue replaced current invocation: %#v", retained)
 	}
@@ -528,10 +427,7 @@ func TestContinueCancelledDuringPreparationKeepsCurrentInvocation(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(root, "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("cancelled continue projected instructions: %v", err)
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.RunID != current.Record.ID || retained.ActiveRunID != "" {
 		t.Fatalf("cancelled continue replaced the current invocation: %#v", retained)
 	}
@@ -549,18 +445,9 @@ func TestCancelIsIdempotentOnlyForCancelledInvocation(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	for range 2 {
-		var stdout bytes.Buffer
-		if err := Cancel(CancelRequest{Root: root, ID: session.Name, Stdout: &stdout}); err != nil {
-			t.Fatal(err)
-		}
-		var result Result
-		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-			t.Fatal(err)
-		}
+		result := mustCancel(t, CancelRequest{Root: root, ID: session.Name})
 		if result.State != dispatchStateCancelled {
 			t.Fatalf("cancel result = %#v", result)
 		}
@@ -577,30 +464,20 @@ func TestRunWorkerUnauthorizedOnlySupervisorTerminalizes(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = "another-process"
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := RunWorker(root, run.Record.ID, bytes.NewReader(nil), "dev"); err == nil {
 		t.Fatal("impostor worker reported success")
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateRunning {
 		t.Fatalf("impostor worker terminalized a live run: %q", current.State)
 	}
 	current.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(filepathForRun(root, current.ID), &current); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(filepathForRun(root, current.ID), &current))
 	if err := RunWorker(root, current.ID, bytes.NewReader(nil), "dev"); err == nil {
 		t.Fatal("unauthorized recorded worker reported success")
 	}
-	current, err = loadRunRecord(root, current.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current = mustLoadRun(t, root, current.ID)
 	if current.State != dispatchStateFailed || current.RecoveryState != recoveryRetrySafe {
 		t.Fatalf("recorded worker failure: state=%q recovery=%q", current.State, current.RecoveryState)
 	}
@@ -645,9 +522,7 @@ func terminalConversationForAsyncTest(t *testing.T, root string) (*dispatchRun, 
 	session.ReasoningEffort = "high"
 	session.ProviderSessionID = "provider-session"
 	session.State = sessionStateDurable
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 	now := time.Now().UTC()
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
@@ -655,9 +530,7 @@ func terminalConversationForAsyncTest(t *testing.T, root string) (*dispatchRun, 
 	if err := os.WriteFile(run.Record.AnswerPath, []byte("done"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}

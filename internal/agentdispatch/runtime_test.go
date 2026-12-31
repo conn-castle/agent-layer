@@ -39,28 +39,18 @@ func TestSessionLifecycleIsExplicitAndInspectable(t *testing.T) {
 	}
 	session.ProviderSessionID = runtimeSessionID
 	session.State = "durable"
-	if err := persistSession(root, session); err != nil {
-		t.Fatalf("persist session: %v", err)
-	}
+	mustNoErr(t, persistSession(root, session))
 	now := time.Now().UTC()
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &now
 	run.Record.ProviderSessionID = runtimeSessionID
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatalf("complete record: %v", err)
-	}
-	loaded, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatalf("load session: %v", err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	loaded := mustLoadSession(t, root, session.Name)
 	if loaded.ProviderSessionID != runtimeSessionID || loaded.State != "durable" {
 		t.Fatalf("session lifecycle state = %#v", loaded)
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatalf("load record: %v", err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.ProviderSessionID != runtimeSessionID || record.State != dispatchStateCompleted {
 		t.Fatalf("completed record = %#v", record)
 	}
@@ -156,10 +146,7 @@ func TestCapableClaudePreStartRetryRecreatesLineageCapture(t *testing.T) {
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("sessions=%#v err=%v", sessions, err)
 	}
-	record, err := loadRunRecord(root, sessions[0].RunID)
-	if err != nil {
-		t.Fatalf("load retried record: %v", err)
-	}
+	record := mustLoadRun(t, root, sessions[0].RunID)
 	lineage, err := os.ReadFile(record.LineagePath)
 	if err != nil {
 		t.Fatalf("retried lineage capture missing: %v", err)
@@ -194,11 +181,8 @@ func TestProviderNotFoundNamesBinaryAndSearchedPath(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	preflight := Start(StartOptions{
 		Root: root, Agent: AgentCodex, Prompt: "Review", Env: []string{},
-		LookPath: func(string) (string, error) { return "", exec.ErrNotFound },
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("missing provider launched a worker")
-			return launchedWorker{}, nil
-		},
+		LookPath:     func(string) (string, error) { return "", exec.ErrNotFound },
+		launchWorker: refuseWorkerLaunch(t, "missing provider launched a worker"),
 	})
 	for _, tc := range []struct {
 		err    error
@@ -224,11 +208,8 @@ func TestProviderRelativePathEntryIsReportedAsFirstMatch(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	preflight := Start(StartOptions{
 		Root: root, Agent: AgentCodex, Prompt: "Review", Env: []string{},
-		LookPath: func(string) (string, error) { return "bin/codex", &exec.Error{Name: "codex", Err: exec.ErrDot} },
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			t.Fatal("relative provider launched a worker")
-			return launchedWorker{}, nil
-		},
+		LookPath:     func(string) (string, error) { return "bin/codex", &exec.Error{Name: "codex", Err: exec.ErrDot} },
+		launchWorker: refuseWorkerLaunch(t, "relative provider launched a worker"),
 	})
 	relative := &exec.Error{Name: "codex", Err: exec.ErrDot}
 	for _, tc := range []struct {
@@ -264,9 +245,7 @@ func TestTerminalCommitKeepsAnswerRunAndClaimCoherent(t *testing.T) {
 		}
 		run.Record.State = dispatchStateRunning
 		run.Record.RecoveryState = recoveryAcceptanceUnknown
-		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			t.Fatalf("start run: %v", err)
-		}
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 		return root, run, session
 	}
 
@@ -287,17 +266,12 @@ func TestTerminalCommitKeepsAnswerRunAndClaimCoherent(t *testing.T) {
 
 	t.Run("completed record conflict retracts answer and releases claim", func(t *testing.T) {
 		root, run, session := newRunning(t)
-		current, err := loadRunRecord(root, run.Record.ID)
-		if err != nil {
-			t.Fatalf("load current run: %v", err)
-		}
+		current := mustLoadRun(t, root, run.Record.ID)
 		now := time.Now().UTC()
 		current.State = dispatchStateCancelled
 		current.CompletedAt = &now
-		if err := writeRunRecord(run.Dir, &current); err != nil {
-			t.Fatalf("cancel current run: %v", err)
-		}
-		err = completeDispatchSuccess(dispatchExecution{Root: root, Run: run, Session: session, Stderr: io.Discard}, executionResult{Answer: "validated"}, session)
+		mustNoErr(t, writeRunRecord(run.Dir, &current))
+		err := completeDispatchSuccess(dispatchExecution{Root: root, Run: run, Session: session, Stderr: io.Discard}, executionResult{Answer: "validated"}, session)
 		requireDispatchExitCode(t, err, ExitTargetFailure)
 		if _, statErr := os.Stat(run.Record.AnswerPath); !os.IsNotExist(statErr) {
 			t.Fatalf("terminal record conflict retained published answer: %v", statErr)

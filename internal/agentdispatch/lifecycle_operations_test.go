@@ -23,9 +23,7 @@ func TestReconcileDoesNotTerminalizeRunWithUnprovableOwnership(t *testing.T) {
 	run.Record.RecoveryState = recoveryAcceptanceUnknown
 	run.Record.PID = os.Getpid()
 	run.Record.ProcessStartIdentity = ""
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
 	record, err := tryReconcileOrphan(root, run.Record)
 	if err != nil {
@@ -34,19 +32,14 @@ func TestReconcileDoesNotTerminalizeRunWithUnprovableOwnership(t *testing.T) {
 	if record.State != dispatchStateRunning {
 		t.Fatalf("unprovable ownership was terminalized to %q", record.State)
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateRunning {
 		t.Fatalf("unprovable ownership was terminalized on disk to %q", current.State)
 	}
 
 	// An invalid PID makes observation fail without proving the run dead.
 	current.PID = -1
-	if err := writeRunRecord(run.Dir, &current); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &current))
 	record, err = tryReconcileOrphan(root, current)
 	if err != nil {
 		t.Fatal(err)
@@ -77,9 +70,7 @@ func TestRetentionRemovesOnlyExpiredUnreferencedTerminalEvidence(t *testing.T) {
 			run.Record.RecoveryState = recoveryAcceptanceUnknown
 		}
 		run.Record.CompletedAt = completed
-		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 		return run
 	}
 	expired := makeRecord(dispatchStateCompleted, &old)
@@ -104,9 +95,7 @@ func TestRetentionRemovesOnlyExpiredUnreferencedTerminalEvidence(t *testing.T) {
 		t.Fatalf("load legacy run = %s, %v", record.ID, err)
 	}
 	session := Session{Name: "tiny-round-capacitor", Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, RunID: current.Record.ID, CreatedAt: now, LastUsedAt: now}
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 	if err := pruneDispatchEvidence(root, now, testDispatchSessionRetention); err != nil {
 		t.Fatal(err)
 	}
@@ -166,25 +155,17 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 	run.Record.PID = cmd.Process.Pid
 	run.Record.ProcessGroupID = cmd.Process.Pid
 	run.Record.ProcessStartIdentity = processStartIdentity(cmd.Process.Pid)
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	waitStarted = true
 	go func() { waitDone <- cmd.Wait() }()
 	cancelDone := make(chan error, 1)
 	go func() { cancelDone <- Cancel(CancelRequest{Root: root, ID: run.Record.ID}) }()
 	waitForRunState(t, root, run.Record.ID, dispatchStateCancelled, 2*time.Second)
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.State != dispatchStateCancelled || record.RecoveryState != recoveryAcceptanceUnknown {
 		t.Fatalf("cancelled record = %#v", record)
 	}
-	retainedDuringGrace, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retainedDuringGrace := mustLoadSession(t, root, session.Name)
 	ownership, err := ownershipForIdentity(record.PID, record.ProcessStartIdentity)
 	if retainedDuringGrace.ActiveRunID != run.Record.ID || err != nil || ownership != ownershipOwned {
 		t.Fatalf("cancel released a claim during the graceful shutdown window: session = %#v, record = %#v", retainedDuringGrace, record)
@@ -201,10 +182,7 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 		t.Fatal("automatically SIGKILLed test process exited successfully")
 	}
 	stopped = true
-	released, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	released := mustLoadSession(t, root, session.Name)
 	if released.ActiveRunID != "" {
 		t.Fatalf("cancel retained the claim after proving process-group death: %#v", released)
 	}
@@ -212,13 +190,10 @@ func testCancelEscalatesButRetainsClaimUntilOwnedProcessIsReaped(t *testing.T, a
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimConversation(root, session.Name, replacement.Record.ID); err != nil {
+	if _, err := claimConversationWithMaxDepth(root, session.Name, replacement.Record.ID, "", 0, 0); err != nil {
 		t.Fatalf("replace cancelled claim after process-group death proof: %v", err)
 	}
-	recovered, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	recovered := mustLoadSession(t, root, session.Name)
 	if recovered.ActiveRunID != replacement.Record.ID || recovered.RunID != replacement.Record.ID {
 		t.Fatalf("dead-owner recovery did not publish replacement claim: %#v", recovered)
 	}

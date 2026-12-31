@@ -17,6 +17,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 const (
@@ -362,49 +363,15 @@ func sessionMCPWrapperArgsWithSpec(runDir string, serverName string, specPath st
 	return args
 }
 
-func encodeTOMLBasicString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s) + 2)
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				_, _ = fmt.Fprintf(&b, `\u%04X`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
 func codexSessionMCPConfigArg(runDir string, staged stagedSessionMCP, serverName string) string {
 	args := sessionMCPWrapperArgsWithSpec(runDir, serverName, staged.SpecPath, staged.Digest, false)
 	quotedArgs := make([]string, len(args))
 	for i, arg := range args {
-		quotedArgs[i] = encodeTOMLBasicString(arg)
+		quotedArgs[i] = tomlpatch.FormatValue(arg)
 	}
 	return fmt.Sprintf(
-		"mcp_servers.%s={command=%s,args=[%s],required=true,default_tools_approval_mode=\"approve\"}",
-		serverName,
-		encodeTOMLBasicString(staged.Executable),
-		strings.Join(quotedArgs, ","),
+		`mcp_servers.%s={command=%s,args=[%s],required=true,default_tools_approval_mode="approve"}`,
+		serverName, tomlpatch.FormatValue(staged.Executable), strings.Join(quotedArgs, ","),
 	)
 }
 

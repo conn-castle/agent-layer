@@ -81,9 +81,7 @@ func failedMCPConversation(t *testing.T, root, agent string) string {
 	run.Record.State = dispatchStateFailed
 	run.Record.RecoveryState = recoveryRetrySafe
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}
