@@ -25,6 +25,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
+	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -512,11 +513,10 @@ func discoverCommandModels(agent string, req DiscoveryRequest, observer *claudeP
 	if agent == agentCopilotCLI {
 		return readCopilotModels(reader, stdin)
 	}
-	decoder, encoder := json.NewDecoder(reader), json.NewEncoder(stdin)
 	if agent == agentMuse {
-		return readMuseModels(decoder, encoder)
+		return readMuseModels(reader, stdin)
 	}
-	return readCodexModels(decoder, encoder, apiKey)
+	return readCodexModels(reader, stdin, apiKey)
 }
 
 // ownedCleanupError returns a failed stop proof from an owned wait result, if any.
@@ -540,68 +540,45 @@ func redactDiscoveryError(err error, secrets ...string) error {
 	return errors.New(redacted)
 }
 
-func readMuseModels(decoder *json.Decoder, encoder *json.Encoder) ([]string, error) {
-	if err := encoder.Encode(map[string]any{jsonRPCKey: copilotJSONRPCVersion, "id": 1, methodKey: initializeMethod, paramsKey: map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "0.0.0"}}}); err != nil {
+func readMuseModels(reader io.Reader, writer io.Writer) ([]string, error) {
+	client := stdiorpc.New(reader, writer, stdiorpc.Options{Version: stdiorpc.Version2})
+	call := func(method string, params any) (json.RawMessage, error) {
+		raw, err := client.Call(method, params)
+		var rejection *stdiorpc.Error
+		if errors.As(err, &rejection) {
+			var detail any
+			if err := json.Unmarshal(rejection.Raw, &detail); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("muse %s failed: %v", method, detail)
+		}
+		return raw, err
+	}
+	if _, err := call(initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "0.0.0"}}); err != nil {
 		return nil, err
 	}
-	// JSON-RPC permits notifications and unrelated messages before the
-	// matching response, so read until the expected id arrives instead of
-	// assuming the next message answers this request.
-	var init map[string]any
-	for {
-		init = nil
-		if err := decoder.Decode(&init); err != nil {
+	if err := client.Notify(initializedMethod, nil); err != nil {
+		return nil, err
+	}
+	raw, err := call("model/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Models *[]struct {
+			ModelID string `json:"modelId"`
+		} `json:"models"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &result); err != nil {
 			return nil, err
 		}
-		if id, ok := init["id"]; !ok || id == nil || fmt.Sprint(id) != "1" {
-			continue
-		}
-		break
 	}
-	if init["error"] != nil {
-		return nil, fmt.Errorf("muse initialize failed: %v", init["error"])
-	}
-	if err := encoder.Encode(map[string]any{jsonRPCKey: copilotJSONRPCVersion, methodKey: initializedMethod}); err != nil {
-		return nil, err
-	}
-	if err := encoder.Encode(map[string]any{jsonRPCKey: copilotJSONRPCVersion, "id": 2, methodKey: "model/list", paramsKey: map[string]any{}}); err != nil {
-		return nil, err
-	}
-	var reply struct {
-		ID     any `json:"id"`
-		Result struct {
-			Models *[]struct {
-				ModelID string `json:"modelId"`
-			} `json:"models"`
-		} `json:"result"`
-		Error any `json:"error"`
-	}
-	for {
-		reply = struct {
-			ID     any `json:"id"`
-			Result struct {
-				Models *[]struct {
-					ModelID string `json:"modelId"`
-				} `json:"models"`
-			} `json:"result"`
-			Error any `json:"error"`
-		}{}
-		if err := decoder.Decode(&reply); err != nil {
-			return nil, err
-		}
-		if reply.ID == nil || fmt.Sprint(reply.ID) != "2" {
-			continue
-		}
-		break
-	}
-	if reply.Error != nil {
-		return nil, fmt.Errorf("muse model/list failed: %v", reply.Error)
-	}
-	if reply.Result.Models == nil {
+	if result.Models == nil {
 		return nil, errors.New("muse model/list response omitted result.models")
 	}
-	models := make([]string, 0, len(*reply.Result.Models))
-	for _, row := range *reply.Result.Models {
+	models := make([]string, 0, len(*result.Models))
+	for _, row := range *result.Models {
 		models = append(models, row.ModelID)
 	}
 	return models, nil
@@ -672,49 +649,39 @@ func readAntigravityModels(output []byte, configValues bool) ([]string, error) {
 	return models, nil
 }
 
-func codexRequest(decoder *json.Decoder, encoder *json.Encoder, id int, method string, params any, result any) error {
-	if err := encoder.Encode(map[string]any{"id": id, methodKey: method, paramsKey: params}); err != nil {
-		return err
-	}
-	for {
-		var msg struct {
-			ID     *int            `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
-		}
-		if err := decoder.Decode(&msg); err != nil {
+func readCodexModels(reader io.Reader, writer io.Writer, apiKey string) ([]string, error) {
+	client := stdiorpc.New(reader, writer, stdiorpc.Options{})
+	call := func(method string, params, result any) error {
+		raw, err := client.Call(method, params)
+		var rejection *stdiorpc.Error
+		var sendErr *stdiorpc.SendError
+		switch {
+		case errors.As(err, &rejection):
+			return fmt.Errorf("harness rejected %s; check Codex authentication and configuration", method)
+		case errors.As(err, &sendErr):
+			return err
+		case err != nil:
 			return fmt.Errorf("read %s response: %w", method, err)
 		}
-		if msg.ID == nil || *msg.ID != id {
-			continue
-		}
-		if len(msg.Error) > 0 && string(msg.Error) != "null" {
-			return fmt.Errorf("harness rejected %s; check Codex authentication and configuration", method)
-		}
-		return json.Unmarshal(msg.Result, result)
+		return json.Unmarshal(raw, result)
 	}
-}
-
-func readCodexModels(decoder *json.Decoder, encoder *json.Encoder, apiKey string) ([]string, error) {
 	var initialized map[string]any
-	if err := codexRequest(decoder, encoder, 1, initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "1"}}, &initialized); err != nil {
+	if err := call(initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "1"}}, &initialized); err != nil {
 		return nil, err
 	}
-	if err := encoder.Encode(map[string]any{methodKey: initializedMethod, paramsKey: map[string]any{}}); err != nil {
+	if err := client.Notify(initializedMethod, map[string]any{}); err != nil {
 		return nil, err
 	}
-	nextID := 2
 	if apiKey != "" {
 		var loginResult map[string]any
-		if err := codexRequest(decoder, encoder, nextID, "account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}, &loginResult); err != nil {
+		if err := call("account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}, &loginResult); err != nil {
 			return nil, err
 		}
-		nextID++
 	}
 	var models []string
 	cursor := ""
 	seen := map[string]bool{}
-	for id := nextID; ; id++ {
+	for {
 		params := map[string]any{"includeHidden": false}
 		if cursor != "" {
 			params["cursor"] = cursor
@@ -725,7 +692,7 @@ func readCodexModels(decoder *json.Decoder, encoder *json.Encoder, apiKey string
 			} `json:"data"`
 			NextCursor *string `json:"nextCursor"`
 		}
-		if err := codexRequest(decoder, encoder, id, "model/list", params, &page); err != nil {
+		if err := call("model/list", params, &page); err != nil {
 			return nil, err
 		}
 		for _, model := range page.Data {

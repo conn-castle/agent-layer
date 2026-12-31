@@ -207,7 +207,7 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 		case <-done:
 		}
 	}()
-	baseline, err = queryMuseRecoveryBaseline(json.NewEncoder(stdin), json.NewDecoder(stdout), command.SessionID)
+	baseline, err = queryMuseRecoveryBaseline(stdin, stdout, command.SessionID)
 	close(done)
 	<-watched
 	timedOut := deadlineClosed.Load() && errors.Is(err, os.ErrClosed)
@@ -339,17 +339,12 @@ func singleLineMuseText(text string) string {
 	}, text))
 }
 
-func queryMuseRecoveryBaseline(encoder *json.Encoder, decoder *json.Decoder, sessionID string) (*museRecoveryBaseline, error) {
-	if err := initializeMuseRPC(encoder, decoder); err != nil {
+func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID string) (*museRecoveryBaseline, error) {
+	client, err := newMuseRPCClient(stdin, stdout)
+	if err != nil {
 		return nil, &museBaselineStepError{step: acpMethodInitialize, err: err}
 	}
-	if err := encoder.Encode(map[string]any{
-		jsonRPCKey: jsonRPCVersion, "id": 2, jsonMethodKey: museSessionRead,
-		jsonParamsKey: map[string]any{jsonSessionIDCamelKey: sessionID, "excludeItems": true},
-	}); err != nil {
-		return nil, &museBaselineStepError{step: museSessionRead, err: err}
-	}
-	frame, err := readMuseRPCResponse(decoder, encoder, 2)
+	raw, err := callMuseRPC(client, museSessionRead, map[string]any{jsonSessionIDCamelKey: sessionID, "excludeItems": true})
 	if err != nil {
 		return nil, &museBaselineStepError{step: museSessionRead, err: err}
 	}
@@ -364,7 +359,7 @@ func queryMuseRecoveryBaseline(encoder *json.Encoder, decoder *json.Decoder, ses
 		} `json:"lastTurn"`
 		ViewCursor string `json:"viewCursor"`
 	}
-	if err := json.Unmarshal(frame.Result, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, err
 	}
 	if result.Session.ID != sessionID {
@@ -380,28 +375,6 @@ func queryMuseRecoveryBaseline(encoder *json.Encoder, decoder *json.Decoder, ses
 		id = result.LastTurn.TurnID
 	}
 	return &museRecoveryBaseline{SessionID: sessionID, RootID: id, ViewCursor: result.ViewCursor, ObservedAt: time.Now().UTC(), Source: museSessionRead, ActiveAtRead: result.Session.ActiveTurnID != "", TerminalRootID: result.LastTurn.TurnID, TerminalState: result.LastTurn.Terminal}, nil
-}
-
-func initializeMuseRPC(encoder *json.Encoder, decoder *json.Decoder) error {
-	if err := encoder.Encode(map[string]any{
-		jsonRPCKey: jsonRPCVersion, "id": 1, jsonMethodKey: acpMethodInitialize,
-		jsonParamsKey: map[string]any{"clientInfo": map[string]any{jsonNameKey: "agent_layer", museRPCVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false}},
-	}); err != nil {
-		return fmt.Errorf("initialize Muse session observer: %w", err)
-	}
-	frame, err := readMuseRPCResponse(decoder, encoder, 1)
-	if err != nil {
-		return err
-	}
-	var initialized struct {
-		Schema struct {
-			Version int `json:"version"`
-		} `json:"schema"`
-	}
-	if err := json.Unmarshal(frame.Result, &initialized); err != nil || initialized.Schema.Version != 1 {
-		return errors.New("initialize Muse session observer: unsupported protocol response")
-	}
-	return encoder.Encode(map[string]any{jsonRPCKey: jsonRPCVersion, jsonMethodKey: rpcInitializedMethod, jsonParamsKey: map[string]any{}})
 }
 
 // The view fold can lag runtime linkage after a crash. Retained root evidence

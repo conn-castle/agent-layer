@@ -318,7 +318,7 @@ func TestForkMuseRetriesOnlyRejectedCut(t *testing.T) {
 		"": 1, // EOF leaves the outcome unknown.
 	} {
 		var sent bytes.Buffer
-		_, err := forkMuse(json.NewEncoder(&sent), json.NewDecoder(strings.NewReader(initReply+reply)),
+		_, err := forkMuse(&sent, strings.NewReader(initReply+reply),
 			&forkSource{SessionID: "source", Checkpoint: "turn"}, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "12345678-1234-4234-8234-123456789abc"}, StartedAt: time.Unix(0, 0)})
 		if err == nil || strings.Count(sent.String(), `"commandId":"00000000-0000-7234-8234-123456789abc"`) != count ||
 			strings.Count(sent.String(), `"lastTurnId":"turn"`) != count {
@@ -338,14 +338,13 @@ func TestForkHostsRejectMissingOrWrongProvenance(t *testing.T) {
 		{AgentMuse, `{"session":{"sessionId":"child","forkedFrom":{"sessionId":"source","cutExplicit":false}}}`, ""},
 	} {
 		var sent bytes.Buffer
-		enc := json.NewEncoder(&sent)
-		dec := json.NewDecoder(strings.NewReader(`{"id":1,"result":{"schema":{"version":1}}}{"id":2,"result":` + tc.response + `}`))
+		replies := strings.NewReader(`{"id":1,"result":{"schema":{"version":1}}}{"id":2,"result":` + tc.response + `}`)
 		var id string
 		var err error
 		if tc.agent == AgentCodex {
-			id, err = forkCodex(enc, dec, source, "/work", "")
+			id, err = forkCodex(&sent, replies, source, "/work", "")
 		} else {
-			id, err = forkMuse(enc, dec, source, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "12345678-1234-4234-8234-123456789abc"}})
+			id, err = forkMuse(&sent, replies, source, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "12345678-1234-4234-8234-123456789abc"}})
 		}
 		if id != tc.want || (err == nil) != (tc.want != "") || !strings.Contains(sent.String(), `"lastTurnId":"turn"`) {
 			t.Fatalf("%s failed to enforce the cut for %s: %q %v %s", tc.agent, tc.response, id, err, &sent)
@@ -355,7 +354,7 @@ func TestForkHostsRejectMissingOrWrongProvenance(t *testing.T) {
 	apiReplies := `{"id":1,"result":{}}{"id":2,"result":{"type":"apiKey"}}` +
 		`{"id":3,"result":{"thread":{"id":"child","forkedFromId":"source"}}}` +
 		`{"id":4,"result":{"data":[{"id":"turn","status":"completed"}]}}`
-	if id, err := forkCodex(json.NewEncoder(&apiSent), json.NewDecoder(strings.NewReader(apiReplies)), source, "/work", "sk-fork-key"); err != nil || id != "child" || !strings.Contains(apiSent.String(), `"method":"account/login/start"`) || !strings.Contains(apiSent.String(), `"apiKey":"sk-fork-key"`) {
+	if id, err := forkCodex(&apiSent, strings.NewReader(apiReplies), source, "/work", "sk-fork-key"); err != nil || id != "child" || !strings.Contains(apiSent.String(), `"method":"account/login/start"`) || !strings.Contains(apiSent.String(), `"apiKey":"sk-fork-key"`) {
 		t.Fatalf("forkCodex apiKey = (%q, %v), sent=%s", id, err, apiSent.String())
 	}
 }

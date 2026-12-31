@@ -136,7 +136,7 @@ func TestMuseRecoverySnapshotContract(t *testing.T) {
 {"jsonrpc":"2.0","id":2,"result":{"session":{"sessionId":%q,"activeTurnId":%q},"viewCursor":"opaque-view","lastTurn":{"turnId":%q,"terminal":%q}}}
 `, test.session, test.active, capturedRecoveryRoot, test.lastTerminal)
 			var requests bytes.Buffer
-			baseline, err := queryMuseRecoveryBaseline(json.NewEncoder(&requests), json.NewDecoder(strings.NewReader(response)), capturedMuseSession)
+			baseline, err := queryMuseRecoveryBaseline(&requests, strings.NewReader(response), capturedMuseSession)
 			if test.wantFailure {
 				if err == nil {
 					t.Fatal("foreign baseline accepted")
