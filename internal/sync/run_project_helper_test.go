@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
 // RunWithProject locks the project for tests with a prebuilt snapshot.
@@ -78,9 +80,33 @@ func mcpProject(env map[string]string, servers ...config.MCPServer) *config.Proj
 func seedSettings(t *testing.T, root, dir, content string) string {
 	t.Helper()
 	path := filepath.Join(root, dir, "settings.json")
+	writeTestFile(t, path, content)
+	return path
+}
+
+// writeTestFile writes content to path, creating missing parent directories.
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	return path
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path) // #nosec G304 -- test-owned fixture path.
+	require.NoError(t, err)
+	return string(data)
+}
+
+// requireNoEntry fails if anything, including a dangling link, exists at path.
+func requireNoEntry(t *testing.T, path string) {
+	t.Helper()
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist, path)
+}
+
+func hasWarning(list []warnings.Warning, code string) bool {
+	return slices.ContainsFunc(list, func(w warnings.Warning) bool { return w.Code == code })
 }
 
 func chimeProject(enabled bool) *config.ProjectConfig {
