@@ -1,6 +1,6 @@
 //go:build unix
 
-package agentdispatch
+package mcpserver
 
 import (
 	"errors"

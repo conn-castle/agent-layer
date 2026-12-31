@@ -16,9 +16,9 @@ import (
 
 const maxOutputReadBytes = 64 * 1024
 
-// inspectResult is a prompt observation of one invocation. Process identities
+// InspectResult is a prompt observation of one invocation. Process identities
 // and proof details remain private implementation evidence.
-type inspectResult struct {
+type InspectResult struct {
 	Handle                 string     `json:"handle"`
 	InvocationID           string     `json:"invocation_id"`
 	State                  string     `json:"state"`
@@ -35,8 +35,8 @@ type inspectResult struct {
 	ResumableSessionConfirmed bool   `json:"resumable_session_confirmed"`
 }
 
-// outputResult contains bounded text from one supported invocation output.
-type outputResult struct {
+// OutputResult contains bounded text from one supported invocation output.
+type OutputResult struct {
 	Handle               string `json:"handle"`
 	InvocationID         string `json:"invocation_id"`
 	Artifact             string `json:"artifact"`
@@ -53,14 +53,15 @@ type outputResult struct {
 // Inspect returns a non-blocking observation of one invocation. It never
 // signals processes or waits for a busy run lock.
 func Inspect(request InspectRequest) error {
-	result, err := inspectInvocation(request)
+	result, err := InspectInvocation(request)
 	if err != nil {
 		return err
 	}
 	return writeJSONResult(request.Stdout, result)
 }
 
-func inspectInvocation(request InspectRequest) (*inspectResult, error) {
+// InspectInvocation is Inspect returning its result.
+func InspectInvocation(request InspectRequest) (*InspectResult, error) {
 	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
 	if err != nil {
 		return nil, err
@@ -99,7 +100,7 @@ func inspectInvocation(request InspectRequest) (*inspectResult, error) {
 	return inspectResultFromRecord(request.Root, record), nil
 }
 
-func inspectResultFromRecord(root string, record RunRecord) *inspectResult {
+func inspectResultFromRecord(root string, record RunRecord) *InspectResult {
 	state := record.State
 	if state == dispatchStateInterrupted {
 		state = dispatchStateFailed
@@ -108,7 +109,7 @@ func inspectResultFromRecord(root string, record RunRecord) *inspectResult {
 	if state == dispatchStateCancelled {
 		reason = strings.TrimSpace(strings.TrimPrefix(reason, terminalReasonCancelledByCaller))
 	}
-	result := inspectResult{
+	result := InspectResult{
 		Handle:                 record.Name,
 		InvocationID:           record.ID,
 		State:                  state,
@@ -132,14 +133,15 @@ func inspectResultFromRecord(root string, record RunRecord) *inspectResult {
 // Output returns bounded text for a completed final answer or the captured
 // event stream that may contain partial output from any invocation state.
 func Output(request OutputRequest) error {
-	result, err := outputInvocation(request)
+	result, err := OutputInvocation(request)
 	if err != nil {
 		return err
 	}
 	return writeJSONResult(request.Stdout, result)
 }
 
-func outputInvocation(request OutputRequest) (*outputResult, error) {
+// OutputInvocation is Output returning its page.
+func OutputInvocation(request OutputRequest) (*OutputResult, error) {
 	if request.Offset < 0 || (request.Tail && request.Offset != 0) {
 		return nil, exitError(ExitUsage, "output offset must be nonnegative and cannot be combined with tail")
 	}
@@ -176,32 +178,32 @@ func outputInvocation(request OutputRequest) (*outputResult, error) {
 
 // Pages are byte slices of captured text; JSONL records may span pages. The
 // returned cursor never splits a UTF-8 rune and lets callers assemble records.
-func readOutputPage(runDir, path string, offset int64, tail bool) (outputResult, error) {
+func readOutputPage(runDir, path string, offset int64, tail bool) (OutputResult, error) {
 	if strings.TrimSpace(path) == "" {
-		return outputResult{}, errors.New("dispatch output path is empty")
+		return OutputResult{}, errors.New("dispatch output path is empty")
 	}
 	file, err := openOwnedRegularFile(runDir, path)
 	if err != nil {
-		return outputResult{}, err
+		return OutputResult{}, err
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return outputResult{}, err
+		return OutputResult{}, err
 	}
 	size := info.Size()
 	if tail && size > maxOutputReadBytes {
 		offset = size - maxOutputReadBytes
 	}
 	if offset > size {
-		return outputResult{}, errors.New("output offset exceeds artifact size")
+		return OutputResult{}, errors.New("output offset exceeds artifact size")
 	}
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return outputResult{}, err
+		return OutputResult{}, err
 	}
 	data, err := io.ReadAll(io.LimitReader(file, min(int64(maxOutputReadBytes), size-offset)))
 	if err != nil {
-		return outputResult{}, err
+		return OutputResult{}, err
 	}
 	if tail && offset > 0 {
 		// Tail can start inside a rune. Only discard UTF-8 continuation bytes.
@@ -216,10 +218,10 @@ func readOutputPage(runDir, path string, offset int64, tail bool) (outputResult,
 		}
 	}
 	if !utf8.Valid(data) {
-		return outputResult{}, errors.New("dispatch output is not valid UTF-8 text or offset splits a rune")
+		return OutputResult{}, errors.New("dispatch output is not valid UTF-8 text or offset splits a rune")
 	}
 	next := offset + int64(len(data))
-	return outputResult{Content: string(data), Offset: offset, NextOffset: next, SizeBytes: size, Truncated: (tail && offset > 0) || next < size}, nil
+	return OutputResult{Content: string(data), Offset: offset, NextOffset: next, SizeBytes: size, Truncated: (tail && offset > 0) || next < size}, nil
 }
 
 func openOwnedRegularFile(runDir string, path string) (*os.File, error) {

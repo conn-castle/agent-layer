@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
@@ -93,4 +95,19 @@ func TestWorkerRejectsAnInvocationItWasNotPreparedFor(t *testing.T) {
 	if record.State != dispatchStateFailed {
 		t.Fatalf("run state = %q, want the mismatched invocation to fail", record.State)
 	}
+}
+
+func TestStartReportsWorkerThatExitsBeforeAuthorization(t *testing.T) {
+	binDir := t.TempDir()
+	writeDispatchStub(t, binDir, "codex", "exit 0")
+	reader, worker, err := gatedWorker()
+	mustNoErr(t, err)
+	mustNoErr(t, reader.Close())
+	result, err := StartConversation(StartOptions{
+		Root: writeDispatchRepo(t, dispatchRepoConfig{}), Agent: AgentCodex, Prompt: "hello", LookPath: mockLookPath(binDir),
+		launchWorker: func(string, string, string) (launchedWorker, error) { return worker, nil },
+	})
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	require.ErrorContains(t, err, "authorize dispatch worker")
+	require.Nil(t, result)
 }

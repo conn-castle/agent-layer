@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import (
 	"bufio"
@@ -18,6 +18,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 )
 
 func readMCPLifecycle(t *testing.T, root string) [][]mcpLifecycleRecord {
@@ -83,7 +86,7 @@ func TestMCPLifecycleRealTransport(t *testing.T) {
 	for _, ending := range []string{"eof", "cancel", "deadline"} {
 		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if ending == "deadline" {
@@ -100,7 +103,7 @@ func TestMCPLifecycleRealTransport(t *testing.T) {
 			var stderr bytes.Buffer
 			done := make(chan error, 1)
 			go func() {
-				done <- runMCPServer(ctx, MCPServerOptions{Root: root, Version: "1.2.3", Env: []string{"SECRET=environment-canary", "TOKEN=credential-canary"}}, input, output, &stderr)
+				done <- runMCPServer(ctx, Options{Root: root, Version: "1.2.3", Env: []string{"SECRET=environment-canary", "TOKEN=credential-canary"}}, input, output, &stderr)
 			}()
 			clientCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
@@ -164,11 +167,11 @@ func TestMCPLifecycleRealTransport(t *testing.T) {
 
 func TestMCPLifecycleFailuresAndConcurrentInstances(t *testing.T) {
 	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 	done := make(chan error, 2)
 	for _, input := range []string{`{"jsonrpc":"2.0","method":"private-malformed-canary"`, `{"jsonrpc":"2.0","id":{"private-invalid-id-canary":true},"method":"initialize"}` + "\n"} {
 		go func() {
-			done <- runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader(input)), io.Discard, io.Discard)
+			done <- runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader(input)), io.Discard, io.Discard)
 		}()
 	}
 	for range 2 {
@@ -205,7 +208,7 @@ func TestMCPLifecycleStartupAndPersistenceFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stdout bytes.Buffer
-		err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), &stdout, io.Discard)
+		err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), &stdout, io.Discard)
 		if err == nil || stdout.Len() != 0 {
 			t.Fatalf("startup: %v stdout %s", err, stdout.String())
 		}
@@ -215,18 +218,18 @@ func TestMCPLifecycleStartupAndPersistenceFailures(t *testing.T) {
 		}
 	})
 	t.Run("unwritable", func(t *testing.T) {
-		root := writeDispatchRepo(t, dispatchRepoConfig{})
+		root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 		if err := os.WriteFile(filepath.Join(root, ".agent-layer", "state"), []byte("private-path-canary"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var stdout, stderr bytes.Buffer
-		err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), &stdout, &stderr)
+		err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), &stdout, &stderr)
 		if err != nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "could not be persisted") || strings.Contains(stderr.String(), root) || strings.Contains(stderr.String(), "canary") {
 			t.Fatalf("best effort: %v stdout=%s stderr=%s", err, stdout.String(), stderr.String())
 		}
 	})
 	t.Run("empty-root", func(t *testing.T) {
-		if err := runMCPServer(context.Background(), MCPServerOptions{Root: ""}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err == nil {
+		if err := runMCPServer(context.Background(), Options{Root: ""}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err == nil {
 			t.Fatal("missing root accepted")
 		}
 	})
@@ -241,9 +244,9 @@ func (mcpFailingReader) Close() error               { return nil }
 
 func TestMCPLifecycleReadFailure(t *testing.T) {
 	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 	sentinel := errors.New("private-read-error-canary")
-	err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, mcpFailingReader{sentinel}, io.Discard, io.Discard)
+	err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, mcpFailingReader{sentinel}, io.Discard, io.Discard)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("original read error lost: %v", err)
 	}
@@ -279,10 +282,10 @@ func TestMCPLifecycleDataWithPhysicalEOF(t *testing.T) {
 	t.Parallel()
 	for _, input := range []string{"{}\n", `{"private-partial-canary":`} {
 		t.Run(input, func(t *testing.T) {
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 			// Both inputs are invalid protocol. n>0, EOF must not turn a parser
 			// failure into a clean disconnect merely because physical EOF was seen.
-			err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, &mcpDataEOFReader{[]byte(input)}, io.Discard, io.Discard)
+			err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, &mcpDataEOFReader{[]byte(input)}, io.Discard, io.Discard)
 			if err == nil {
 				t.Fatal("invalid protocol accepted")
 			}
@@ -295,7 +298,7 @@ func TestMCPLifecycleDataWithPhysicalEOF(t *testing.T) {
 }
 
 // Decorating an SDK Connection hides its private protocol-state hook, so
-// mcp_framing.go duplicates the SDK's batch restriction. Each handshake runs
+// framing.go duplicates the SDK's batch restriction. Each handshake runs
 // through the undecorated SDK too: a go-sdk upgrade that changes negotiation
 // or batching fails here instead of silently diverging.
 func TestMCPLifecyclePreservesSDKBatches(t *testing.T) {
@@ -319,8 +322,8 @@ func TestMCPLifecyclePreservesSDKBatches(t *testing.T) {
 		{"discover-2026-07-28", discover, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			opts := MCPServerOptions{Root: root, Version: "1.2.3"}
+			root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+			opts := Options{Root: root, Version: "1.2.3"}
 			sdkErr := exchangeMCPBatch(t, tc.handshake, func(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 				server, err := newDispatchMCPServer(opts)
 				if err != nil {
@@ -444,8 +447,8 @@ func TestMCPLifecycleCompetingEOFAndCancellation(t *testing.T) {
 
 func testMCPLifecycleInflightShutdown(t *testing.T, compete bool) {
 	t.Helper()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	opts := MCPServerOptions{Root: root, Version: "1.2.3"}
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	opts := Options{Root: root, Version: "1.2.3"}
 	server, err := newDispatchMCPServer(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -555,8 +558,8 @@ func testMCPLifecycleInflightShutdown(t *testing.T, compete bool) {
 
 func TestMCPLifecycleSurvivesDispatchRetention(t *testing.T) {
 	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	if err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err != nil {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	if err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	before := readMCPLifecycle(t, root)
@@ -565,9 +568,7 @@ func TestMCPLifecycleSurvivesDispatchRetention(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := pruneDispatchEvidence(root, time.Now(), time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	reserve(t, root) // reserving prunes evidence older than the configured retention
 	after := readMCPLifecycle(t, root)
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("dispatch retention changed MCP evidence: %+v -> %+v", before, after)
@@ -583,9 +584,9 @@ func (r mcpCloseFailingReader) Close() error { return r.err }
 
 func TestMCPLifecycleUnclassifiedRunError(t *testing.T) {
 	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 	sentinel := errors.New("private-close-error-canary")
-	err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, mcpCloseFailingReader{strings.NewReader(""), sentinel}, io.Discard, io.Discard)
+	err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, mcpCloseFailingReader{strings.NewReader(""), sentinel}, io.Discard, io.Discard)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("close error lost: %v", err)
 	}
@@ -680,8 +681,8 @@ func TestMCPLifecycleCloseDuringOperation(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []string{"clean-eof", "partial-eof", "masked-partial-eof", "parser-error", "read-error", "write-error", "closed-channel-eof"} {
 		t.Run(ending, func(t *testing.T) {
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			l := newMCPLifecycle(MCPServerOptions{Root: root, Version: "1.2.3"}, io.Discard)
+			root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+			l := newMCPLifecycle(Options{Root: root, Version: "1.2.3"}, io.Discard)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			// Use the same reader and connection observers as production around a
@@ -824,7 +825,7 @@ func TestMCPLifecycleCloseDuringOperation(t *testing.T) {
 // log must use that exact root, never a trimmed sibling.
 func TestDispatchPreservesLiteralRootWhitespace(t *testing.T) {
 	t.Parallel()
-	sibling := writeDispatchRepo(t, dispatchRepoConfig{})
+	sibling := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 	root := sibling + " "
 	if err := os.Rename(sibling, root); err != nil {
 		t.Fatal(err)
@@ -832,18 +833,17 @@ func TestDispatchPreservesLiteralRootWhitespace(t *testing.T) {
 	if err := os.Mkdir(sibling, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newDispatchToolServer(MCPServerOptions{Root: root, WorkDir: root, Env: []string{}})
+	tools, err := newDispatchToolServer(Options{Root: root, WorkDir: root, Env: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if tools.root != root || tools.workDir != root {
 		t.Fatalf("server root=%q workDir=%q, want %q", tools.root, tools.workDir, root)
 	}
-	if _, err := buildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup}); err != nil {
+	if _, err := agentdispatch.BuildOptions(agentdispatch.OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, OmitCLIOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err != nil {
+	if err := runMCPServer(context.Background(), Options{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if logs := readMCPLifecycle(t, root); len(logs) != 1 {
@@ -879,8 +879,8 @@ func TestMCPLifecycleLocalCloseReadError(t *testing.T) {
 	for _, kind := range []string{"pipe", "file"} {
 		for _, local := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/local=%t", kind, local), func(t *testing.T) {
-				root := writeDispatchRepo(t, dispatchRepoConfig{})
-				l := newMCPLifecycle(MCPServerOptions{Root: root, Version: "1.2.3"}, io.Discard)
+				root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+				l := newMCPLifecycle(Options{Root: root, Version: "1.2.3"}, io.Discard)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				var input io.ReadCloser

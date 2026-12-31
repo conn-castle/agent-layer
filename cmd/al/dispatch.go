@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpserver"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
@@ -71,7 +72,7 @@ func newDispatchMCPServerCmd(deps cliDeps) *cobra.Command {
 				return err
 			}
 			serverEnv := clients.UnsetEnv(clients.UnsetEnv(os.Environ(), dispatchMCPSharedHomeEnv), dispatchMCPWorkingDirEnv)
-			return dispatchCommandError(cmd, agentdispatch.RunMCPServer(cmd.Context(), agentdispatch.MCPServerOptions{
+			return dispatchCommandError(cmd, deps.runDispatchMCPServer(cmd.Context(), mcpserver.Options{
 				Root: roots.ConfigRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Version: cmd.Root().Version, Env: serverEnv,
 			}))
 		},

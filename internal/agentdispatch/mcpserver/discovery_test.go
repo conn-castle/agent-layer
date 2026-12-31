@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import (
 	"context"
@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 )
 
@@ -35,8 +38,8 @@ touch "$AL_TEST_CLEANUP_DIR/draining"
 while [ ! -f "$AL_TEST_CLEANUP_DIR/release" ]; do sleep 0.01; done
 printf saved > "$AL_TEST_CLEANUP_DIR/saved"
 exit "${AL_TEST_CLEANUP_EXIT:-0}"
-`, claudeTestedVersion)
-	writeExecutable(t, filepath.Join(binDir, AgentClaude), body)
+`, claudeVersion)
+	dispatchtest.WriteExecutable(t, filepath.Join(binDir, agentdispatch.AgentClaude), body)
 	release = func() {
 		if err := os.WriteFile(filepath.Join(markerDir, "release"), nil, 0o600); err != nil {
 			t.Error(err)
@@ -55,50 +58,32 @@ func assertClaudeOptions(t *testing.T, result *mcp.CallToolResult) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var options OptionsResponse
+	var options agentdispatch.OptionsResponse
 	if err := json.Unmarshal(data, &options); err != nil {
 		t.Fatal(err)
 	}
 	for _, agent := range options.Agents {
-		if agent.Agent == AgentClaude && slices.Equal(agent.Model.Suggestions, []string{"account-model"}) {
+		if agent.Agent == agentdispatch.AgentClaude && slices.Equal(agent.Model.Suggestions, []string{"account-model"}) {
 			return
 		}
 	}
 	t.Fatalf("missing live Claude catalog: %+v", options)
 }
 
-func failedMCPConversation(t *testing.T, root, agent string) string {
-	t.Helper()
-	run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conversation, err := reserveSession(root, run, testDispatchSessionRetention)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	run.Record.State = dispatchStateFailed
-	run.Record.RecoveryState = recoveryRetrySafe
-	run.Record.CompletedAt = &now
-	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := releaseConversation(root, run.Record); err != nil {
-		t.Fatal(err)
-	}
-	return conversation.Name
-}
-
 func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
+	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
+	bin := stubProviders(t)
+	setup := newMCPTestSession(t, newMCPTestTools(root))
+	conversation := complete(t, root, setup, startInput{Agent: agentdispatch.AgentClaude, Prompt: "fixture"}).Handle
+	codexConversation := complete(t, root, setup, startInput{Agent: agentdispatch.AgentCodex, Prompt: "fixture"}).Handle
+	if err := os.RemoveAll(bin); err != nil {
+		t.Fatal(err)
+	}
 	saved, release := heldClaudeDiscovery(t)
 	var cleanup agentoptions.DiscoveryCleanup
 	defer func() { release(); _ = cleanup.Close() }()
-	tools := newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{}))
+	tools := newMCPTestTools(root)
 	tools.discoveryCleanup = &cleanup
-	conversation := failedMCPConversation(t, tools.root, AgentClaude)
-	codexConversation := failedMCPConversation(t, tools.root, AgentCodex)
 	session := newMCPTestSession(t, tools)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -115,7 +100,7 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 		args any
 	}{
 		{ToolOptions, optionsInput{}},
-		{ToolStart, startInput{Agent: AgentClaude, Prompt: "fixture"}},
+		{ToolStart, startInput{Agent: agentdispatch.AgentClaude, Prompt: "fixture"}},
 		{ToolContinue, continueInput{Handle: conversation, Prompt: "fixture"}},
 	} {
 		// Cancellation bounds waiting for the Claude barrier without killing
@@ -129,7 +114,7 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: AgentCodex, Prompt: "fixture"}})
+	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: agentdispatch.AgentCodex, Prompt: "fixture"}})
 	if err != nil || !result.IsError || strings.Contains(toolResultText(result), "Claude") {
 		t.Fatalf("unrelated provider waited for Claude cleanup: result=%v error=%v", result, err)
 	}
@@ -141,7 +126,7 @@ func TestMCPDiscoveryReturnsCatalogAndGatesCredentialConsumers(t *testing.T) {
 	if err := cleanup.Wait(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	assertFileContains(t, saved, "saved")
+	require.FileExists(t, saved)
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: ToolContinue, Arguments: continueInput{Handle: "missing", Prompt: "fixture"}})
@@ -161,10 +146,10 @@ func TestMCPProcessJoinsDiscoveryCleanupOnShutdown(t *testing.T) {
 			defer cancel()
 			input, clientWriter := io.Pipe()
 			clientReader, output := io.Pipe()
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
 			done := make(chan error, 1)
 			go func() {
-				done <- runMCPServer(ctx, MCPServerOptions{Root: root, Version: "dev"}, input, output, io.Discard)
+				done <- runMCPServer(ctx, Options{Root: root, Version: "dev"}, input, output, io.Discard)
 			}()
 			clientCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 			defer stop()
@@ -203,7 +188,7 @@ func TestMCPProcessJoinsDiscoveryCleanupOnShutdown(t *testing.T) {
 			if strings.HasSuffix(shutdown, "error") && (runErr == nil || !strings.Contains(runErr.Error(), "exit status 2")) {
 				t.Fatalf("process owner lost late shutdown failure: %v", runErr)
 			}
-			assertFileContains(t, saved, "saved")
+			require.FileExists(t, saved)
 		})
 	}
 }
@@ -213,17 +198,17 @@ func TestMCPReportsLateShutdownErrorOnlyToClaudeConsumers(t *testing.T) {
 	t.Setenv("AL_TEST_CLEANUP_EXIT", "2")
 	var cleanup agentoptions.DiscoveryCleanup
 	defer func() { release(); _ = cleanup.Close() }()
-	tools := newMCPTestTools(writeDispatchRepo(t, dispatchRepoConfig{}))
+	tools := newMCPTestTools(dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{}))
 	tools.discoveryCleanup = &cleanup
 	session := newMCPTestSession(t, tools)
 	assertClaudeOptions(t, callMCPTool(t, session, ToolOptions, optionsInput{}))
 	release()
-	result := callMCPTool(t, session, ToolStart, startInput{Agent: AgentCodex, Prompt: "fixture"})
+	result := callMCPTool(t, session, ToolStart, startInput{Agent: agentdispatch.AgentCodex, Prompt: "fixture"})
 	// The missing-provider message echoes PATH, which holds this test's name.
 	if !result.IsError || strings.Contains(toolResultText(result), "exit status 2") {
 		t.Fatalf("unrelated start consumed Claude's shutdown failure: %s", toolResultText(result))
 	}
-	result = callMCPTool(t, session, ToolStart, startInput{Agent: AgentClaude, Prompt: "fixture"})
+	result = callMCPTool(t, session, ToolStart, startInput{Agent: agentdispatch.AgentClaude, Prompt: "fixture"})
 	if !result.IsError || !strings.Contains(toolResultText(result), "exit status 2") {
 		t.Fatalf("Claude operation lost late shutdown failure: %s", toolResultText(result))
 	}

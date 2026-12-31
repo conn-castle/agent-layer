@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/sync"
-	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 )
 
@@ -190,7 +190,7 @@ func TestBuildOptionsJSONShape(t *testing.T) {
 	xdg := t.TempDir()
 	writeTestFile(t, filepath.Join(xdg, "agent-layer", "config.toml"), "[invalid", 0o600)
 	writeTestFile(t, filepath.Join(config.DefaultPaths(root).ImportedSkillsDir, ".staging", "keep"), "keep", 0o600)
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root: root,
 		Env:  []string{config.EnvXDGConfigHome + "=" + xdg, config.EnvNoUserConfig + "="},
 		LookPath: func(string) (string, error) {
@@ -253,7 +253,7 @@ func TestBuildOptionsUsesTargetModelSuggestionProvider(t *testing.T) {
   printf 'live\tLive Antigravity Model\nbackup\tBackup Antigravity Model\n'
 fi`)
 
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root: root,
 		Env: []string{
 			"PATH=" + testPath(binDir),
@@ -753,121 +753,9 @@ func TestSyncRunExitErrorAttributesPostWriteCleanupAfterSuccessfulSync(t *testin
 	}
 }
 
-type dispatchRepoConfig struct {
-	AntigravityModel             string
-	ClaudeModel                  string
-	ClaudeReasoningEffort        string
-	ClaudeLocalConfigDir         bool
-	CodexModel                   string
-	CodexReasoningEffort         string
-	CodexLocalConfigDir          bool
-	DispatchMaxDepth             int
-	DispatchSessionRetentionDays int
-}
+type dispatchRepoConfig = dispatchtest.RepoConfig
 
-func writeDispatchRepo(t *testing.T, repoConfig dispatchRepoConfig) string {
-	t.Helper()
-	root := t.TempDir()
-	paths := config.DefaultPaths(root)
-	for _, dir := range []string{paths.InstructionsDir, paths.SkillsDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatalf("mkdir %s: %v", dir, err)
-		}
-	}
-	localConfigLine := ""
-	if repoConfig.ClaudeLocalConfigDir {
-		localConfigLine = "local_config_dir = true\n"
-	}
-	codexLocalConfigLine := ""
-	if repoConfig.CodexLocalConfigDir {
-		codexLocalConfigLine = "local_config_dir = true\n"
-	}
-	antigravityModelLine := ""
-	if repoConfig.AntigravityModel != "" {
-		antigravityModelLine = fmt.Sprintf("model = %q\n", repoConfig.AntigravityModel)
-	}
-	dispatchBlock := ""
-	if repoConfig.DispatchMaxDepth != 0 {
-		dispatchBlock = fmt.Sprintf("max_depth = %d\n", repoConfig.DispatchMaxDepth)
-	}
-	if repoConfig.DispatchSessionRetentionDays != 0 {
-		dispatchBlock += fmt.Sprintf("session_retention_days = %d\n", repoConfig.DispatchSessionRetentionDays)
-	}
-	configToml := fmt.Sprintf(`
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[dispatch]
-%s
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-%s
-
-[agents.claude]
-enabled = true
-model = %q
-reasoning_effort = %q
-%s
-[agents.claude_vscode]
-enabled = false
-
-[agents.codex]
-enabled = true
-model = %q
-reasoning_effort = %q
-%s
-
-[agents.vscode]
-enabled = false
-
-[agents.copilot_cli]
-enabled = false
-
-[agents.grok]
-enabled = false
-
-[agents.muse]
-enabled = false
-
-[warnings]
-instruction_token_threshold = 50000
-mcp_server_threshold = 50
-`, dispatchBlock, antigravityModelLine, repoConfig.ClaudeModel, repoConfig.ClaudeReasoningEffort, localConfigLine,
-		repoConfig.CodexModel, repoConfig.CodexReasoningEffort, codexLocalConfigLine)
-	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	skillDir := filepath.Join(paths.SkillsDir, "review-plan")
-	if err := os.MkdirAll(skillDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill: %v", err)
-	}
-	skill := "---\nname: review-plan\ndescription: Review a plan.\n---\n\nReview it.\n"
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte(""), 0o600); err != nil {
-		t.Fatalf("write commands.allow: %v", err)
-	}
-	block, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read gitignore block: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "gitignore.block"), block, 0o600); err != nil {
-		t.Fatalf("write gitignore block: %v", err)
-	}
-	return root
-}
+var writeDispatchRepo = dispatchtest.WriteRepo
 
 func writeDispatchStub(t *testing.T, binDir string, name string, outputScript string) {
 	t.Helper()

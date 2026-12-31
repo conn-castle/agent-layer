@@ -66,6 +66,22 @@ func cliPublisher(stdout io.Writer) publishResult {
 	return func(result Result) error { return writeJSONResult(stdout, result) }
 }
 
+// captureResult runs an operation whose acknowledgement is returned as a value
+// instead of being written before worker authorization.
+func captureResult(run func(publishResult) error) (*Result, error) {
+	var result Result
+	if err := run(func(published Result) error { result = published; return nil }); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// StartConversation is Start for long-lived servers: it returns the
+// acknowledgement, after the worker is authorized, and ignores opts.Stdout.
+func StartConversation(opts StartOptions) (*Result, error) {
+	return captureResult(func(publish publishResult) error { return startConversation(opts, nil, publish) })
+}
+
 // Start creates a durable conversation and returns as soon as its worker is
 // authorized to begin. The worker cannot contact the provider before the
 // complete handle response has been written.
@@ -178,8 +194,8 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	if err != nil {
 		return err
 	}
-	if opts.beforeProvider != nil {
-		release, err := opts.beforeProvider(opts.Context, requested.Name)
+	if opts.BeforeProvider != nil {
+		release, err := opts.BeforeProvider(opts.Context, requested.Name)
 		if err != nil {
 			return err
 		}
@@ -346,6 +362,11 @@ func Continue(opts ContinueOptions) error {
 	return continueConversation(opts, cliPublisher(opts.Stdout))
 }
 
+// ContinueConversation is Continue for long-lived servers; see StartConversation.
+func ContinueConversation(opts ContinueOptions) (*Result, error) {
+	return captureResult(func(publish publishResult) error { return continueConversation(opts, publish) })
+}
+
 func continueConversation(opts ContinueOptions, publish publishResult) error {
 	if opts.Reservation != nil {
 		return continueReservation(opts, publish)
@@ -419,8 +440,8 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 	if err != nil {
 		return err
 	}
-	if opts.beforeProvider != nil {
-		release, err := opts.beforeProvider(opts.Context, target.Name)
+	if opts.BeforeProvider != nil {
+		release, err := opts.BeforeProvider(opts.Context, target.Name)
 		if err != nil {
 			return err
 		}

@@ -18,7 +18,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpserver"
 	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -315,7 +315,7 @@ func requireDispatchTools(t *testing.T, command string, args []string, env []str
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	want := []string{agentdispatch.ToolCancel, agentdispatch.ToolContinue, agentdispatch.ToolFork, agentdispatch.ToolInspect, agentdispatch.ToolOptions, agentdispatch.ToolOutput, agentdispatch.ToolStart, agentdispatch.ToolWait}
+	want := []string{mcpserver.ToolCancel, mcpserver.ToolContinue, mcpserver.ToolFork, mcpserver.ToolInspect, mcpserver.ToolOptions, mcpserver.ToolOutput, mcpserver.ToolStart, mcpserver.ToolWait}
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Fatalf("listed tools = %v, want %v", names, want)

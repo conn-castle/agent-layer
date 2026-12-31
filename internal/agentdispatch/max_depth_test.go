@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -648,7 +647,7 @@ func TestContinueRejectsAtSessionCapBeforeHousekeepingWrites(t *testing.T) {
 	}
 }
 
-func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) {
+func TestAtCapBlocksStateChangingOpsAndAllowsReadOnly(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
 
@@ -661,7 +660,7 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) 
 	contReserved := mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &completedRes.Handle, Env: []string{}})
 
 	// Also create a running invocation to ensure Cancel at cap cannot cancel it.
-	runningRun, runningSession := newRunningMCPTestRun(t, root)
+	runningRun, runningSession := newRunningTestRun(t, root)
 
 	atCapEnv := []string{clients.EnvDispatchActive + "=1", clients.EnvDispatchMaxDepth + "=1"}
 
@@ -672,6 +671,7 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) 
 	requireDispatchExitCode(t, Start(StartOptions{Root: root, Agent: AgentCodex, Reservation: &startReserved.Handle, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
 	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: completedRes.Handle, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
 	requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: completedRes.Handle, Reservation: &contReserved.InvocationID, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
+	requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: completedRes.Handle, Prompt: "Blocked", Env: atCapEnv}), ExitNested)
 	requireDispatchExitCode(t, Cancel(CancelRequest{Root: root, Handle: runningSession.Name, Env: atCapEnv}), ExitNested)
 
 	// Verify reservations and running invocation were untouched.
@@ -685,69 +685,4 @@ func TestAtCapBlocksStateChangingOpsAndAllowsReadOnlyViaAPIAndMCP(t *testing.T) 
 		t.Fatalf("running invocation mutated by blocked cancel: %+v, %v", rec, err)
 	}
 
-	// MCP surface: fixed 8-tool list (no hiding), state-changing tools rejected, read-only tools allowed.
-	mcpSession := newMCPTestSession(t, newMCPTestTools(root, atCapEnv...))
-	listed, err := mcpSession.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-	if len(listed.Tools) != 8 {
-		t.Fatalf("ListTools returned %d tools at cap, want fixed 8 tools", len(listed.Tools))
-	}
-
-	for name, args := range map[string]any{
-		ToolStart:    startInput{Agent: AgentCodex, Prompt: "Blocked"},
-		ToolContinue: continueInput{Handle: completedRes.Handle, Prompt: "Blocked"},
-		ToolFork:     forkInput{Handle: completedRes.Handle, Prompt: "Blocked"},
-		ToolCancel:   selectorInput{Handle: runningSession.Name},
-	} {
-		res := callMCPTool(t, mcpSession, name, args)
-		if !res.IsError {
-			t.Fatalf("MCP %s succeeded at cap, want error", name)
-		}
-		if !strings.Contains(toolResultText(res), "nested dispatch is blocked") {
-			t.Fatalf("MCP %s error = %q, want depth-cap explanation", name, toolResultText(res))
-		}
-	}
-
-	// Read-only MCP tools remain allowed at cap.
-	if res := callMCPTool(t, mcpSession, ToolOptions, map[string]any{}); res.IsError {
-		t.Fatalf("MCP dispatch_options failed at cap: %s", toolResultText(res))
-	}
-	if res := callMCPTool(t, mcpSession, ToolInspect, selectorInput{InvocationID: completedRes.InvocationID}); res.IsError {
-		t.Fatalf("MCP dispatch_inspect failed at cap: %s", toolResultText(res))
-	}
-	if res := callMCPTool(t, mcpSession, ToolWait, waitInput{InvocationID: completedRes.InvocationID}); res.IsError {
-		t.Fatalf("MCP dispatch_wait failed at cap: %s", toolResultText(res))
-	}
-	if res := callMCPTool(t, mcpSession, ToolOutput, outputInput{InvocationID: completedRes.InvocationID, Artifact: artifactFinalAnswer}); res.IsError {
-		t.Fatalf("MCP dispatch_output failed at cap: %s", toolResultText(res))
-	}
-}
-
-func TestMCPStartInputMaxDepthValidationAndPropagation(t *testing.T) {
-	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
-	mcpSession := newMCPTestSession(t, newMCPTestTools(root))
-
-	for _, invalid := range []int{0, -1} {
-		res := callMCPTool(t, mcpSession, ToolStart, startInput{
-			Agent: AgentCodex, Prompt: "Review", MaxDepth: intPtr(invalid),
-		})
-		if !res.IsError {
-			t.Fatalf("MCP dispatch_start with max_depth=%d succeeded, want error", invalid)
-		}
-		if !strings.Contains(toolResultText(res), "--max-depth") {
-			t.Fatalf("MCP dispatch_start error = %q, want --max-depth validation", toolResultText(res))
-		}
-	}
-
-	// Valid max_depth=1 from depth 1 fails immediately with nested-dispatch error.
-	nestedSession := newMCPTestSession(t, newMCPTestTools(root, clients.EnvDispatchActive+"=1"))
-	res := callMCPTool(t, nestedSession, ToolStart, startInput{
-		Agent: AgentCodex, Prompt: "Review", MaxDepth: intPtr(1),
-	})
-	if !res.IsError || !strings.Contains(toolResultText(res), "nested dispatch is blocked") {
-		t.Fatalf("MCP dispatch_start at depth 1 with max_depth=1 = (err=%v, text=%q)", res.IsError, toolResultText(res))
-	}
 }

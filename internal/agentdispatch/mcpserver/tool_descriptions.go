@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import (
 	_ "embed"
@@ -13,13 +13,13 @@ import (
 
 const (
 	waitMinutesPlaceholder = "{{wait_minutes}}"
-	modelParameter         = "model"
+	promptParameter        = "prompt"
 	promptFileParameter    = "prompt_file"
 	handleParameter        = "handle"
 	invocationIDParameter  = "invocation_id"
 )
 
-//go:embed mcp_tool_descriptions.toml
+//go:embed tool_descriptions.toml
 var mcpToolDescriptionsTOML []byte
 
 type mcpToolDescriptionCatalog struct {
@@ -38,10 +38,10 @@ func loadMCPToolDescriptions() (mcpToolDescriptionCatalog, error) {
 	}
 	expected := map[string][]string{
 		ToolOptions:  {},
-		ToolStart:    {"agent", modelParameter, "reasoning_effort", "role", "skill", "allowed_skills", "max_depth", jsonPromptKey, promptFileParameter},
+		ToolStart:    {"agent", "model", "reasoning_effort", "role", "skill", "allowed_skills", "max_depth", promptParameter, promptFileParameter},
 		ToolWait:     {handleParameter, invocationIDParameter, "condition"},
-		ToolFork:     {handleParameter, "from_invocation_id", jsonPromptKey, promptFileParameter},
-		ToolContinue: {handleParameter, jsonPromptKey, promptFileParameter},
+		ToolFork:     {handleParameter, "from_invocation_id", promptParameter, promptFileParameter},
+		ToolContinue: {handleParameter, promptParameter, promptFileParameter},
 		ToolCancel:   {handleParameter, invocationIDParameter},
 		ToolInspect:  {handleParameter, invocationIDParameter},
 		ToolOutput:   {handleParameter, invocationIDParameter, "artifact", "offset", "tail"},

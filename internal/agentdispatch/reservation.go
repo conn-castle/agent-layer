@@ -221,8 +221,8 @@ func continueReservation(opts ContinueOptions, publish publishResult) error {
 	if err != nil {
 		return reportReservationChangeOrErr(opts.Root, record.ID, err)
 	}
-	if opts.beforeProvider != nil {
-		release, err := opts.beforeProvider(opts.Context, target.Name)
+	if opts.BeforeProvider != nil {
+		release, err := opts.BeforeProvider(opts.Context, target.Name)
 		if err != nil {
 			return reportReservationChangeOrErr(opts.Root, record.ID, err)
 		}

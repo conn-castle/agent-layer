@@ -11,6 +11,7 @@ import (
 
 	"github.com/fatih/color"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpserver"
 	"github.com/conn-castle/agent-layer/internal/chime"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -65,6 +66,7 @@ type cliDeps struct {
 	quotaQuery           func(context.Context, quota.Request) quota.Response
 	chimeSoundRunner     chime.SoundRunner
 	mcpExec              func(string, []string, []string) error
+	runDispatchMCPServer func(context.Context, mcpserver.Options) error
 	completionExec       func(string, ...string) *exec.Cmd
 	benchmarkExec        func(string, []string, []string) error
 	benchmarkReadVersion func(context.Context, string) (string, error)
@@ -118,6 +120,7 @@ func defaultCLIDeps() cliDeps {
 		quotaQuery:           quota.Query,
 		chimeSoundRunner:     chime.SystemSoundRunner{},
 		mcpExec:              syscall.Exec,
+		runDispatchMCPServer: mcpserver.Run,
 		completionExec:       exec.Command,
 		benchmarkExec:        clients.ExecHandoff,
 		benchmarkReadVersion: readBenchmarkVersion,

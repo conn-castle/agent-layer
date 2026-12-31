@@ -17,6 +17,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
@@ -107,7 +108,7 @@ func executeDispatch(request dispatchExecution) error {
 			id, err = materializeFork(request, isolatedImg)
 			request.Mode = dispatchModeResume
 		} else {
-			id, err = newUUID()
+			id, err = dispatchcontract.NewUUID()
 		}
 		if err != nil {
 			return finishDispatchFailure(request, wrapExitError(ExitTargetFailure, fmt.Sprintf("prepare %s dispatch session", request.Target.Name), err))
@@ -182,7 +183,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		if assignID && attempt == 2 {
 			previousSessionID := session.ProviderSessionID
-			id, err := newUUID()
+			id, err := dispatchcontract.NewUUID()
 			if err != nil {
 				return wrapExitError(ExitTargetFailure, fmt.Sprintf("generate retry %s session ID", request.Target.Name), err)
 			}
@@ -418,7 +419,7 @@ func setDispatchFailure(record *RunRecord, cause error, recovery string, now tim
 	record.RecoveryState = recovery
 	record.CompletedAt = &now
 	record.TerminalReason = cause.Error()
-	record.TerminalExitCode = terminalExitCode(cause)
+	record.TerminalExitCode = dispatchcontract.ExitCode(cause)
 	record.FailureKind = failureKindFromError(cause)
 }
 
@@ -462,7 +463,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 			current.RecoveryState = recoveryAcceptanceUnknown
 			current.CompletedAt = &now
 			current.TerminalReason = cause.Error()
-			current.TerminalExitCode = terminalExitCode(primary)
+			current.TerminalExitCode = dispatchcontract.ExitCode(primary)
 			current.FailureKind = failureKindFromError(primary)
 		}
 		applyTerminationEvidenceInDirEnv(request.Run.Dir, request.Env, current, cause, false, now)
@@ -534,17 +535,6 @@ func finishDispatchCancellation(request dispatchExecution, cleanupErr error) err
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("release dispatch conversation: %w", err))
 	}
 	return withSecondaryFailure(cancelled, "cleanup failed", cleanupErr)
-}
-
-func terminalExitCode(err error) int {
-	var dispatchErr *ExitError
-	if errors.As(err, &dispatchErr) && dispatchErr.Code > 0 {
-		return dispatchErr.Code
-	}
-	// runMain exits 1 for uncategorized errors. Retain that exact behavior
-	// rather than reclassifying an unexpected internal failure as a provider
-	// failure when another process replays it through wait.
-	return 1
 }
 
 func isSafePreStartFailure(record RunRecord, err error) bool {

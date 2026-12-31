@@ -4,21 +4,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"reflect"
-	"regexp"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/codextools"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/pricing"
@@ -26,11 +20,9 @@ import (
 
 const (
 	codexTurnCompleted            = "turn/completed"
-	codexMaxDynamicToolNameLen    = 128
 	codexIsolatedBaseInstructions = "You are running in an isolated sandbox without built-in tools or filesystem access. Use only the tools explicitly provided in this session."
 	codexIsolatedConfigTOML       = "[analytics]\nenabled = false\n"
 	codexIsolatedMCPCallTimeout   = 5 * time.Minute
-	codexIsolatedMCPInitTimeout   = 30 * time.Second
 )
 
 // formatIsolatedSkillsInstructions inlines the allowlisted skills for isolated
@@ -48,11 +40,6 @@ func formatIsolatedSkillsInstructions(skills []config.Skill) string {
 	return "Allowlisted skills for this isolated session:\n" + b.String()
 }
 
-type codexToolResult struct {
-	Success      bool                `json:"success"`
-	ContentItems []map[string]string `json:"contentItems"`
-}
-
 // codexAppServerTokens matches pricing.CodexTokens field for field so the
 // app-server's camelCase counters convert directly. Cache writes are not read.
 type codexAppServerTokens struct {
@@ -63,134 +50,15 @@ type codexAppServerTokens struct {
 	ReasoningOutputTokens *int `json:"reasoningOutputTokens"`
 }
 
-// codexHostMCPTool routes one dynamic tool to its host session MCP server.
-type codexHostMCPTool struct {
-	session *mcp.ClientSession
-	name    string
-}
-
-// Each dynamic tool routes to a host session MCP wrapper. Close all opened
-// sessions on return from dispatch, including on partial setup failure.
-func (c *codexIsolatedClient) connectTools(launch *isolatedProviderLaunch, servers []string) ([]map[string]any, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPInitTimeout)
-	defer cancel()
-	specs := []map[string]any{}
-	for _, serverName := range servers {
-		session, err := mcp.NewClient(&mcp.Implementation{Name: acpClientName, Version: acpClientVersion}, nil).
-			Connect(ctx, &mcp.CommandTransport{Command: launch.mcpCommand(serverName), TerminateDuration: time.Second}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-		if err != nil {
-			return nil, fmt.Errorf("connect Codex host MCP server %q: %w", serverName, err)
-		}
-		c.sessions = append(c.sessions, session)
-		seenInServer := make(map[string]bool)
-		for tool, err := range session.Tools(ctx, nil) {
-			if err != nil {
-				return nil, fmt.Errorf("list tools from Codex host MCP server %q: %w", serverName, err)
-			}
-			if tool.Name == "" || seenInServer[tool.Name] {
-				return nil, fmt.Errorf("MCP server %q returned an empty or duplicate tool name %q", serverName, tool.Name)
-			}
-			seenInServer[tool.Name] = true
-			name := codexIsolatedDynamicToolName(serverName, tool.Name, c.tools)
-			if _, duplicate := c.tools[name]; duplicate {
-				return nil, fmt.Errorf("MCP server %q tool %q collided with dynamic tool alias %q", serverName, tool.Name, name)
-			}
-			schema := tool.InputSchema
-			if schema == nil {
-				schema = json.RawMessage(`{"type":"object","properties":{}}`)
-			}
-			c.tools[name] = codexHostMCPTool{session: session, name: tool.Name}
-			specs = append(specs, map[string]any{
-				jsonTypeKey: "function", jsonNameKey: name, "description": tool.Description, "inputSchema": schema,
-			})
-		}
-	}
-	return specs, nil
-}
-
-var invalidCodexToolChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
-
-// Hash names that need escaping, truncation or disambiguation. Codex
-// reserves the mcp__ prefix even for tools served outside its MCP client.
-func codexIsolatedDynamicToolName(serverName, toolName string, used map[string]codexHostMCPTool) string {
-	base := serverName + "__" + toolName
-	_, taken := used[base]
-	if strings.HasPrefix(strings.ToLower(base), "mcp__") {
-		base = "session_" + base
-	} else if !taken && len(base) <= codexMaxDynamicToolNameLen && !invalidCodexToolChar.MatchString(base) {
-		return base
-	}
-	base = invalidCodexToolChar.ReplaceAllString(base, "_")
-	sum := sha256.Sum256([]byte(serverName + "\x00" + toolName))
-	suffix := fmt.Sprintf("_%x", sum[:8])
-	return base[:min(len(base), codexMaxDynamicToolNameLen-len(suffix))] + suffix
-}
-
-func codexText(text string) map[string]string {
-	return map[string]string{jsonTypeKey: "inputText", jsonTextKey: text}
-}
-
-func (t codexHostMCPTool) call(ctx context.Context, arguments json.RawMessage) codexToolResult {
-	if len(arguments) == 0 || string(arguments) == "null" {
-		arguments = json.RawMessage("{}")
-	}
-	res, err := t.session.CallTool(ctx, &mcp.CallToolParams{Name: t.name, Arguments: arguments})
-	if err != nil {
-		return codexToolError(err.Error())
-	}
-	items := make([]map[string]string, 0, len(res.Content))
-	for _, entry := range res.Content {
-		switch item := entry.(type) {
-		case *mcp.TextContent:
-			items = append(items, codexText(item.Text))
-		case *mcp.ImageContent:
-			mime := cmp.Or(strings.TrimSpace(item.MIMEType), "application/octet-stream")
-			url := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(item.Data)
-			items = append(items, map[string]string{jsonTypeKey: "inputImage", "imageUrl": url})
-		default:
-			raw, err := json.Marshal(entry)
-			if err != nil {
-				return codexToolError(err.Error())
-			}
-			items = append(items, codexText(string(raw)))
-		}
-	}
-	if res.StructuredContent != nil {
-		raw, err := json.Marshal(res.StructuredContent)
-		if err != nil {
-			return codexToolError(err.Error())
-		}
-		// Servers usually repeat the structured result as text. Forward it
-		// separately only when they did not.
-		if !slices.ContainsFunc(items, func(item map[string]string) bool { return sameJSON(item[jsonTextKey], raw) }) {
-			items = append(items, codexText(string(raw)))
-		}
-	}
-	if len(items) == 0 && res.IsError {
-		return codexToolError("tool returned an error")
-	}
-	return codexToolResult{Success: !res.IsError, ContentItems: items}
-}
-
-func sameJSON(text string, raw []byte) bool {
-	var a, b any
-	return json.Unmarshal([]byte(text), &a) == nil && json.Unmarshal(raw, &b) == nil && reflect.DeepEqual(a, b)
-}
-
-func codexToolError(message string) codexToolResult {
-	return codexToolResult{ContentItems: []map[string]string{codexText(message)}}
-}
-
 // codexIsolatedClient speaks the Codex app-server protocol over acpClient's
 // newline-delimited JSON-RPC writer, event emission, and cancellation polling.
 type codexIsolatedClient struct {
 	acpClient
-	tools       map[string]codexHostMCPTool
+	tools       codextools.Set
 	threadID    string
 	turnID      string
 	turnSent    bool
 	turnDone    bool
-	sessions    []*mcp.ClientSession
 	finalAnswer string
 	usage       codexUsageAccumulator
 }
@@ -202,14 +70,9 @@ func runCodexIsolatedDispatch(
 	frames := make(chan acpIncomingFrame, 64)
 	client := &codexIsolatedClient{
 		acpClient: acpClient{stdin: stdin, frames: frames, root: root, runID: run.Record.ID, consume: consume, model: command.Model},
-		tools:     make(map[string]codexHostMCPTool),
 		usage:     newCodexUsageAccumulator(nil),
 	}
-	defer func() {
-		for _, session := range client.sessions {
-			_ = session.Close()
-		}
-	}()
+	defer client.tools.Close()
 	stopReader := make(chan struct{})
 	readerDone := make(chan struct{})
 	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
@@ -219,7 +82,7 @@ func runCodexIsolatedDispatch(
 	}()
 	// The app-server is already running. A setup failure closes its stdin
 	// through the defer above and records why.
-	dynamicTools, err := client.connectTools(command.Isolated, command.SessionMCPServers)
+	dynamicTools, err := client.tools.Connect(command.Isolated.mcpCommand, command.SessionMCPServers)
 	if err != nil {
 		_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		return err
@@ -361,11 +224,11 @@ func (c *codexIsolatedClient) authorizedTurn(threadID, turnID string) bool {
 
 // callTool runs a host MCP tool while polling for cancellation, which the
 // frame loop cannot do while it waits here. It reports false when cancelled.
-func (c *codexIsolatedClient) callTool(tool codexHostMCPTool, arguments json.RawMessage) (codexToolResult, bool) {
+func (c *codexIsolatedClient) callTool(name string, arguments json.RawMessage) (codextools.Result, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPCallTimeout)
 	defer cancel()
-	done := make(chan codexToolResult, 1)
-	go func() { done <- tool.call(ctx, arguments) }()
+	done := make(chan codextools.Result, 1)
+	go func() { done <- c.tools.Call(ctx, name, arguments) }()
 	ticker := time.NewTicker(acpCancelPollInterval)
 	defer ticker.Stop()
 	for {
@@ -374,7 +237,7 @@ func (c *codexIsolatedClient) callTool(tool codexHostMCPTool, arguments json.Raw
 			return result, !c.checkCancelled()
 		case <-ticker.C:
 			if c.checkCancelled() {
-				return codexToolResult{}, false
+				return codextools.Result{}, false
 			}
 		}
 	}
@@ -401,12 +264,9 @@ func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 	if c.checkCancelled() {
 		return errors.New("dispatch was cancelled")
 	}
-	result := codexToolError(fmt.Sprintf("tool %q is not exposed in this isolated session", req.Tool))
-	if tool, ok := c.tools[req.Tool]; ok {
-		var ok bool
-		if result, ok = c.callTool(tool, req.Arguments); !ok {
-			return errors.New("dispatch was cancelled")
-		}
+	result, ok := c.callTool(req.Tool, req.Arguments)
+	if !ok {
+		return errors.New("dispatch was cancelled")
 	}
 	if err := c.emit(providerEvent{Kind: eventProgress, Activity: "dynamic_tool_call"}); err != nil {
 		return err

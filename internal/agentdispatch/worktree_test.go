@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
@@ -133,7 +135,7 @@ func trackWorktreeDispatchWorkers(t *testing.T) (workerLauncher, func()) {
 		t.Helper()
 		// Terminal state and provider shutdown can precede the worker's final state writes.
 		for _, pid := range pids {
-			waitForDetachedWorker(t, pid)
+			dispatchtest.ReapWorker(t, pid)
 		}
 		pids = nil
 	}
@@ -449,7 +451,7 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 	// wantFix "" expects ready; "absent" expects no Codex trust field.
 	check := func(root, workspace, wantFix string) {
 		t.Helper()
-		options, err := buildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
+		options, err := BuildOptions(OptionsRequest{Root: root, WorkspaceRoot: workspace, LookPath: mockLookPath(bin)})
 		mustNoErr(t, err)
 		var trust *ReadinessOption
 		for _, agent := range options.Agents {
@@ -499,4 +501,39 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 	// Without Git there are no linked worktrees to trust.
 	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
 	check(nonGit, nonGit, "")
+}
+
+// Use a fresh process so no earlier test can initialize the build-identity cache.
+func TestLoadServerProjectCapturesBuildIdentity(t *testing.T) {
+	const helper = "AL_TEST_CONSTRUCT_BUILD_IDENTITY"
+	if os.Getenv(helper) == "1" {
+		root := writeDispatchRepo(t, dispatchRepoConfig{})
+		if _, err := LoadServerProject(root, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(executingBuild.SHA256) != 64 {
+			t.Fatalf("server startup did not capture code identity before discovery: %+v", executingBuild)
+		}
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	cmd := exec.Command(self, "-test.run=^TestLoadServerProjectCapturesBuildIdentity$")
+	cmd.Env = []string{
+		helper + "=1", "HOME=" + base, "AL_CACHE_DIR=" + filepath.Join(base, "cache"),
+		"PATH=" + testPath(t.TempDir()),
+		"XDG_CONFIG_HOME=" + filepath.Join(base, "config"), "XDG_CACHE_HOME=" + filepath.Join(base, "xdg-cache"),
+		"XDG_DATA_HOME=" + filepath.Join(base, "data"), "XDG_STATE_HOME=" + filepath.Join(base, "state"),
+	}
+	for _, key := range []string{"TMPDIR", "GOCOVERDIR", "GOMAXPROCS"} {
+		if value := os.Getenv(key); value != "" {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("server identity helper: %v\n%s", err, output)
+	}
 }

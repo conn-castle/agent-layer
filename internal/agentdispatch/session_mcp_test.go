@@ -43,7 +43,7 @@ func supportedVersionsLookup(_ string, agent string) (string, error) {
 
 func TestBuildOptionsReportsSessionMCPServerSupport(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root:          root,
 		Env:           []string{"AL_NO_NETWORK=1"},
 		LookPath:      alwaysFound,
@@ -586,7 +586,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 			if exit, ok := errors.AsType[*ExitError](failure); ok {
 				failure = exit // The CLI prints only this error.
 			}
-			require.Equal(t, tc.wantCode, terminalExitCode(failure))
+			require.Equal(t, tc.wantCode, dispatchcontract.ExitCode(failure))
 			require.Equal(t, !tc.failMapping, strings.Contains(record.TerminalReason, "sync directory failed"))
 			require.ErrorContains(t, failure, strings.TrimPrefix(record.TerminalReason, terminalReasonCancelledByCaller+"\n"))
 			require.NotContains(t, failure.Error(), "server-secret")

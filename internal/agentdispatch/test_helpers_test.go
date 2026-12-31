@@ -218,14 +218,14 @@ func mustCancel(t *testing.T, req CancelRequest) Result {
 	return mustDispatch[Result](t, func(w io.Writer) error { req.Stdout = w; return Cancel(req) })
 }
 
-func mustInspect(t *testing.T, req InspectRequest) inspectResult {
+func mustInspect(t *testing.T, req InspectRequest) InspectResult {
 	t.Helper()
-	return mustDispatch[inspectResult](t, func(w io.Writer) error { req.Stdout = w; return Inspect(req) })
+	return mustDispatch[InspectResult](t, func(w io.Writer) error { req.Stdout = w; return Inspect(req) })
 }
 
-func mustOutput(t *testing.T, req OutputRequest) outputResult {
+func mustOutput(t *testing.T, req OutputRequest) OutputResult {
 	t.Helper()
-	return mustDispatch[outputResult](t, func(w io.Writer) error { req.Stdout = w; return Output(req) })
+	return mustDispatch[OutputResult](t, func(w io.Writer) error { req.Stdout = w; return Output(req) })
 }
 
 func reserveSession(root string, run *dispatchRun, retention time.Duration) (Session, error) {
@@ -465,3 +465,7 @@ func waitForRunState(t *testing.T, root string, runID string, state string, time
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+type nopCloseWriter struct{ io.Writer }
+
+func (nopCloseWriter) Close() error { return nil }

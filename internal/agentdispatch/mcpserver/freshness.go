@@ -1,4 +1,4 @@
-package agentdispatch
+package mcpserver
 
 import (
 	"errors"
@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -49,15 +50,14 @@ func selectReleaseForRoots(configRoot, workspaceRoot, version string) releaseSel
 // already admitted keeps this image; durable control operations remain available.
 func (s *dispatchToolServer) checkFreshness() error {
 	var err error
-	workspaceRoot := effectiveWorkspaceRoot(s.root, s.workspaceRoot)
-	selection := versiondispatch.DevelopmentExecutableForRoots(s.root, workspaceRoot)
+	selection := versiondispatch.DevelopmentExecutableForRoots(s.root, s.workspaceRoot)
 	switch {
 	case s.development.snapshot:
 		err = s.development.fresh()
 	case selection != "":
 		err = executableimage.SameAs(selection)
 	default:
-		current := selectReleaseForRoots(s.root, workspaceRoot, s.version)
+		current := selectReleaseForRoots(s.root, s.workspaceRoot, s.version)
 		selection = current.version
 		err = s.start.fresh(current)
 	}
@@ -74,8 +74,7 @@ func (s *dispatchToolServer) checkProviderWork() error {
 	if err := s.checkFreshness(); err != nil {
 		return err
 	}
-	workspaceRoot := effectiveWorkspaceRoot(s.root, s.workspaceRoot)
-	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, workspaceRoot); err != nil {
+	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, s.workspaceRoot); err != nil {
 		return fmt.Errorf("%w. No provider work was started and project projections were not changed. Restore that executable, or restore project projections and reconnect the agent-layer MCP server, then retry. Options, wait, inspect, output and cancel remain available", err)
 	}
 	return nil
@@ -131,7 +130,7 @@ func selectDevelopmentForRoots(configRoot, workspaceRoot string, snapshot bool) 
 	// Treat an unverifiable image-cache launch as an error, never as a
 	// successful snapshot just because its path lies somewhere in images/.
 	d.snapshot = true
-	build := currentBuildIdentity()
+	build := agentdispatch.CurrentBuildIdentity()
 	if build.SHA256 == "" || filepath.Base(build.Executable) != "al" || filepath.Base(filepath.Dir(build.Executable)) != build.SHA256 {
 		d.err = errors.New("running snapshot identity cannot be verified")
 		return d
@@ -188,14 +187,13 @@ func (d developmentSelection) changed() bool {
 }
 
 // serverCode reports the running code and any change to its selected development source.
-func (s *dispatchToolServer) serverCode() *ServerCode {
-	build := currentBuildIdentity()
-	code := &ServerCode{Version: s.version, SHA256: build.SHA256, Snapshot: s.snapshot}
+func (s *dispatchToolServer) serverCode() *agentdispatch.ServerCode {
+	build := agentdispatch.CurrentBuildIdentity()
+	code := &agentdispatch.ServerCode{Version: s.version, SHA256: build.SHA256, Snapshot: s.snapshot}
 	if s.development.path != "" {
-		workspaceRoot := effectiveWorkspaceRoot(s.root, s.workspaceRoot)
-		unusable := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, workspaceRoot) != nil
+		unusable := versiondispatch.ValidateDevelopmentExecutableForRoots(s.root, s.workspaceRoot) != nil
 		replaced := unusable || s.development.changed()
-		code.Development = &DevelopmentCode{Executable: s.development.path, Replaced: replaced}
+		code.Development = &agentdispatch.DevelopmentCode{Executable: s.development.path, Replaced: replaced}
 		if unusable {
 			code.Development.Notice = "Selected development executable is missing or unusable; start and continue are refused until it is restored, or project projections are restored and the agent-layer MCP server is reconnected."
 		} else if replaced {

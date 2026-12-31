@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -70,22 +72,34 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 			}
 		}
 	}
-	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
+	resume := func(handle, prompt string) Result {
+		t.Helper()
+		return mustContinue(t, ContinueOptions{Root: root, WorkDir: root, Handle: handle, Prompt: prompt})
+	}
+	fork := func(handle string, from *string, prompt string) (*Result, error) {
+		return ForkConversation(ForkOptions{Root: root, Handle: handle, FromInvocationID: from, Prompt: prompt})
+	}
+	mustFork := func(handle string, from *string, prompt string) Result {
+		t.Helper()
+		result, err := fork(handle, from, prompt)
+		mustNoErr(t, err)
+		return *result
+	}
 	hold := filepath.Join(root, "hold")
 	writeTestFile(t, hold, "busy", 0o600)
-	next := decodeToolResult(t, callMCPTool(t, client, ToolContinue, continueInput{Handle: source.Name, Prompt: "second"}))
-	if !callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, FromInvocationID: &next.InvocationID, Prompt: "x"}).IsError {
+	next := resume(source.Name, "second")
+	if _, err := fork(source.Name, &next.InvocationID, "x"); err == nil {
 		t.Fatal("accepted in-flight turn")
 	}
-	active := decodeToolResult(t, callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, Prompt: "while-active"}))
+	active := mustFork(source.Name, nil, "while-active")
 	done(active)
 	if active.ForkedFrom == nil || active.ForkedFrom.InvocationID != initial.InvocationID {
 		t.Fatal("did not select the last completed turn during a continuation")
 	}
 	mustNoErr(t, os.Remove(hold))
 	done(next)
-	a := decodeToolResult(t, callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, FromInvocationID: &initial.InvocationID, Prompt: "child-a"}))
-	b := decodeToolResult(t, callMCPTool(t, client, ToolFork, forkInput{Handle: source.Name, Prompt: "child-b"}))
+	a := mustFork(source.Name, &initial.InvocationID, "child-a")
+	b := mustFork(source.Name, nil, "child-b")
 	if a.Handle == b.Handle || a.InvocationID == b.InvocationID || a.ForkedFrom == nil || a.ForkedFrom.Handle != source.Name || a.ForkedFrom.InvocationID != initial.InvocationID || b.ForkedFrom == nil || b.ForkedFrom.InvocationID != next.InvocationID {
 		t.Fatalf("bad fork identities %+v %+v", a, b)
 	}
@@ -101,34 +115,26 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}
 		if len(s.SessionMCPServers) != 1 || s.SessionMCPServers[0].Name != "fixture" {
 			t.Fatal("missing session server")
 		}
-		result := decodeToolResult(t, callMCPTool(t, client, ToolWait, waitInput{InvocationID: tc.r.InvocationID}))
+		result := mustWait(t, WaitRequest{Root: root, InvocationID: tc.r.InvocationID})
 		if ans := strings.TrimSpace(readTestFile(t, result.ResultPath)); ans != "yes/"+source.ProviderSessionID+"/"+tc.cut {
 			t.Fatalf("wrong native branch: %q", ans)
 		}
 	}
-	continued := decodeToolResult(t, callMCPTool(t, client, ToolContinue, continueInput{Handle: a.Handle, Prompt: "follow-up"}))
+	continued := resume(a.Handle, "follow-up")
 	child := done(continued)
 	if continued.ForkedFrom == nil || *continued.ForkedFrom != *a.ForkedFrom || child.ProviderSessionID == source.ProviderSessionID {
 		t.Fatalf("lost branch ancestry on continuation: %+v", continued)
 	}
-	if !callMCPTool(t, client, ToolFork, forkInput{Handle: a.Handle, Prompt: "x"}).IsError {
+	if _, err := fork(a.Handle, nil, "x"); err == nil {
 		t.Fatal("fork used a partial answer when the last answer lacked a checkpoint")
 	}
-	if got := decodeToolResult(t, callMCPTool(t, client, ToolInspect, selectorInput{Handle: source.Name})); got.InvocationID != next.InvocationID {
+	if got := mustInspect(t, InspectRequest{Root: root, Handle: source.Name}); got.InvocationID != next.InvocationID {
 		t.Fatal("fork advanced parent")
 	}
-	for _, input := range []map[string]any{
-		{"handle": source.Name, "prompt": "x", "from_invocation_id": a.InvocationID},
-		{"handle": source.Name, "prompt": "x", "from_invocation_id": ""},
-		{"handle": source.Name, "prompt": "x", "model": "opus"},
-		{"handle": source.Name, "prompt": "x", "sandbox": "isolated"},
-	} {
-		if !callMCPTool(t, client, ToolFork, input).IsError {
-			t.Fatalf("accepted invalid fork %v", input)
+	for _, from := range []string{a.InvocationID, ""} {
+		if _, err := fork(source.Name, &from, "x"); err == nil {
+			t.Fatalf("accepted fork from invalid invocation %q", from)
 		}
-	}
-	if !callMCPTool(t, client, ToolContinue, map[string]any{"handle": source.Name, "prompt": "x", "sandbox": "host"}).IsError {
-		t.Fatal("MCP dispatch_continue accepted sandbox override")
 	}
 }
 
@@ -218,19 +224,12 @@ func TestForkRefusesIsolatedSource(t *testing.T) {
 	mustNoErr(t, err)
 	// A sandbox mismatch (exit 64) wins over isolated Codex being single-turn (exit 69).
 	var out bytes.Buffer
-	for sandbox, code := range map[string]int{SandboxHost: ExitUsage, SandboxIsolated: ExitUnavailable} {
+	for sandbox, code := range map[string]int{SandboxHost: ExitUsage, SandboxIsolated: ExitUnavailable, "": ExitUnavailable} {
 		requireDispatchExitCode(t, Fork(ForkOptions{Root: root, Handle: session.Name, Sandbox: sandbox, Prompt: "x", Stdout: &out}), code)
 		requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: session.Name, Sandbox: sandbox, Prompt: "x", Stdout: &out}), code)
 	}
 	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name, Stdout: &out}), ExitUnavailable)
-	client := newMCPTestSession(t, newMCPTestTools(root, os.Environ()...))
-	for _, tool := range []string{ToolFork, ToolContinue} {
-		res := callMCPTool(t, client, tool, map[string]any{"handle": session.Name, "prompt": "x"})
-		raw, _ := json.Marshal(res.StructuredContent)
-		if !res.IsError || !strings.Contains(string(raw), `"exit_code":69`) || out.Len() != 0 {
-			t.Fatalf("MCP %s on isolated Codex = isError:%v structured:%s stdout:%s", tool, res.IsError, raw, out.String())
-		}
-	}
+	require.Empty(t, out.String())
 }
 
 func TestForkRejectsAntigravityHistoryPastCut(t *testing.T) {
@@ -242,7 +241,7 @@ func TestForkRejectsAntigravityHistoryPastCut(t *testing.T) {
 `
 	var sent, raw bytes.Buffer
 	cmd := providerCommand{Provider: AgentAntigravity, RunMode: dispatchModeFork, ACP: &acpLaunchConfig{}, Fork: &forkSource{SessionID: "source", Checkpoint: "step-1"}}
-	err := runACPDispatch(mcpNopCloseWriter{&sent}, strings.NewReader(frames), &raw, cmd, []byte("child prompt"), t.TempDir(), &dispatchRun{}, func(providerEvent) error { return nil }, &atomic.Bool{})
+	err := runACPDispatch(nopCloseWriter{&sent}, strings.NewReader(frames), &raw, cmd, []byte("child prompt"), t.TempDir(), &dispatchRun{}, func(providerEvent) error { return nil }, &atomic.Bool{})
 	if err == nil || !strings.Contains(err.Error(), "unexpected final message") || strings.Contains(sent.String(), "child prompt") || strings.Contains(raw.String(), "private") {
 		t.Fatalf("invalid replay handling: %v, sent %s, captured %s", err, &sent, &raw)
 	}
@@ -265,7 +264,7 @@ func TestForkAntigravityLiveCheckpointMatchesReplay(t *testing.T) {
 			text + tail + `{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}` + "\n"
 		var got string
 		cmd := providerCommand{Provider: AgentAntigravity, RunMode: dispatchModeFresh, ACP: &acpLaunchConfig{}}
-		err := runACPDispatch(mcpNopCloseWriter{&bytes.Buffer{}}, strings.NewReader(frames), &bytes.Buffer{}, cmd, []byte("x"), t.TempDir(), &dispatchRun{}, func(e providerEvent) error {
+		err := runACPDispatch(nopCloseWriter{&bytes.Buffer{}}, strings.NewReader(frames), &bytes.Buffer{}, cmd, []byte("x"), t.TempDir(), &dispatchRun{}, func(e providerEvent) error {
 			if e.checkpoint != nil {
 				got = *e.checkpoint
 			}
@@ -423,7 +422,7 @@ func TestForkGrokRejectsUnverifiedChild(t *testing.T) {
 			`{"jsonrpc":"2.0","id":2,"result":{"newSessionId":"` + grokChildID + `","parentSessionId":"` + parent + `"}}` + "\n"
 		var sent bytes.Buffer
 		cmd := providerCommand{Provider: AgentGrok, RunMode: dispatchModeFork, Env: env, ACP: &acpLaunchConfig{WorkDir: "/work"}, Fork: &forkSource{SessionID: "source", Checkpoint: "1"}}
-		err := runACPDispatch(mcpNopCloseWriter{&sent}, strings.NewReader(frames), &bytes.Buffer{}, cmd, []byte("child prompt"), t.TempDir(), &dispatchRun{}, func(providerEvent) error { return nil }, &atomic.Bool{})
+		err := runACPDispatch(nopCloseWriter{&sent}, strings.NewReader(frames), &bytes.Buffer{}, cmd, []byte("child prompt"), t.TempDir(), &dispatchRun{}, func(providerEvent) error { return nil }, &atomic.Bool{})
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(sent.String(), `"sourceSessionId":"source"`) || !strings.Contains(sent.String(), `"targetPromptIndex":1`) || strings.Contains(sent.String(), "child prompt") {
 			t.Fatalf("parent %s: %v, sent %s", parent, err, &sent)
 		}

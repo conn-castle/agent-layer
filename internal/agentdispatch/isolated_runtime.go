@@ -206,7 +206,7 @@ func newIsolatedHomeID(sandbox string) (string, error) {
 	if sandbox != SandboxIsolated {
 		return "", nil
 	}
-	id, err := newUUID()
+	id, err := dispatchcontract.NewUUID()
 	if err != nil {
 		return "", wrapExitError(ExitTargetFailure, "allocate isolated session home ID", err)
 	}
@@ -938,7 +938,7 @@ func isolatedMuseServeCommand(command providerCommand, root string) (*exec.Cmd, 
 	if err := docker.CheckLocal(); err != nil {
 		return nil, nil, err
 	}
-	suffix, err := newUUID()
+	suffix, err := dispatchcontract.NewUUID()
 	if err != nil {
 		return nil, nil, err
 	}

@@ -74,7 +74,7 @@ func TestTerminationWaitsForProviderOutsideOriginalGroup(t *testing.T) {
 	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &out}); err != nil {
 		t.Fatal(err)
 	}
-	var result inspectResult
+	var result InspectResult
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +130,10 @@ func TestMissingStartedCaptureIsRetrievalFailure(t *testing.T) {
 	}
 }
 
-func TestMCPCancellationFailureIsNotATerminalSuccess(t *testing.T) {
+func TestCancellationFailureIsNotATerminalSuccess(t *testing.T) {
 	// A missing Docker executable leaves the isolated worker unconfirmed.
 	t.Setenv("PATH", t.TempDir())
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	session := newMCPTestSession(t, newMCPTestTools(root))
 	now := time.Now().UTC()
 	for _, state := range []string{dispatchStateCancelled, dispatchStateFailed} {
 		run, _ := newWaitTestRun(t, root)
@@ -147,7 +146,6 @@ func TestMCPCancellationFailureIsNotATerminalSuccess(t *testing.T) {
 		if got := decodeResultJSON(t, out.Bytes()); got.State != state || got.TerminationConfirmed {
 			t.Fatalf("CLI cancel result = %+v, want unconfirmed %s", got, state)
 		}
-		requireToolError(t, callMCPTool(t, session, ToolCancel, selectorInput{InvocationID: run.Record.ID}), ExitTargetFailure)
 	}
 }
 

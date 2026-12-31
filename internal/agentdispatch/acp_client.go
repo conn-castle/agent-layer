@@ -51,6 +51,7 @@ const (
 	acpGrokMCPStatusMethod    = "_x.ai/mcp/server_status"
 	jsonMCPServersKey         = "mcpServers"
 	jsonPromptKey             = "prompt"
+	modelParameter            = "model"
 	jsonCommandKey            = "command"
 	jsonOutcomeKey            = "outcome"
 )

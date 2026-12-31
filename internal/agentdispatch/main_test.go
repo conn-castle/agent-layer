@@ -8,17 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
-	"github.com/conn-castle/agent-layer/internal/clients"
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -52,14 +50,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AL_TEST_ISOLATED_BRIDGE") == "1" {
 		os.Exit(runTestIsolatedBridge(os.Args[1:]))
 	}
-	_ = os.Unsetenv(clients.EnvDispatchActive)
-	_ = os.Unsetenv(clients.EnvDispatchMaxDepth)
-	_ = os.Unsetenv(config.EnvBenchmarkWorkspace)
-	_ = os.Unsetenv(config.EnvBenchmarkDispatchTargets)
-	path, shadowRoot, err := hideProviders(os.Getenv("PATH"))
-	if err == nil {
-		err = os.Setenv("PATH", path)
+	var providers []string
+	for _, target := range targetRegistry() {
+		providers = append(providers, target.Binary)
 	}
+	cleanup, err := dispatchtest.Isolate(providers...)
 	var sessionMCPRTRoot string
 	if err == nil {
 		sessionMCPRTRoot, err = createIsolatedSessionMCPRuntimeRoot()
@@ -81,9 +76,7 @@ func TestMain(m *testing.M) {
 	if sessionMCPRTRoot != "" {
 		err = errors.Join(err, os.RemoveAll(sessionMCPRTRoot)) // #nosec G703 -- sessionMCPRTRoot is the temporary directory this TestMain created.
 	}
-	if shadowRoot != "" {
-		err = errors.Join(err, os.RemoveAll(shadowRoot)) // #nosec G703 -- shadowRoot is the temporary directory this TestMain created.
-	}
+	err = errors.Join(err, cleanup())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		code = 1
@@ -197,47 +190,6 @@ func runTestIsolatedBridge(args []string) int {
 		ProxyListenAddr: "127.0.0.1:0",
 	}
 	return isolatedbridge.Serve(context.Background(), cfg, &isolatedbridge.Stdio{ReadCloser: os.Stdin, WriteCloser: os.Stdout}, os.Stderr)
-}
-
-// hideProviders replaces every PATH entry that contains a dispatch provider
-// binary with a shadow directory linking everything else in it, so system
-// tools that share a directory with a provider stay reachable. Tests install
-// stub providers in their own directories instead.
-func hideProviders(path string) (string, string, error) {
-	providers := map[string]bool{}
-	for _, target := range targetRegistry() {
-		providers[target.Binary] = true
-	}
-	shadowRoot := ""
-	dirs := filepath.SplitList(path)
-	for i, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil || !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return providers[entry.Name()] }) {
-			continue
-		}
-		if shadowRoot == "" {
-			if shadowRoot, err = os.MkdirTemp("", "agentdispatch-path-"); err != nil {
-				return "", "", err
-			}
-		}
-		source, err := filepath.Abs(dir)
-		if err != nil {
-			return "", shadowRoot, err
-		}
-		shadow := filepath.Join(shadowRoot, strconv.Itoa(i))
-		if err := os.Mkdir(shadow, 0o700); err != nil {
-			return "", shadowRoot, err
-		}
-		for _, entry := range entries {
-			if !providers[entry.Name()] {
-				if err := os.Symlink(filepath.Join(source, entry.Name()), filepath.Join(shadow, entry.Name())); err != nil {
-					return "", shadowRoot, err
-				}
-			}
-		}
-		dirs[i] = shadow
-	}
-	return strings.Join(dirs, string(os.PathListSeparator)), shadowRoot, nil
 }
 
 // reapDetachedWorkers reports leaks and cleans them up before TestMain removes

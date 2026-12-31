@@ -214,7 +214,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 			Context: ctx, Root: root, WorkDir: root, Handle: handle, Reservation: &selector, Prompt: prompt,
 			Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
 			VersionLookup: supportedVersionsLookup,
-			beforeProvider: func(ctx context.Context, _ string) (func(), error) {
+			BeforeProvider: func(ctx context.Context, _ string) (func(), error) {
 				if arrived.Add(1) == concurrent {
 					close(ready)
 				}
@@ -841,7 +841,7 @@ func TestPendingContinuationReservationProtectedFromRetentionPruning(t *testing.
 func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	options, err := buildOptions(OptionsRequest{
+	options, err := BuildOptions(OptionsRequest{
 		Root: root, Env: []string{"DOCKER_HOST=tcp://docker.example:2375"}, LookPath: alwaysFound,
 		VersionLookup: supportedVersionsLookup,
 	})
@@ -869,24 +869,13 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 	}
 	checkIsolated(options.Agents)
 
-	// MCP dispatch_options omits CLI-only reservations.
-	session := newMCPTestSession(t, newMCPTestTools(root))
-	result := callMCPTool(t, session, ToolOptions, map[string]any{})
-	if result.IsError {
-		t.Fatalf("dispatch_options failed: %s", toolResultText(result))
+	// Servers omit CLI-only reservations and sandboxes.
+	served, err := BuildOptions(OptionsRequest{Root: root, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, OmitCLIOnly: true})
+	mustNoErr(t, err)
+	if served.Reservations != nil || served.Sandboxes != nil {
+		t.Fatalf("server options unexpectedly included CLI-only reservations or sandboxes: %+v", served)
 	}
-	data, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mcpOptions OptionsResponse
-	if err := json.Unmarshal(data, &mcpOptions); err != nil {
-		t.Fatal(err)
-	}
-	if mcpOptions.Reservations != nil || mcpOptions.Sandboxes != nil || strings.Contains(string(data), "sandbox") {
-		t.Fatalf("MCP dispatch_options unexpectedly included CLI-only reservations or sandboxes: %s", data)
-	}
-	checkIsolated(mcpOptions.Agents)
+	checkIsolated(served.Agents)
 }
 
 func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.T) {
@@ -1637,7 +1626,7 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 			Root: root, WorkDir: root, Handle: session.Name, Prompt: "Ordinary",
 			Env: []string{}, LookPath: alwaysFound,
 			VersionLookup: supportedVersionsLookup,
-			beforeProvider: func(context.Context, string) (func(), error) {
+			BeforeProvider: func(context.Context, string) (func(), error) {
 				// Simulate a continuation reservation landing after pre-check and before claimConversationWithMaxDepth.
 				reserved = reserveContinuationInTest(t, root, session.Name)
 				return func() {}, nil
@@ -1661,7 +1650,7 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 			Root: root, WorkDir: root, Handle: session.Name, Prompt: "Stale ordinary",
 			Env: []string{}, LookPath: alwaysFound,
 			VersionLookup: supportedVersionsLookup,
-			beforeProvider: func(context.Context, string) (func(), error) {
+			BeforeProvider: func(context.Context, string) (func(), error) {
 				// Complete a reserved continuation after pre-check and before claimConversationWithMaxDepth.
 				res := reserveContinuationInTest(t, root, session.Name)
 				if err := Continue(ContinueOptions{

@@ -202,8 +202,8 @@ type StartOptions struct {
 	launchWorker  workerLauncher
 	namePool      *dispatchNamePool
 	writeSpec     sessionmcp.DefinitionWriter
-	// beforeProvider holds an optional credential barrier through publication.
-	beforeProvider func(context.Context, string) (func(), error)
+	// BeforeProvider holds an optional credential barrier through publication.
+	BeforeProvider func(context.Context, string) (func(), error)
 }
 
 // ReserveOptions configures one reservation of a not-yet-started conversation
@@ -241,7 +241,7 @@ type ContinueOptions struct {
 	LookPath       func(string) (string, error)
 	VersionLookup  func(path string, agent string) (string, error)
 	launchWorker   workerLauncher
-	beforeProvider func(context.Context, string) (func(), error)
+	BeforeProvider func(context.Context, string) (func(), error)
 }
 
 // Result is the provider-agnostic public response shared by every Agent
@@ -355,8 +355,8 @@ type OptionsRequest struct {
 	// Cleanup permits prompt catalog responses in a long-lived owner, which
 	// must join cleanup before shutdown or another authenticated operation.
 	Cleanup *agentoptions.DiscoveryCleanup
-	// fromMCP omits CLI-only options and the Docker probe.
-	fromMCP bool
+	// OmitCLIOnly omits CLI-only options and the Docker probe.
+	OmitCLIOnly bool
 }
 
 // CommandFactory creates a command for a target adapter.
