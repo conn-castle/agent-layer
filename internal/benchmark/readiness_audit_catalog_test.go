@@ -2,11 +2,9 @@ package benchmark
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,21 +26,14 @@ func writeAuditCatalogFixture(t *testing.T, checkout string, tasks ...string) {
 	for _, task := range tasks {
 		writeReadinessTaskFixture(t, checkout, task, auditTaskImage(task), "#!/bin/bash\nrun-tests\n")
 		for _, name := range []string{taskInstructionFile, taskPreArtifactsFile} {
-			if err := os.WriteFile(filepath.Join(root, task, name), []byte(name+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, filepath.Join(root, task, name), []byte(name+"\n"), 0o600)
 		}
 		manifest.Tasks = append(manifest.Tasks, struct {
 			ID string `json:"task_id"`
 		}{ID: task})
 	}
-	data, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, taskCatalogManifestFile), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	data := mustMarshalJSON(t, manifest)
+	mustWriteFile(t, filepath.Join(root, taskCatalogManifestFile), data, 0o600)
 }
 
 func auditTaskImage(task string) string {
@@ -155,9 +146,7 @@ func TestReadinessAuditReportsStaticFailuresBeforeAnyDockerWork(t *testing.T) {
 	t.Parallel()
 	repository, checkout := t.TempDir(), t.TempDir()
 	writeAuditCatalogFixture(t, checkout, "first-task", "second-task")
-	if err := os.Remove(filepath.Join(checkout, "tasks", "second-task", taskInstructionFile)); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(checkout, "tasks", "second-task", taskInstructionFile))
 	var readinessRuns int
 	r := readinessForCheckout(checkout, auditContractsFixture("first-task", "second-task"),
 		func(context.Context, ...string) ([]byte, error) {

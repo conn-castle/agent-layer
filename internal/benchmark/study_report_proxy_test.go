@@ -108,10 +108,7 @@ func TestStudyReportPublishedProxyAllowsZeroTaskVariance(t *testing.T) {
 
 func TestStudyReportMismatchWarningsAppearInJSONAndHTML(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
-	sol, medium, err := ParseModelSelection("sol:medium")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sol, medium := mustParseModel(t, "sol:medium")
 	report := twoArmStudyReport(t, selection, map[string][]float64{
 		"first-task":  {.8},
 		"second-task": {.4},
@@ -159,10 +156,7 @@ func TestStudyReportMismatchWarningsAppearInJSONAndHTML(t *testing.T) {
 func TestStudyReportPublishedProxyKeepsHolmFamily(t *testing.T) {
 	selection := matrixSelectionFixtureV3(.04)
 	root := t.TempDir()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	tasks := []benchmarkPlanTask{{ID: "first-task", RepetitionsPerArm: 1}, {ID: "second-task", RepetitionsPerArm: 1}}
 	checksums := map[string]string{"first-task": "first-checksum", "second-task": "second-checksum"}
 	arms := []matrixArm{
@@ -359,10 +353,7 @@ func independentPublishedMoments(left, right []StudyTaskReport) pairwiseMoments 
 func twoArmStudyReport(t *testing.T, selection matrixSelection, leftScores, rightScores map[string][]float64, rightModel Model, rightEffort string) StudyReport {
 	t.Helper()
 	root := t.TempDir()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "luna:low")
 	if rightModel.PublishedIdentifier == "" {
 		rightModel, rightEffort = model, effort
 	}
@@ -420,10 +411,7 @@ func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
 	if selection.SchemaVersion != matrixSelectionSchemaVersion {
 		t.Fatalf("selection schema = %d", selection.SchemaVersion)
 	}
-	raw, err := os.ReadFile(filepath.Join(studyDir, "study-manifest.json")) // #nosec G304 -- local optional study snapshot.
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := mustReadFile(t, filepath.Join(studyDir, "study-manifest.json"))
 	var manifest struct {
 		StudyID                   string            `json:"study_id"`
 		TaskChecksums             map[string]string `json:"task_checksums"`
@@ -437,10 +425,7 @@ func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	model, effort, err := ParseModelSelection("grok-4.6:low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, "grok-4.6:low")
 	tasks := make([]benchmarkPlanTask, 0, len(selection.Tasks))
 	for _, task := range selection.Tasks {
 		tasks = append(tasks, benchmarkPlanTask{ID: task.ID, RepetitionsPerArm: task.Repetitions})
@@ -466,9 +451,7 @@ func TestCastleForgeGrok46PublishedProxyReport(t *testing.T) {
 		})
 	}
 	outDir := filepath.Join(filepath.Dir(studyDir), "generated-report")
-	if err := os.MkdirAll(outDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, outDir)
 	report, jsonPath, htmlPath, err := buildStudyReport(preparedStudy{
 		selection: selection, selectionID: selectionID, studyID: manifest.StudyID,
 		experiments: experiments,

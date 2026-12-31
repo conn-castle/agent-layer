@@ -55,9 +55,7 @@ func TestIncompleteResultRequiresAdapterProviderCheckpoint(t *testing.T) {
 		"agent_result": map[string]any{"cost_usd": .25},
 	}
 	data, _ := json.Marshal(provider)
-	if err := os.WriteFile(filepath.Join(agentDir, providerCheckpointFile), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(agentDir, providerCheckpointFile), data, 0o600)
 	if !replayableVerifierFailure(agentDir, nil, checkpoint) {
 		t.Fatal("adapter clean-completion checkpoint was rejected")
 	}
@@ -70,9 +68,7 @@ func TestInterruptedVerifierWithNullResultReplaysFromProviderCheckpoint(t *testi
 		"schema": "agent-layer-provider-checkpoint-v1", "completed_at": completedAt,
 		"agent_result": map[string]any{"cost_usd": .25},
 	})
-	if err := os.WriteFile(filepath.Join(agentDir, providerCheckpointFile), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(agentDir, providerCheckpointFile), data, 0o600)
 	result := pierTaskResult{VerifierExecution: &struct {
 		StartedAt  time.Time `json:"started_at"`
 		FinishedAt time.Time `json:"finished_at"`
@@ -91,31 +87,21 @@ func retainedGrokStageFixture(t *testing.T, request ExecutionRequest) string {
 	stage := writePierStage(t, request.TaskChecksum, .5, 0)
 	rewriteReplayProvider(t, stage, adapterGrok)
 	path := filepath.Join(stage, "jobs", "one", "agent", "grok.jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	stream := `{"type":"usage","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":1}}` + "\n" +
 		`{"type":"end","sessionId":"retained-session","stopReason":"end_turn","total_cost_usd":0.25}` + "\n"
-	if err := os.WriteFile(path, []byte(stream), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, path, []byte(stream), 0o600)
 	return stage
 }
 
 func TestRetainedProviderEvidenceRequiresCompleteCostAndAcceptsEmptyPatch(t *testing.T) {
-	model, effort, err := ParseModelSelection(modelGrok45 + ":low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, modelGrok45+":low")
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum", Model: model, Effort: effort, Arm: ArmBaseline}
 	stage := retainedGrokStageFixture(t, request)
 	patch, agent, raw, err := retainedProviderEvidence(stage, request)
 	if err != nil || raw == nil || filepath.Base(patch) != "model.patch" || filepath.Base(agent) != "agent" {
 		t.Fatalf("retained provider evidence = patch=%q agent=%q raw=%#v err=%v", patch, agent, raw, err)
 	}
-	if err := os.Remove(filepath.Join(agent, "grok.jsonl")); err != nil {
-		t.Fatal(err)
-	}
+	mustRemove(t, filepath.Join(agent, "grok.jsonl"))
 	if _, _, _, err := retainedProviderEvidence(stage, request); err == nil || !strings.Contains(err.Error(), "no grok provider usage evidence") {
 		t.Fatalf("incomplete retained provider evidence = %v", err)
 	}
@@ -124,9 +110,7 @@ func TestRetainedProviderEvidenceRequiresCompleteCostAndAcceptsEmptyPatch(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(patch, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, patch, nil, 0o600)
 	// An agent that completed without committing produces an empty patch. That
 	// is valid provider output, not missing evidence.
 	if patch, _, _, err := retainedProviderEvidence(stage, request); err != nil || filepath.Base(patch) != "model.patch" {
@@ -135,10 +119,7 @@ func TestRetainedProviderEvidenceRequiresCompleteCostAndAcceptsEmptyPatch(t *tes
 }
 
 func TestSanitizationPreservesExactReplayPatchAndExcludesItFromEvidence(t *testing.T) {
-	model, effort, err := ParseModelSelection(modelGrok45 + ":low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, modelGrok45+":low")
 	request := ExecutionRequest{
 		RepoRoot: t.TempDir(), EvidenceDir: t.TempDir(), EventID: "event", Attempt: 1,
 		Task: "example-task", TaskChecksum: "task-checksum", Model: model, Effort: effort, Arm: ArmBaseline,
@@ -146,9 +127,7 @@ func TestSanitizationPreservesExactReplayPatchAndExcludesItFromEvidence(t *testi
 	stage := retainedGrokStageFixture(t, request)
 	evidencePatch := filepath.Join(stage, "jobs", "one", "artifacts", "model.patch")
 	exact := []byte("diff --git a/notes.txt b/notes.txt\n+checkout lives at " + request.RepoRoot + "\n")
-	if err := os.WriteFile(evidencePatch, exact, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, evidencePatch, exact, 0o600)
 	for pass := 0; pass < 2; pass++ {
 		if err := sanitizePierArtifacts(request, stage); err != nil {
 			t.Fatal(err)
@@ -167,29 +146,21 @@ func TestSanitizationPreservesExactReplayPatchAndExcludesItFromEvidence(t *testi
 		t.Fatalf("without the required submission digest, replay returned %v", err)
 	}
 	digest := filepath.Join(stage, "jobs", "one", "agent", submissionDigestFile)
-	if err := os.WriteFile(digest, []byte(digestBytes(exact)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, digest, []byte(digestBytes(exact)+"\n"), 0o600)
 	if patch, _, _, err := retainedProviderEvidence(stage, request); err != nil || patch != preserved {
 		t.Fatalf("replay input = %q, want exact copy %q: %v", patch, preserved, err)
 	}
 	if err := promoteSanitizedPierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
 	if _, err := os.Stat(filepath.Join(destination, replayInputDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unsanitized replay input was promoted into study evidence: %v", err)
 	}
 }
 
 func TestMergeRetainedProviderEvidenceKeepsOriginalAgentAndReplayVerifier(t *testing.T) {
-	model, effort, err := ParseModelSelection(modelGrok45 + ":low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, modelGrok45+":low")
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum", Model: model, Effort: effort, Arm: ArmBaseline}
 	originalStage := retainedGrokStageFixture(t, request)
 	originalResultPath, err := findPierResultPath(originalStage, request)
@@ -203,9 +174,7 @@ func TestMergeRetainedProviderEvidenceKeepsOriginalAgentAndReplayVerifier(t *tes
 	}
 	originalDocument["future_pier_field"] = json.RawMessage(`{"preserved":true}`)
 	data, _ = json.Marshal(originalDocument)
-	if err := os.WriteFile(originalResultPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, originalResultPath, data, 0o600)
 	patch, agent, original, err := retainedProviderEvidence(originalStage, request)
 	if err != nil {
 		t.Fatal(err)
@@ -238,10 +207,7 @@ func TestMergeRetainedProviderEvidenceKeepsOriginalAgentAndReplayVerifier(t *tes
 }
 
 func TestMergeRetainedProviderEvidenceFillsMissingFinishTimeFromReplay(t *testing.T) {
-	model, effort, err := ParseModelSelection(modelGrok45 + ":low")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, modelGrok45+":low")
 	request := ExecutionRequest{Task: "example-task", TaskChecksum: "task-checksum", Model: model, Effort: effort, Arm: ArmBaseline}
 	originalStage := retainedGrokStageFixture(t, request)
 	originalResultPath, err := findPierResultPath(originalStage, request)
@@ -255,9 +221,7 @@ func TestMergeRetainedProviderEvidenceFillsMissingFinishTimeFromReplay(t *testin
 	}
 	delete(originalDocument, "finished_at")
 	data, _ = json.Marshal(originalDocument)
-	if err := os.WriteFile(originalResultPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, originalResultPath, data, 0o600)
 	patch, agent, original, err := retainedProviderEvidence(originalStage, request)
 	if err != nil || original == nil || !original.FinishedAt.IsZero() {
 		t.Fatalf("retained evidence = %#v, %v", original, err)
@@ -285,16 +249,12 @@ func TestFindPierResultPathIgnoresAggregateJobResult(t *testing.T) {
 	stage := writePierStage(t, request.TaskChecksum, .5, 0)
 	jobRoot := filepath.Join(stage, "jobs", "one")
 	trialRoot := filepath.Join(jobRoot, "example-task__Abc1234")
-	if err := os.MkdirAll(trialRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, trialRoot)
 	trialResult := filepath.Join(trialRoot, "result.json")
 	if err := os.Rename(filepath.Join(jobRoot, "result.json"), trialResult); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(jobRoot, "result.json"), []byte(`{"stats":{"n_errored_trials":1}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, filepath.Join(jobRoot, "result.json"), []byte(`{"stats":{"n_errored_trials":1}}`), 0o600)
 
 	found, err := findPierResultPath(stage, request)
 	if err != nil || found != trialResult {
@@ -308,14 +268,8 @@ func TestVerifierReplayProvenanceIsRecordedOnCanonicalReceipt(t *testing.T) {
 	if err := writePierExecutionReceipt(request, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	destination, err := artifactDestination(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt pierExecutionReceipt
-	if err := readStudyJSON(filepath.Join(destination, "execution-receipt.json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
+	destination := mustArtifactDestination(t, request)
+	receipt := mustReadStudyJSON[pierExecutionReceipt](t, filepath.Join(destination, "execution-receipt.json"))
 	if !receipt.VerifierReplayed {
 		t.Fatalf("verifier replay provenance omitted: %#v", receipt)
 	}
@@ -334,10 +288,7 @@ func TestSanitizationRedactsCredentialsFromOtherProviderArtifacts(t *testing.T) 
 	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(artifact) // #nosec G304 -- artifact is beneath the test-owned temporary directory.
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustReadFile(t, artifact)
 	for _, token := range tokens {
 		if bytes.Contains(data, []byte(token)) {
 			t.Fatal("credential leaked into retained benchmark evidence")
@@ -354,9 +305,7 @@ func TestSanitizationFailsOnUnreadableCredentialFile(t *testing.T) {
 	// A directory at a credential path makes os.ReadFile fail with a
 	// non-NotExist error. Sanitization must fail loud rather than continue
 	// without those secrets and retain unredacted credentials in artifacts.
-	if err := os.MkdirAll(filepath.Join(repo, ".codex", "auth.json"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Join(repo, ".codex", "auth.json"))
 	if err := sanitizePierArtifacts(ExecutionRequest{RepoRoot: repo}, stage); !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), "read credential file for artifact sanitization") {
 		t.Fatalf("sanitization error = %v, want credential read failure", err)
 	}

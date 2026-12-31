@@ -57,9 +57,7 @@ func TestStudyReadPrefersPreexistingValidCanonicalRecordForEligibleLegacyEvidenc
 	}
 	writeCanonicalStudyResult(t, path, corrected)
 	featureReport := filepath.Join(filepath.Dir(path), "artifacts", raw.EventID, "jobs", raw.EventID, "task", "verifier", "reports", "new_ctrf.json")
-	if err := os.WriteFile(featureReport, []byte("not JSON"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, featureReport, []byte("not JSON"), 0o600)
 	second, err := readStudyResult(path, obsidianAutoTOCTask, 1, obsidianAutoTOCChecksum, "env-1", arm)
 	if err != nil {
 		t.Fatal(err)
@@ -113,18 +111,16 @@ func TestHistoricalCanonicalMatrixReusePromotesCorrectedResultIntoStudyReport(t 
 
 	source, _ := writeStudyEvidenceAt(t, repository, "matrices", obsidianAutoTOCTask, obsidianAutoTOCChecksum, true)
 	// Historical arms could omit agent_timeout_multiplier entirely.
-	if err := writeJSON(filepath.Join(source.StateDir, "manifest.json"), map[string]any{
+	mustWriteJSON(t, filepath.Join(source.StateDir, "manifest.json"), map[string]any{
 		"schema_version": matrixManifestSchema, "selection_id": selectionID, "mode": source.Mode,
 		"model": source.Loaded.Model.PublishedIdentifier, "reasoning": source.Loaded.Effort,
 		"task_checksums": checksums, "repetitions": repetitionsForTasks(tasks),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	destination := source
 	destination.ID = "recovered-study-arm"
 	destination.Label = "Recovered study"
-	destination.StateDir = filepath.Join(repository, ".agent-layer", "state", "benchmarks", "deepswe", "studies", "new-study", "arms", destination.ID)
+	destination.StateDir = deepSWEStatePath(repository, "studies", "new-study", "arms", destination.ID)
 	if err := ensureStudyArmManifest(selectionID, tasks, checksums, &destination); err != nil {
 		t.Fatal(err)
 	}
@@ -177,11 +173,8 @@ func writeStudyEvidence(t *testing.T, evidenceRoot, task, checksum string, repor
 
 func writeStudyEvidenceAt(t *testing.T, root, evidenceRoot, task, checksum string, reports bool) (matrixArm, string) {
 	t.Helper()
-	model, effort, err := ParseModelSelection("luna:low")
-	if err != nil {
-		t.Fatal(err)
-	}
-	arm := matrixArm{Mode: ArmBaseline, StateDir: filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", evidenceRoot, "selection", "arms", "arm"), Loaded: loadedBenchmarkPlan{Model: model, Effort: effort}}
+	model, effort := mustParseModel(t, "luna:low")
+	arm := matrixArm{Mode: ArmBaseline, StateDir: deepSWEStatePath(root, evidenceRoot, "selection", "arms", "arm"), Loaded: loadedBenchmarkPlan{Model: model, Effort: effort}}
 	path := armResultPath(arm.StateDir, task, 1)
 	result := correctionTestResult()
 	result.Task, result.TaskChecksum = task, checksum
@@ -191,13 +184,9 @@ func writeStudyEvidenceAt(t *testing.T, root, evidenceRoot, task, checksum strin
 	result.PublishedModel = model.PublishedIdentifier
 	result.RuntimeModel = model.RuntimeIdentifier
 	result.ReasoningEffort = effort
-	if err := writeJSON(path, result); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, path, result)
 	receipt := pierExecutionReceipt{SchemaVersion: pierExecutionReceiptSchema, EventID: result.EventID, Attempt: 1, Task: result.Task, TaskChecksum: result.TaskChecksum, EnvironmentIdentity: result.EnvironmentIdentity, Arm: arm.Mode, RuntimeModel: model.RuntimeIdentifier, ReasoningEffort: effort, CompletedAt: time.Now().UTC(), Succeeded: true, CleanupSucceeded: true}
-	if err := writeJSON(filepath.Join(filepath.Dir(path), "artifacts", result.EventID, "execution-receipt.json"), receipt); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, filepath.Join(filepath.Dir(path), "artifacts", result.EventID, "execution-receipt.json"), receipt)
 	if reports {
 		writeStudyCorrectionReports(t, path, result.EventID,
 			completeStudyCorrectionGradedTests(
@@ -215,10 +204,7 @@ func writeStudyEvidenceAt(t *testing.T, root, evidenceRoot, task, checksum strin
 
 func readStoredStudyResult(t *testing.T, path string) AttemptResult {
 	t.Helper()
-	data, err := os.ReadFile(path) // #nosec G304 -- path is a test-owned temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustReadFile(t, path)
 	var result AttemptResult
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
@@ -228,16 +214,11 @@ func readStoredStudyResult(t *testing.T, path string) AttemptResult {
 
 func writeCanonicalStudyResult(t *testing.T, resultPath string, corrected AttemptResult) {
 	t.Helper()
-	data, err := os.ReadFile(resultPath) // #nosec G304 -- resultPath is a test-owned temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeJSON(canonicalResultPath(resultPath), canonicalAttemptResult{
+	data := mustReadFile(t, resultPath)
+	mustWriteJSON(t, canonicalResultPath(resultPath), canonicalAttemptResult{
 		SchemaVersion: canonicalResultSchema, CorrectionID: obsidianCorrectionID,
 		SourceResultSHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Result: corrected,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 }
 
 func correctionTestResult() AttemptResult {
@@ -257,16 +238,9 @@ func completeStudyCorrectionGradedTests(f2pTests ...map[string]string) []map[str
 func writeStudyCorrectionReports(t *testing.T, resultPath, eventID string, gradedTests, featureTests []map[string]string) {
 	t.Helper()
 	verifier := filepath.Join(filepath.Dir(resultPath), "artifacts", eventID, "jobs", eventID, "task", "verifier")
-	if err := os.MkdirAll(filepath.Join(verifier, "reports"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustMkdirAll(t, filepath.Join(verifier, "reports"))
 	for path, tests := range map[string][]map[string]string{filepath.Join(verifier, "ctrf.json"): gradedTests, filepath.Join(verifier, "reports", "new_ctrf.json"): featureTests} {
-		data, err := json.Marshal(map[string]any{"results": map[string]any{"tests": tests}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		data := mustMarshalJSON(t, map[string]any{"results": map[string]any{"tests": tests}})
+		mustWriteFile(t, path, data, 0o600)
 	}
 }

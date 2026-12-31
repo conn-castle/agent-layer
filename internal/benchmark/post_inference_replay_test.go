@@ -44,14 +44,9 @@ func writeRetainedGrokExecution(t *testing.T, request ExecutionRequest) {
 	stage := writePierStage(t, request.TaskChecksum, .8, replayGrokCellCostUSD)
 	rewriteReplayProvider(t, stage, adapterGrok)
 	streamPath := filepath.Join(stage, "jobs", "one", "agent", "grok.jsonl")
-	if err := os.MkdirAll(filepath.Dir(streamPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	stream := `{"type":"usage","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":10,"cache_creation_input_tokens":0,"reasoning_tokens":5}}` + "\n" +
 		`{"type":"end","sessionId":"` + request.EventID + `","stopReason":"end_turn","total_cost_usd":` + strconv.FormatFloat(replayGrokCellCostUSD, 'f', -1, 64) + `}` + "\n"
-	if err := os.WriteFile(streamPath, []byte(stream), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, streamPath, []byte(stream), 0o600)
 	if err := promoteSanitizedPierArtifacts(request, stage); err != nil {
 		t.Fatal(err)
 	}
@@ -69,18 +64,13 @@ func (executor *postInferenceReplayExecutor) callCount() int {
 func rewriteReplayProvider(t *testing.T, stage, provider string) {
 	t.Helper()
 	path := filepath.Join(stage, "jobs", "one", "result.json")
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed path beneath a test-owned stage.
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustReadFile(t, path)
 	var result map[string]any
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
 	result["agent_info"] = map[string]any{"model_info": map[string]any{"provider": provider}}
-	if err := writeJSON(path, result); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteJSON(t, path, result)
 }
 
 func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *testing.T) {
@@ -101,18 +91,12 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifestPath := filepath.Join(root, ".agent-layer", "state", "benchmarks", "deepswe", "studies", dry.StudyID, "study-manifest.json")
-	var manifest immutableStudyManifest
-	if err := readStudyJSON(manifestPath, &manifest); err != nil {
-		t.Fatal(err)
-	}
+	manifestPath := deepSWEStatePath(root, "studies", dry.StudyID, "study-manifest.json")
+	manifest := mustReadStudyJSON[immutableStudyManifest](t, manifestPath)
 	if len(manifest.Arms) != 1 {
 		t.Fatalf("fixture replay study arms=%#v", manifest.Arms)
 	}
-	model, effort, err := ParseModelSelection(modelGrok45 + ":minimal")
-	if err != nil {
-		t.Fatal(err)
-	}
+	model, effort := mustParseModel(t, modelGrok45+":minimal")
 	evidenceDir := filepath.Join(filepath.Dir(manifestPath), "arms", manifest.Arms[0].ID)
 	for index, task := range []string{"first-task", "second-task"} {
 		writeRetainedGrokExecution(t, ExecutionRequest{
@@ -144,18 +128,12 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 			t.Fatalf("fixture replay report %q: info=%v err=%v", path, info, statErr)
 		}
 	}
-	var report StudyReport
-	if err := readStudyJSON(outcome.JSONPath, &report); err != nil {
-		t.Fatal(err)
-	}
+	report := mustReadStudyJSON[StudyReport](t, outcome.JSONPath)
 	if report.StudyID != outcome.StudyID || len(report.Experiments) != 1 ||
 		report.Experiments[0].CompletedCells != 2 || math.Abs(report.Experiments[0].ObservedCost.Midpoint-wantCost) > 1e-12 {
 		t.Fatalf("fixture replay report=%#v", report)
 	}
-	html, err := os.ReadFile(outcome.HTMLPath) // #nosec G304 -- path returned by the test-owned study.
-	if err != nil {
-		t.Fatal(err)
-	}
+	html := mustReadFile(t, outcome.HTMLPath)
 	if !strings.Contains(string(html), "Download canonical report.json") {
 		t.Fatal("fixture replay HTML omitted the canonical report link")
 	}
@@ -166,10 +144,7 @@ func TestSuccessfulGrokInferenceReplayCompletesAndCachesThePostRunPipeline(t *te
 		t.Fatalf("fixture replay normalized results=%#v err=%v", results, err)
 	}
 	for _, path := range results {
-		var result AttemptResult
-		if err := readStudyJSON(path, &result); err != nil {
-			t.Fatal(err)
-		}
+		result := mustReadStudyJSON[AttemptResult](t, path)
 		if result.Provider != adapterGrok || result.CostKind != costKindProviderTotal || result.InvocationCount != 1 ||
 			result.CostUSD == nil || math.Abs(*result.CostUSD-replayGrokCellCostUSD) > 1e-12 {
 			t.Fatalf("fixture replay normalized result=%#v", result)

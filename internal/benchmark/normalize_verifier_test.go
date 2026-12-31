@@ -2,7 +2,6 @@ package benchmark
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,12 +12,7 @@ import (
 func writeVerifierStageFile(t *testing.T, stage string, relativePath string, content string) {
 	t.Helper()
 	fullPath := filepath.Join(stage, relativePath)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(fullPath, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, fullPath, []byte(content), 0o600)
 }
 
 func buildOutputEvents(outputs ...string) string {
@@ -142,9 +136,7 @@ func TestCodexWebSearchDetection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "rollout.jsonl")
 			content := strings.Join(append(append([]string{}, baseLines...), tc.line), "\n") + "\n"
-			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustWriteFile(t, path, []byte(content), 0o600)
 			usage, err := parseCodexSessionCost(path, table)
 			if err != nil {
 				t.Fatal(err)
