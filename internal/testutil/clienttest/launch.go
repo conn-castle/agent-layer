@@ -45,6 +45,7 @@ func MissingBinary(t *testing.T, launch launcher, root string, want ...string) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
 	err := launch(&config.ProjectConfig{Root: root}, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)})
+	require.Error(t, err)
 	for _, text := range want {
 		require.ErrorContains(t, err, text)
 	}

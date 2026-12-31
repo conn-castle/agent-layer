@@ -180,7 +180,7 @@ func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
 	binDir := t.TempDir()
 	stub := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nIFS= read -r body < \"$2\"\nprintf '%%s' \"$body\" > %q\n", filepath.Join(outDir, "argv.txt"), filepath.Join(outDir, "merged.json"))
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "agy"), []byte(stub), 0o700)) // #nosec G306 -- executable test fixture.
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", binDir)
 	require.NoError(t, launchWithDeps(cfg, nil, []string{"PATH=" + os.Getenv("PATH"), "AL_ANTIGRAVITY_API_KEY=key-gemini"}, []string{"--settings", settingsFile}, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}))
 	argvRaw, err := os.ReadFile(filepath.Join(outDir, "argv.txt")) // #nosec G304 -- test-owned fixture output.
 	require.NoError(t, err)
