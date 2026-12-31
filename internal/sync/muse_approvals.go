@@ -37,11 +37,11 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 	path := filepath.Join(workspaceRoot, projection.MuseHooksPath)
 	herdROwned := false
 	receiptPath := filepath.Join(workspaceRoot, projection.MusePolicyReceiptPath)
-	_, receiptErr := sys.Lstat(receiptPath)
-	if receiptErr != nil && !os.IsNotExist(receiptErr) {
-		return musePolicyReceiptReadError(receiptPath, receiptErr)
+	receipt, err := musepolicy.ReadReceipt(receiptPath)
+	if err != nil {
+		return err
 	}
-	if !enabled && os.IsNotExist(receiptErr) {
+	if !enabled && receipt == nil {
 		data, err := readCleanupFile(sys, workspaceRoot, path)
 		if err != nil {
 			return err
@@ -52,10 +52,6 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 				return nil
 			}
 		}
-	}
-	receipt, err := readMusePolicyReceipt(sys, receiptPath)
-	if err != nil {
-		return err
 	}
 	document, err := readJSONObjectFile(sys, path, "Muse hooks")
 	if err != nil {
@@ -122,7 +118,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 			return fmt.Errorf("resolve Muse approval policy directory: %w", err)
 		}
 	}
-	target, targetErr := musePolicyRetirementDirectory(receipt, canonical)
+	target, targetErr := receipt.RetirementDirectory(canonical)
 	if targetErr != nil {
 		if !enabled {
 			return fmt.Errorf("invalid Agent Layer Muse policy ownership receipt %s: %w", receiptPath, targetErr)
@@ -144,7 +140,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 	switch {
 	case enabled:
 		// Persist ownership before adding rules: a later failure remains recoverable.
-		if err := writeMusePolicyReceipt(sys, receiptPath, nativeDir, canonical); err != nil {
+		if err := musepolicy.WriteReceipt(receiptPath, nativeDir, canonical); err != nil {
 			return err
 		}
 		var commands []string

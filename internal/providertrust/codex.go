@@ -10,6 +10,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -202,18 +203,19 @@ func CodexHomeTargetsMain(configRoot, workspaceRoot string, env []string, projec
 // inspects a different home than the one Codex starts with. Relative CODEX_HOME
 // values resolve from the process working directory, exactly as at launch.
 func effectiveCodexHome(configRoot, workspaceRoot string, env []string, projectEnv map[string]string, cfg config.CodexConfig) string {
-	// BuildEnv lets a non-empty process value win and fills a missing or empty
-	// one from the project env, so an empty result means CODEX_HOME is unset.
-	current := lookupEnvWithProject(env, projectEnv, providerhome.CodexEnv)
-	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, current != "", config.CodexLocalConfigDirEnabled(cfg))
-	return effectiveHome(selection, providerhome.CodexDirName, env, projectEnv)
+	env = clients.BuildEnv(env, projectEnv, nil)
+	current, set := clients.GetEnv(env, providerhome.CodexEnv)
+	selection := providerhome.SelectCodex(configRoot, workspaceRoot, current, set, config.CodexLocalConfigDirEnabled(cfg))
+	return effectiveHome(selection, providerhome.CodexDirName, env)
 }
 
-func effectiveHome(selection providerhome.Selection, defaultDir string, env []string, projectEnv map[string]string) string {
+// effectiveHome resolves selection against launchEnv, the environment
+// clients.BuildEnv gives the provider.
+func effectiveHome(selection providerhome.Selection, defaultDir string, launchEnv []string) string {
 	if selection.Export && selection.Home != "" {
 		return providerhome.Canonical(selection.Home)
 	}
-	homeDir := lookupEnvWithProject(env, projectEnv, "HOME")
+	homeDir, _ := clients.GetEnv(launchEnv, "HOME")
 	if strings.TrimSpace(homeDir) == "" {
 		var err error
 		if homeDir, err = os.UserHomeDir(); err != nil || strings.TrimSpace(homeDir) == "" {
@@ -221,16 +223,4 @@ func effectiveHome(selection providerhome.Selection, defaultDir string, env []st
 		}
 	}
 	return providerhome.Canonical(filepath.Join(homeDir, defaultDir))
-}
-
-func lookupEnvWithProject(env []string, projectEnv map[string]string, key string) string {
-	prefix := key + "="
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			if val := strings.TrimPrefix(entry, prefix); val != "" {
-				return val
-			}
-		}
-	}
-	return projectEnv[key]
 }

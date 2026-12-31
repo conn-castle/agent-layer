@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -17,28 +15,7 @@ const (
 	processNodeName = "node"
 )
 
-var (
-	codexTitleID  = regexp.MustCompile(`(?i)(?:^|[^0-9a-f-])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{5}(?:[0-9a-f]{7}|\.\.\.))`)
-	codexThreadID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-)
-
-// codexTitleMatchesHook uses the first AL-projected identity token. Native
-// title projection puts it before thread names, branch text and later aliases.
-// The full resume ID comes from the event, never from reconstructing this token.
-func codexTitleMatchesHook(title, hookID string) error {
-	for _, match := range codexTitleID.FindAllStringSubmatchIndex(title, -1) {
-		end := match[3]
-		if end-match[2] == 36 && end < len(title) && strings.ContainsRune("0123456789abcdefABCDEF-", rune(title[end])) {
-			continue
-		}
-		token := title[match[2]:end]
-		if strings.EqualFold(token, hookID) || (strings.HasSuffix(token, "...") && strings.HasPrefix(strings.ToLower(hookID), strings.ToLower(strings.TrimSuffix(token, "...")))) {
-			return nil
-		}
-		return errCodexPaneNoMatch
-	}
-	return errCodexPaneTitlePending
-}
+var codexThreadID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // codexRunRecords snapshots canonical launch records for live-pane recovery.
 func codexRunRecords(root string) (map[string][]string, error) {
@@ -207,19 +184,6 @@ func codexProjectTitleDisabled(root string) (bool, error) {
 		return false, fmt.Errorf("read Codex terminal title configuration: %w", err)
 	}
 	return CodexTitleDisabled(data)
-}
-
-// CodexTitleDisabled reads Codex's supported empty-list title preference.
-func CodexTitleDisabled(configTOML []byte) (bool, error) {
-	var document struct {
-		TUI struct {
-			TerminalTitle *[]string `toml:"terminal_title"`
-		} `toml:"tui"`
-	}
-	if err := toml.Unmarshal(configTOML, &document); err != nil {
-		return false, fmt.Errorf("decode Codex terminal title configuration: %w", err)
-	}
-	return document.TUI.TerminalTitle != nil && len(*document.TUI.TerminalTitle) == 0, nil
 }
 
 func codexPaneHasForegroundLaunch(launch launchContext, pane map[string]any, socketPath string, deadline time.Time) error {

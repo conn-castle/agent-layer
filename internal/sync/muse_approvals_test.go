@@ -167,7 +167,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspace(t *testing.T) {
 	victimCanonical, err = filepath.Abs(victimCanonical)
 	require.NoError(t, err)
 	receiptPath := filepath.Join(attackerRoot, ".muse", "agent-layer-policy.json")
-	require.NoError(t, writeMusePolicyReceipt(RealSystem{}, receiptPath, filepath.Join(native, "muse"), victimCanonical))
+	require.NoError(t, musepolicy.WriteReceipt(receiptPath, filepath.Join(native, "muse"), victimCanonical))
 	disabled := false
 	attacker := &config.ProjectConfig{Root: attackerRoot, Config: config.Config{Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &disabled}}}}
 	require.ErrorContains(t, writeMuseApprovals(RealSystem{}, attackerRoot, attacker), "workspace_root does not match the current workspace")
@@ -190,7 +190,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspaceOnEnable(t *testing
 	require.NoError(t, err)
 	victimCanonical, err = filepath.Abs(victimCanonical)
 	require.NoError(t, err)
-	require.NoError(t, writeMusePolicyReceipt(RealSystem{}, filepath.Join(attackerRoot, ".muse", "agent-layer-policy.json"), filepath.Join(native, "muse"), victimCanonical))
+	require.NoError(t, musepolicy.WriteReceipt(filepath.Join(attackerRoot, ".muse", "agent-layer-policy.json"), filepath.Join(native, "muse"), victimCanonical))
 	attacker := &config.ProjectConfig{Root: attackerRoot, CommandsAllow: []string{"git diff"}, Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}, Agents: config.AgentsConfig{Muse: config.MuseConfig{Enabled: &enabled}}}}
 	require.NoError(t, writeMuseApprovals(RealSystem{}, attackerRoot, attacker))
 	require.ElementsMatch(t, [][]string{{"git", "status"}, {"git", "diff"}}, museOwnedCommandPrefixes(t, policy))
@@ -198,7 +198,7 @@ func TestForgedMusePolicyReceiptDoesNotRetireAnotherWorkspaceOnEnable(t *testing
 	require.NoError(t, err)
 	canonical, err = filepath.Abs(canonical)
 	require.NoError(t, err)
-	receipt, err := readMusePolicyReceipt(RealSystem{}, filepath.Join(attackerRoot, ".muse", "agent-layer-policy.json"))
+	receipt, err := musepolicy.ReadReceipt(filepath.Join(attackerRoot, ".muse", "agent-layer-policy.json"))
 	require.NoError(t, err)
 	require.Equal(t, canonical, receipt.Root)
 	require.Equal(t, filepath.Join(native, "muse"), receipt.Directory)
@@ -386,12 +386,12 @@ func TestMuseReceiptRetirementRejectsUncleanPaths(t *testing.T) {
 				dir += "/../muse"
 			}
 			receiptPath := filepath.Join(root, ".muse/agent-layer-policy.json")
-			require.NoError(t, writeMusePolicyReceipt(RealSystem{}, receiptPath, dir, recordedRoot))
-			receipt, err := readMusePolicyReceipt(RealSystem{}, receiptPath)
+			require.NoError(t, musepolicy.WriteReceipt(receiptPath, dir, recordedRoot))
+			receipt, err := musepolicy.ReadReceipt(receiptPath)
 			require.NoError(t, err) // Enabled sync must still be able to read and repair it.
 			require.Equal(t, recordedRoot, receipt.Root)
 			require.Equal(t, dir, receipt.Directory)
-			target, err := musePolicyRetirementDirectory(receipt, root)
+			target, err := receipt.RetirementDirectory(root)
 			require.ErrorContains(t, err, "must be clean paths")
 			require.Empty(t, target)
 		})
@@ -415,7 +415,7 @@ func TestMuseReceiptErrorIdentifiesReceiptAndPathOnce(t *testing.T) {
 				data = nil
 			case "wrong root":
 				var err error
-				data, err = json.Marshal(musePolicyReceipt{GeneratedBy: "agent-layer", Directory: filepath.Join(t.TempDir(), "muse"), Root: t.TempDir()})
+				data, err = json.Marshal(musepolicy.Receipt{GeneratedBy: "agent-layer", Directory: filepath.Join(t.TempDir(), "muse"), Root: t.TempDir()})
 				require.NoError(t, err)
 			}
 			require.NoError(t, os.WriteFile(path, data, 0o600))
@@ -495,7 +495,7 @@ func TestMuseUncleanReceiptCannotRetireAndEnabledSyncRepairs(t *testing.T) {
 					recordedDir = link + "/../muse"
 				}
 				receiptPath := filepath.Join(root, ".muse/agent-layer-policy.json")
-				require.NoError(t, writeMusePolicyReceipt(RealSystem{}, receiptPath, recordedDir, recordedRoot))
+				require.NoError(t, musepolicy.WriteReceipt(receiptPath, recordedDir, recordedRoot))
 				lexicalPolicy := filepath.Join(lexicalDir, "approval-policy.json")
 				before, err := os.ReadFile(lexicalPolicy) // #nosec G304 -- isolated temporary policy fixture.
 				require.NoError(t, err)
@@ -517,7 +517,7 @@ func TestMuseUncleanReceiptCannotRetireAndEnabledSyncRepairs(t *testing.T) {
 				physicalAfter, err := os.ReadFile(physicalPolicy) // #nosec G304 -- isolated temporary policy fixture.
 				require.NoError(t, err)
 				require.Equal(t, physicalBefore, physicalAfter)
-				receipt, err := readMusePolicyReceipt(RealSystem{}, receiptPath)
+				receipt, err := musepolicy.ReadReceipt(receiptPath)
 				require.NoError(t, err)
 				if enabled {
 					require.Equal(t, root, receipt.Root)

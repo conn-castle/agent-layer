@@ -6,6 +6,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -77,9 +78,10 @@ func CheckGrokTrust(configRoot, workspaceRoot string, env []string, projectEnv m
 		return nil
 	}
 	localEnabled := config.GrokLocalConfigDirEnabled(cfg)
-	current := lookupEnvWithProject(env, projectEnv, providerhome.GrokEnv)
-	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, current != "", localEnabled)
-	home := effectiveHome(selection, ".grok", env, projectEnv)
+	env = clients.BuildEnv(env, projectEnv, nil)
+	current, set := clients.GetEnv(env, providerhome.GrokEnv)
+	selection := providerhome.SelectGrok(configRoot, workspaceRoot, current, set, localEnabled)
+	home := effectiveHome(selection, ".grok", env)
 	if home == "" {
 		return nil
 	}

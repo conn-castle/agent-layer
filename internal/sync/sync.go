@@ -506,7 +506,7 @@ func (p Policy) collectPostSyncResult(ctx context.Context, sys system, configRoo
 			extraWarnings = append(extraWarnings, *w)
 		}
 	}
-	extraWarnings = append(extraWarnings, linkedworktree.AntigravityHTTPMCPWarnings(project)...)
+	extraWarnings = append(extraWarnings, warnings.AntigravityHTTPMCPWarnings(project)...)
 	rawWarnings, err := collectWarnings(ctx, project, extraWarnings)
 	if err != nil {
 		return nil, err

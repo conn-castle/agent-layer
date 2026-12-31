@@ -51,6 +51,26 @@ func codexBoundaryPayload(id string) string {
 	return `{"hook_event_name":"UserPromptSubmit","session_id":"` + id + `"}`
 }
 
+func TestCodexTitleWithThreadID(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  []string // nil means rejected
+	}{
+		{[]any{"activity", "project-name", "thread-name"}, []string{"activity", "thread-id", "project-name", "thread-name"}},
+		{[]any{"spinner", "thread-id", "project-name"}, []string{"spinner", "thread-id", "project-name"}},
+		{[]any{"activity", "project-name", "session-id"}, []string{"activity", "session-id", "project-name"}},
+		{[]any{}, []string{}},
+		{"thread-id", nil},
+		{[]any{""}, nil},
+		{[]any{"project-name", 3}, nil},
+	} {
+		got, err := CodexTitleWithThreadID(tc.value)
+		if !slices.Equal(got, tc.want) || (err != nil) != (tc.want == nil) {
+			t.Errorf("CodexTitleWithThreadID(%#v) = %#v, %v; want %#v", tc.value, got, err, tc.want)
+		}
+	}
+}
+
 func TestHandleForRootCodexTitleOwnership(t *testing.T) {
 	prefix := boundaryThread[:29] + "..."
 	for _, tc := range []struct {

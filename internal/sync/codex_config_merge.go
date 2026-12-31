@@ -15,6 +15,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/herdr"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
@@ -37,13 +38,7 @@ const (
 	codexSessionStartKey  = "SessionStart"
 	codexUserPromptKey    = "UserPromptSubmit"
 	codexTUIKey           = "tui"
-	codexTerminalTitleKey = "terminal_title"
-	codexTitleActivity    = "activity"
-	codexTitleSpinner     = "spinner"
-	codexTitleSessionID   = "session-id"
-	codexTitleThreadID    = "thread-id"
-	codexTitleThreadName  = "thread-name"
-	codexTitleProjectName = "project-name"
+	codexTerminalTitleKey = herdr.CodexTitleKey
 )
 
 const codexWorktreeTrustMarker = "Agent Layer managed linked worktree trust"
@@ -77,50 +72,12 @@ func codexManagedTerminalTitle(agentSpecific, existingNative map[string]any) ([]
 	}
 	path := []string{codexTUIKey, codexTerminalTitleKey}
 	if value, exists := tomlpatch.ValueAtPath(agentSpecific, path); exists {
-		return codexTitleWithThreadID(value)
+		return herdr.CodexTitleWithThreadID(value)
 	}
 	if value, exists := tomlpatch.ValueAtPath(existingNative, path); exists {
-		return codexTitleWithThreadID(value)
+		return herdr.CodexTitleWithThreadID(value)
 	}
-	return []string{codexTitleActivity, codexTitleThreadID, codexTitleThreadName, codexTitleProjectName}, nil
-}
-
-func codexTitleWithThreadID(value any) ([]string, error) {
-	items, ok := value.([]any)
-	if !ok {
-		return nil, errors.New("must be a list of non-empty title items")
-	}
-	if len(items) == 0 {
-		return []string{}, nil
-	}
-	title := make([]string, 0, len(items)+1)
-	for _, item := range items {
-		name, ok := item.(string)
-		if !ok || strings.TrimSpace(name) == "" {
-			return nil, errors.New("must contain only non-empty title items")
-		}
-		title = append(title, name)
-	}
-	identity := codexTitleThreadID
-	for index, item := range title {
-		if item != codexTitleThreadID && item != codexTitleSessionID {
-			continue
-		}
-		// Native titles are capped. Move an existing identity token into the
-		// same early position we use for a missing token while retaining the
-		// user's chosen alias and the relative order of every other item.
-		identity = item
-		title = append(title[:index], title[index+1:]...)
-		break
-	}
-	insert := 0
-	for insert < len(title) && (title[insert] == codexTitleActivity || title[insert] == codexTitleSpinner) {
-		insert++
-	}
-	title = append(title, "")
-	copy(title[insert+1:], title[insert:])
-	title[insert] = identity
-	return title, nil
+	return herdr.DefaultCodexTitle(), nil
 }
 
 func readExistingCodexConfig(sys system, path string) (string, error) {
