@@ -234,6 +234,18 @@ func TestStartPreservesCallerOwnedOutput(t *testing.T) {
 	}
 }
 
+func TestRunKeepsCombinedOutputOrder(t *testing.T) {
+	var output bytes.Buffer
+	cmd := exec.Command("/bin/sh", "-c", "for i in 1 2 3 4 5 6 7 8 9; do echo out; echo err >&2; done")
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := Run(t.Context(), cmd); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("out\nerr\n", 9); output.String() != want {
+		t.Fatalf("combined output = %q, want %q", output.String(), want)
+	}
+}
+
 func TestRunDeadline(t *testing.T) {
 	for _, mode := range []string{"running", "expired"} {
 		t.Run(mode, func(t *testing.T) {
@@ -301,8 +313,8 @@ func TestReapBoundsLiveLeaderAndDetachesOutput(t *testing.T) {
 	var output bytes.Buffer
 	guard := &outputGuard{}
 	cmd := exec.Command("/bin/sh", "-c", "while :; do echo retained; done")
-	cmd.Stdout = &guardedWriter{guard, &output}
-	cmd.Stderr = &guardedWriter{guard, &output}
+	cmd.Stdout = guardedWriter{guard, &output}
+	cmd.Stderr = guardedWriter{guard, &output}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
