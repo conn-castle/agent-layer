@@ -1,4 +1,4 @@
-package benchmark
+package reporthtml
 
 const studyReportHTMLDocumentV2 = `<!doctype html>
 <html lang="en">

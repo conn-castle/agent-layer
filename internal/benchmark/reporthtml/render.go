@@ -1,4 +1,5 @@
-package benchmark
+// Package reporthtml renders benchmark study reports as self-contained HTML.
+package reporthtml
 
 import (
 	"bytes"
@@ -7,7 +8,7 @@ import (
 	"html/template"
 	"math"
 	"strconv"
-	"strings"
+	"time"
 )
 
 const (
@@ -26,18 +27,12 @@ var plotlyBasicJS string
 var studyReportColors = []string{"#3d74ac", "#1591a8", "#7c5bb8", "#d17b32", "#2f855a", "#be5f8a", "#64748b", "#9a6b3f"}
 
 type studyReportHTMLView struct {
-	BenchmarkName       string
-	Dataset             string
-	StudyID             string
+	Metadata
 	StudyIDShort        string
-	SelectionID         string
 	Generated           string
-	Status              string
-	StatusClass         string
+	Status, StatusClass string
 	CompletedCells      int
 	RequiredCells       int
-	TaskCount           int
-	ExperimentCount     int
 	ObservedCost        string
 	Experiments         []studyExperimentHTMLView
 	ChartExperiments    []studyExperimentHTMLView
@@ -46,8 +41,71 @@ type studyReportHTMLView struct {
 	Comparisons         []studyComparisonHTMLView
 	Warnings            []string
 	HasComparisons      bool
+	StatisticalMethod   string
+	InferenceWarnings   []string
+	PlotlyJS            template.JS
+}
+
+// Report contains the study values presented by the HTML document.
+type Report struct {
+	Metadata
+	GeneratedAt        time.Time
+	ObservedCost       CostRange
+	Experiments        []Experiment
+	Comparisons        []Comparison
+	UsesPublishedProxy bool
+	PublishedProxy     *PublishedProxy
+}
+
+// CostRange is a bounded observed provider cost in USD.
+type CostRange struct {
+	Midpoint, Minimum, Maximum float64
+}
+
+// Experiment lists its tasks in the common study order.
+type Experiment struct {
+	Name, Model, Reasoning        string
+	CompletedCells, RequiredCells int
+	Score                         *float64
+	ObservedCost                  CostRange
+	ComparabilityWarnings         []string
+	Tasks                         []Task
+}
+
+// Task is one experiment's evidence for a selected task.
+type Task struct {
+	Task                                      string
+	Weight                                    float64
+	RepetitionsRequired, RepetitionsCompleted int
+	RawMean, CalibratedMean                   *float64
+	SampleVariance                            *float64
+	ObservedCost                              CostRange
+}
+
+// Comparison identifies two experiments by name.
+type Comparison struct {
+	Left, Right                           string
+	Available                             bool
+	UnavailableReason, InferenceSource    string
+	Difference, DegreesOfFreedom          *float64
+	RawTwoSidedPValue, HolmAdjustedPValue *float64
+}
+
+// PublishedProxy identifies the pinned published evidence for inference.
+type PublishedProxy struct {
+	ConfigurationID                        string
+	PublishedModel, PublishedReasoning     string
+	VarianceEstimator, VarianceDenominator string
+	SnapshotSHA                            string
+}
+
+// Metadata holds study and execution details shown verbatim in the report.
+type Metadata struct {
+	BenchmarkName       string
+	Dataset             string
+	StudyID             string
+	SelectionID         string
 	HolmMethod          string
-	HolmSize            int
 	Limitations         []string
 	SelectorModel       string
 	SelectorReasoning   string
@@ -58,9 +116,6 @@ type studyReportHTMLView struct {
 	Harness             string
 	TaskConcurrency     int
 	TaskArchitecture    string
-	StatisticalMethod   string
-	InferenceWarnings   []string
-	PlotlyJS            template.JS
 }
 
 type studyExperimentHTMLView struct {
@@ -125,7 +180,8 @@ type studyPValueCellHTMLView struct {
 	Title string
 }
 
-func renderStudyReportHTML(report StudyReport) ([]byte, error) {
+// Render returns the complete HTML document for report.
+func Render(report Report) ([]byte, error) {
 	view := newStudyReportHTMLView(report)
 	// #nosec G203 -- plotlyBasicJS is a pinned, checksummed embedded asset, not user input.
 	view.PlotlyJS = template.JS(plotlyBasicJS)
@@ -136,44 +192,21 @@ func renderStudyReportHTML(report StudyReport) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
-func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
+func newStudyReportHTMLView(report Report) studyReportHTMLView {
 	view := studyReportHTMLView{
-		BenchmarkName: benchmarkDisplayName(report.Selection.BenchmarkSource), Dataset: report.Selection.Dataset,
-		StudyID: report.StudyID, StudyIDShort: shortIdentifier(report.StudyID), SelectionID: report.SelectionID,
-		Generated:       report.GeneratedAt.Format("Jan 2, 2006 at 3:04 PM MST"),
-		ExperimentCount: len(report.Experiments), HolmMethod: report.HolmFamily.Method, HolmSize: report.HolmFamily.Size,
-		Limitations: report.Limitations, SelectorModel: report.Selection.Model, SelectorReasoning: report.Selection.Reasoning,
-		SnapshotURL: report.Selection.SnapshotURL, SnapshotSHA: report.Selection.SnapshotSHA,
-		ReproductionCommand: report.Execution.Command, CLI: report.Execution.CLI,
-		Harness:         strings.TrimSpace(report.Execution.Harness + " " + report.Execution.HarnessVersion),
-		TaskConcurrency: report.Execution.TaskConcurrency, TaskArchitecture: report.Execution.TaskContainerArchitecture,
-		StatisticalMethod: studyReportStatisticalMethod(false),
-	}
-	if view.ReproductionCommand == "" {
-		view.ReproductionCommand = "al benchmark run <study.toml>"
-	}
-	if view.CLI == "" {
-		view.CLI = studyReportCLI
-	}
-	if view.Harness == "" {
-		view.Harness = "DataCurve Pier " + PierVersion
-	}
-	if view.TaskArchitecture == "" {
-		view.TaskArchitecture = benchmarkTaskContainerArchitecture
+		Metadata:          report.Metadata,
+		StudyIDShort:      shortIdentifier(report.StudyID),
+		Generated:         report.GeneratedAt.Format("Jan 2, 2006 at 3:04 PM MST"),
+		ObservedCost:      formatCostRange(report.ObservedCost),
+		StatisticalMethod: studyReportStatisticalMethod(report.UsesPublishedProxy),
 	}
 	if report.GeneratedAt.IsZero() {
 		view.Generated = studyReportNotRecorded
 	}
-	if len(report.Experiments) > 0 {
-		view.TaskCount = len(report.Experiments[0].Tasks)
-	}
-	totalCost := ObservedCostRange{}
 	for _, experiment := range report.Experiments {
 		view.CompletedCells += experiment.CompletedCells
 		view.RequiredCells += experiment.RequiredCells
-		totalCost = addObservedCost(totalCost, experiment.ObservedCost)
 	}
-	view.ObservedCost = formatCostRange(totalCost)
 	if view.RequiredCells > 0 && view.CompletedCells == view.RequiredCells {
 		view.Status, view.StatusClass = "Complete", "complete"
 	} else {
@@ -225,11 +258,7 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 					Runs: fmt.Sprintf("%d/%d runs", cell.RepetitionsCompleted, cell.RepetitionsRequired),
 					Cost: formatCostRange(cell.ObservedCost), Complete: cell.RepetitionsCompleted == cell.RepetitionsRequired,
 				}
-				rawMean := cell.ResolvedMean
-				if rawMean == nil {
-					rawMean = cell.F2PMean
-				}
-				if rawMean != nil && cell.CalibratedMean != nil && math.Abs(*rawMean-*cell.CalibratedMean) >= .0005 {
+				if rawMean := cell.RawMean; rawMean != nil && cell.CalibratedMean != nil && math.Abs(*rawMean-*cell.CalibratedMean) >= .0005 {
 					item.Raw = formatPercent(*rawMean)
 				}
 				item.Winner = cell.CalibratedMean != nil && math.Abs(*cell.CalibratedMean-bestCalibrated) < 1e-12
@@ -239,7 +268,7 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 		}
 	}
 
-	comparisonByPair := make(map[string]StudyComparisonReport, len(report.Comparisons))
+	comparisonByPair := make(map[string]Comparison, len(report.Comparisons))
 	for _, comparison := range report.Comparisons {
 		comparisonByPair[comparison.Left+"\x00"+comparison.Right] = comparison
 		comparisonByPair[comparison.Right+"\x00"+comparison.Left] = reverseStudyComparison(comparison)
@@ -303,7 +332,7 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 			}
 			source := comparison.InferenceSource
 			if source == "" {
-				source = inferenceSourceObserved
+				source = "observed"
 			}
 			row.Cells = append(row.Cells, studyPValueCellHTMLView{
 				Value: formatPValue(comparison.HolmAdjustedPValue), Raw: formatPValue(comparison.RawTwoSidedPValue), Class: className,
@@ -312,11 +341,9 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 		}
 		view.PValueRows = append(view.PValueRows, row)
 	}
-	usesProxy := usesPublishedProxy(report.Comparisons)
-	view.StatisticalMethod = studyReportStatisticalMethod(usesProxy)
-	if usesProxy {
+	if report.UsesPublishedProxy {
 		view.InferenceWarnings = append(view.InferenceWarnings, fmt.Sprintf("published_proxy inference estimates uncertainty from pinned published %s runs, not from the executed repetitions in this study.", view.BenchmarkName))
-		if provenance := firstPublishedProxyProvenance(report.Comparisons); provenance != nil {
+		if provenance := report.PublishedProxy; provenance != nil {
 			view.InferenceWarnings = append(view.InferenceWarnings, fmt.Sprintf(
 				"Published proxy evidence is configuration %s (%s/%s) using %s with denominator %s from snapshot %s.",
 				provenance.ConfigurationID, provenance.PublishedModel, provenance.PublishedReasoning, provenance.VarianceEstimator, provenance.VarianceDenominator, provenance.SnapshotSHA,
@@ -324,15 +351,6 @@ func newStudyReportHTMLView(report StudyReport) studyReportHTMLView {
 		}
 	}
 	return view
-}
-
-func firstPublishedProxyProvenance(comparisons []StudyComparisonReport) *StudyPublishedProxyProvenance {
-	for _, comparison := range comparisons {
-		if comparison.Available && comparison.InferenceSource == inferenceSourcePublishedProxy && comparison.PublishedProxy != nil {
-			return comparison.PublishedProxy
-		}
-	}
-	return nil
 }
 
 func studyReportStatisticalMethod(usesPublishedProxy bool) string {
@@ -388,14 +406,14 @@ func formatPValue(value *float64) string {
 	return fmt.Sprintf("%.3f", *value)
 }
 
-func formatCostRange(cost ObservedCostRange) string {
+func formatCostRange(cost CostRange) string {
 	if math.Abs(cost.Minimum-cost.Maximum) < .0005 {
 		return fmt.Sprintf("$%.2f", cost.Midpoint)
 	}
 	return fmt.Sprintf("$%.2f–$%.2f", cost.Minimum, cost.Maximum)
 }
 
-func reverseStudyComparison(comparison StudyComparisonReport) StudyComparisonReport {
+func reverseStudyComparison(comparison Comparison) Comparison {
 	comparison.Left, comparison.Right = comparison.Right, comparison.Left
 	if comparison.Difference != nil {
 		difference := -*comparison.Difference

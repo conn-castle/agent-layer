@@ -137,6 +137,12 @@ func TestStudyReportMismatchWarningsAppearInJSONAndHTML(t *testing.T) {
 		want,
 		"published_proxy",
 		`data-inference-source="published_proxy"`,
+		"Published proxy evidence is configuration gpt-5-6-luna::low (gpt-5-6-luna/low)",
+		"<dd>DataCurve Pier " + PierVersion + "</dd><dt>Task concurrency</dt><dd>1</dd><dt>Task container</dt><dd>linux/amd64</dd>",
+		`<td>gpt-5-6-sol</td><td><span class="primary-value">44.0%</span></td><td><span class="primary-value">$2.00</span></td><td>2 / 2</td>`,
+		`<span class="weight">Selection weight 25.0%</span>`,
+		`<span class="primary-value">74.0% calibrated</span></span><span class="subvalue">raw 80.0%</span><span class="subvalue">SD unavailable · 1/1 runs · $1.00</span>`,
+		"Row minus column: -4.5 points; raw p = 0.725; adjusted p = 0.725; Welch df 4.58; inference published_proxy",
 	} {
 		if !strings.Contains(document, needle) {
 			t.Errorf("HTML missing %q", needle)
