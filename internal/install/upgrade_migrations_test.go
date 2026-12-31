@@ -1467,7 +1467,7 @@ func TestPlanUpgradeMigrations_ChainsIntermediateManifests(t *testing.T) {
 	for _, e := range plan.report.Entries {
 		ids = append(ids, e.ID)
 	}
-	require.ElementsMatch(t, []string{"intermediate-op", "target-op"}, ids)
+	require.Equal(t, []string{"intermediate-op", "target-op"}, ids)
 	require.Contains(t, plan.report.ManifestPath, "0.6.1.json")
 	require.Contains(t, plan.report.ManifestPath, "0.7.0.json")
 }
