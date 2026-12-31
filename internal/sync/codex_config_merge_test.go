@@ -259,7 +259,7 @@ func TestWriteCodexConfig_StatuslineUsesInjectedFragmentAndPreservesTUISiblings(
 status_line = ["old"]
 notifications = true
 `)
-	writeCodexStatuslineSource(t, root, "[tui]\nstatus_line = [\"new\"]\n")
+	writeStatuslineFile(t, root, "codex-statusline.toml", "[tui]\nstatus_line = [\"new\"]\n")
 	enabled := true
 	project := &config.ProjectConfig{
 		Config: config.Config{

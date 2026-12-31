@@ -2,6 +2,11 @@ package sync
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 )
@@ -20,10 +25,6 @@ func RunWithProject(sys system, root string, project *config.ProjectConfig) (*Re
 
 // Single-root forms of the workspace writers, for tests without a linked worktree.
 
-func writeClaudeSettings(sys system, root string, project *config.ProjectConfig) error {
-	return writeClaudeSettingsForWorkspace(sys, root, root, project)
-}
-
 func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string]any, error) {
 	return buildClaudeSettingsForWorkspace(root, root, project)
 }
@@ -40,16 +41,16 @@ func buildInstructionShim(instructions []config.InstructionFile) string {
 	return buildInstructionShimWithHeader(instructionHeader, instructions)
 }
 
-func writeMuseApprovals(root string, project *config.ProjectConfig) error {
-	return writeMuseApprovalsForWorkspace(RealSystem{}, root, root, project)
+func writeMuseApprovals(sys system, root string, project *config.ProjectConfig) error {
+	return writeMuseApprovalsForWorkspace(sys, root, root, project)
 }
 
-func updateGitignore(root string) error {
-	block, err := readGitignoreBlock(RealSystem{}, root)
+func updateGitignore(sys system, root string) error {
+	block, err := readGitignoreBlock(sys, root)
 	if err != nil {
 		return err
 	}
-	return updateGitignoreForWorkspace(RealSystem{}, root, block)
+	return updateGitignoreForWorkspace(sys, root, block)
 }
 
 func writeGrokTrustedFolders(sys system, root string) error {
@@ -72,4 +73,16 @@ func mcpProject(env map[string]string, servers ...config.MCPServer) *config.Proj
 		servers[i].Enabled = new(true)
 	}
 	return &config.ProjectConfig{Config: config.Config{MCP: config.MCPConfig{Servers: servers}}, Env: env}
+}
+
+func seedSettings(t *testing.T, root, dir, content string) string {
+	t.Helper()
+	path := filepath.Join(root, dir, "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func chimeProject(enabled bool) *config.ProjectConfig {
+	return &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
 }

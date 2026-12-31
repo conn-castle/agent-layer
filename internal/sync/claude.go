@@ -26,8 +26,13 @@ func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot strin
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, claudeDir, err)
 	}
 
+	data, err := marshalJSONFile(settings)
+	if err != nil {
+		return fmt.Errorf(messages.SyncMarshalClaudeSettingsFailedFmt, err)
+	}
+
 	path := filepath.Join(workspaceRoot, projection.ClaudeSettingsPath)
-	return writeGeneratedJSON(sys, path, settings, 0o644, messages.SyncMarshalClaudeSettingsFailedFmt)
+	return writeGeneratedJSON(sys, path, data, 0o644)
 }
 
 func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *config.ProjectConfig) (map[string]any, error) {

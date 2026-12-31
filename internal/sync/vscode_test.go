@@ -1,7 +1,7 @@
 package sync
 
 import (
-	"os"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,14 +13,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
-func vscodeProject(mode string, commands ...string) *config.ProjectConfig {
-	return &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: mode},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: new(true)}},
-		},
-		CommandsAllow: commands,
-	}
+func vscodeProject(mode, command string) *config.ProjectConfig {
+	project := &config.ProjectConfig{CommandsAllow: []string{command}}
+	project.Config.Approvals.Mode = mode
+	project.Config.Agents.VSCode.Enabled = new(true)
+	return project
 }
 
 func writeVSCodeSettingsForTest(t *testing.T, root string, project *config.ProjectConfig) string {
@@ -29,32 +26,10 @@ func writeVSCodeSettingsForTest(t *testing.T, root string, project *config.Proje
 	return readTestFile(t, filepath.Join(root, ".vscode", "settings.json"))
 }
 
-func seedVSCodeSettings(t *testing.T, root, content string) {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(filepath.Join(root, ".vscode"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".vscode", "settings.json"), []byte(content), 0o600))
-}
-
 func TestBuildVSCodeSettings(t *testing.T) {
 	t.Parallel()
-	settings := buildVSCodeSettings(vscodeProject(config.ApprovalModeCommands, "git status"))
-	require.Len(t, settings.ChatToolsTerminalAutoApprove, 1)
-	// Only the shared project location stays on, so skills are not listed twice.
-	for location, want := range map[string]bool{
-		".agents/skills":    true,
-		".github/skills":    false,
-		".claude/skills":    false,
-		"~/.copilot/skills": true,
-		"~/.claude/skills":  true,
-		"~/.agents/skills":  true,
-	} {
-		got, present := settings.ChatAgentSkillsLocations[location]
-		require.Equal(t, want, got, location)
-		require.True(t, present, location)
-	}
-
-	settings = buildVSCodeSettings(vscodeProject(config.ApprovalModeCommands, "scripts/dev.sh"))
-	require.Contains(t, settings.ChatToolsTerminalAutoApprove, "/^scripts\\/dev\\.sh([ \\t].*)?$/")
+	settings := buildVSCodeSettings(vscodeProject(config.ApprovalModeCommands, "scripts/dev.sh"))
+	require.Contains(t, settings.ChatToolsTerminalAutoApprove, `/^scripts\/dev\.sh([ \t].*)?$/`)
 }
 
 func TestBuildVSCodeSettingsClaudeVSCodeOnly(t *testing.T) {
@@ -66,7 +41,8 @@ func TestBuildVSCodeSettingsClaudeVSCodeOnly(t *testing.T) {
 	} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			project := vscodeProject(mode)
+			project := &config.ProjectConfig{}
+			project.Config.Approvals.Mode = mode
 			project.Config.Agents.VSCode.Enabled = new(false)
 			project.Config.Agents.ClaudeVSCode.Enabled = new(true)
 			settings := buildVSCodeSettings(project)
@@ -119,17 +95,18 @@ func TestWriteVSCodeSettings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	project := vscodeProject(config.ApprovalModeCommands, "git status")
+	settings := buildVSCodeSettings(project)
+	require.Len(t, settings.ChatToolsTerminalAutoApprove, 1)
+	// Enable the shared project location and keep personal skill locations.
+	want := map[string]bool{
+		".agents/skills": true, ".github/skills": false, ".claude/skills": false,
+		"~/.copilot/skills": true, "~/.claude/skills": true, "~/.agents/skills": true,
+	}
+	require.Equal(t, want, settings.ChatAgentSkillsLocations)
 	first := writeVSCodeSettingsForTest(t, root, project)
-	for _, want := range []string{
-		`"chat.agentSkillsLocations"`,
-		`".agents/skills": true`,
-		`".github/skills": false`,
-		`".claude/skills": false`,
-		`"~/.agents/skills": true`,
-		`"~/.claude/skills": true`,
-		`"~/.copilot/skills": true`,
-	} {
-		require.Contains(t, first, want)
+	require.Contains(t, first, `"chat.agentSkillsLocations"`)
+	for location, enabled := range want {
+		require.Contains(t, first, fmt.Sprintf("%q: %t", location, enabled))
 	}
 	require.Equal(t, first, writeVSCodeSettingsForTest(t, root, project), "re-sync must be idempotent")
 }
@@ -156,7 +133,8 @@ func TestWriteVSCodeSettingsMergesExistingContent(t *testing.T) {
 	const endWithComma, endWithoutComma = "},\n  // <<< agent-layer", "}\n  // <<< agent-layer"
 	for _, tc := range []struct {
 		name, existing string
-		want, absent   []string
+		want           []string
+		absent         string
 	}{
 		{
 			name:     "preserves user content",
@@ -170,13 +148,13 @@ func TestWriteVSCodeSettingsMergesExistingContent(t *testing.T) {
 			name:     "replaces managed block",
 			existing: "{\n" + oldBlock + "  \"editor.tabSize\": 2\n}\n",
 			want:     []string{newEntry, endWithComma, `"editor.tabSize": 2`},
-			absent:   []string{"/^old("},
+			absent:   "/^old(",
 		},
 		{
 			name:     "omits trailing comma when managed block is last",
 			existing: "{\n" + oldBlock + "}\n",
 			want:     []string{endWithoutComma},
-			absent:   []string{endWithComma},
+			absent:   endWithComma,
 		},
 		{
 			name:     "inserts managed block before existing fields",
@@ -187,13 +165,13 @@ func TestWriteVSCodeSettingsMergesExistingContent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			seedVSCodeSettings(t, root, tc.existing)
+			seedSettings(t, root, ".vscode", tc.existing)
 			updated := writeVSCodeSettingsForTest(t, root, vscodeProject(config.ApprovalModeCommands, "git status"))
 			for _, want := range tc.want {
 				require.Contains(t, updated, want)
 			}
-			for _, absent := range tc.absent {
-				require.NotContains(t, updated, absent)
+			if tc.absent != "" {
+				require.NotContains(t, updated, tc.absent)
 			}
 		})
 	}
@@ -211,9 +189,11 @@ func TestWriteVSCodeSettingsInvalidJSONC(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			seedVSCodeSettings(t, root, existing)
-			require.ErrorIs(t, writeVSCodeSettings(RealSystem{}, root, vscodeProject(config.ApprovalModeNone)), vscodesettings.ErrInvalidSettings)
-			require.Equal(t, existing, readTestFile(t, filepath.Join(root, ".vscode", "settings.json")))
+			path := seedSettings(t, root, ".vscode", existing)
+			project := &config.ProjectConfig{}
+			project.Config.Approvals.Mode = config.ApprovalModeNone
+			require.ErrorIs(t, writeVSCodeSettings(RealSystem{}, root, project), vscodesettings.ErrInvalidSettings)
+			require.Equal(t, existing, readTestFile(t, path))
 		})
 	}
 }

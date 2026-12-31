@@ -2,7 +2,6 @@ package sync
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,44 +17,29 @@ import (
 // claudeProject returns a project with one allowed command and one Claude MCP
 // server, both of which render only when mode approves them.
 func claudeProject(mode string, claude config.ClaudeConfig) *config.ProjectConfig {
-	return &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: mode},
-			Agents:    config.AgentsConfig{Claude: claude},
-			MCP: config.MCPConfig{Servers: []config.MCPServer{
-				{ID: "example", Enabled: new(true), Transport: "http", URL: "https://example.com", Clients: []string{"claude"}},
-			}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-}
-
-func claudeChimeProject(agentSpecific map[string]any) *config.ProjectConfig {
-	project := claudeProject("", config.ClaudeConfig{AgentSpecific: agentSpecific})
-	project.Config.Notifications.Chime = new(true)
+	project := mcpProject(nil, config.MCPServer{ID: "example", Transport: "http", URL: "https://example.com", Clients: []string{"claude"}})
+	project.Config.Approvals.Mode = mode
+	project.Config.Agents.Claude = claude
+	project.CommandsAllow = []string{"git status"}
 	return project
 }
 
-// hookGroup returns one native hook group holding handlers.
+func claudeQuestionProject(mode string, overrides map[string]any) *config.ProjectConfig {
+	return claudeProject(mode, config.ClaudeConfig{DisableQuestionTool: new(true), AgentSpecific: overrides})
+}
+
+func claudeChimeProject(agentSpecific map[string]any) *config.ProjectConfig {
+	project := chimeProject(true)
+	project.Config.Agents.Claude.AgentSpecific = agentSpecific
+	return project
+}
+
 func hookGroup(handlers ...any) map[string]any {
 	return map[string]any{"hooks": handlers}
 }
 
-func commandHook(command string) map[string]any {
-	return map[string]any{"type": "command", "command": command}
-}
-
-func questionToolHookGroup(handlers ...any) map[string]any {
-	return map[string]any{"matcher": "AskUserQuestion", "hooks": handlers}
-}
-
-func requireJSONValue(t *testing.T, want, got any) {
-	t.Helper()
-	wantJSON, err := json.Marshal(want)
-	require.NoError(t, err)
-	gotJSON, err := json.Marshal(got)
-	require.NoError(t, err)
-	require.JSONEq(t, string(wantJSON), string(gotJSON))
+func stopHooks(groups ...any) map[string]any {
+	return map[string]any{"hooks": map[string]any{"Stop": groups}}
 }
 
 func TestBuildClaudeSettings(t *testing.T) {
@@ -64,21 +48,27 @@ func TestBuildClaudeSettings(t *testing.T) {
 	// Commands render first in Claude Bash form, then sorted MCP servers.
 	managedAllow := []string{"Bash(git status:*)", "mcp__example__*"}
 	features := map[string]any{"example_feature": true}
-	managedQuestionHook := questionToolHookGroup(commandHook(askUserQuestionHookCommand))
-	managedChimeGroup := hookGroup(chimeHandler(agentLayerClaudeChimeCommand))
-	questionTool := func(agentSpecific map[string]any) config.ClaudeConfig {
-		return config.ClaudeConfig{DisableQuestionTool: new(true), AgentSpecific: agentSpecific}
+	customAllow := []string{"Bash(custom:*)"}
+	customDeny := []string{"AskUserQuestion"}
+	overrides := func(mode string, settings map[string]any) *config.ProjectConfig {
+		return claudeProject(mode, config.ClaudeConfig{AgentSpecific: settings})
 	}
-	blockedQuestionTool := map[string]any{
-		"permissions": map[string]any{"deny": []string{"AskUserQuestion"}},
-		"hooks":       map[string]any{"PreToolUse": []any{managedQuestionHook}},
-	}
+	allow := map[string]any{"permissions": map[string]any{"allow": managedAllow}}
+	managedQuestionHook := map[string]any{"matcher": "AskUserQuestion", "hooks": []any{
+		map[string]any{"type": "command", "command": askUserQuestionHookCommand},
+	}}
+	block := map[string]any{"PreToolUse": []any{managedQuestionHook}}
+	deny := []any{"AskUserQuestion"}
+	blocked := map[string]any{"permissions": map[string]any{"deny": deny}, "hooks": block}
+	blockedWithAllow := map[string]any{"permissions": map[string]any{"allow": managedAllow, "deny": deny}, "hooks": block}
 	// An async handler cannot block, so it must not suppress the managed one.
-	userQuestionHook := questionToolHookGroup(
-		commandHook("true"),
+	userQuestionHook := map[string]any{"matcher": "AskUserQuestion", "hooks": []any{
+		map[string]any{"type": "command", "command": "true"},
 		map[string]any{"type": "command", "command": askUserQuestionHookCommand, "async": true},
-	)
+	}}
+	managedStop := hookGroup(map[string]any{"type": "command", "command": agentLayerClaudeChimeCommand, "timeout": 5})
 	userStop := hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": int64(3)})
+	malformed := map[string]any{"hooks": "keep malformed hooks value"}
 	disableToggles := map[string]any{
 		"env": map[string]any{
 			"CLAUDE_CODE_AUTO_CONNECT_IDE": "false",
@@ -93,30 +83,26 @@ func TestBuildClaudeSettings(t *testing.T) {
 		project *config.ProjectConfig
 		want    map[string]any
 	}{
-		{"approvals all", claudeProject(all, config.ClaudeConfig{}), map[string]any{"permissions": map[string]any{"allow": managedAllow}}},
+		{"approvals all", claudeProject(all, config.ClaudeConfig{}), allow},
 		{"approvals none", claudeProject(none, config.ClaudeConfig{}), map[string]any{}},
-		{"approvals yolo", claudeProject(yolo, config.ClaudeConfig{}), map[string]any{"permissions": map[string]any{"allow": managedAllow}}},
-		{
-			"agent_specific",
-			claudeProject(none, config.ClaudeConfig{AgentSpecific: map[string]any{"features": features}}),
-			map[string]any{"features": features},
-		},
+		{"approvals yolo", claudeProject(yolo, config.ClaudeConfig{}), allow},
+		{"agent_specific", overrides(none, map[string]any{"features": features}), map[string]any{"features": features}},
 		{
 			"agent_specific with approvals",
-			claudeProject(all, config.ClaudeConfig{AgentSpecific: map[string]any{"features": features}}),
-			map[string]any{"features": features, "permissions": map[string]any{"allow": managedAllow}},
+			overrides(all, map[string]any{"features": features}),
+			map[string]any{"features": features, "permissions": allow["permissions"]},
 		},
 		{
 			"agent_specific deny preserves managed allow",
-			claudeProject(all, config.ClaudeConfig{AgentSpecific: map[string]any{"permissions": map[string]any{"deny": []string{"AskUserQuestion"}}}}),
-			map[string]any{"permissions": map[string]any{"allow": managedAllow, "deny": []string{"AskUserQuestion"}}},
+			overrides(all, map[string]any{"permissions": map[string]any{"deny": customDeny}}),
+			map[string]any{"permissions": map[string]any{"allow": managedAllow, "deny": customDeny}},
 		},
 		{
 			"agent_specific allow replaces managed allow",
-			claudeProject(all, config.ClaudeConfig{AgentSpecific: map[string]any{"permissions": map[string]any{"allow": []string{"Bash(custom:*)"}}}}),
-			map[string]any{"permissions": map[string]any{"allow": []string{"Bash(custom:*)"}}},
+			overrides(all, map[string]any{"permissions": map[string]any{"allow": customAllow}}),
+			map[string]any{"permissions": map[string]any{"allow": customAllow}},
 		},
-		{"agent_specific disable toggles", claudeProject(none, config.ClaudeConfig{AgentSpecific: disableToggles}), disableToggles},
+		{"agent_specific disable toggles", overrides(none, disableToggles), disableToggles},
 		{"effort", claudeProject(none, config.ClaudeConfig{ReasoningEffort: "high"}), map[string]any{"effortLevel": "high"}},
 		// "max" is session-only (--effort flag), including when padded.
 		{"effort max is not persisted", claudeProject(none, config.ClaudeConfig{ReasoningEffort: "max"}), map[string]any{}},
@@ -131,69 +117,45 @@ func TestBuildClaudeSettings(t *testing.T) {
 			claudeProject(none, config.ClaudeConfig{ReasoningEffort: "high", AgentSpecific: map[string]any{"effortLevel": "low"}}),
 			map[string]any{"effortLevel": "low"},
 		},
-		{"question tool blocked", claudeProject(none, questionTool(nil)), blockedQuestionTool},
 		{"question tool flag false", claudeProject(none, config.ClaudeConfig{DisableQuestionTool: new(false)}), map[string]any{}},
+		{"question tool blocked", claudeQuestionProject(none, nil), blocked},
+		{
+			"question tool block is idempotent",
+			claudeQuestionProject(none, map[string]any{"permissions": map[string]any{"deny": []any{"AskUserQuestion"}}, "hooks": block}),
+			blocked,
+		},
+		// Bypass mode ignores permissions.deny, so the hook must be present.
+		{"question tool block under yolo", claudeQuestionProject(yolo, nil), blockedWithAllow},
+		{"question tool block preserves managed allow", claudeQuestionProject(all, nil), blockedWithAllow},
 		{
 			"question tool block unions with user entries",
-			claudeProject(none, questionTool(map[string]any{
+			claudeQuestionProject(none, map[string]any{
 				"permissions": map[string]any{"deny": []any{"Bash(rm:*)"}},
 				"hooks":       map[string]any{"PreToolUse": []any{userQuestionHook}},
-			})),
+			}),
 			map[string]any{
-				"permissions": map[string]any{"deny": []string{"Bash(rm:*)", "AskUserQuestion"}},
+				"permissions": map[string]any{"deny": []any{"Bash(rm:*)", "AskUserQuestion"}},
 				"hooks":       map[string]any{"PreToolUse": []any{userQuestionHook, managedQuestionHook}},
 			},
 		},
 		{
 			"question tool block unions with string slice deny",
-			claudeProject(none, questionTool(map[string]any{"permissions": map[string]any{"deny": []string{"Bash(rm:*)"}}})),
-			map[string]any{
-				"permissions": map[string]any{"deny": []string{"Bash(rm:*)", "AskUserQuestion"}},
-				"hooks":       blockedQuestionTool["hooks"],
-			},
+			claudeQuestionProject(none, map[string]any{"permissions": map[string]any{"deny": []string{"Bash(rm:*)"}}}),
+			map[string]any{"permissions": map[string]any{"deny": []any{"Bash(rm:*)", "AskUserQuestion"}}, "hooks": block},
 		},
-		{
-			"question tool block is idempotent",
-			claudeProject(none, questionTool(map[string]any{
-				"permissions": map[string]any{"deny": []any{"AskUserQuestion"}},
-				"hooks":       map[string]any{"PreToolUse": []any{managedQuestionHook}},
-			})),
-			blockedQuestionTool,
-		},
-		{
-			// Bypass mode ignores permissions.deny, so the hook must be present.
-			"question tool block under yolo keeps hook and managed allow",
-			claudeProject(yolo, questionTool(nil)),
-			map[string]any{
-				"permissions": map[string]any{"allow": managedAllow, "deny": []string{"AskUserQuestion"}},
-				"hooks":       blockedQuestionTool["hooks"],
-			},
-		},
-		{
-			"question tool block preserves managed allow",
-			claudeProject(all, questionTool(nil)),
-			map[string]any{
-				"permissions": map[string]any{"allow": managedAllow, "deny": []string{"AskUserQuestion"}},
-				"hooks":       blockedQuestionTool["hooks"],
-			},
-		},
-		{"chime", claudeChimeProject(nil), map[string]any{"hooks": map[string]any{"Stop": []any{managedChimeGroup}}}},
-		{
-			"chime preserves user Stop hooks",
-			claudeChimeProject(map[string]any{"hooks": map[string]any{"Stop": []any{userStop}}}),
-			map[string]any{"hooks": map[string]any{"Stop": []any{userStop, managedChimeGroup}}},
-		},
+		{"chime", claudeChimeProject(nil), stopHooks(managedStop)},
+		{"chime preserves user Stop hooks", claudeChimeProject(stopHooks(userStop)), stopHooks(userStop, managedStop)},
 		{
 			"chime appends after malformed Stop entries",
-			claudeChimeProject(map[string]any{"hooks": map[string]any{"Stop": []any{"keep scalar entry", map[string]any{"hooks": "keep malformed hooks value"}}}}),
-			map[string]any{"hooks": map[string]any{"Stop": []any{"keep scalar entry", map[string]any{"hooks": "keep malformed hooks value"}, managedChimeGroup}}},
+			claudeChimeProject(stopHooks("keep scalar entry", malformed)),
+			stopHooks("keep scalar entry", malformed, managedStop),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			settings, err := buildClaudeSettings("/repo", tc.project)
 			require.NoError(t, err)
-			requireJSONValue(t, tc.want, settings)
+			require.Equal(t, tc.want, settings)
 		})
 	}
 }
@@ -201,30 +163,24 @@ func TestBuildClaudeSettings(t *testing.T) {
 // Malformed overrides must fail instead of silently dropping a user setting.
 func TestBuildClaudeSettingsErrors(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		chime         bool
-		agentSpecific map[string]any
-		wantErr       string
+	const none = config.ApprovalModeNone
+	legacy := stopHooks(hookGroup(chimeHandler(agentLayerClaudeChimeCommand)))
+	for _, tc := range []struct {
+		name    string
+		project *config.ProjectConfig
+		wantErr string
 	}{
-		"question tool permissions scalar": {agentSpecific: map[string]any{"permissions": "not-a-table"}, wantErr: "permissions"},
-		"question tool hooks scalar":       {agentSpecific: map[string]any{"hooks": "not-a-table"}, wantErr: "hooks"},
-		"question tool deny scalar":        {agentSpecific: map[string]any{"permissions": map[string]any{"deny": "Bash(rm:*)"}}, wantErr: "permissions.deny"},
-		"question tool PreToolUse scalar":  {agentSpecific: map[string]any{"hooks": map[string]any{"PreToolUse": "not-a-list"}}, wantErr: "hooks.PreToolUse"},
-		"chime hooks scalar":               {chime: true, agentSpecific: map[string]any{"hooks": "not-a-table"}, wantErr: "notifications.chime"},
-		"chime Stop scalar":                {chime: true, agentSpecific: map[string]any{"hooks": map[string]any{"Stop": "not-a-list"}}, wantErr: "notifications.chime"},
-		"chime legacy agent_specific hook": {
-			chime:         true,
-			agentSpecific: map[string]any{"hooks": map[string]any{"Stop": []any{hookGroup(chimeHandler(agentLayerClaudeChimeCommand))}}},
-			wantErr:       "agents.claude.agent_specific.hooks",
-		},
+		{"permissions scalar", claudeQuestionProject(none, map[string]any{"permissions": "not-a-table"}), "permissions"},
+		{"hooks scalar", claudeQuestionProject(none, map[string]any{"hooks": "not-a-table"}), "hooks"},
+		{"deny scalar", claudeQuestionProject(none, map[string]any{"permissions": map[string]any{"deny": "Bash(rm:*)"}}), "permissions.deny"},
+		{"PreToolUse scalar", claudeQuestionProject(none, map[string]any{"hooks": map[string]any{"PreToolUse": "not-a-list"}}), "hooks.PreToolUse"},
+		{"chime hooks scalar", claudeChimeProject(map[string]any{"hooks": "not-a-table"}), "notifications.chime"},
+		{"chime Stop scalar", claudeChimeProject(map[string]any{"hooks": map[string]any{"Stop": "not-a-list"}}), "notifications.chime"},
+		{"chime legacy agent_specific hook", claudeChimeProject(legacy), "agents.claude.agent_specific.hooks"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			project := claudeProject(config.ApprovalModeNone, config.ClaudeConfig{DisableQuestionTool: new(true), AgentSpecific: tc.agentSpecific})
-			if tc.chime {
-				project = claudeChimeProject(tc.agentSpecific)
-			}
-			_, err := buildClaudeSettings("/repo", project)
+			_, err := buildClaudeSettings("/repo", tc.project)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
@@ -261,9 +217,9 @@ func TestInjectClaudeChimeHookDedupesManagedHandlers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			settings := map[string]any{"hooks": map[string]any{"Stop": tc.existing}}
+			settings := stopHooks(tc.existing...)
 			require.NoError(t, injectClaudeChimeHook(settings))
-			requireJSONValue(t, map[string]any{"hooks": map[string]any{"Stop": tc.want}}, settings)
+			require.Equal(t, stopHooks(tc.want...), settings)
 		})
 	}
 }
@@ -271,23 +227,15 @@ func TestInjectClaudeChimeHookDedupesManagedHandlers(t *testing.T) {
 func TestWriteClaudeSettings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	require.NoError(t, writeClaudeSettings(RealSystem{}, root, claudeProject(config.ApprovalModeAll, config.ClaudeConfig{})))
+	require.NoError(t, writeClaudeSettingsForWorkspace(RealSystem{}, root, root, claudeProject(config.ApprovalModeAll, config.ClaudeConfig{})))
 	require.JSONEq(t, `{"permissions":{"allow":["Bash(git status:*)","mcp__example__*"]}}`,
 		readFileForTest(t, filepath.Join(root, ".claude", "settings.json")))
-}
-
-func seedClaudeSettings(t *testing.T, root, content string) string {
-	t.Helper()
-	path := filepath.Join(root, ".claude", "settings.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	return path
 }
 
 func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	settingsPath := seedClaudeSettings(t, root, `{
+	settingsPath := seedSettings(t, root, ".claude", `{
   "id": 9007199254740993,
   "hooks": {
     "SessionStart": [{"hooks":[{"type":"command","command":"al hook # agent-layer-herdr"}]}],
@@ -324,7 +272,7 @@ func TestCleanClaudeChimeHookRemovesHookWrittenBySync(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	user := hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": int64(3)})
-	require.NoError(t, writeClaudeSettings(RealSystem{}, root, claudeChimeProject(map[string]any{"hooks": map[string]any{"Stop": []any{user}}})))
+	require.NoError(t, writeClaudeSettingsForWorkspace(RealSystem{}, root, root, claudeChimeProject(stopHooks(user))))
 	settingsPath := filepath.Join(root, ".claude", "settings.json")
 	require.Contains(t, readFileForTest(t, settingsPath), agentLayerChimeMarker)
 
@@ -343,18 +291,27 @@ func TestCleanClaudeChimeHookRemovesEscapedHandlers(t *testing.T) {
 		"legacy":           escape(legacyAgentLayerClaudeChimeCommand, ">", `\u003e`),
 		"unmarked legacy":  escape(unmarked(legacyAgentLayerClaudeChimeCommand), ">", `\u003e`),
 		"unicode prefix":   escape(agentLayerClaudeChimeCommand, "a", `\u0061`, ">", `\u003E`),
-		"Go encoding":      escape(unmarked(legacyAgentLayerClaudeChimeCommand), ">", `\u003e`, "&", `\u0026`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			settingsPath := seedClaudeSettings(t, root, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+
+			settingsPath := seedSettings(t, root, ".claude", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+
 				`","timeout":5},{"type":"command","command":"echo user","timeout":3}]}]},"theme":"keep"}`)
 			require.NoError(t, cleanClaudeChimeHook(RealSystem{}, root))
 			require.JSONEq(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user","timeout":3}]}]},"theme":"keep"}`,
 				readFileForTest(t, settingsPath))
 		})
 	}
+
+	// A lone, unmarked legacy handler in Go-encoded JSON leaves no hooks.
+	root := t.TempDir()
+	legacy := unmarked(legacyAgentLayerClaudeChimeCommand)
+	content, err := json.Marshal(stopHooks(hookGroup(chimeHandler(legacy))))
+	require.NoError(t, err)
+	require.NotContains(t, string(content), legacy)
+	path := seedSettings(t, root, ".claude", string(content))
+	require.NoError(t, cleanClaudeChimeHook(RealSystem{}, root))
+	require.JSONEq(t, `{}`, readFileForTest(t, path))
 }
 
 func TestCleanClaudeChimeHookPreservesAugmentedMatchingHandler(t *testing.T) {
@@ -362,19 +319,20 @@ func TestCleanClaudeChimeHookPreservesAugmentedMatchingHandler(t *testing.T) {
 	root := t.TempDir()
 	managed := `{"type":"command","command":"` + legacyAgentLayerClaudeChimeCommand + `","timeout":5}`
 	augmented := strings.Replace(managed, "}", `,"description":"user-owned"}`, 1)
-	settingsPath := seedClaudeSettings(t, root, `{"hooks":{"Stop":[{"hooks":[`+augmented+`,`+managed+`]}]}}`)
+	settingsPath := seedSettings(t, root, ".claude", `{"hooks":{"Stop":[{"hooks":[`+augmented+`,`+managed+`]}]}}`)
 	require.NoError(t, cleanClaudeChimeHook(RealSystem{}, root))
 	require.JSONEq(t, `{"hooks":{"Stop":[{"hooks":[`+augmented+`]}]}}`, readFileForTest(t, settingsPath))
 }
+
+const chimeSettings = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + agentLayerClaudeChimeCommand + `","timeout":5}]}]}}`
 
 func TestCleanClaudeChimeHookLeavesSettingsUntouched(t *testing.T) {
 	t.Parallel()
 	const note = `"note":"` + agentLayerClaudeChimeCommand + `"`
 	escapedNote := func(oldnew ...string) string { return strings.NewReplacer(oldnew...).Replace(note) }
 	for name, tc := range map[string]struct {
-		content  string
-		writeErr error
-		wantErr  string
+		content string
+		wantErr string
 	}{
 		"malformed without chime":      {content: `{"hooks":`},
 		"malformed with chime":         {content: `{` + note + `,"hooks":`, wantErr: "invalid Claude settings"},
@@ -387,23 +345,12 @@ func TestCleanClaudeChimeHookLeavesSettingsUntouched(t *testing.T) {
 		"note with group without hook": {content: `{"hooks":{"Stop":[{"matcher":"keep group"}]},` + note + `}`},
 		"escaped note":                 {content: `{"hooks":{},` + escapedNote(">", `\u003e`, "&", `\u0026`) + `}`},
 		"note with mixed escaping":     {content: `{"hooks":{},` + escapedNote(">", `\u003e`) + `}`},
-		"write error": {
-			content:  `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + agentLayerClaudeChimeCommand + `","timeout":5}]}]}}`,
-			writeErr: errors.New("write denied"),
-			wantErr:  "write denied",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			settingsPath := seedClaudeSettings(t, root, tc.content)
-			sys := &MockSystem{WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
-				if tc.writeErr != nil {
-					return tc.writeErr
-				}
-				return RealSystem{}.WriteFileAtomic(filename, data, perm)
-			}}
-			err := cleanClaudeChimeHook(sys, root)
+			settingsPath := seedSettings(t, root, ".claude", tc.content)
+			err := cleanClaudeChimeHook(RealSystem{}, root)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -412,13 +359,18 @@ func TestCleanClaudeChimeHookLeavesSettingsUntouched(t *testing.T) {
 			require.Equal(t, tc.content, readFileForTest(t, settingsPath))
 		})
 	}
+
+	root := t.TempDir()
+	path := seedSettings(t, root, ".claude", chimeSettings)
+	err := cleanClaudeChimeHook(failWriteSystem{suffix: ".claude/settings.json"}, root)
+	require.ErrorContains(t, err, "injected write failure")
+	require.Equal(t, chimeSettings, readFileForTest(t, path))
 }
 
 // Symlinked settings are left alone, and fail only when they hold the chime.
 func TestCleanClaudeChimeHookSymlinkedSettings(t *testing.T) {
 	t.Parallel()
 	const userSettings = `{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`
-	const chimeSettings = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + agentLayerClaudeChimeCommand + `","timeout":5}]}]}}`
 	for _, tc := range []struct {
 		name, link, target, settings, wantErr string
 	}{

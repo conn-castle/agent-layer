@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -316,6 +317,15 @@ func TestWriteAntigravitySettingsClearsGrantsWhenApprovalsBecomeEmpty(t *testing
 			}
 		})
 	}
+}
+
+func TestWriteAntigravitySettingsMarshalError(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	project := &config.ProjectConfig{}
+	project.Config.Agents.Antigravity.AgentSpecific = map[string]any{"limit": math.NaN()}
+	require.ErrorContains(t, writeAntigravitySettings(RealSystem{}, root, project), "failed to marshal antigravity settings")
+	require.NoDirExists(t, filepath.Join(root, ".agy", "antigravity-cli"))
 }
 
 func TestWriteAntigravitySettingsRejectsInvalidStateBeforeWrite(t *testing.T) {
@@ -826,10 +836,6 @@ func TestCleanAntigravityOutputsRejectsEscapedMigratedParent(t *testing.T) {
 	}
 }
 
-func chimeProject(enabled bool) *config.ProjectConfig {
-	return &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
-}
-
 func seedAntigravityChimePlugin(t *testing.T, root string, files []antigravityChimePluginFile) string {
 	t.Helper()
 	dir := antigravityChimePluginDir(root)
@@ -856,6 +862,7 @@ func TestWriteAntigravityChimePluginWritesManagedFiles(t *testing.T) {
 			dir := antigravityChimePluginDir(root)
 			require.JSONEq(t, `{"name":"agent-layer-chime"}`, readFileForTest(t, filepath.Join(dir, "plugin.json")))
 			hooks := readFileForTest(t, filepath.Join(dir, "hooks.json"))
+			require.NotContains(t, hooks, "/usr/bin/afplay")
 			require.Contains(t, hooks, "al hook chime antigravity")
 			require.Contains(t, hooks, agentLayerChimeMarker)
 			require.Contains(t, hooks, `\"decision\":\"allow\"`)
@@ -910,28 +917,28 @@ func TestCleanAntigravityChimePluginNoopWhenMissing(t *testing.T) {
 // prove it owns, leaving the checkout and any linked target unchanged.
 func TestAntigravityChimePluginConflictsPreserveState(t *testing.T) {
 	t.Parallel()
-	const conflict = "not the Agent Layer-managed chime plugin"
-	pluginDir := filepath.Join(".agents", "plugins", antigravityChimePluginName)
-	seedManaged := func(t *testing.T, root, _ string) { seedAntigravityChimePlugin(t, root, antigravityChimePluginFiles()) }
+	const conflict = "already exists and is not the Agent Layer-managed chime plugin"
+	pluginDir := antigravityChimePluginDir("")
+	managed := antigravityChimePluginFiles()
 	for _, tc := range []struct {
 		name       string
 		seed       func(t *testing.T, root, outside string)
 		lstatErr   string // Root-relative path whose Lstat fails.
-		readDirErr string // Root-relative path whose ReadDir fails.
+		readDirErr bool
 		wantErr    string
 	}{
 		{name: "linked .agents without plugin", wantErr: conflict, seed: func(t *testing.T, root, outside string) {
 			require.NoError(t, os.Symlink(outside, filepath.Join(root, ".agents")))
 		}},
 		{name: "linked .agents with managed plugin", wantErr: conflict, seed: func(t *testing.T, root, outside string) {
-			seedManaged(t, outside, "")
+			seedAntigravityChimePlugin(t, outside, managed)
 			require.NoError(t, os.Symlink(filepath.Join(outside, ".agents"), filepath.Join(root, ".agents")))
 		}},
 		{name: "user-owned plugin", wantErr: conflict, seed: func(t *testing.T, root, _ string) {
 			seedAntigravityChimePlugin(t, root, []antigravityChimePluginFile{{name: "plugin.json", data: []byte(`{"name":"mine"}`)}})
 		}},
 		{name: "extra file", wantErr: conflict, seed: func(t *testing.T, root, _ string) {
-			dir := seedAntigravityChimePlugin(t, root, antigravityChimePluginFiles())
+			dir := seedAntigravityChimePlugin(t, root, managed)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("user data"), 0o600))
 		}},
 		{name: "incomplete plugin", wantErr: conflict, seed: func(t *testing.T, root, _ string) {
@@ -947,15 +954,17 @@ func TestAntigravityChimePluginConflictsPreserveState(t *testing.T) {
 		}},
 		{name: "linked managed manifests", wantErr: conflict, seed: func(t *testing.T, root, outside string) {
 			dir := seedAntigravityChimePlugin(t, root, nil)
-			for _, file := range antigravityChimePluginFiles() {
+			for _, file := range managed {
 				target := filepath.Join(outside, file.name)
 				require.NoError(t, os.WriteFile(target, file.data, 0o600))
 				require.NoError(t, os.Symlink(target, filepath.Join(dir, file.name)))
 			}
 		}},
-		{name: "plugin stat error", lstatErr: pluginDir, wantErr: "denied"},
-		{name: "parent stat error", lstatErr: ".agents", wantErr: "denied"},
-		{name: "plugin read error", seed: seedManaged, readDirErr: pluginDir, wantErr: "denied"},
+		{name: "plugin stat error", lstatErr: pluginDir, wantErr: "stat denied"},
+		{name: "parent stat error", lstatErr: ".agents", wantErr: "stat denied"},
+		{name: "plugin read error", readDirErr: true, wantErr: "readdir denied", seed: func(t *testing.T, root, _ string) {
+			seedAntigravityChimePlugin(t, root, managed)
+		}},
 	} {
 		for action, run := range map[string]func(system, string) error{
 			"write": func(sys system, root string) error { return writeAntigravityChimePlugin(sys, root, chimeProject(true)) },
@@ -967,19 +976,17 @@ func TestAntigravityChimePluginConflictsPreserveState(t *testing.T) {
 				if tc.seed != nil {
 					tc.seed(t, root, outside)
 				}
-				sys := &MockSystem{
-					LstatFunc: func(name string) (os.FileInfo, error) {
-						if tc.lstatErr != "" && name == filepath.Join(root, tc.lstatErr) {
-							return nil, errors.New("denied")
+				sys := &MockSystem{}
+				if tc.lstatErr != "" {
+					sys.LstatFunc = func(name string) (os.FileInfo, error) {
+						if name == filepath.Join(root, tc.lstatErr) {
+							return nil, errors.New("stat denied")
 						}
-						return RealSystem{}.Lstat(name)
-					},
-					ReadDirFunc: func(name string) ([]os.DirEntry, error) {
-						if tc.readDirErr != "" && name == filepath.Join(root, tc.readDirErr) {
-							return nil, errors.New("denied")
-						}
-						return RealSystem{}.ReadDir(name)
-					},
+						return os.Lstat(name)
+					}
+				}
+				if tc.readDirErr {
+					sys.ReadDirFunc = func(string) ([]os.DirEntry, error) { return nil, errors.New("readdir denied") }
 				}
 				before := testutil.SnapshotEvidence(t, root, outside)
 				require.ErrorContains(t, run(sys, root), tc.wantErr)
@@ -1031,6 +1038,7 @@ func TestWriteAntigravityChimePluginWriteFailureRollsBackFreshPlugin(t *testing.
 
 			err := writeAntigravityChimePlugin(sys, root, chimeProject(true))
 			require.ErrorIs(t, err, writeErr)
+			require.ErrorContains(t, err, "write denied")
 			require.ErrorContains(t, err, filepath.Join("agent-layer-chime", tc.file))
 			require.NoDirExists(t, antigravityChimePluginDir(root))
 			require.NoError(t, writeAntigravityChimePlugin(RealSystem{}, root, chimeProject(true)))

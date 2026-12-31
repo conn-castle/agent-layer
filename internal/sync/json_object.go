@@ -87,23 +87,27 @@ func readCleanupFile(sys system, root, path string) ([]byte, error) {
 	return data, err
 }
 
-// writeGeneratedJSON writes value as indented JSON with a trailing newline.
-// marshalFailedFmt names the generated file when value cannot be encoded.
-func writeGeneratedJSON(sys system, path string, value any, mode os.FileMode, marshalFailedFmt string) error {
+// marshalJSONFile keeps encoding separate so callers can reject invalid
+// settings before creating directories or changing file permissions.
+func marshalJSONFile(value any) ([]byte, error) {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return fmt.Errorf(marshalFailedFmt, err)
+		return nil, err
 	}
-	if err := sys.WriteFileAtomic(path, append(data, '\n'), mode); err != nil {
+	return append(data, '\n'), nil
+}
+
+func writeGeneratedJSON(sys system, path string, data []byte, mode os.FileMode) error {
+	if err := sys.WriteFileAtomic(path, data, mode); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 	return nil
 }
 
 func writeJSONObjectFile(sys system, path string, object map[string]any, mode os.FileMode) error {
-	data, err := json.MarshalIndent(object, "", "  ")
+	data, err := marshalJSONFile(object)
 	if err != nil {
 		return err
 	}
-	return sys.WriteFileAtomic(path, append(data, '\n'), mode)
+	return sys.WriteFileAtomic(path, data, mode)
 }

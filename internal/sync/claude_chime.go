@@ -75,7 +75,11 @@ func cleanClaudeChimeHook(sys system, root string) error {
 	if err := target.checkWritable(); err != nil {
 		return err
 	}
-	return writeGeneratedJSON(sys, path, settings, target.mode, messages.SyncMarshalClaudeSettingsFailedFmt)
+	out, err := marshalJSONFile(settings)
+	if err != nil {
+		return fmt.Errorf(messages.SyncMarshalClaudeSettingsFailedFmt, err)
+	}
+	return writeGeneratedJSON(sys, path, out, target.mode)
 }
 
 func removeClaudeChimeHook(settings map[string]any) (bool, error) {
