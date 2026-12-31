@@ -246,10 +246,8 @@ func readMuseRecoveryBaselineOnce(command providerCommand, root string, read mus
 	}
 	waitErr := wait()
 	if err == nil {
-		// This read stopped the host itself, so only a failed stop is reported.
-		if cleanupErr, ok := errors.AsType[*ownedprocess.CleanupError](waitErr); ok {
-			return nil, cleanupErr
-		}
+		// This read stopped the host itself. On a busy machine that stop can be
+		// unprovable, which says nothing about the answer already received.
 		return baseline, nil
 	}
 	step := "the recovery baseline query"

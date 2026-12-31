@@ -42,7 +42,11 @@ func startIdentity(pid int) string {
 	if err != nil {
 		return ""
 	}
-	return "ps:" + strings.TrimSpace(string(out))
+	start := strings.TrimSpace(string(out))
+	if start == "" {
+		return ""
+	}
+	return "ps:" + start
 }
 
 // RetainChildProcesses is a no-op on Darwin, which has no child subreaper.

@@ -91,6 +91,17 @@ func TestTerminateGroup(t *testing.T) {
 				}
 			}
 		}
+
+		// A member's PID leads no group, so this record's group is dead and its
+		// leader PID belongs to another process.
+		member := exec.Command("/bin/sleep", "30")
+		member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+		require.NoError(t, member.Start())
+		defer func() { _ = member.Process.Kill(); _ = member.Wait() }()
+		dead := Group{PID: member.Process.Pid, PGID: member.Process.Pid, Start: reused.Start}
+		require.ErrorIs(t, dead.CheckSignal(), ErrGroupDead)
+		require.NoError(t, dead.Terminate(0))
+
 		for start, want := range map[string]PIDState{group.Start: PIDAlive, reused.Start: PIDDead, "": PIDUnknown} {
 			got, err := ObserveIdentity(pgid, start)
 			require.NoError(t, err)

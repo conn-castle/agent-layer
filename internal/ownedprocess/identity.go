@@ -162,15 +162,26 @@ func (g Group) ProvenDead() bool {
 	return g.Reused() || (GroupDead(g.PGID) && ProvenDead(g.PID, g.Start))
 }
 
-// CheckSignal verifies the leader or confirms it was reaped while descendants
-// still reserve the group ID. An unreadable start identity alone is insufficient.
+// CheckSignal verifies the leader or confirms it exited while descendants still
+// reserve the group ID. An unreadable start identity alone is insufficient.
 func (g Group) CheckSignal() error {
+	if err := g.Validate(); err != nil {
+		return err
+	}
+	// Once the group is dead, another process may have the leader's PID.
+	if GroupDead(g.PGID) {
+		return ErrGroupDead
+	}
 	err := g.Verify()
 	if !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	if GroupDead(g.PGID) {
 		return ErrGroupDead
+	}
+	// Darwin's getpgid fails for a leader that exited but is not reaped yet.
+	if StartIdentity(g.PID) == g.Start {
+		return nil
 	}
 	if state, _ := ObservePID(g.PID); state == PIDDead {
 		return nil
