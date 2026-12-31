@@ -424,12 +424,21 @@ func setDispatchFailure(record *RunRecord, cause error, recovery string, now tim
 }
 
 // Cancellation may win the run revision after a validated session event
-// updated its mapping or a later event proved delivery. Merge only that
-// owner's corroborated evidence. An ACP session still before the prompt
-// fence cannot qualify.
-func (request dispatchExecution) retainSessionEvidence(current *RunRecord) {
+// updated its mapping or the owner learned whether the prompt was delivered.
+// Merge only that owner's corroborated evidence. An ACP session still before
+// the prompt fence cannot qualify.
+func (request dispatchExecution) retainHandoffEvidence(current *RunRecord) {
 	owned := request.Run.Record
-	if current.ID != owned.ID || !current.ProviderLaunchIntent || current.PromptDelivery != statusUnknown || owned.ProviderSessionID == "" {
+	if current.ID != owned.ID || !current.ProviderLaunchIntent || current.PromptDelivery != statusUnknown {
+		return
+	}
+	// The owner revoked non-delivery before the handoff, so it holds this
+	// again only with proof that Claude never received or acted on the prompt.
+	if owned.PromptDelivery == promptNotDelivered {
+		current.PromptDelivery = promptNotDelivered
+		return
+	}
+	if owned.ProviderSessionID == "" {
 		return
 	}
 	if current.ProviderSessionID == "" && current.mappedSessionID(request.Root) == owned.ProviderSessionID {
@@ -447,7 +456,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 	now := time.Now().UTC()
 	primary := primaryUnprovenError(cause)
 	_, err := updateRunEvidence(request.Run.Dir, func(current *RunRecord) error {
-		request.retainSessionEvidence(current)
+		request.retainHandoffEvidence(current)
 		if request.Run.Record.Usage != nil {
 			current.setUsage(request.Run.Record.Usage)
 		}
@@ -515,7 +524,7 @@ func finishDispatchCancellation(request dispatchExecution, cleanupErr error) err
 		if cleanupErr != nil {
 			record.TerminalReason = strings.TrimSpace(record.TerminalReason + "\n" + cleanupErr.Error())
 		}
-		request.retainSessionEvidence(record)
+		request.retainHandoffEvidence(record)
 		if request.Run.Record.Usage != nil {
 			record.setUsage(request.Run.Record.Usage)
 		}

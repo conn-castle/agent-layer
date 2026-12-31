@@ -585,6 +585,7 @@ func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
 	thenSettle := func(settled string) string {
 		return server("pending") + `case "$line" in *mcp_status*) if [ -n "${polled:-}" ]; then ` + settled + `fi; polled=1 ;; esac`
 	}
+	const linger = `touch "$AL_RUN_DIR/starting"; while [ -d "$AL_RUN_DIR" ] && [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done`
 	for _, tc := range []struct{ name, startup, state, reason string }{
 		{"server failed", thenSettle(server("failed")), dispatchStateFailed, `"fixture" failed to start (status: "failed", error: spawn failed)`},
 		{"server missing", thenSettle(`mcp='{"name":"other","status":"connected"}'` + "\n"), dispatchStateFailed, `"fixture" was not initialized`},
@@ -593,7 +594,9 @@ func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
 		{"input closed", thenSettle(server("connected") + "exec <&-\n"), dispatchStateFailed, "exited with code 3; `al dispatch` exiting 70; last provider error: Claude closed its output while dispatch waited for Claude to accept the prompt"},
 		{"reply unterminated", thenSettle(server("connected") + `printf '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[%s]}}}' "$mcp"; exec >&-` + "\n"), dispatchStateFailed, "closed its output while dispatch waited for session MCP servers fixture"},
 		// The provider outlives the cancellation, so only the handoff step stops the prompt.
-		{"cancelled", `touch "$AL_RUN_DIR/starting"; while [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done`, dispatchStateCancelled, ""},
+		{"cancelled", linger, dispatchStateCancelled, ""},
+		// The cancelled record says unknown. Only the worker knows nothing was written.
+		{"cancelled at handoff", thenSettle(server("connected") + `exec <&-; trap 'while [ -d "$AL_RUN_DIR" ] && ! grep -q "\"prompt_delivery\":\"unknown\"" "$AL_RUN_DIR/dispatch.json"; do sleep 0.01; done; ` + linger + "' EXIT\n"), dispatchStateCancelled, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.IsolateUserCacheDir(t)

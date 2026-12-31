@@ -843,8 +843,6 @@ func (e *providerExecution) consume(event providerEvent) error {
 			return err
 		}
 		run.Record.PromptDelivery = statusUnknown
-	case eventHandoffUnsent:
-		run.Record.PromptDelivery = promptNotDelivered
 	case eventProgress:
 		if e.command.progressProvesDelivery(event.Activity) {
 			run.Record.PromptDelivery = promptDelivered

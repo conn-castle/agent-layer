@@ -190,9 +190,10 @@ func (h *claudeHandoff) sendPrompt() error {
 		// Nothing escaped, so this is still a startup failure. Keep the startup
 		// deadline and let Claude's remaining output and exit explain it.
 		h.awaiting = "Claude to accept the prompt"
-		if err := h.emit(providerEvent{Kind: eventHandoffUnsent}); err != nil {
-			return err
-		}
+		// The run's final write publishes this, even if a cancellation wins.
+		h.e.mu.Lock()
+		h.e.run.Record.PromptDelivery = promptNotDelivered
+		h.e.mu.Unlock()
 		return claudeInputError(writeErr)
 	}
 	h.request = ""

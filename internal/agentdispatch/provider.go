@@ -177,11 +177,9 @@ const (
 	eventFailure      = "failure"
 	eventContinuation = "continuation"
 	// eventHandoff precedes a prompt sent without a confirmed session.
-	eventHandoff = "handoff"
-	// eventHandoffUnsent follows a handoff that wrote no byte of the prompt.
-	eventHandoffUnsent = "handoff_unsent"
-	museRootLinked     = "session.run.linked"
-	museSessionRead    = "session/read"
+	eventHandoff    = "handoff"
+	museRootLinked  = "session.run.linked"
+	museSessionRead = "session/read"
 
 	museRecoveredRoot = "session/read_after_launch"
 	museRunStreamKind = "run"
