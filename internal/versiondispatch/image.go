@@ -159,7 +159,7 @@ func ensureLeasedImage(ctx context.Context, sys System, imagesDir string, source
 		if statErr != nil && !os.IsNotExist(statErr) {
 			return "", nil, fmt.Errorf(messages.DispatchCheckCachedBinaryFmt, path, statErr)
 		}
-		if err := writeImage(sys, source, dir, path, sum); err != nil {
+		if err := writeImage(sys, source, path, sum); err != nil {
 			return "", nil, err
 		}
 	}
@@ -167,47 +167,24 @@ func ensureLeasedImage(ctx context.Context, sys System, imagesDir string, source
 	return path, lease, nil
 }
 
-// writeImage copies source into place through a synced, verified temporary file
-// and an atomic rename, so readers see either nothing or a complete image.
-func writeImage(sys System, source string, dir string, path string, sum string) error {
+// writeImage copies source into place as a verified executable.
+func writeImage(sys System, source string, path string, sum string) error {
 	in, err := os.Open(source) // #nosec G304,G703 -- own executable or content-addressed path, including isolated helper-process fixtures.
 	if err != nil {
 		return fmt.Errorf(messages.DispatchOpenFileFmt, source, err)
 	}
 	defer func() { _ = in.Close() }()
-	tmp, err := sys.CreateTemp(dir, imageName+".tmp-*")
-	if err != nil {
-		return fmt.Errorf(messages.DispatchCreateTempFileFmt, err)
-	}
-	tmpName := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpName) // #nosec G703 -- CreateTemp-generated name within the locked image entry.
+	return writeVerifiedExecutable(sys, path, func(tmp *os.File) error {
+		if _, err := io.Copy(tmp, in); err != nil {
+			return fmt.Errorf(messages.DispatchReadFailedFmt, source, err)
 		}
-	}()
-	if _, err := io.Copy(tmp, in); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf(messages.DispatchReadFailedFmt, source, err)
-	}
-	if err := sys.FileSync(tmp); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf(messages.DispatchSyncTempFileFmt, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf(messages.DispatchCloseTempFileFmt, err)
-	}
-	if err := sys.Chmod(tmpName, 0o755); err != nil {
-		return fmt.Errorf(messages.DispatchChmodCachedBinaryFmt, err)
-	}
-	if err := verifyChecksum(tmpName, sum); err != nil {
-		return fmt.Errorf(messages.DispatchImageMismatchFmt+": %w", path, err)
-	}
-	if err := sys.Rename(tmpName, path); err != nil {
-		return fmt.Errorf(messages.DispatchMoveCachedBinaryFmt, err)
-	}
-	committed = true
-	return nil
+		return nil
+	}, func(tmpName string) error {
+		if err := verifyChecksum(tmpName, sum); err != nil {
+			return fmt.Errorf(messages.DispatchImageMismatchFmt+": %w", path, err)
+		}
+		return nil
+	})
 }
 
 // fileSHA256 returns the hex SHA-256 of path's content, the image cache key.

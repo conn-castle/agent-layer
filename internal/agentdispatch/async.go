@@ -204,62 +204,28 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	if opts.Reservation != nil {
 		return startReservation(opts, requested, promptText, allowedSkills, stderr, env, depthState, requestedMaxDepth, publish)
 	}
-	sessionMCP, err := sessionmcp.ResolveServers(opts.MCPConfigs, opts.SessionMCPServers)
-	if err != nil {
-		return err
-	}
-	workspaceRoot, workDir, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
-	if err != nil {
-		return err
-	}
 	explicitCap := minPositive(depthState.MaxDepth, requestedMaxDepth)
-	runOpts := opts.runOptions(promptText, sessionMCP, allowedSkills)
-	runOpts.RequireKnownSessionSkills = source == nil
-	runOpts.WorkspaceRoot = workspaceRoot
-	runOpts.WorkDir = workDir
-	runOpts.Env = env
-	project, target, version, prompt, err := prepareStart(opts.Context, runOpts, requested, stderr, depthState.Depth, explicitCap)
+	launch, err := prepareNewConversation(opts, source, requested, promptText, allowedSkills, stderr, env, depthState.Depth, explicitCap)
 	if err != nil {
 		return err
 	}
 	mode := dispatchModeFresh
-	var preserve, preserveRun string
 	if source != nil {
-		// Fork already checked an isolated source against its pinned provider.
-		if capability := forkCapability(target.Name, version); sandbox != SandboxIsolated && !capability.Supported {
-			return exitError(ExitUnavailable, capability.Reason)
-		}
 		mode = dispatchModeFork
-		preserve = source.Handle
-		preserveRun = source.InvocationID
 	}
-	workerCap := clampExplicitCap(project.Config, explicitCap)
-	retention := config.DispatchSessionRetention(project.Config)
-	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve, preserveRun); err != nil {
-		return err
-	}
-	isolatedHomeID, err := newIsolatedHomeID(opts.Sandbox)
-	if err != nil {
-		return err
-	}
-	run, err := newDispatchRun(opts.Root, target.Name, version, mode)
+	run, err := newDispatchRun(opts.Root, launch.target.Name, launch.version, mode)
 	if err != nil {
 		return err
 	}
 	run.Record.Fork = source
 	run.Record.PromptDelivery = promptNotDelivered
-	run.Record.Skill = strings.TrimSpace(opts.Skill)
-	run.Record.Role = strings.TrimSpace(opts.Role)
-	run.Record.Sandbox = sandbox
-	run.Record.IsolatedHomeID = isolatedHomeID
-	if parent, ok := clients.GetEnv(env, clients.EnvRunID); ok {
-		run.Record.ParentRunID = parent
-	}
+	recordNewConversation(&run.Record, opts, launch)
 	if run.Record.ParentRunID != "" || sandbox != "" {
 		if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 			return err
 		}
 	}
+	retention := config.DispatchSessionRetention(launch.project.Config)
 	session, err := opts.namePool.reserveSession(opts.Root, run, retention, 0)
 	if err != nil {
 		return abandonUnpublishedDispatchRun(run.Dir, err)
@@ -268,63 +234,101 @@ func startConversation(opts StartOptions, source *forkSource, publish publishRes
 	session.Model = opts.Model
 	session.ReasoningEffort = opts.ReasoningEffort
 	session.MaxDepth = explicitCap
-	session.SessionMCPServers = sessionMCP
+	session.SessionMCPServers = launch.SessionMCPServers
 	session.SessionSkills = cloneSessionSkills(allowedSkills)
-	session.OriginWorkspaceRoot = workspaceRoot
-	session.OriginWorkDir = workDir
+	session.OriginWorkspaceRoot = launch.WorkspaceRoot
+	session.OriginWorkDir = launch.WorkDir
 	session.Sandbox = sandbox
-	session.IsolatedHomeID = isolatedHomeID
+	session.IsolatedHomeID = launch.isolatedHomeID
 	if err := persistSessionWithWriter(opts.Root, session, opts.writeSpec); err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err)
 	}
 	// Seed only after the child run and session durably own isolatedHomeID so
 	// an abrupt launcher kill mid-copy leaves a retention-reclaimable owner.
 	if source != nil && sandbox == SandboxIsolated {
-		if err := seedIsolatedSessionDir(opts.Context, opts.Root, isolatedHomeID, filepathForRun(opts.Root, source.InvocationID)); err != nil {
+		if err := seedIsolatedSessionDir(opts.Context, opts.Root, launch.isolatedHomeID, filepathForRun(opts.Root, source.InvocationID)); err != nil {
 			return errors.Join(
 				finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: session}, err),
-				removeIsolatedSessionDir(opts.Root, isolatedHomeID),
+				removeIsolatedSessionDir(opts.Root, launch.isolatedHomeID),
 			)
 		}
 	}
-	request := workerRequest{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir,
-		RunID: run.Record.ID, Mode: mode, TargetPinned: session.TargetPinned, Prompt: prompt, Depth: depthState.Depth + 1,
-		MaxDepth: workerCap, Model: opts.Model, Effort: opts.ReasoningEffort, Skill: opts.Skill,
-		UserConfigEnv: workerUserConfigEnv(env),
-	}
-	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
+	return publishLaunch(opts.Context, launch, run, session, mode, depthState.Depth, publish, opts.launchWorker)
 }
 
-func (o StartOptions) runOptions(prompt string, sessionMCP []SessionMCPServer, sessionSkills *[]string) runOptions {
-	return runOptions{
-		Root: o.Root, WorkspaceRoot: o.WorkspaceRoot, WorkDir: o.WorkDir, Sandbox: o.Sandbox, Model: o.Model, ReasoningEffort: o.ReasoningEffort,
-		Skill: o.Skill, Prompt: prompt, SessionMCPServers: sessionMCP, SessionSkills: sessionSkills, RequireKnownSessionSkills: true,
-		LookPath: o.LookPath, VersionLookup: o.VersionLookup,
+// preparedLaunch is a validated invocation that has not yet been recorded.
+type preparedLaunch struct {
+	runOptions
+	project *config.ProjectConfig
+	target  targetMeta
+	version string
+	prompt  []byte
+	// isolatedHomeID is allocated only for a new isolated conversation.
+	isolatedHomeID string
+}
+
+// prepareNewConversation is the launch preparation shared by ordinary and
+// reserved starts. source is set only for forks.
+func prepareNewConversation(opts StartOptions, source *forkSource, requested targetMeta, promptText string, allowedSkills *[]string, stderr io.Writer, env []string, depth, explicitCap int) (preparedLaunch, error) {
+	sessionMCP, err := sessionmcp.ResolveServers(opts.MCPConfigs, opts.SessionMCPServers)
+	if err != nil {
+		return preparedLaunch{}, err
 	}
+	workspaceRoot, workDir, err := validateStartWorkspace(opts.Root, opts.WorkspaceRoot, opts.WorkDir)
+	if err != nil {
+		return preparedLaunch{}, err
+	}
+	launch, err := prepareStart(opts.Context, runOptions{
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: opts.Sandbox, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort,
+		Skill: opts.Skill, Prompt: promptText, SessionMCPServers: sessionMCP, SessionSkills: allowedSkills, RequireKnownSessionSkills: source == nil,
+		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
+	}, requested, stderr, depth, explicitCap)
+	if err != nil {
+		return preparedLaunch{}, err
+	}
+	var preserve, preserveRun string
+	if source != nil {
+		// Fork already checked an isolated source against its pinned provider.
+		if capability := forkCapability(launch.target.Name, launch.version); opts.Sandbox != SandboxIsolated && !capability.Supported {
+			return preparedLaunch{}, exitError(ExitUnavailable, capability.Reason)
+		}
+		preserve = source.Handle
+		preserveRun = source.InvocationID
+	}
+	retention := config.DispatchSessionRetention(launch.project.Config)
+	if err := pruneDispatchEvidenceExcept(opts.Root, time.Now(), retention, preserve, preserveRun); err != nil {
+		return preparedLaunch{}, err
+	}
+	launch.isolatedHomeID, err = newIsolatedHomeID(opts.Sandbox)
+	return launch, err
+}
+
+func recordNewConversation(record *RunRecord, opts StartOptions, launch preparedLaunch) {
+	record.Skill = strings.TrimSpace(opts.Skill)
+	record.Role = strings.TrimSpace(opts.Role)
+	record.Sandbox = opts.Sandbox
+	record.IsolatedHomeID = launch.isolatedHomeID
+	record.ParentRunID, _ = clients.GetEnv(launch.Env, clients.EnvRunID)
 }
 
 // prepareStart validates an invocation's target and prompt and ensures its
 // projections under the project lock (always syncing in main checkouts;
 // initial sync only in linked Git worktrees).
-func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, stderr io.Writer, depth int, caps ...int) (*config.ProjectConfig, targetMeta, string, []byte, error) {
+func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, stderr io.Writer, depth int, caps ...int) (preparedLaunch, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	workspaceRoot := effectiveWorkspaceRoot(opts.Root, opts.WorkspaceRoot)
-	var project *config.ProjectConfig
-	var target targetMeta
-	var version string
-	var prompt []byte
+	launch := preparedLaunch{runOptions: opts}
 	// Sync must check the home the worker uses, not a parent session's overlay.
 	policy := sync.PolicyForEnv(withoutInjectedGrokSessionEnv(opts.Env))
-	err := policy.WithLockedProjectForWorkspace(ctx, opts.Root, workspaceRoot, func(loaded *config.ProjectConfig) error {
-		project = loaded
+	err := policy.WithLockedProjectForWorkspace(ctx, opts.Root, workspaceRoot, func(project *config.ProjectConfig) error {
+		launch.project = project
 		if depthErr := checkDispatchDepthCap(project.Config, depth, caps...); depthErr != nil {
 			return depthErr
 		}
 		var prepareErr error
-		target, version, prompt, prepareErr = prepareFresh(ctx, project, requested, opts)
+		launch.target, launch.version, launch.prompt, prepareErr = prepareFresh(ctx, project, requested, opts)
 		if prepareErr != nil {
 			return prepareErr
 		}
@@ -334,14 +338,14 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 		if err := prepareProjection(ctx, project, opts.Root, workspaceRoot, policy, stderr); err != nil {
 			return err
 		}
-		if err := checkProviderTrust(project, target.Name, opts.Env); err != nil {
+		if err := checkProviderTrust(project, launch.target.Name, opts.Env); err != nil {
 			return err
 		}
-		projectionRoot, err := prepareTargetProjection(project, workspaceRoot, opts.WorkDir, target)
+		projectionRoot, err := prepareTargetProjection(project, workspaceRoot, opts.WorkDir, launch.target)
 		if err != nil {
 			return err
 		}
-		return validateSkillProjection(projectionRoot, target, opts.Skill)
+		return validateSkillProjection(projectionRoot, launch.target, opts.Skill)
 	})
 	if canceled := ctx.Err(); canceled != nil {
 		switch {
@@ -354,7 +358,7 @@ func prepareStart(ctx context.Context, opts runOptions, requested targetMeta, st
 			err = errors.Join(err, canceled)
 		}
 	}
-	return project, target, version, prompt, err
+	return launch, err
 }
 
 // Continue starts the next invocation in an existing terminal conversation.
@@ -368,15 +372,15 @@ func ContinueConversation(opts ContinueOptions) (*Result, error) {
 }
 
 func continueConversation(opts ContinueOptions, publish publishResult) error {
-	if opts.Reservation != nil {
-		return continueReservation(opts, publish)
-	}
 	stderr, env, depthState, err := dispatchRuntimeInputs(opts.Stderr, opts.Env)
 	if err != nil {
 		return err
 	}
 	if err := checkDispatchStateAllowed(opts.Root, depthState); err != nil {
 		return err
+	}
+	if opts.Reservation != nil {
+		return continueReservation(opts, stderr, env, depthState, publish)
 	}
 	handle := strings.TrimSpace(opts.Handle)
 	if handle == "" {
@@ -386,12 +390,8 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 	// blocked by session.MaxDepth fails immediately without waiting on a FIFO)
 	// while still letting unknown handles keep their prompt-validation order
 	// when depth is 0.
-	if initialSession, loadErr := loadSession(opts.Root, handle); loadErr == nil {
-		if err := checkDispatchStateAllowed(opts.Root, depthState, initialSession.MaxDepth); err != nil {
-			return err
-		}
-	} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-		return loadErr
+	if err := checkSessionDepthAllowed(opts.Root, handle, depthState); err != nil {
+		return err
 	}
 	promptText, err := resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
 	if err != nil {
@@ -433,43 +433,18 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 	if err != nil {
 		return err
 	}
-	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
-		return err
-	}
-	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
+	launch, release, err := prepareContinuation(opts, &session, target, promptText, stderr, env, depthState)
+	defer release()
 	if err != nil {
 		return err
 	}
-	if opts.BeforeProvider != nil {
-		release, err := opts.BeforeProvider(opts.Context, target.Name)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
-	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	project, target, version, prompt, err := prepareStart(opts.Context, runOptions{
-		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
-		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
-		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
-	}, target, stderr, depthState.Depth, explicitCap)
-	if err != nil {
-		return err
-	}
-	run, err := newDispatchRun(opts.Root, target.Name, version, continuationMode(session))
+	run, err := newDispatchRun(opts.Root, launch.target.Name, launch.version, continuationMode(session))
 	if err != nil {
 		return err
 	}
 	run.Record.Name = session.Name
-	run.Record.PreviousRunID = current.ID
-	run.Record.Fork = current.Fork
-	run.Record.ProviderSessionID = session.ProviderSessionID
 	run.Record.PromptDelivery = promptNotDelivered
-	run.Record.Sandbox = session.Sandbox
-	run.Record.IsolatedHomeID = session.IsolatedHomeID
-	if parent, ok := clients.GetEnv(env, clients.EnvRunID); ok {
-		run.Record.ParentRunID = parent
-	}
+	recordContinuation(&run.Record, session, current, env)
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		return err
 	}
@@ -477,9 +452,56 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 	if err != nil {
 		return finishRejectedResume(run, err, writeRunRecord)
 	}
-	workerCap := clampExplicitCap(project.Config, session.MaxDepth)
-	request := continuationWorkerRequest(opts.Root, workspaceRoot, workDir, run.Record.ID, session, prompt, depthState.Depth, workerCap, env)
-	return publishInvocation(opts.Context, opts.Root, run, session, request, publish, opts.launchWorker)
+	return publishLaunch(opts.Context, launch, run, session, continuationMode(session), depthState.Depth, publish, opts.launchWorker)
+}
+
+// checkSessionDepthAllowed applies a conversation's persisted depth cap. An
+// unknown conversation passes so callers keep their own not-found handling.
+func checkSessionDepthAllowed(root, handle string, depthState dispatchDepthState) error {
+	session, err := loadSession(root, handle)
+	if errors.Is(err, errDispatchSessionNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return checkDispatchStateAllowed(root, depthState, session.MaxDepth)
+}
+
+// prepareContinuation is the launch preparation shared by ordinary and
+// reserved continuations. The returned release is never nil; callers must hold
+// it until the launch is published, even when preparation fails.
+func prepareContinuation(opts ContinueOptions, session *Session, target targetMeta, promptText string, stderr io.Writer, env []string, depthState dispatchDepthState) (preparedLaunch, func(), error) {
+	release := func() {}
+	if err := hydrateSessionMCPServers(opts.Root, session); err != nil {
+		return preparedLaunch{}, release, err
+	}
+	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, *session)
+	if err != nil {
+		return preparedLaunch{}, release, err
+	}
+	if opts.BeforeProvider != nil {
+		acquired, err := opts.BeforeProvider(opts.Context, target.Name)
+		if err != nil {
+			return preparedLaunch{}, release, err
+		}
+		release = acquired
+	}
+	launch, err := prepareStart(opts.Context, runOptions{
+		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
+		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
+		Env: env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
+	}, target, stderr, depthState.Depth, minPositive(depthState.MaxDepth, session.MaxDepth))
+	return launch, release, err
+}
+
+func recordContinuation(record *RunRecord, session Session, previous RunRecord, env []string) {
+	record.PreviousRunID = previous.ID
+	record.Fork = previous.Fork
+	record.ProviderSessionID = session.ProviderSessionID
+	record.Sandbox = session.Sandbox
+	record.IsolatedHomeID = session.IsolatedHomeID
+	record.ParentRunID, _ = clients.GetEnv(env, clients.EnvRunID)
 }
 
 func continuationMode(session Session) string {
@@ -489,15 +511,15 @@ func continuationMode(session Session) string {
 	return dispatchModeResume
 }
 
-// continuationWorkerRequest builds the worker request shared by ordinary and
-// reserved continuations so both inherit identical session configuration.
-func continuationWorkerRequest(configRoot, workspaceRoot, workDir string, runID string, session Session, prompt []byte, depth int, maxDepth int, env []string) workerRequest {
-	return workerRequest{
-		Root: configRoot, WorkspaceRoot: workspaceRoot, WorkDir: workDir, RunID: runID,
-		Mode: continuationMode(session), Prompt: prompt, Depth: depth + 1, MaxDepth: maxDepth,
-		Model: session.Model, Effort: session.ReasoningEffort, TargetPinned: session.TargetPinned,
-		UserConfigEnv: workerUserConfigEnv(env),
-	}
+// publishLaunch hands a recorded invocation to its worker. The claimed session
+// supplies the settings, so every launch path inherits them identically.
+func publishLaunch(ctx context.Context, launch preparedLaunch, run *dispatchRun, session Session, mode string, depth int, publish publishResult, launcher workerLauncher) error {
+	return publishInvocation(ctx, launch.Root, run, session, workerRequest{
+		Root: launch.Root, WorkspaceRoot: launch.WorkspaceRoot, WorkDir: launch.WorkDir, RunID: run.Record.ID,
+		Mode: mode, Prompt: launch.prompt, Depth: depth + 1, MaxDepth: clampExplicitCap(launch.project.Config, session.MaxDepth),
+		Model: session.Model, Effort: session.ReasoningEffort, Skill: launch.Skill, TargetPinned: session.TargetPinned,
+		UserConfigEnv: workerUserConfigEnv(launch.Env),
+	}, publish, launcher)
 }
 
 // workerUserConfigEnv captures only the non-secret environment variables that

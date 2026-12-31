@@ -431,7 +431,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	run.Record.Sandbox = SandboxIsolated
 	run.Record.IsolatedHomeID = homeID
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
-	img := isolatedimage.Image{ImageID: "sha256:abc123", ProviderVersion: isolatedimage.PinnedVersion(AgentClaude), Arch: "amd64", DaemonID: "daemon-1"}
+	img := isolatedimage.Image{ImageID: "sha256:abc123", DaemonID: "daemon-1"}
 	mcpSrv := SessionMCPServer{Name: "my-tool", Command: "/bin/echo", Env: map[string]string{"SECRET_TOKEN": "top-secret"}}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	childEnv := append(os.Environ(), "AL_RUN_ID="+run.Record.ID)
@@ -1760,7 +1760,7 @@ printf '{"jsonrpc":"2.0","id":1,"result":{"marker":"%s"}}\n' "${HOST_ONLY_MARKER
 	cred := providerauth.IsolatedCredential{RelativePath: ".claude/.credentials.json"}
 	// Build stripped credential through quota JSON payload shape.
 	rawCred := []byte(`{"claudeAiOauth":{"accessToken":"ephemeral-tok","expiresAt":9999999999000}}`)
-	img := isolatedimage.Image{ImageID: strings.TrimSpace(imgID), ProviderVersion: isolatedimage.PinnedVersion(AgentClaude), Arch: arch, DaemonID: info.DaemonID}
+	img := isolatedimage.Image{ImageID: strings.TrimSpace(imgID), DaemonID: info.DaemonID}
 	claudeTarget, _ := lookupTarget(AgentClaude)
 
 	var forkSrc *forkSource

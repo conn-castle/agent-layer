@@ -664,10 +664,8 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	}
 	args = append(args, "stdio")
 	env := grok.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Grok, diagnostics)
-	if run.Record.Sandbox != SandboxIsolated {
-		if err := grok.EnsureSelectedHome(project.Root, env, project.Config.Agents.Grok); err != nil {
-			return providerCommand{}, wrapExitError(ExitConfig, "prepare Grok home", err)
-		}
+	if err := grok.EnsureSelectedHome(project.Root, env, project.Config.Agents.Grok); err != nil {
+		return providerCommand{}, wrapExitError(ExitConfig, "prepare Grok home", err)
 	}
 	switch {
 	case project.Config.Approvals.Mode == config.ApprovalModeYOLO:
@@ -698,13 +696,11 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
-	if run.Record.Sandbox != SandboxIsolated {
-		env, err := muse.ConfigureEnvironment(project, command.Env, diagnostics)
-		if err != nil {
-			return providerCommand{}, wrapExitError(ExitConfig, "configure Muse environment", err)
-		}
-		command.Env = env
+	env, err := muse.ConfigureEnvironment(project, command.Env, diagnostics)
+	if err != nil {
+		return providerCommand{}, wrapExitError(ExitConfig, "configure Muse environment", err)
 	}
+	command.Env = env
 	promptPath, err := writeDispatchPromptFile(run, prompt, "Muse")
 	if err != nil {
 		return providerCommand{}, err

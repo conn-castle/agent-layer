@@ -231,7 +231,7 @@ esac
 	if got := readTestFile(t, provider+".context"); got != "al\ncodex\n" {
 		t.Fatalf("provider context = %q", got)
 	}
-	if image != (Image{"sha256:" + tags[1], "0.179.0", pin.SHA256, "arm64", "daemon-1"}) {
+	if image != (Image{ImageID: "sha256:" + tags[1], DaemonID: "daemon-1"}) {
 		t.Fatalf("image = %+v", image)
 	}
 	t.Setenv(alenv.EnvNoNetwork, "1")
