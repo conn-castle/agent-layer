@@ -170,7 +170,7 @@ func TestDoctorCommand_ConfigErrorSkipsWarningSystem(t *testing.T) {
 
 func TestDoctorCommand_WithWarnings(t *testing.T) {
 	root := t.TempDir()
-	writeDoctorTestRepoWithWarnings(t, root)
+	writeDoctorTestRepo(t, root, exceedTokenThreshold)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 	testutil.WithWorkingDir(t, root, func() {
 		cmd := newDoctorCmd(deps)
@@ -190,45 +190,8 @@ func TestDoctorCommand_WithWarnings(t *testing.T) {
 
 func TestDoctorCommand_QuietNoiseModeStillShowsWarnings(t *testing.T) {
 	root := t.TempDir()
-	writeDoctorTestRepoWithWarnings(t, root)
+	writeDoctorTestRepo(t, root, exceedTokenThreshold, func(repo *testRepo) { repo.warnings += "noise_mode = \"quiet\"\n" })
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
-
-	configToml := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = true
-
-[agents.grok]
-enabled = true
-
-[warnings]
-noise_mode = "quiet"
-instruction_token_threshold = 1
-`
-	if err := os.WriteFile(filepath.Join(root, ".agent-layer", "config.toml"), []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
 
 	var out bytes.Buffer
 	testutil.WithWorkingDir(t, root, func() {
@@ -249,7 +212,7 @@ instruction_token_threshold = 1
 
 func TestDoctorCommand_QuietFlagSuppressesWarningNotifications(t *testing.T) {
 	root := t.TempDir()
-	writeDoctorTestRepoWithWarnings(t, root)
+	writeDoctorTestRepo(t, root, exceedTokenThreshold)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "alpha")
@@ -312,7 +275,7 @@ func TestDoctorCommand_InstructionsError(t *testing.T) {
 	require.Contains(t, out, messages.DoctorSuccessSummary)
 	require.Positive(t, *calls)
 
-	writeDoctorTestRepoWithWarnings(t, root)
+	writeDoctorTestRepo(t, root, exceedTokenThreshold)
 	out, err = runDoctor(t, root, deps)
 	require.Error(t, err)
 	require.Contains(t, out, "Instructions: size unavailable (")

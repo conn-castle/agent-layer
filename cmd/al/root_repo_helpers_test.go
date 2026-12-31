@@ -10,9 +10,29 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-func writeTestRepo(t *testing.T, root string) {
+// testRepo holds the parts of the writeTestRepo fixture that tests vary.
+type testRepo struct {
+	approvals    string
+	muse         bool
+	skill        bool
+	instructions string
+	warnings     string // body of the [warnings] table
+}
+
+// exceedTokenThreshold makes the instructions trigger a size warning.
+func exceedTokenThreshold(repo *testRepo) {
+	repo.muse, repo.skill = false, false
+	repo.instructions = strings.Repeat("This is a test instruction that will exceed the low token threshold. ", 50)
+	repo.warnings = "instruction_token_threshold = 1\n"
+}
+
+func writeTestRepo(t *testing.T, root string, options ...func(*testRepo)) {
 	t.Helper()
-	// This fixture enables Muse, whose workspace-scoped grants live in native user storage.
+	repo := testRepo{approvals: "all", muse: true, skill: true, instructions: "base"}
+	for _, option := range options {
+		option(&repo)
+	}
+	// Muse's workspace-scoped grants live in native user storage.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	paths := config.DefaultPaths(root)
 	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
@@ -31,7 +51,7 @@ selectors = ["00_rules.md"]
 order = 0
 
 [approvals]
-mode = "all"
+mode = "` + repo.approvals + `"
 
 [agents.antigravity]
 enabled = true
@@ -53,31 +73,36 @@ enabled = true
 
 [agents.grok]
 enabled = true
-
-[agents.muse]
-enabled = true
 `
+	if repo.muse {
+		configToml += "\n[agents.muse]\nenabled = true\n"
+	}
+	if repo.warnings != "" {
+		configToml += "\n[warnings]\n" + repo.warnings
+	}
 	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
 		t.Fatalf("write env: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte(repo.instructions), 0o600); err != nil {
 		t.Fatalf("write instructions: %v", err)
 	}
-	command := `---
+	if repo.skill {
+		command := `---
 name: alpha
 description: test
 ---
 
 Do it.`
-	alphaDir := filepath.Join(paths.SkillsDir, "alpha")
-	if err := os.MkdirAll(alphaDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alphaDir, "SKILL.md"), []byte(command), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
+		alphaDir := filepath.Join(paths.SkillsDir, "alpha")
+		if err := os.MkdirAll(alphaDir, 0o700); err != nil {
+			t.Fatalf("mkdir skill dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(alphaDir, "SKILL.md"), []byte(command), 0o600); err != nil {
+			t.Fatalf("write skill: %v", err)
+		}
 	}
 	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
 		t.Fatalf("write commands allow: %v", err)
@@ -99,69 +124,6 @@ func writeTestRepoInvalidConfig(t *testing.T, root string) {
 	}
 }
 
-func writeTestRepoWithWarnings(t *testing.T, root string) {
-	t.Helper()
-	paths := config.DefaultPaths(root)
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
-	}
-
-	// Config with very low instruction token threshold to trigger a warning
-	configToml := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = true
-
-[agents.grok]
-enabled = true
-
-[warnings]
-instruction_token_threshold = 1
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	// Write large instructions to exceed the threshold
-	largeContent := strings.Repeat("This is a test instruction that will exceed the low token threshold. ", 50)
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte(largeContent), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
-	writeGitignoreBlock(t, root)
-}
-
 func writeGitignoreBlock(t *testing.T, root string) {
 	t.Helper()
 	templateBytes, err := templates.Read("gitignore.block")
@@ -174,15 +136,9 @@ func writeGitignoreBlock(t *testing.T, root string) {
 	}
 }
 
-func writeDoctorTestRepo(t *testing.T, root string) {
+func writeDoctorTestRepo(t *testing.T, root string, options ...func(*testRepo)) {
 	t.Helper()
-	writeTestRepo(t, root)
-	writeDoctorAgyStub(t)
-}
-
-func writeDoctorTestRepoWithWarnings(t *testing.T, root string) {
-	t.Helper()
-	writeTestRepoWithWarnings(t, root)
+	writeTestRepo(t, root, options...)
 	writeDoctorAgyStub(t)
 }
 

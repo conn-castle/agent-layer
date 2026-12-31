@@ -182,7 +182,7 @@ func TestWorktreeCLI_SyncIfUnsynced(t *testing.T) {
 
 func TestWorktreeCLI_SyncIfUnsyncedInMainCheckout(t *testing.T) {
 	root := testutil.InitGitRepo(t, t.TempDir())
-	writeTestRepoWithWarnings(t, root)
+	writeTestRepo(t, root, exceedTokenThreshold)
 	instructions := filepath.Join(root, "AGENTS.md")
 	require.NoError(t, os.WriteFile(instructions, []byte("stale instructions\n"), 0o600))
 	_, stderr, err := runCLICmd(t, root, "sync", "--if-unsynced")

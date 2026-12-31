@@ -24,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func writeMCPConfigFile(t *testing.T, dir string, name string, content string) string {
@@ -33,17 +34,6 @@ func writeMCPConfigFile(t *testing.T, dir string, name string, content string) s
 		t.Fatalf("write %s: %v", path, err)
 	}
 	return path
-}
-
-// isolateSessionMCPCacheDir redirects os.UserCacheDir (XDG_CACHE_HOME on Linux,
-// HOME/Library/Caches on macOS) into a test-owned temporary directory so tests
-// never leave durable session MCP specs or Muse grants in the user's cache dir.
-func isolateSessionMCPCacheDir(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
-	return home
 }
 
 func supportedVersionsLookup(_ string, agent string) (string, error) {
@@ -497,7 +487,7 @@ func TestClaudeSessionMCPNoSilentDegradation(t *testing.T) {
 }
 
 func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
-	isolateSessionMCPCacheDir(t)
+	testutil.IsolateUserCacheDir(t)
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	cfgDir := t.TempDir()
 	mcpCfg := writeMCPConfigFile(t, cfgDir, "wf.json", `{
@@ -662,7 +652,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 		"reserved reused ID":            {reserved: true, reusedID: true, failMapping: true, wantCode: ExitConfig, wantFiles: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			isolateSessionMCPCacheDir(t)
+			testutil.IsolateUserCacheDir(t)
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			stateDir := dispatchStatePath(root)
 			var launches atomic.Int32
@@ -1019,7 +1009,7 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 }
 
 func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
-	isolateSessionMCPCacheDir(t)
+	testutil.IsolateUserCacheDir(t)
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
 	rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test repository config.toml.
@@ -1329,7 +1319,7 @@ func TestCancelTerminatesSurvivingSessionMCPFromRunningState(t *testing.T) {
 }
 
 func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
-	home := isolateSessionMCPCacheDir(t)
+	home := testutil.IsolateUserCacheDir(t)
 	// Production runtime root must remain anchored under canonical /tmp independent of TMPDIR.
 	t.Setenv("TMPDIR", t.TempDir())
 	canonicalTmp, err := filepath.EvalSymlinks("/tmp")

@@ -94,7 +94,7 @@ func TestClientCommandsSuccess(t *testing.T) {
 
 func TestSyncCommand_WithWarnings(t *testing.T) {
 	root := t.TempDir()
-	writeTestRepoWithWarnings(t, root)
+	writeTestRepo(t, root, exceedTokenThreshold)
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "al")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -113,7 +113,7 @@ func TestSyncCommand_WithWarnings(t *testing.T) {
 
 func TestSyncCommand_QuietSuppressesWarnings(t *testing.T) {
 	root := t.TempDir()
-	writeTestRepoWithWarnings(t, root)
+	writeTestRepo(t, root, exceedTokenThreshold)
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "al")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))

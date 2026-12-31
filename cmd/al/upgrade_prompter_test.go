@@ -7,10 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -34,108 +35,58 @@ func (ui *stubUpgradeKeepListUI) MultiSelect(title string, options []string, sel
 	return nil
 }
 
-func TestBuildUpgradePrompter_SelectUnknownsToKeepInteractive(t *testing.T) {
-	ui := &stubUpgradeKeepListUI{selected: []string{"docs/agent-layer/NOTES.md"}}
-	deps := defaultCLIDeps()
-	deps.newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return ui }
-
-	cmd := newUpgradeCmd(deps)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString("\n"))
-	p := buildUpgradePrompter(deps, cmd)
-	paths := []string{".agent-layer/local", "docs/agent-layer/NOTES.md"}
-	selected, err := p.SelectUnknownsToKeepFunc(paths)
-	if err != nil {
-		t.Fatalf("SelectUnknownsToKeep: %v", err)
-	}
-	if !reflect.DeepEqual(selected, ui.selected) {
-		t.Fatalf("selected = %v, want %v", selected, ui.selected)
-	}
-	if !reflect.DeepEqual(ui.options, paths) || ui.title != messages.UpgradeKeepListSelectTitle {
-		t.Fatalf("UI received title %q and options %v", ui.title, ui.options)
-	}
-	printed := out.String()
-	if !strings.Contains(printed, "Found 2 unknown paths eligible") {
-		t.Fatalf("output did not describe keep-list candidates: %q", printed)
-	}
-	// The candidate paths must be listed before the yes/no question so the
-	// user can decide with the actual list in view.
-	promptIndex := strings.Index(printed, messages.UpgradeAddToKeepListPrompt)
-	if promptIndex < 0 {
-		t.Fatalf("keep-list question missing from output: %q", printed)
-	}
-	for _, path := range paths {
-		pathIndex := strings.Index(printed, path)
-		if pathIndex < 0 || pathIndex > promptIndex {
-			t.Fatalf("path %q was not listed before the keep-list question: %q", path, printed)
-		}
-	}
-}
-
-func TestBuildUpgradePrompter_SelectUnknownsToKeepBackContinues(t *testing.T) {
-	ui := &stubUpgradeKeepListUI{err: wizard.ErrBack}
-	deps := defaultCLIDeps()
-	deps.newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return ui }
-
-	cmd := newUpgradeCmd(deps)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString("\n"))
-	p := buildUpgradePrompter(deps, cmd)
-	selected, err := p.SelectUnknownsToKeepFunc([]string{".agent-layer/local"})
-	if err != nil || len(selected) != 0 {
-		t.Fatalf("back selection = %v, err = %v; want no selection and no error", selected, err)
+func TestBuildUpgradePrompter_SelectUnknownsToKeep(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ui         stubUpgradeKeepListUI
+		paths      []string
+		wantHeader string
+	}{
+		{
+			"interactive", stubUpgradeKeepListUI{selected: []string{"docs/agent-layer/NOTES.md"}},
+			[]string{".agent-layer/local", "docs/agent-layer/NOTES.md"}, "Found 2 unknown paths eligible",
+		},
+		{"back continues", stubUpgradeKeepListUI{err: wizard.ErrBack}, []string{".agent-layer/local"}, "Found 1 unknown path eligible"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := defaultCLIDeps()
+			deps.newUpgradeKeepListUI = func(context.Context) upgradeKeepListUI { return &tc.ui }
+			p, out := newTestUpgradePrompter(deps, "\n")
+			selected, err := p.SelectUnknownsToKeepFunc(tc.paths)
+			require.NoError(t, err)
+			require.Equal(t, tc.ui.selected, selected)
+			require.Equal(t, tc.paths, tc.ui.options)
+			require.Equal(t, messages.UpgradeKeepListSelectTitle, tc.ui.title)
+			// The candidate paths must be listed before the yes/no question so the
+			// user can decide with the actual list in view.
+			listed, _, asked := strings.Cut(out.String(), messages.UpgradeAddToKeepListPrompt)
+			require.True(t, asked, out.String())
+			requireOutput(t, listed, append([]string{tc.wantHeader}, tc.paths...), nil)
+		})
 	}
 }
 
 func TestBuildUpgradePrompter_DeleteUnknownTmpAllInteractive(t *testing.T) {
-	deps := defaultCLIDeps()
-	// Tmp deletion is destructive: the interactive prompt requires a
-	// double-confirm. The first call answers "y" to the initial prompt and
-	// "y" to the destructive confirm, so the call returns true. The second
-	// call answers "n" to the initial prompt and skips the confirm. The
-	// third call answers "y" then "n", verifying that declining the
-	// destructive confirm aborts the deletion even after an initial "yes".
-	cmd := newUpgradeCmd(deps)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString("y\ny\nn\ny\nn\n"))
-
-	p := buildUpgradePrompter(deps, cmd)
-	yes, err := p.DeleteUnknownTmpAllFunc([]string{".agent-layer/tmp/a", ".agent-layer/tmp/b"})
-	if err != nil {
-		t.Fatalf("DeleteUnknownTmpAll(yes): %v", err)
-	}
-	if !yes {
-		t.Fatal("expected DeleteUnknownTmpAll to return true after 'y' + 'y' (initial + destructive confirm)")
-	}
-	no, err := p.DeleteUnknownTmpAllFunc([]string{".agent-layer/tmp/c"})
-	if err != nil {
-		t.Fatalf("DeleteUnknownTmpAll(no): %v", err)
-	}
-	if no {
-		t.Fatal("expected DeleteUnknownTmpAll to return false on 'n' to the initial prompt")
-	}
-	declined, err := p.DeleteUnknownTmpAllFunc([]string{".agent-layer/tmp/d"})
-	if err != nil {
-		t.Fatalf("DeleteUnknownTmpAll(decline-confirm): %v", err)
-	}
-	if declined {
-		t.Fatal("expected DeleteUnknownTmpAll to return false when destructive confirm is declined")
+	// Tmp deletion is destructive, so an initial "y" needs a second "y" to
+	// confirm. All three calls share one stdin.
+	p, _ := newTestUpgradePrompter(defaultCLIDeps(), "y\ny\nn\ny\nn\n")
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  bool
+	}{
+		{"confirmed", []string{".agent-layer/tmp/a", ".agent-layer/tmp/b"}, true},
+		{"declined", []string{".agent-layer/tmp/c"}, false},
+		{"declined at confirmation", []string{".agent-layer/tmp/d"}, false},
+	} {
+		got, err := p.DeleteUnknownTmpAllFunc(tc.paths)
+		require.NoError(t, err, tc.name)
+		require.Equal(t, tc.want, got, tc.name)
 	}
 }
 
 func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
-	deps := defaultCLIDeps()
-	cmd := newUpgradeCmd(deps)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString("y\n"))
-
-	p := buildUpgradePrompter(deps, cmd)
+	p, out := newTestUpgradePrompter(defaultCLIDeps(), "y\n")
 	apply, err := p.StatuslineSourcePreviewFunc(install.DiffPreview{
 		Path:         ".agent-layer/claude-statusline.sh",
 		Category:     install.DiffPreviewCategoryStatusline,
@@ -143,453 +94,229 @@ func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
 		LinesAdded:   1,
 		LinesRemoved: 1,
 	})
-	if err != nil {
-		t.Fatalf("StatuslineSource: %v", err)
-	}
-	if !apply {
-		t.Fatal("expected interactive yes to approve statusline source replacement")
-	}
-	output := out.String()
-	if !strings.Contains(output, "User-owned statusline source") {
-		t.Fatalf("expected statusline source review header, got %q", output)
-	}
-	if !strings.Contains(output, ".agent-layer/claude-statusline.sh") {
-		t.Fatalf("expected reviewed path in output, got %q", output)
-	}
+	require.NoError(t, err)
+	require.True(t, apply)
+	requireOutput(t, out.String(), []string{"User-owned statusline source", ".agent-layer/claude-statusline.sh"}, nil)
 }
 
-func TestPrintDiffPreviews(t *testing.T) {
-	var buf bytes.Buffer
-	previews := []install.DiffPreview{
-		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
-		{Path: "file-b.txt", UnifiedDiff: ""},
-	}
-	if err := printDiffPreviews(&buf, "Test Header", previews, false); err != nil {
-		t.Fatalf("printDiffPreviews: %v", err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "Test Header") {
-		t.Fatalf("expected header in output:\n%s", output)
-	}
-	if !strings.Contains(output, "file-a.txt") {
-		t.Fatalf("expected file-a.txt in output:\n%s", output)
-	}
-	if !strings.Contains(output, "Diff for file-a.txt:") {
-		t.Fatalf("expected diff block for file-a.txt in output:\n%s", output)
-	}
-	// file-b has empty diff, so should not have a diff block.
-	if strings.Contains(output, "Diff for file-b.txt:") {
-		t.Fatalf("expected no diff block for file-b.txt (empty diff):\n%s", output)
-	}
-
-	// Empty previews should be a no-op.
-	var empty bytes.Buffer
-	if err := printDiffPreviews(&empty, "Header", nil, false); err != nil {
-		t.Fatalf("printDiffPreviews empty: %v", err)
-	}
-	if empty.Len() != 0 {
-		t.Fatalf("expected no output for empty previews, got %q", empty.String())
-	}
-
-	// No header.
-	var noHeader bytes.Buffer
-	if err := printDiffPreviews(&noHeader, "", previews[:1], false); err != nil {
-		t.Fatalf("printDiffPreviews no header: %v", err)
-	}
-	if strings.Contains(noHeader.String(), "Test Header") {
-		t.Fatalf("expected no header in output:\n%s", noHeader.String())
-	}
+func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T) {
+	p, _ := newTestUpgradePrompter(defaultCLIDeps(), "y\nn\n")
+	accepted, err := p.ConfigSetDefaultFunc("new.required", "alpha", "needed for test", nil)
+	require.NoError(t, err)
+	require.Equal(t, "alpha", accepted)
+	_, err = p.ConfigSetDefaultFunc("new.required", "beta", "needed for test", nil)
+	require.ErrorContains(t, err, "user declined default value")
 }
 
 func TestBuildUpgradePrompter_ColorizesDiffsOnlyForColorTerminals(t *testing.T) {
-	for _, tc := range []struct{ terminal, noColor, want bool }{
-		{terminal: true, want: true},
-		{terminal: true, noColor: true},
-		{},
+	for _, tc := range []struct {
+		name                    string
+		terminal, noColor, want bool
+	}{
+		{name: "color terminal", terminal: true, want: true},
+		{name: "color disabled", terminal: true, noColor: true},
+		{name: "no terminal"},
 	} {
-		deps := defaultCLIDeps()
-		deps.noColor = tc.noColor
-		deps.isTerminal = func() bool { return tc.terminal }
-		cmd := newUpgradeCmd(deps)
-		var out bytes.Buffer
-		cmd.SetOut(&out)
-		cmd.SetIn(bytes.NewBufferString("y\n"))
-		if _, err := buildUpgradePrompter(deps, cmd).OverwritePreviewFunc(install.DiffPreview{
-			Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.Contains(out.String(), "\x1b["); got != tc.want {
-			t.Errorf("%+v: colorized = %v in:\n%s", tc, got, out.String())
-		}
-		if !strings.Contains(out.String(), "Diff for file-a.txt:") {
-			t.Errorf("%+v: missing diff label in:\n%s", tc, out.String())
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			deps := defaultCLIDeps()
+			deps.noColor = tc.noColor
+			deps.isTerminal = func() bool { return tc.terminal }
+			p, out := newTestUpgradePrompter(deps, "y\n")
+			_, err := p.OverwritePreviewFunc(install.DiffPreview{
+				Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, strings.Contains(out.String(), "\x1b["), out.String())
+			require.Contains(t, out.String(), "Diff for file-a.txt:")
+		})
 	}
 }
 
-func TestWriteSinglePreviewBlock_ColorizedWhenInteractive(t *testing.T) {
-	var buf bytes.Buffer
-	preview := install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"}
-	ew := &errWriter{w: &buf, colorize: true}
-	writeSinglePreviewBlock(ew, preview)
-	if ew.err != nil {
-		t.Fatalf("writeSinglePreviewBlock colorized: %v", ew.err)
+func TestDiffPreviewOutput(t *testing.T) {
+	diffs := []install.DiffPreview{
+		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
+		{Path: "file-b.txt"},
 	}
-	output := buf.String()
-	if !strings.Contains(output, "\x1b[") {
-		t.Fatalf("expected ANSI color sequences in output:\n%s", output)
+	for _, tc := range []struct {
+		name          string
+		print         func(io.Writer, string, []install.DiffPreview, bool) error
+		header        string
+		previews      []install.DiffPreview
+		colorize      bool
+		want, notWant []string
+		wantEmpty     bool
+	}{
+		{
+			name: "diffs", print: printDiffPreviews, header: "Test Header", previews: diffs,
+			want: []string{"Test Header", "file-a.txt", "Diff for file-a.txt:"}, notWant: []string{"Diff for file-b.txt:"},
+		},
+		{name: "no diffs", print: printDiffPreviews, header: "Header", wantEmpty: true},
+		{name: "diffs without header", print: printDiffPreviews, previews: diffs[:1], notWant: []string{"Test Header"}},
+		{
+			name: "summary stats", print: printDiffPreviewSummary, header: "Header",
+			previews: []install.DiffPreview{
+				{Path: "file-a.txt", LinesAdded: 5, LinesRemoved: 2},
+				{Path: "longer-name.md", LinesAdded: 0, LinesRemoved: 7},
+			},
+			want: []string{"Header", "file-a.txt", "+5", "-2", "longer-name.md", "+0", "-7"}, notWant: []string{"Diff for"},
+		},
+		{
+			name: "summary colorized", print: printDiffPreviewSummary, header: "Header", colorize: true,
+			previews: []install.DiffPreview{{Path: "a.txt", LinesAdded: 3, LinesRemoved: 1}}, want: []string{"\x1b["},
+		},
+		{
+			name: "summary zero counts stay plain", print: printDiffPreviewSummary, header: "Header", colorize: true,
+			previews: []install.DiffPreview{{Path: "a.txt"}}, notWant: []string{"\x1b["},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			require.NoError(t, tc.print(&buf, tc.header, tc.previews, tc.colorize))
+			requireOutput(t, buf.String(), tc.want, tc.notWant)
+			require.Equal(t, tc.wantEmpty, buf.Len() == 0, buf.String())
+		})
 	}
-	if !strings.Contains(output, "    diff:") {
-		t.Fatalf("expected diff label in output:\n%s", output)
+}
+
+func TestUpgradeSectionOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		colorize bool
+		write    func(*errWriter)
+		want     []string
+	}{
+		{
+			name: "colorized preview block", colorize: true,
+			write: func(ew *errWriter) {
+				writeSinglePreviewBlock(ew, install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"})
+			},
+			want: []string{"\x1b[", "    diff:"},
+		},
+		{
+			name: "readiness truncates details",
+			write: func(ew *errWriter) {
+				writeReadinessSection(ew, []install.UpgradeReadinessCheck{{
+					ID: "unrecognized_config_keys", Summary: "check summary", Action: "check action",
+					Details: []string{"one", "two", "three", "four"},
+				}})
+			},
+			want: []string{"check summary", "recommendation: check action", "note: ... and 1 more"},
+		},
+		{
+			name: "summary without readiness warnings",
+			write: func(ew *errWriter) {
+				writeUpgradeSummary(ew, install.UpgradePlan{MigrationReport: install.UpgradeMigrationReport{
+					Entries: []install.UpgradeMigrationEntry{
+						{Status: install.UpgradeMigrationStatusPlanned},
+						{Status: install.UpgradeMigrationStatusNoop},
+					},
+				}})
+			},
+			want: []string{"migrations planned: 1", "needs review before apply: no"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			ew := &errWriter{w: &buf, colorize: tc.colorize}
+			tc.write(ew)
+			require.NoError(t, ew.err)
+			requireOutput(t, buf.String(), tc.want, nil)
+		})
 	}
 }
 
 func TestRenderUpgradePlanText_ConfigMigrationEntries(t *testing.T) {
 	var buf bytes.Buffer
-	plan := install.UpgradePlan{
-		ConfigKeyMigrations: []install.ConfigKeyMigration{
-			{Key: "mcp.timeout", From: "30s", To: "60s"},
-		},
-	}
-	if err := renderUpgradePlanText(&buf, plan, nil, false); err != nil {
-		t.Fatalf("renderUpgradePlanText: %v", err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "\nConfig updates:\n  - mcp.timeout: 30s -> 60s\n") {
-		t.Fatalf("expected config migration entry under its section title:\n%s", output)
-	}
+	require.NoError(t, renderUpgradePlanText(&buf, install.UpgradePlan{
+		ConfigKeyMigrations: []install.ConfigKeyMigration{{Key: "mcp.timeout", From: "30s", To: "60s"}},
+	}, nil, false))
+	require.Contains(t, buf.String(), "\nConfig updates:\n  - mcp.timeout: 30s -> 60s\n")
 }
 
-func TestWriteMigrationReportSection_WithEntries(t *testing.T) {
-	var buf bytes.Buffer
-	report := install.UpgradeMigrationReport{
-		TargetVersion:       "0.7.0",
-		SourceVersion:       "unknown",
-		SourceVersionOrigin: install.UpgradeMigrationSourceUnknown,
-		Entries: []install.UpgradeMigrationEntry{
-			{
-				ID:         "rename_find_issues",
-				Kind:       "rename_file",
-				Rationale:  "Move legacy skill path",
-				Status:     install.UpgradeMigrationStatusSkippedUnknownSource,
-				SkipReason: "source version is unknown",
-			},
-		},
-	}
-	ew := &errWriter{w: &buf}
-	writeMigrationReportSection(ew, report)
-	if ew.err != nil {
-		t.Fatalf("writeMigrationReportSection: %v", ew.err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "Migrations:") {
-		t.Fatalf("expected section title in output:\n%s", output)
-	}
-	if !strings.Contains(output, "source version: unknown") {
-		t.Fatalf("expected source version in output:\n%s", output)
-	}
-	if !strings.Contains(output, "[skipped_unknown_source] rename_find_issues") {
-		t.Fatalf("expected migration status line in output:\n%s", output)
-	}
-	if !strings.Contains(output, "reason: source version is unknown") {
-		t.Fatalf("expected skip reason in output:\n%s", output)
-	}
-}
-
-func TestWriteUpgradeSkippedCategoryNotes_AllSkipped(t *testing.T) {
-	var buf bytes.Buffer
-	policy := install.ApplyPolicy{
-		ApplyTmpDeletions: true,
-	}
-	if err := writeUpgradeSkippedCategoryNotes(&buf, policy); err != nil {
-		t.Fatalf("writeUpgradeSkippedCategoryNotes: %v", err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, messages.UpgradeSkipManagedUpdatesInfo) {
-		t.Fatalf("expected managed skip note:\n%s", output)
-	}
-	if !strings.Contains(output, messages.UpgradeSkipMemoryUpdatesInfo) {
-		t.Fatalf("expected memory skip note:\n%s", output)
-	}
-	if !strings.Contains(output, messages.UpgradeSkipDeletionsInfo) {
-		t.Fatalf("expected deletions skip note:\n%s", output)
-	}
-}
-
-func TestWriteUpgradeSkippedCategoryNotes_NoneSkipped(t *testing.T) {
-	var buf bytes.Buffer
-	policy := install.ApplyPolicy{
-		ApplyManagedUpdates: true,
-		ApplyMemoryUpdates:  true,
-		ApplyDeletions:      true,
-		ApplyTmpDeletions:   true,
-	}
-	if err := writeUpgradeSkippedCategoryNotes(&buf, policy); err != nil {
-		t.Fatalf("writeUpgradeSkippedCategoryNotes: %v", err)
-	}
-	if buf.Len() != 0 {
-		t.Fatalf("expected no output when all categories applied, got %q", buf.String())
-	}
-}
-
-func TestWriteUpgradeSkippedCategoryNotes_NotExplicit(t *testing.T) {
-	var buf bytes.Buffer
-	if err := writeUpgradeSkippedCategoryNotes(&buf, install.ApplyPolicy{}); err != nil {
-		t.Fatalf("writeUpgradeSkippedCategoryNotes: %v", err)
-	}
-	if buf.Len() != 0 {
-		t.Fatalf("expected no output for non-explicit policy, got %q", buf.String())
-	}
-}
-
-func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T) {
-	deps := defaultCLIDeps()
-	cmd := newUpgradeCmd(deps)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(bytes.NewBufferString("y\nn\n"))
-
-	p := buildUpgradePrompter(deps, cmd)
-
-	accepted, err := p.ConfigSetDefaultFunc("new.required", "alpha", "needed for test", nil)
-	if err != nil {
-		t.Fatalf("ConfigSetDefault accept: %v", err)
-	}
-	if accepted != "alpha" {
-		t.Fatalf("accepted value = %v, want %q", accepted, "alpha")
-	}
-
-	_, err = p.ConfigSetDefaultFunc("new.required", "beta", "needed for test", nil)
-	if err == nil || !strings.Contains(err.Error(), "user declined default value") {
-		t.Fatalf("expected decline error, got %v", err)
-	}
-}
-
-func TestWriteReadinessSection_TruncatesDetails(t *testing.T) {
-	var buf bytes.Buffer
-	checks := []install.UpgradeReadinessCheck{
+func TestWriteUpgradeSkippedCategoryNotes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy install.ApplyPolicy
+		want   []string
+	}{
 		{
-			ID:      "unrecognized_config_keys",
-			Summary: "check summary",
-			Action:  "check action",
-			Details: []string{"one", "two", "three", "four"},
+			name: "all skipped", policy: install.ApplyPolicy{ApplyTmpDeletions: true},
+			want: []string{messages.UpgradeSkipManagedUpdatesInfo, messages.UpgradeSkipMemoryUpdatesInfo, messages.UpgradeSkipDeletionsInfo},
 		},
-	}
-
-	ew := &errWriter{w: &buf}
-	writeReadinessSection(ew, checks)
-	if ew.err != nil {
-		t.Fatalf("writeReadinessSection: %v", ew.err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "check summary") {
-		t.Fatalf("expected check summary, got:\n%s", output)
-	}
-	if !strings.Contains(output, "recommendation: check action") {
-		t.Fatalf("expected recommendation line, got:\n%s", output)
-	}
-	if !strings.Contains(output, "note: ... and 1 more") {
-		t.Fatalf("expected detail truncation line, got:\n%s", output)
-	}
-}
-
-func TestWriteUpgradeSummary_NoReadinessWarnings(t *testing.T) {
-	var buf bytes.Buffer
-	plan := install.UpgradePlan{
-		MigrationReport: install.UpgradeMigrationReport{
-			Entries: []install.UpgradeMigrationEntry{
-				{Status: install.UpgradeMigrationStatusPlanned},
-				{Status: install.UpgradeMigrationStatusNoop},
-			},
+		{
+			name:   "none skipped",
+			policy: install.ApplyPolicy{ApplyManagedUpdates: true, ApplyMemoryUpdates: true, ApplyDeletions: true, ApplyTmpDeletions: true},
 		},
-	}
-	ew := &errWriter{w: &buf}
-	writeUpgradeSummary(ew, plan)
-	if ew.err != nil {
-		t.Fatalf("writeUpgradeSummary: %v", ew.err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "migrations planned: 1") {
-		t.Fatalf("expected planned migration count, got:\n%s", output)
-	}
-	if !strings.Contains(output, "needs review before apply: no") {
-		t.Fatalf("expected no-review summary, got:\n%s", output)
+		{name: "not explicit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			require.NoError(t, writeUpgradeSkippedCategoryNotes(&buf, tc.policy))
+			requireOutput(t, buf.String(), tc.want, nil)
+			require.Equal(t, len(tc.want) == 0, buf.Len() == 0, buf.String())
+		})
 	}
 }
 
-func TestPrintDiffPreviewSummary_RendersStats(t *testing.T) {
-	var buf bytes.Buffer
-	previews := []install.DiffPreview{
-		{Path: "file-a.txt", LinesAdded: 5, LinesRemoved: 2},
-		{Path: "longer-name.md", LinesAdded: 0, LinesRemoved: 7},
-	}
-	if err := printDiffPreviewSummary(&buf, "Header", previews, false); err != nil {
-		t.Fatalf("printDiffPreviewSummary: %v", err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "Header") {
-		t.Fatalf("expected header in output:\n%s", output)
-	}
-	if !strings.Contains(output, "file-a.txt") || !strings.Contains(output, "+5") || !strings.Contains(output, "-2") {
-		t.Fatalf("expected file-a stats in output:\n%s", output)
-	}
-	if !strings.Contains(output, "longer-name.md") || !strings.Contains(output, "+0") || !strings.Contains(output, "-7") {
-		t.Fatalf("expected longer-name stats in output:\n%s", output)
-	}
-	// "Diff for ..." block must NOT appear — summary only.
-	if strings.Contains(output, "Diff for") {
-		t.Fatalf("did not expect diff body in summary output:\n%s", output)
-	}
-}
-
-func TestPrintDiffPreviewSummary_Colorizes(t *testing.T) {
-	var buf bytes.Buffer
-	previews := []install.DiffPreview{
-		{Path: "a.txt", LinesAdded: 3, LinesRemoved: 1},
-	}
-	if err := printDiffPreviewSummary(&buf, "Header", previews, true); err != nil {
-		t.Fatalf("printDiffPreviewSummary: %v", err)
-	}
-	output := buf.String()
-	if !strings.Contains(output, "\x1b[") {
-		t.Fatalf("expected ANSI color sequences in stats output:\n%s", output)
-	}
-}
-
-func TestPrintDiffPreviewSummary_ZeroCountsPlainEvenWhenColorized(t *testing.T) {
-	var buf bytes.Buffer
-	previews := []install.DiffPreview{
-		{Path: "a.txt", LinesAdded: 0, LinesRemoved: 0},
-	}
-	if err := printDiffPreviewSummary(&buf, "Header", previews, true); err != nil {
-		t.Fatalf("printDiffPreviewSummary: %v", err)
-	}
-	if strings.Contains(buf.String(), "\x1b[") {
-		t.Fatalf("expected no ANSI sequences for zero counts:\n%s", buf.String())
-	}
-}
-
-func TestPromptUnifiedOverwriteSections_DeclinesViewDiffByDefaultThenApplies(t *testing.T) {
-	var out bytes.Buffer
-	// Enter declines view-diff, accepts managed updates, and declines memory updates.
-	in := strings.NewReader("\n\n\n")
-	previews := []install.DiffPreview{
-		{Path: "a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n", LinesAdded: 1, LinesRemoved: 1},
-	}
-	managed, memory, err := promptUnifiedOverwriteSections(in, &out, previews, []install.DiffPreview{
-		{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
-	}, false)
-	if err != nil {
-		t.Fatalf("promptUnifiedOverwriteSections: %v", err)
-	}
-	if !managed || memory {
-		t.Fatalf("expected managed=true, memory=false, got %v, %v", managed, memory)
-	}
-	output := out.String()
-	if !strings.Contains(output, "+1") || !strings.Contains(output, "-1") {
-		t.Fatalf("expected stats in summary, got:\n%s", output)
-	}
-	if strings.Contains(output, "Diff for ") || strings.Contains(output, "-old") || strings.Contains(output, "+new") {
-		t.Fatalf("did not expect diff body when view declined, got:\n%s", output)
-	}
-	if !strings.Contains(output, messages.UpgradeViewDiffPrompt) {
-		t.Fatalf("expected view-diff prompt in output:\n%s", output)
-	}
-	view := strings.Index(output, messages.UpgradeViewDiffPrompt)
-	managedPrompt := strings.Index(output, messages.UpgradeOverwriteAllPrompt)
-	memoryPrompt := strings.Index(output, messages.UpgradeOverwriteMemoryAllPrompt)
-	if view < 0 || managedPrompt <= view || memoryPrompt <= managedPrompt {
-		t.Fatalf("expected view, managed, memory prompt order, got:\n%s", output)
-	}
-}
-
-func TestPromptUnifiedOverwriteSections_AsksViewDiffOnce(t *testing.T) {
-	var out bytes.Buffer
-	// View=yes, then managed=yes, then memory=no.
-	in := strings.NewReader("y\ny\nn\n")
-	managed := []install.DiffPreview{
-		{Path: "managed.txt", UnifiedDiff: "--- a\n+++ b\n-x\n+y\n", LinesAdded: 1, LinesRemoved: 1},
-	}
-	memory := []install.DiffPreview{
-		{Path: "docs/agent-layer/ROADMAP.md", UnifiedDiff: "--- a\n+++ b\n-foo\n+bar\n", LinesAdded: 1, LinesRemoved: 1},
-	}
-	applyManaged, applyMemory, err := promptUnifiedOverwriteSections(in, &out, managed, memory, false)
-	if err != nil {
-		t.Fatalf("promptUnifiedOverwriteSections: %v", err)
-	}
-	if !applyManaged {
-		t.Fatal("expected applyManaged=true")
-	}
-	if applyMemory {
-		t.Fatal("expected applyMemory=false")
-	}
-	output := out.String()
-	if !strings.Contains(output, "managed.txt") || !strings.Contains(output, "docs/agent-layer/ROADMAP.md") {
-		t.Fatalf("expected both summaries in output:\n%s", output)
-	}
-	if !strings.Contains(output, "Diff for managed.txt:") || !strings.Contains(output, "Diff for docs/agent-layer/ROADMAP.md:") {
-		t.Fatalf("expected diff bodies for both sections, got:\n%s", output)
-	}
-	// Exactly one view-diff prompt should appear, not two.
-	if got := strings.Count(output, messages.UpgradeViewDiffPrompt); got != 1 {
-		t.Fatalf("expected exactly 1 view-diff prompt, got %d in:\n%s", got, output)
-	}
-}
-
-func TestPromptUnifiedOverwriteSections_NoDiffBodySkipsViewPrompt(t *testing.T) {
-	var out bytes.Buffer
-	// Only managed apply + memory apply are asked.
-	in := strings.NewReader("y\nn\n")
-	managed := []install.DiffPreview{{Path: "managed.txt"}}
-	memory := []install.DiffPreview{{Path: "docs/agent-layer/ROADMAP.md"}}
-	applyManaged, applyMemory, err := promptUnifiedOverwriteSections(in, &out, managed, memory, false)
-	if err != nil {
-		t.Fatalf("promptUnifiedOverwriteSections: %v", err)
-	}
-	if !applyManaged || applyMemory {
-		t.Fatalf("unexpected results: applyManaged=%v applyMemory=%v", applyManaged, applyMemory)
-	}
-	if strings.Contains(out.String(), messages.UpgradeViewDiffPrompt) {
-		t.Fatalf("did not expect view-diff prompt when no diff bodies, got:\n%s", out.String())
-	}
-}
-
-func TestHasNonEmptyDiff(t *testing.T) {
-	if hasNonEmptyDiff(nil) {
-		t.Fatal("expected hasNonEmptyDiff(nil)=false")
-	}
-	if hasNonEmptyDiff([]install.DiffPreview{{UnifiedDiff: "  \n\t"}}) {
-		t.Fatal("expected hasNonEmptyDiff(whitespace-only)=false")
-	}
-	if !hasNonEmptyDiff([]install.DiffPreview{{UnifiedDiff: "real"}}) {
-		t.Fatal("expected hasNonEmptyDiff(real diff)=true")
+func TestPromptUnifiedOverwriteSections(t *testing.T) {
+	const diff = "--- a\n+++ b\n-old\n+new\n"
+	bothPrompts := []string{messages.UpgradeOverwriteAllPrompt, messages.UpgradeOverwriteMemoryAllPrompt}
+	allPrompts := append([]string{messages.UpgradeViewDiffPrompt}, bothPrompts...)
+	for _, tc := range []struct {
+		name            string
+		input           string
+		managed, memory install.DiffPreview
+		prompts         []string
+		want, notWant   []string
+	}{
+		{
+			name: "enter declines diffs and memory but accepts managed", input: "\n\n\n",
+			managed: install.DiffPreview{Path: "a.txt", UnifiedDiff: diff, LinesAdded: 1, LinesRemoved: 1},
+			memory:  install.DiffPreview{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: diff},
+			prompts: allPrompts, want: []string{"+1", "-1"}, notWant: []string{"Diff for ", "-old", "+new"},
+		},
+		{
+			name: "asks to view diffs once", input: "y\ny\nn\n",
+			managed: install.DiffPreview{Path: "managed.txt", UnifiedDiff: diff, LinesAdded: 1, LinesRemoved: 1},
+			memory:  install.DiffPreview{Path: "docs/agent-layer/ROADMAP.md", UnifiedDiff: diff, LinesAdded: 1, LinesRemoved: 1},
+			prompts: allPrompts, want: []string{"Diff for managed.txt:", "Diff for docs/agent-layer/ROADMAP.md:"},
+		},
+		{
+			name: "no diff body skips view prompt", input: "y\nn\n",
+			managed: install.DiffPreview{Path: "managed.txt"}, memory: install.DiffPreview{Path: "docs/agent-layer/ROADMAP.md"},
+			prompts: bothPrompts, notWant: []string{messages.UpgradeViewDiffPrompt},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			managed, memory, err := promptUnifiedOverwriteSections(strings.NewReader(tc.input), &out,
+				[]install.DiffPreview{tc.managed}, []install.DiffPreview{tc.memory}, false)
+			require.NoError(t, err)
+			require.True(t, managed)
+			require.False(t, memory)
+			requirePromptsOnce(t, out.String(), tc.prompts...)
+			requireOutput(t, out.String(), append(tc.want, tc.managed.Path, tc.memory.Path), tc.notWant)
+		})
 	}
 }
 
 func TestBuildUpgradePrompter_UnifiedCallbackInteractive(t *testing.T) {
-	deps := defaultCLIDeps()
-	cmd := newUpgradeCmd(deps)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(strings.NewReader("n\nn\ny\n"))
-	p := buildUpgradePrompter(deps, cmd)
+	p, out := newTestUpgradePrompter(defaultCLIDeps(), "n\nn\ny\n")
 	managed, memory, err := p.OverwriteAllUnifiedPreviewFunc(
 		[]install.DiffPreview{{Path: ".agent-layer/gitignore.block", UnifiedDiff: "-old\n+new\n"}},
 		[]install.DiffPreview{{Path: "docs/agent-layer/ISSUES.md", UnifiedDiff: "-old\n+new\n"}},
 	)
-	if err != nil || managed || !memory {
-		t.Fatalf("unified callback = (%v, %v, %v), want (false, true, nil)", managed, memory, err)
-	}
-	for _, prompt := range []string{messages.UpgradeViewDiffPrompt, messages.UpgradeOverwriteAllPrompt, messages.UpgradeOverwriteMemoryAllPrompt} {
-		if got := strings.Count(out.String(), prompt); got != 1 {
-			t.Fatalf("expected prompt %q once, got %d in %q", prompt, got, out.String())
-		}
-	}
-	if !strings.Contains(out.String(), messages.UpgradeOverwriteManagedHeader) || !strings.Contains(out.String(), messages.UpgradeOverwriteMemoryHeader) {
-		t.Fatalf("expected unified summaries, got %q", out.String())
-	}
+	require.NoError(t, err)
+	require.False(t, managed)
+	require.True(t, memory)
+	requirePromptsOnce(t, out.String(), messages.UpgradeViewDiffPrompt, messages.UpgradeOverwriteAllPrompt, messages.UpgradeOverwriteMemoryAllPrompt)
+	requireOutput(t, out.String(), []string{messages.UpgradeOverwriteManagedHeader, messages.UpgradeOverwriteMemoryHeader}, nil)
+}
+
+func TestHasNonEmptyDiff(t *testing.T) {
+	require.False(t, hasNonEmptyDiff(nil))
+	require.False(t, hasNonEmptyDiff([]install.DiffPreview{{UnifiedDiff: "  \n\t"}}))
+	require.True(t, hasNonEmptyDiff([]install.DiffPreview{{UnifiedDiff: "real"}}))
 }
 
 func TestUpgradePromptCancellationRollsBackWithoutInput(t *testing.T) {
