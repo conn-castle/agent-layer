@@ -134,6 +134,13 @@ enabled = true
 # Login credential isolation depends on the platform: macOS uses Keychain,
 # while Linux and Windows store .credentials.json under CLAUDE_CONFIG_DIR.
 # local_config_dir = false
+# disable_synced_plugins stops Claude Code loading plugins and skills synced from your claude.ai
+# account. Plugins you installed yourself, built-in plugins and ~/.claude/settings.json are not
+# affected. When true, al sync merges syncClaudeAiPlugins = false and syncClaudeAiSkills = false
+# into .claude/settings.local.json, keeping your other keys; unsetting it removes only what sync
+# added. Do not use agent_specific for these keys: it writes .claude/settings.json, where Claude
+# Code ignores them. Run `al wizard` to set it.
+# disable_synced_plugins = true
 # Optional agent-specific passthrough config for Claude (arbitrary JSON keys).
 # Object values are deep-merged into .claude/settings.json; arrays and scalar values are replaced at their key.
 # Overlapping managed keys, such as permissions.allow, override Agent Layer-managed
@@ -355,6 +362,12 @@ Relative `CODEX_HOME` and `CLAUDE_CONFIG_DIR` overrides resolve from the directo
 Home comparisons recognize root symlink aliases even before the home exists. Case-only aliases match only when existing filesystem objects establish identity; a case-only spelling of a missing home leaf is unsupported until the home exists. New `.codex` homes use `0700`; existing `.codex` modes are preserved. Sync does not create `.claude-config` (Claude owns it), and `.claude`/`.grok` project directories are separate from credential homes.
 
 HerdR captures the effective absolute provider home for Codex, Claude, and Grok before handoff and includes it in the recovery command. Recovery keeps that home across working-directory changes; an unset override remains unset. Older launch records without a home retain their previous recovery behavior until relaunched.
+
+**claude.ai plugins and skills**
+
+- `agents.claude.disable_synced_plugins = true` stops Claude Code loading plugins and skills synced from your claude.ai account. Leave it unset to keep Claude Code's default. Plugins you installed in Claude Code, built-in plugins, and `~/.claude/settings.json` are not affected.
+- Sync writes `syncClaudeAiPlugins` and `syncClaudeAiSkills` to `.claude/settings.local.json`, because Claude Code ignores them in the shared `.claude/settings.json` that `agent_specific` controls. This works with either `local_config_dir` value.
+- Sync keeps your other keys in that file and lists the keys it added under `agentLayerManagedSettings`. When you unset the option or disable both Claude agents, sync removes only those keys, and deletes the file if nothing else remains. If you already set either key to `false` yourself, it stays.
 
 **Grok memory, permissions, and sandbox**
 

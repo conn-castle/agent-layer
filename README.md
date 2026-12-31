@@ -273,11 +273,12 @@ Run `al wizard` any time to interactively configure the most important settings:
 - **Agent Enablement** (Antigravity, Claude, Codex, VS Code, Copilot CLI, Grok, Muse)
 - **Models** — the interactive wizard asks the selected CLIs for models in parallel. Keep your configured value, choose a suggestion, use the client default or enter a custom model. If a lookup fails, the wizard explains why and lets you continue.
 - **Feature toggles** — folded into the model step as three per-agent multi-selects (Claude, Codex, and Grok). Each feature is a checkbox where **checked = keep enabled** and unchecking disables it; checkboxes are pre-checked to match your current config, so re-running the wizard without changes makes no edits.
-    - *Claude:* IDE open-file reading, auto-memory, claude.ai connectors, and the AskUserQuestion tool.
+    - *Claude:* IDE open-file reading, auto-memory, claude.ai connectors, the AskUserQuestion tool, and claude.ai plugins and skills.
     - *Codex:* built-in apps (GitHub, Gmail, etc.), plugins, and browser/computer-use.
     - *Grok:* experimental memory.
     - Unchecking writes the matching `agent_specific` disable key; re-checking removes it, keeping the client's native default — except Codex **apps**, which defaults unchecked and always writes an explicit `features.apps`.
     - The AskUserQuestion toggle instead writes a typed `agents.claude.disable_question_tool` flag, and `al sync` injects the `permissions.deny` entry plus a `PreToolUse` hook (merged with, never replacing, your own deny/hook entries).
+    - The claude.ai plugins and skills toggle writes `agents.claude.disable_synced_plugins`, and `al sync` merges the native keys into `.claude/settings.local.json`. Plugins you installed in Claude Code are not affected.
 - **Custom status bars** — one question sets `[statusline].enabled` for Claude, Codex, Antigravity, Grok, and Muse. A `statusline` value under `[agents.<name>]` overrides it for that agent. Enabling creates the missing editable source files once and never overwrites an existing source.
 - **User Config** — allow or disable personal instructions and skills for this project. Each contributor uses their own machine’s config. Create yours separately with `al init --user-config`.
 - **Embedded skills** — `dispatch-agent`, `skill-sync`, `instruction-sync` and `benchmark`
@@ -392,6 +393,13 @@ enabled = true
 # permissions.deny + a PreToolUse hook into .claude/settings.json (merged with any agent_specific
 # entries; the hook also enforces the block under YOLO). Run `al wizard` to set it.
 # disable_question_tool = true
+# disable_synced_plugins stops Claude Code loading plugins and skills synced from your claude.ai
+# account. Plugins you installed yourself, built-in plugins and ~/.claude/settings.json are not
+# affected. When true, al sync merges syncClaudeAiPlugins = false and syncClaudeAiSkills = false
+# into .claude/settings.local.json, keeping your other keys; unsetting it removes only what sync
+# added. Do not use agent_specific for these keys: it writes .claude/settings.json, where Claude
+# Code ignores them. Run `al wizard` to set it.
+# disable_synced_plugins = true
 # statusline writes a Claude Code status line. Run `al wizard` or interactive
 # `al upgrade` to enable it and seed .agent-layer/claude-statusline.sh once; on
 # sync that source is copied to .claude/claude-statusline.sh and statusLine is

@@ -236,6 +236,76 @@ func TestWriteClaudeSettings(t *testing.T) {
 		readFileForTest(t, filepath.Join(root, ".claude", "settings.json")))
 }
 
+// Each case syncs with the option on, applies an optional user edit, then syncs
+// with it off. An empty string means the file does not exist.
+func TestSyncClaudeSyncedPlugins(t *testing.T) {
+	t.Parallel()
+	const off = `"syncClaudeAiPlugins":false,"syncClaudeAiSkills":false`
+	const owned = off + `,"agentLayerManagedSettings":["syncClaudeAiPlugins","syncClaudeAiSkills"]`
+	const user = `"theme":"dark","permissions":{"allow":["Bash(ls:*)"]}`
+	for name, tc := range map[string]struct {
+		before, disabled, edited, restored string
+		agentsOff                          bool
+	}{
+		"creates and removes file":     {disabled: `{` + owned + `}`},
+		"Claude agents disabled":       {disabled: `{` + owned + `}`, agentsOff: true},
+		"preserves user keys":          {before: `{` + user + `}`, disabled: `{` + user + `,` + owned + `}`, restored: `{` + user + `}`},
+		"user already disabled both":   {before: `{` + off + `}`, disabled: `{` + off + `}`, restored: `{` + off + `}`},
+		"user already disabled one":    {before: `{"syncClaudeAiSkills":false}`, disabled: `{` + off + `,"agentLayerManagedSettings":["syncClaudeAiPlugins"]}`, restored: `{"syncClaudeAiSkills":false}`},
+		"later user edit is respected": {disabled: `{` + owned + `}`, edited: strings.Replace(`{`+owned+`}`, "false", "true", 1), restored: `{"syncClaudeAiPlugins":true}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, project := loadSyncFixtureProject(t)
+			path := filepath.Join(root, ".claude", "settings.local.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			write := func(content string) {
+				if content != "" {
+					require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+				}
+			}
+			requireSynced := func(want string) {
+				_, err := RunWithProject(RealSystem{}, root, project)
+				require.NoError(t, err)
+				if want == "" {
+					require.NoFileExists(t, path)
+					return
+				}
+				require.JSONEq(t, want, readTestFile(t, path))
+			}
+
+			write(tc.before)
+			requireSynced(tc.before) // Unset leaves the file alone.
+			project.Config.Agents.Claude.DisableSyncedPlugins = new(true)
+			requireSynced(tc.disabled)
+			requireSynced(tc.disabled)
+			write(tc.edited)
+			if tc.agentsOff {
+				project.Config.Agents.Claude.Enabled, project.Config.Agents.ClaudeVSCode.Enabled = new(false), new(false)
+			} else {
+				project.Config.Agents.Claude.DisableSyncedPlugins = new(false)
+			}
+			requireSynced(tc.restored)
+		})
+	}
+}
+
+func TestSyncClaudeSyncedPluginsMalformedLocalSettings(t *testing.T) {
+	t.Parallel()
+	const malformed = `{"permissions":`
+	root, project := loadSyncFixtureProject(t)
+	path := filepath.Join(root, ".claude", "settings.local.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(malformed), 0o600))
+
+	_, err := RunWithProject(RealSystem{}, root, project)
+	require.NoError(t, err, "an unset option must not depend on the user's file")
+	project.Config.Agents.Claude.DisableSyncedPlugins = new(true)
+	_, err = RunWithProject(RealSystem{}, root, project)
+	require.ErrorContains(t, err, "settings.local.json")
+	require.Equal(t, malformed, readTestFile(t, path))
+}
+
 func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

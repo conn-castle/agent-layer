@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Added
+- `agents.claude.disable_synced_plugins = true`, or unchecking **claude.ai plugins and skills** in `al wizard`, stops Claude Code loading plugins and skills synced from your claude.ai account. Plugins you installed in Claude Code are not affected. `al sync` merges the settings into `.claude/settings.local.json`, keeps your other keys, and removes only what it added when you turn the option off. Scripted `al wizard --answers` files that keep Claude features enabled must add `claude.ai plugins and skills` to that list, or it will be disabled.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Fixed

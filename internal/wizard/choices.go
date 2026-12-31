@@ -45,9 +45,10 @@ type wizardAnswers struct {
 	ClaudeLocalConfigDirTouched bool
 
 	// Claude "disable" toggles (disable-intent: true = disable the feature).
-	// Each lands in .claude/settings.json via agent_specific passthrough. A key
-	// is written only when the toggle is on; leaving it off keeps the client's
-	// native default. Gated on Claude || ClaudeVSCode (both write settings.json).
+	// Unless noted, each lands in .claude/settings.json via agent_specific
+	// passthrough. A key is written only when the toggle is on; leaving it off
+	// keeps the client's native default. Gated on Claude || ClaudeVSCode (both
+	// read the project's .claude settings).
 	ClaudeDisableIDEReading        bool // CLAUDE_CODE_AUTO_CONNECT_IDE = "false"
 	ClaudeDisableIDEReadingTouched bool
 
@@ -59,6 +60,9 @@ type wizardAnswers struct {
 
 	ClaudeDisableQuestionTool        bool // disable_question_tool flag; sync injects deny + PreToolUse hook
 	ClaudeDisableQuestionToolTouched bool
+
+	ClaudeDisableSyncedPlugins        bool // disable_synced_plugins flag; sync writes .claude/settings.local.json
+	ClaudeDisableSyncedPluginsTouched bool
 
 	UserConfigEnabled bool
 	UserConfigChanged bool

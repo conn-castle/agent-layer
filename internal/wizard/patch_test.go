@@ -1696,6 +1696,18 @@ func TestPatchConfig_ClaudeDisableToggles(t *testing.T) {
 			reject:  []string{"# agent_specific.permissions.deny", "# agent_specific.hooks.PreToolUse"},
 		},
 		{
+			name: "synced plugins disabled", content: claude,
+			choose: func(c *Choices) { c.ClaudeDisableSyncedPluginsTouched, c.ClaudeDisableSyncedPlugins = true, true },
+			want:   []string{"\ndisable_synced_plugins = true"},
+			reject: []string{"syncClaudeAi"},
+		},
+		{
+			name: "synced plugins enabled", content: claude + "disable_synced_plugins = true\n",
+			choose: func(c *Choices) { c.ClaudeDisableSyncedPluginsTouched = true },
+			want:   []string{"# disable_synced_plugins = true"},
+			reject: []string{"\ndisable_synced_plugins"},
+		},
+		{
 			// A dotted key in [agents.claude] would redefine the env table.
 			name: "IDE reading writes into expanded env section", choose: disableIDE,
 			content: claude + "\n[agents.claude.agent_specific.env]\nSOME_OTHER = \"value\"\n",

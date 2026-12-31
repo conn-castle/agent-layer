@@ -394,6 +394,11 @@ func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspace
 			func() error { return cleanClaudeHerdRHook(sys, workspaceRoot) },
 		)
 	}
+	if claudeEnabled && config.ClaudeSyncedPluginsDisabled(agents.Claude) {
+		projectFiles(func() error { return disableClaudeSyncedPlugins(sys, workspaceRoot) }, projection.ClaudeLocalSettingsPath)
+	} else {
+		steps = append(steps, func() error { return enableClaudeSyncedPlugins(sys, workspaceRoot) })
+	}
 
 	// The native project MCP file is shared by Claude and Muse. Remove only
 	// tracked entries from the historical Muse settings, retaining user state.

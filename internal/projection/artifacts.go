@@ -15,6 +15,7 @@ const (
 	AntigravityMigratedMCPConfigPath = ".agy/config/mcp_config.json"
 	AntigravitySettingsPath          = ".agy/antigravity-cli/settings.json"
 	ClaudeSettingsPath               = ".claude/settings.json"
+	ClaudeLocalSettingsPath          = ".claude/settings.local.json"
 	ClaudeSkillsDir                  = ".claude/skills"
 	CodexConfigPath                  = ".codex/config.toml"
 	CodexRulesPath                   = ".codex/rules/default.rules"
@@ -42,6 +43,8 @@ const (
 	CodexRulesGeneratedPrefix = "# " + GeneratedFileMarker + "\n# Source: .agent-layer/commands.allow\n"
 	// ProjectMCPGeneratedBy is the "_generatedBy" marker value in .mcp.json and policy receipts.
 	ProjectMCPGeneratedBy = "agent-layer"
+	// ClaudeManagedLocalSettingsKey is the .claude/settings.local.json key naming the settings Agent Layer added.
+	ClaudeManagedLocalSettingsKey = "agentLayerManagedSettings"
 	// MuseManagedMCPKey is the settings.json key tracking legacy Agent Layer-managed Muse MCP servers.
 	MuseManagedMCPKey = "agentLayerManagedMcpServers"
 	// MuseApprovalHookCommandPrefix is the command prefix for Agent Layer's Muse MCP approval hook.
@@ -131,10 +134,10 @@ func HasMuseApprovalHook(data []byte) bool {
 	return false
 }
 
-// MuseManagedMCPNames returns the exact server names from a decoded legacy
-// marker. Legacy sync copied project keys verbatim, including whitespace.
+// ManagedNames returns the exact names from a decoded ownership marker. Legacy
+// Muse sync copied project keys verbatim, including whitespace.
 // A single invalid entry invalidates the entire ownership record.
-func MuseManagedMCPNames(marker any) []string {
+func ManagedNames(marker any) []string {
 	entries, ok := marker.([]any)
 	if !ok || len(entries) == 0 {
 		return nil

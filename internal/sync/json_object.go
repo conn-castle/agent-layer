@@ -61,6 +61,16 @@ func readJSONObjectFile(sys system, path, name string) (map[string]any, error) {
 	return object, nil
 }
 
+// userSettingsFileMode preserves the permission bits of an existing regular
+// user-owned settings file, falling back to owner-only 0o600 for a new file so
+// native trust or approval state is never written with widened permissions.
+func userSettingsFileMode(sys system, path string) os.FileMode {
+	if info, err := sys.Lstat(path); err == nil && info.Mode().IsRegular() {
+		return info.Mode().Perm()
+	}
+	return 0o600
+}
+
 // readCleanupFile skips unmanaged links and special files. Callers check for
 // ownership markers before reporting malformed user data.
 func readCleanupFile(sys system, root, path string) ([]byte, error) {

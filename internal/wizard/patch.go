@@ -282,6 +282,9 @@ func applySectionUpdates(name string, block *tomlpatch.Editor, templateBlock *to
 		if choices.ClaudeDisableQuestionToolTouched {
 			writeOrCommentKey(block, templateBlock, "disable_question_tool", true, choices.ClaudeDisableQuestionTool, "local_config_dir")
 		}
+		if choices.ClaudeDisableSyncedPluginsTouched {
+			writeOrCommentKey(block, templateBlock, "disable_synced_plugins", true, choices.ClaudeDisableSyncedPlugins, "disable_question_tool")
+		}
 	case codexSection:
 		applyAgentModelUpdates(block, templateBlock, choices.AgentModels[AgentCodex])
 		if choices.CodexLocalConfigDirTouched {
@@ -692,11 +695,14 @@ func applyClaudeAgentSpecificUpdate(doc sections, choices *Choices) {
 	// The AskUserQuestion toggle is written as a typed agents.claude
 	// disable_question_tool scalar in applySectionUpdates, not here — sync injects
 	// the deny + PreToolUse hook so user agent_specific entries are never clobbered.
+	// disable_synced_plugins is also a typed scalar: its keys belong in
+	// .claude/settings.local.json, which agent_specific does not reach.
 }
 
 // claudeDisableTogglesTouched gates the agent_specific writes in
-// applyClaudeAgentSpecificUpdate. The AskUserQuestion toggle is intentionally
-// excluded — it writes a typed agents.claude scalar, not an agent_specific key.
+// applyClaudeAgentSpecificUpdate. The AskUserQuestion and synced plugin toggles
+// are intentionally excluded — they write typed agents.claude scalars, not
+// agent_specific keys.
 func claudeDisableTogglesTouched(choices *Choices) bool {
 	return choices.ClaudeDisableIDEReadingTouched ||
 		choices.ClaudeDisableMemoryTouched ||

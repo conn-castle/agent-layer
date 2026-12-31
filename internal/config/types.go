@@ -146,6 +146,11 @@ type ClaudeConfig struct {
 	// Sync injects permissions.deny + a PreToolUse hook into .claude/settings.json
 	// (merged with any user agent_specific entries). nil/false leave it allowed.
 	DisableQuestionTool *bool `toml:"disable_question_tool"`
+	// DisableSyncedPlugins, when true, stops Claude Code loading plugins and
+	// skills synced from the user's claude.ai account. Sync writes the native keys
+	// to .claude/settings.local.json because Claude Code ignores them in
+	// .claude/settings.json. nil/false keep Claude Code's default.
+	DisableSyncedPlugins *bool `toml:"disable_synced_plugins"`
 	// Statusline controls whether Agent Layer projects the editable
 	// .agent-layer/claude-statusline.sh source into .claude/claude-statusline.sh
 	// and wires statusLine into .claude/settings.json on sync. Nil inherits
@@ -344,6 +349,12 @@ func dispatchMCPToolTimeoutMinutes(limits DispatchLimits) int {
 		return DefaultDispatchMCPToolTimeoutMinutes
 	}
 	return *limits.MCPToolTimeoutMinutes
+}
+
+// ClaudeSyncedPluginsDisabled reports whether Agent Layer should stop Claude
+// Code loading plugins and skills synced from the user's claude.ai account.
+func ClaudeSyncedPluginsDisabled(c ClaudeConfig) bool {
+	return c.DisableSyncedPlugins != nil && *c.DisableSyncedPlugins
 }
 
 // GrokDisableMemory reports whether Agent Layer should force-disable Grok

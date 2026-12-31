@@ -178,6 +178,9 @@ func TestLoadTemplateConfig(t *testing.T) {
 	if cfg.Agents.Claude.DisableQuestionTool != nil {
 		t.Fatalf("expected template to leave disable_question_tool unset, got %v", *cfg.Agents.Claude.DisableQuestionTool)
 	}
+	if cfg.Agents.Claude.DisableSyncedPlugins != nil {
+		t.Fatalf("expected template to leave disable_synced_plugins unset, got %v", *cfg.Agents.Claude.DisableSyncedPlugins)
+	}
 	if permissions, ok := cfg.Agents.Claude.AgentSpecific["permissions"].(map[string]any); ok {
 		if stringSliceValueContains(permissions["deny"], "AskUserQuestion") {
 			t.Fatalf("expected template not to deny AskUserQuestion by default, got %v", permissions["deny"])

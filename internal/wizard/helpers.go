@@ -73,6 +73,9 @@ func buildSummary(c *Choices) string {
 	if c.ClaudeDisableQuestionToolTouched && claudeToggleVisible(c) && c.ClaudeDisableQuestionTool {
 		sb.WriteString(messages.WizardSummaryClaudeQuestionToolDisabled)
 	}
+	if c.ClaudeDisableSyncedPluginsTouched && claudeToggleVisible(c) && c.ClaudeDisableSyncedPlugins {
+		sb.WriteString(messages.WizardSummaryClaudeSyncedPluginsDisabled)
+	}
 	if c.GrokDisableMemoryTouched && grokToggleVisible(c) && c.GrokDisableMemory {
 		sb.WriteString(messages.WizardSummaryGrokMemoryDisabled)
 	}

@@ -19,7 +19,7 @@ func cleanMuseSettings(sys system, root string) error {
 	if err != nil {
 		return fmt.Errorf("decode Muse settings %s: %w", path, err)
 	}
-	names := projection.MuseManagedMCPNames(settings[projection.MuseManagedMCPKey])
+	names := projection.ManagedNames(settings[projection.MuseManagedMCPKey])
 	if len(names) == 0 {
 		return nil
 	}
