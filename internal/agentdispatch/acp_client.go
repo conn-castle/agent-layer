@@ -389,9 +389,15 @@ func (c *acpClient) emit(event providerEvent) error {
 }
 
 func (c *acpClient) sendMessage(payload any) error {
+	_, err := c.writeMessage(payload)
+	return err
+}
+
+// writeMessage reports how many bytes were written, including on failure.
+func (c *acpClient) writeMessage(payload any) (int, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	encoded = append(encoded, '\n')
 	c.writeMu.Lock()
@@ -400,8 +406,7 @@ func (c *acpClient) sendMessage(payload any) error {
 		_ = deadliner.SetWriteDeadline(time.Now().Add(acpWriteDeadline))
 		defer func() { _ = deadliner.SetWriteDeadline(time.Time{}) }()
 	}
-	_, err = c.stdin.Write(encoded)
-	return err
+	return c.stdin.Write(encoded)
 }
 
 func (c *acpClient) sendRequest(method string, params any) (int64, error) {

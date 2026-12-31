@@ -673,8 +673,11 @@ func writeDispatchStub(t *testing.T, binDir string, name string, outputScript st
 else
   cat >/dev/null
 fi`
-	if name == "agy" || name == "grok" {
+	switch name {
+	case "agy", "grok":
 		drainStdin = ""
+	case "claude":
+		drainStdin = dispatchtest.ClaudeHandshake + `[ -z "${AL_TEST_PROMPT:-}" ] || printf '%s' "$prompt" > "$AL_TEST_PROMPT"`
 	}
 	content := fmt.Sprintf(`#!/bin/sh
 if [ "${1:-}" = "--version" ]; then

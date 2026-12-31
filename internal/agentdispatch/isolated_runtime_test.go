@@ -27,6 +27,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/connectproxy/proxytest"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
@@ -1174,7 +1175,7 @@ func TestIsolatedRunnerLifecycleFakeDocker(t *testing.T) {
 	fakeClaude := filepath.Join(fakeDir, "fake-claude")
 	writeExecutable(t, fakeClaude, fmt.Sprintf(`#!/bin/sh
 set -eu
-prompt="$(cat)"
+%s
 sid=""
 mode="fresh"
 while [ "$#" -gt 0 ]; do
@@ -1201,7 +1202,7 @@ if [ "$prompt" = "HANG" ]; then sleep 60; exit 0; fi
 printf '{"type":"system","subtype":"init","session_id":"%%s"}\n' "$sid"
 printf '{"type":"assistant","session_id":"%%s","uuid":"%%s-cut","message":{"content":[{"type":"text","text":"%%s"}]}}\n' "$sid" "$prompt" "$ans"
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%%s","result":"%%s"}\n' "$sid" "$ans"
-`, floodFile))
+`, dispatchtest.ClaudeHandshake, floodFile))
 
 	bridgeHome := filepath.Join(fakeDir, "bhome")
 	bridgeMCP := filepath.Join(fakeDir, "bmcp")
@@ -1343,6 +1344,7 @@ esac
 
 	// Only a proven rejection allows a fresh retry after an interrupted write.
 	for _, tc := range []struct{ script, reason, delivery string }{
+		{"", "the prompt was not sent", promptNotDelivered},
 		{"exit 0", "isolated provider input", statusUnknown},
 		{"echo '{broken'; exit 23", "exited with code 23; `al dispatch` exiting 70; last provider error:", statusUnknown},
 		{stubClaudeOK, "isolated provider input", promptDelivered},
@@ -1352,6 +1354,9 @@ esac
 	} {
 		run, cmd := prepare(t, start("early exit"), dispatchModeFresh, runtimeSessionID)
 		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "early-exit")
+		if tc.script != "" { // An empty script exits before the prompt write.
+			tc.script = dispatchtest.ClaudeInitialize + tc.script
+		}
 		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n"+tc.script)
 		_, err := executeProvider(cmd, bytes.Repeat([]byte("x"), 2<<20), run, root, nil, func(string) error { return nil })
 		require.ErrorContains(t, err, tc.reason)
@@ -1975,8 +1980,12 @@ func connectProxy(target, status string) (*net.TCPConn, *bufio.Reader) {
 }
 
 func main() {
-	promptBytes, _ := io.ReadAll(os.Stdin)
-	prompt := strings.TrimSpace(string(promptBytes))
+	in := json.NewDecoder(os.Stdin)
+	var msg struct{ Request struct{ Subtype string }; Message struct{ Content string } }
+	for in.Decode(&msg) == nil && msg.Message.Content == "" {
+		fmt.Printf("{\"type\":\"control_response\",\"response\":{\"request_id\":%q,\"subtype\":\"success\",\"response\":{\"mcpServers\":[{\"name\":\"demo\",\"status\":\"connected\"}]}}}\n", msg.Request.Subtype)
+	}
+	prompt := msg.Message.Content
 	var sid string
 	var resume bool
 	for i := 1; i+1 < len(os.Args); i++ {

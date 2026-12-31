@@ -14,7 +14,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // Exercise the published worker and public wait/continue boundary, including
@@ -569,6 +571,85 @@ echo 'Not logged in' >&2; exit 1`
 				assertFileContains(t, log, "--resume")
 			} else {
 				assertFileDoesNotContain(t, log, "resume")
+			}
+		})
+	}
+}
+
+// Claude holds the prompt back until startup succeeds. A failure before that
+// must leave the same handle free to retry fresh.
+func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
+	const poll = `IFS= read -r line || exit 3
+case "$line" in *'"subtype":"mcp_status"'*) ;; *) echo "$line" >> "$AL_TEST_LOG"; exit 4 ;; esac
+`
+	status := func(name, state string) string {
+		return `echo '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[{"name":"` + name + `","status":"` + state + `","error":"rejected server-secret","config":{"headers":{"Authorization":"project-secret"}}}]}}}'` + "\n"
+	}
+	pending := dispatchtest.ClaudeInitialize + poll + status("fixture", "pending") + poll
+	connected := status("fixture", "connected")
+	// Startup hooks can print more than one read buffer before Claude replies.
+	const hook = `printf '{"type":"system","subtype":"hook_response","output":"%s hook-end"}\n' "$(head -c 200000 /dev/zero | tr '\0' x)"
+`
+	const linger = `touch "$AL_RUN_DIR/starting"; while [ -d "$AL_RUN_DIR" ] && [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done
+`
+	for _, tc := range []struct{ name, startup, state, reason string }{
+		{"server failed", pending + status("fixture", "failed"), dispatchStateFailed, `"fixture" failed to start (status: "failed")`},
+		{"server missing", pending + status("other", "connected"), dispatchStateFailed, `"fixture" was not initialized`},
+		{"request rejected", `read -r line; echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"error","error":"unsupported"}}'` + "\n", dispatchStateFailed, `rejected the startup request "initialize" (unsupported)`},
+		{"process exit", "exit 3\n", dispatchStateFailed, "exited with code 3"},
+		{"input closed", pending + "exec <&-\n" + connected, dispatchStateFailed, "exited with code 3; `al dispatch` exiting 70; last provider error: Claude closed its output while dispatch waited for Claude to accept the prompt"},
+		{"reply unterminated", pending + strings.Replace(connected, "echo", "printf %s", 1) + "exec >&-\n", dispatchStateFailed, "closed its output while dispatch waited for session MCP servers fixture"},
+		{"handoff not saved", pending + `trap '' TERM; chmod 500 "$AL_RUN_DIR"
+` + connected + `read -r line; chmod 700 "$AL_RUN_DIR"; exit 3
+`, dispatchStateFailed, "write dispatch run record"},
+		{"cancelled", pending + linger + connected, dispatchStateCancelled, ""},
+		{"cancelled at handoff", pending + "exec <&-\n" + connected + `while [ -d "$AL_RUN_DIR" ] && ! grep -q '"prompt_delivery":"unknown"' "$AL_RUN_DIR/dispatch.json"; do sleep 0.01; done
+` + linger, dispatchStateCancelled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.IsolateUserCacheDir(t)
+			root, bin, log := claudeAuthFailureRepo(t)
+			stub := func(startup string) {
+				writeExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
+if [ "$1" = --version ]; then echo `+claudeTestedVersion+`; exit; fi
+echo "$*" >> "$AL_TEST_LOG"
+`+startup+`IFS= read -r line || exit 3
+echo "$line" >> "$AL_TEST_LOG"
+echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status":"connected"}]}'
+`+stubClaudeOK)
+			}
+			stub(tc.startup)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+			first := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "first", launchWorker: launch,
+				SessionMCPServers: []SessionMCPServer{{Name: "fixture", Command: "test-command"}}})
+			if tc.state == dispatchStateCancelled {
+				dir := filepathForRun(root, first.InvocationID)
+				waitForTestPath(t, filepath.Join(dir, "starting"))
+				_, _, _, err := beginCancellation(root, first.InvocationID, nil)
+				mustNoErr(t, err)
+				writeTestFile(t, filepath.Join(dir, "cancelled"), "", 0o600)
+			}
+			wait()
+			got := mustInspect(t, InspectRequest{Root: root, InvocationID: first.InvocationID})
+			require.Equal(t, tc.state, got.State)
+			require.Contains(t, got.Error, tc.reason)
+			require.Equal(t, promptNotDelivered, got.PromptDelivery)
+			require.True(t, got.TerminationConfirmed)
+			assertFileDoesNotContain(t, log, `"content":"first"`)
+
+			stub(hook + pending + connected)
+			second := mustContinue(t, ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "retry", launchWorker: launch})
+			wait()
+			got = mustInspect(t, InspectRequest{Root: root, InvocationID: second.InvocationID})
+			require.Equal(t, dispatchStateCompleted, got.State, got.Error)
+			require.Equal(t, promptDelivered, got.PromptDelivery)
+			require.True(t, got.ResumableSessionConfirmed)
+			assertFileContains(t, log, `"content":"retry"`)
+			assertFileDoesNotContain(t, log, "--resume")
+			assertFileContains(t, mustLoadRun(t, root, second.InvocationID).StdoutPath, " hook-end")
+			for path, data := range testutil.SnapshotEvidence(t, dispatchStatePath(root)) {
+				require.NotContains(t, data, "project-secret", path)
+				require.NotContains(t, data, "server-secret", path)
 			}
 		})
 	}

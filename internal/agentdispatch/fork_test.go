@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -38,7 +39,7 @@ while [ "$#" -gt 0 ]; do
  esac
  shift
 done
-prompt=$(cat)
+`+dispatchtest.ClaudeHandshake+`
 if [ "$prompt" = second ]; then
  for i in $(seq 1 500); do [ ! -f hold ] && break; sleep 0.02; done
 fi

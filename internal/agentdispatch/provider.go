@@ -176,6 +176,7 @@ const (
 	eventComplete     = "complete"
 	eventFailure      = "failure"
 	eventContinuation = "continuation"
+	eventHandoff      = "handoff"
 	museRootLinked    = "session.run.linked"
 	museSessionRead   = "session/read"
 
@@ -397,6 +398,7 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	args = appendFlag(args, "--model", resolvedModel)
 	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !suppressConfigEffort)
 	args = appendFlag(args, "--effort", resolvedEffort)
+	args = append(args, "--input-format", "stream-json")
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
 	command.Args = args
@@ -904,7 +906,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	case jsonResultKey:
 		isErr, _ := fields["is_error"].(bool)
 		turnsOK := !claude.NumTurns.Present || (claude.NumTurns.Valid && (claude.NumTurns.Value == "0" || claude.NumTurns.Value == "1"))
-		rejected := t.authFailedSeen && isErr && fields["subtype"] == "success" && len(claude.Denials) == 0 && turnsOK &&
+		rejected := t.authFailedSeen && isErr && fields["subtype"] == claudeSuccessSubtype && len(claude.Denials) == 0 && turnsOK &&
 			len(events) == 1 && events[0].Kind == eventFailure
 		if rejected {
 			events[0].preExecutionRejection = true
@@ -1279,6 +1281,31 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	return events
 }
 
+// A missing server may still appear while Claude reports pending connections.
+// By system/init every required server must be connected.
+func checkClaudeSessionMCP(required []string, servers []claudeMCPServerStatus, starting bool) (pending []string, failure string) {
+	byName := make(map[string]claudeMCPServerStatus, len(servers))
+	anyPending := false
+	for _, server := range servers {
+		byName[server.Name] = server
+		anyPending = anyPending || server.Status == "pending"
+	}
+	for _, name := range required {
+		server, ok := byName[name]
+		switch {
+		case server.Status == "connected":
+		case starting && (server.Status == "pending" || (!ok && anyPending)):
+			pending = append(pending, name)
+		case !ok:
+			return nil, fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude's MCP servers); check the server command and configuration", name)
+		default:
+			// Claude's error text can quote the server, including its credentials.
+			return nil, fmt.Sprintf("Claude session MCP server %q failed to start (status: %q); check the server command, arguments, and environment", name, server.Status)
+		}
+	}
+	return pending, ""
+}
+
 // claudeSessionMCPTracker enforces no silent degradation for Claude
 // session-scoped MCP servers. Claude Code continues running even when an
 // --mcp-config server fails to start; this tracker inspects system/init and
@@ -1296,24 +1323,8 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	subtype, _ := record.Fields["subtype"].(string)
 	if eventType == claudeSystemEventType && subtype == "init" {
-		statuses := make(map[string]string, len(record.Claude.MCPServers))
-		for _, srv := range record.Claude.MCPServers {
-			statuses[srv.Name] = srv.Status
-		}
-		for _, name := range t.expected {
-			status, ok := statuses[name]
-			if !ok {
-				return []providerEvent{{
-					Kind:   eventFailure,
-					Reason: fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude init mcp_servers); check the server command and configuration", name),
-				}}
-			}
-			if status != "connected" {
-				return []providerEvent{{
-					Kind:   eventFailure,
-					Reason: fmt.Sprintf("Claude session MCP server %q failed to start (status: %q); check the server command, arguments, and environment", name, status),
-				}}
-			}
+		if _, failure := checkClaudeSessionMCP(t.expected, record.Claude.MCPServers, false); failure != "" {
+			return []providerEvent{{Kind: eventFailure, Reason: failure}}
 		}
 		t.confirmed = true
 		return events
