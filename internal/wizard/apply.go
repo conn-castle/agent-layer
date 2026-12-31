@@ -164,6 +164,21 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 	return nil
 }
 
+// configMissing reports whether configPath is absent. A dangling symlink is an
+// error, not an absent config: neither install nor upgrade can repair it.
+func configMissing(configPath string) (bool, error) {
+	_, err := os.Stat(configPath)
+	if !os.IsNotExist(err) {
+		return false, err
+	}
+	if _, err := os.Lstat(configPath); err == nil {
+		return false, fmt.Errorf(messages.WizardDanglingConfigFmt, configPath)
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	return true, nil
+}
+
 // refuseLinkedConfig stops a config change before any write when configPath is
 // a symlink, because the atomic replace would disconnect it from its target.
 func refuseLinkedConfig(configPath string) error {

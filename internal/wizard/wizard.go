@@ -169,7 +169,9 @@ func applyFreshSetupDefaults(choices *Choices) {
 }
 
 func (r *runner) ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pinVersion string, out io.Writer) (bool, bool, error) {
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if missing, err := configMissing(configPath); err != nil {
+		return false, false, err
+	} else if missing {
 		agentLayerPath := filepath.Join(root, ".agent-layer")
 		if info, agentLayerErr := os.Stat(agentLayerPath); agentLayerErr == nil {
 			if !info.IsDir() {
@@ -195,8 +197,6 @@ func (r *runner) ensureWizardConfig(ctx context.Context, root, configPath string
 			}
 		}
 		return true, true, nil
-	} else if err != nil {
-		return false, false, err
 	}
 
 	return true, false, nil

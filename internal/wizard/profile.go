@@ -50,7 +50,9 @@ func (r *runner) runProfile(ctx context.Context, root string, runSync SyncFunc, 
 
 	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	installed := true
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+	if missing, err := configMissing(configPath); err != nil {
+		return err
+	} else if missing {
 		if apply {
 			if err := install.Run(root, install.Options{Context: ctx, Overwrite: false, PinVersion: pinVersion, System: r.sys}); err != nil {
 				return fmt.Errorf(messages.WizardInstallFailedFmt, err)
@@ -60,8 +62,6 @@ func (r *runner) runProfile(ctx context.Context, root string, runSync SyncFunc, 
 			installed = false
 			_, _ = fmt.Fprintln(out, messages.WizardProfileInstallPreviewNote)
 		}
-	} else if err != nil {
-		return err
 	}
 
 	write := func() error {

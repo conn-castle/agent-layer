@@ -96,6 +96,25 @@ func TestRunProfile_ApplyRefusesLinkedConfig(t *testing.T) {
 	require.Equal(t, basicAgentConfig(), string(data))
 }
 
+func TestWizardRefusesDanglingConfigLink(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, ".agent-layer", "config.toml")
+	require.NoError(t, os.Mkdir(filepath.Dir(configPath), 0o700))
+	require.NoError(t, os.Symlink("missing.toml", configPath))
+	profilePath := filepath.Join(root, "profile.toml")
+	require.NoError(t, os.WriteFile(profilePath, []byte(basicAgentConfig()), 0o600))
+
+	for name, run := range map[string]func() error{
+		"profile":     func() error { return RunProfile(t.Context(), root, nil, "", profilePath, true, nil) },
+		"interactive": func() error { return RunWithWriter(t.Context(), root, &MockUI{}, nil, "", &bytes.Buffer{}) },
+	} {
+		require.ErrorContains(t, run(), "target does not exist", name)
+		entries, err := os.ReadDir(filepath.Dir(configPath))
+		require.NoError(t, err)
+		require.Len(t, entries, 1, name)
+	}
+}
+
 func TestRunProfile_ApplyWarnsWhenExistingConfigIsInvalidTOML(t *testing.T) {
 	root := t.TempDir()
 	setupRepo(t, root)

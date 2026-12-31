@@ -18,6 +18,7 @@ const (
 	WizardBackupEnvFailedFmt              = "failed to backup .env: %w"
 	WizardWriteConfigFailedFmt            = "failed to write config: %w"
 	WizardLinkedConfigFmt                 = "cannot write %s because it is a symbolic link; no wizard changes were written. Replace the link with a regular file and rerun 'al wizard', or make the previewed config changes in the link target and run 'al sync'"
+	WizardDanglingConfigFmt               = "%s is a symbolic link whose target does not exist; no wizard changes were written. Restore the target or replace the link with a regular file, then rerun 'al wizard'"
 	WizardWriteEnvFailedFmt               = "failed to write .env: %w"
 	WizardWriteEnvRollbackConfigFailedFmt = "failed to write .env: %v (also failed to rollback config: %w)"
 	WizardProfilePathRequired             = "profile mode requires --profile <path-to-config.toml>"
