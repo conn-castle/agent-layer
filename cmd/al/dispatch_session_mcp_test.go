@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -327,6 +328,131 @@ func TestDispatchSessionMCPCleanupWithoutBuiltBinary(t *testing.T) {
 	}
 }
 
+// sessionMCPWrapperFixture is a staged spec and an activated run directory for
+// launching real `al __dispatch-session-mcp` wrappers.
+type sessionMCPWrapperFixture struct {
+	alBin, runDir, rtDir, specPath, digest string
+}
+
+func newSessionMCPWrapperFixture(t *testing.T, alBin, runDir string, spec any) sessionMCPWrapperFixture {
+	t.Helper()
+	specBytes, err := json.Marshal(spec)
+	require.NoError(t, err)
+	specPath := runDir + "-spec.json"
+	writeTestFile(t, specPath, string(specBytes), 0o600)
+	specSum := sha256.Sum256(specBytes)
+
+	// The canonical private runtime directory is under /tmp (independent of TMPDIR).
+	require.NoError(t, os.MkdirAll(runDir, 0o700))
+	rtDir := sessionMCPRuntimeDirForTest(t, runDir)
+	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
+	require.NoError(t, os.MkdirAll(rtDir, 0o700))
+	require.NoError(t, mcpprocs.Activate(rtDir))
+	return sessionMCPWrapperFixture{alBin, runDir, rtDir, specPath, hex.EncodeToString(specSum[:])}
+}
+
+func (f sessionMCPWrapperFixture) command(server string, extraArgs ...string) *exec.Cmd {
+	args := []string{"__dispatch-session-mcp", "--run-dir", f.runDir, "--server", server, "--spec", f.specPath, "--digest", f.digest}
+	return exec.Command(f.alBin, append(args, extraArgs...)...)
+}
+
+func (f sessionMCPWrapperFixture) statusPath(server string) string {
+	return filepath.Join(f.rtDir, "session-mcp-handshake", server+".json")
+}
+
+func (f sessionMCPWrapperFixture) requireReady(t *testing.T, server string) {
+	t.Helper()
+	status := readTestFile(t, f.statusPath(server))
+	require.Contains(t, status, `"ready":true`, server)
+	require.NotContains(t, status, `"failed":true`, server)
+}
+
+func (f sessionMCPWrapperFixture) requireFailed(t *testing.T, server, diagnostic string) {
+	t.Helper()
+	status := readTestFile(t, f.statusPath(server))
+	require.Contains(t, status, `"failed":true`, server)
+	require.Contains(t, status, diagnostic, server)
+}
+
+// startSessionMCPWrapper starts cmd and returns a bounded wait for its exit.
+// Callers must finish reading cmd's pipes before waiting. Cleanup kills the
+// wrapper's process group and reaps the wrapper if it has not exited by then.
+func startSessionMCPWrapper(t *testing.T, cmd *exec.Cmd) (wait func(desc string) error) {
+	t.Helper()
+	require.NoError(t, cmd.Start())
+	var waitErr error
+	done := make(chan struct{})
+	startWait := sync.OnceFunc(func() {
+		go func() {
+			defer close(done)
+			waitErr = cmd.Wait()
+		}()
+	})
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Process.Kill()
+		startWait()
+		<-done
+	})
+	return func(desc string) error {
+		t.Helper()
+		startWait()
+		select {
+		case <-done:
+			return waitErr
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for wrapper exit: %s", desc)
+			return nil
+		}
+	}
+}
+
+// readBounded fails the test, closing closer to unblock read, if read takes too long.
+func readBounded[T any](t *testing.T, closer io.Closer, desc string, read func() (T, error)) T {
+	t.Helper()
+	var value T
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		value, err = read()
+	}()
+	select {
+	case <-done:
+		require.NoError(t, err, desc)
+	case <-time.After(10 * time.Second):
+		_ = closer.Close()
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	return value
+}
+
+func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
+	t.Helper()
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if raw, err := os.ReadFile(path); err == nil { // #nosec G304 -- test PID file.
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				return pid
+			}
+		}
+	}
+	t.Fatalf("no valid PID written to %s within %s", path, timeout)
+	return 0
+}
+
+// requireProcessGone accepts a negative pid to check a process group.
+func requireProcessGone(t *testing.T, pid int, desc string) {
+	t.Helper()
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("process %d still alive after %s: %v", pid, desc, err)
+	}
+}
+
 func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	tmp := t.TempDir()
 	alBin := filepath.Join(tmp, "al")
@@ -337,24 +463,15 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	// cwd, env, and argv then exits 0.
 	customBin := filepath.Join(tmp, "custom-bin")
 	workDir := filepath.Join(tmp, "workdir")
-	runDir := filepath.Join(tmp, "rundir")
 	outFile := filepath.Join(tmp, "observed.txt")
-	for _, dir := range []string{customBin, workDir, runDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	serverScript := filepath.Join(customBin, "wf-server")
-	script := "#!/bin/sh\n" +
-		"printf 'CWD=%s\\n' \"$PWD\" > " + outFile + "\n" +
-		"printf 'PATH=%s\\n' \"$PATH\" >> " + outFile + "\n" +
-		"printf 'MARKER=%s\\n' \"$WF_MARKER\" >> " + outFile + "\n" +
-		"printf 'ARGS=%s\\n' \"$*\" >> " + outFile + "\n"
-	if err := os.WriteFile(serverScript, []byte(script), 0o700); err != nil { // #nosec G306 -- synthetic executable test script.
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(workDir, 0o700))
+	writeTestFile(t, filepath.Join(customBin, "wf-server"), "#!/bin/sh\n"+
+		"printf 'CWD=%s\\n' \"$PWD\" > "+outFile+"\n"+
+		"printf 'PATH=%s\\n' \"$PATH\" >> "+outFile+"\n"+
+		"printf 'MARKER=%s\\n' \"$WF_MARKER\" >> "+outFile+"\n"+
+		"printf 'ARGS=%s\\n' \"$*\" >> "+outFile+"\n", 0o700)
 
-	spec := map[string]any{
+	run := newSessionMCPWrapperFixture(t, alBin, filepath.Join(tmp, "rundir"), map[string]any{
 		"work_dir": workDir,
 		"base_env": []string{"AMBIENT_MUSE_SURVIVOR=ok"},
 		"servers": []map[string]any{{
@@ -366,35 +483,14 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 				"WF_MARKER": "val-${LITERAL}",
 			},
 		}},
-	}
-	specBytes, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	specPath := filepath.Join(tmp, "private-spec.json")
-	if err := os.WriteFile(specPath, specBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	specSum := sha256.Sum256(specBytes)
-	specDigest := hex.EncodeToString(specSum[:])
-
-	runRTDir := sessionMCPRuntimeDirForTest(t, runDir)
-	t.Cleanup(func() { _ = os.RemoveAll(runRTDir) })
-	require.NoError(t, os.MkdirAll(runRTDir, 0o700))
-	require.NoError(t, mcpprocs.Activate(runRTDir))
-
-	run := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", runDir, "--server", "wf", "--spec", specPath, "--digest", specDigest)
+	}).command("wf")
 	run.Dir = tmp
 	// Simulate Muse scrubbing the wrapper's inherited environment down to minimal allowlist.
 	run.Env = []string{"PATH=/usr/bin:/bin"}
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("al __dispatch-session-mcp failed: %v\n%s", err, out)
 	}
-	observed, err := os.ReadFile(outFile) // #nosec G304 -- test temp output file.
-	if err != nil {
-		t.Fatalf("read observed output: %v", err)
-	}
-	text := string(observed)
+	observed := readTestFile(t, outFile)
 	realWorkDir, _ := filepath.EvalSymlinks(workDir)
 	for _, want := range []string{
 		"CWD=" + realWorkDir + "\n",
@@ -402,8 +498,8 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 		"MARKER=val-${LITERAL}\n",
 		"ARGS=--step ${LITERAL}\n",
 	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("observed wrapper execution:\n%s\nmissing %q", text, want)
+		if !strings.Contains(observed, want) {
+			t.Errorf("observed wrapper execution:\n%s\nmissing %q", observed, want)
 		}
 	}
 
@@ -411,237 +507,95 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	// 2025-11-25, MCP 2026-07-28 (server/discover), and -32601 version fallback,
 	// streams >16 MiB frames intact after readiness, and records failed=true on
 	// startup errors or premature exit.
-	hsRunDir := filepath.Join(tmp, "hs-run")
-	if err := os.MkdirAll(hsRunDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	mcpOK := filepath.Join(customBin, "mcp-ok")
-	mcpOKScript := "#!/bin/sh\nwhile IFS= read -r line; do\n" +
-		"  id=\"$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\"\n" +
-		"  case \"$line\" in\n" +
-		"    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"mcp-ok\",\"version\":\"1.0\"}}}\\n' \"$id\" ;;\n" +
-		"    *'\"method\":\"tools/list\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[]}}\\n' \"$id\" ;;\n" +
-		"  esac\n" +
-		"done\n"
-	if err := os.WriteFile(mcpOK, []byte(mcpOKScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
-	// MCP 2026-07-28 server: answers server/discover (no initialize at all),
-	// then switches to raw cat so post-readiness >16 MiB stdin+stdout passthrough
-	// is exercised at full speed through the real wrapper binary.
-	mcpDiscover := filepath.Join(customBin, "mcp-discover")
-	mcpDiscoverScript := "#!/bin/sh\nIFS= read -r line\n" +
-		"id=\"$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\"\n" +
-		"printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{}}}\\n' \"$id\"\n" +
-		"exec cat\n"
-	if err := os.WriteFile(mcpDiscover, []byte(mcpDiscoverScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
-	// Legacy server probed with server/discover (-32601) before falling back to initialize.
-	mcpFallback := filepath.Join(customBin, "mcp-fallback")
-	mcpFallbackScript := "#!/bin/sh\nwhile IFS= read -r line; do\n" +
-		"  id=\"$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\"\n" +
-		"  case \"$line\" in\n" +
-		"    *'\"method\":\"server/discover\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\\n' \"$id\" ;;\n" +
-		"    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"mcp-fallback\",\"version\":\"1.0\"}}}\\n' \"$id\" ;;\n" +
-		"  esac\n" +
-		"done\n"
-	if err := os.WriteFile(mcpFallback, []byte(mcpFallbackScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
-	// Server returning a non--32601 startup JSON-RPC error.
-	mcpErr := filepath.Join(customBin, "mcp-err")
-	mcpErrScript := "#!/bin/sh\nIFS= read -r line\n" +
-		"id=\"$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\"\n" +
-		"printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32603,\"message\":\"boom\"}}\\n' \"$id\"\n"
-	if err := os.WriteFile(mcpErr, []byte(mcpErrScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
-	// Server that completes startup handshake then floods stdout to exercise post-readiness EPIPE.
+	const (
+		parseID   = "id=\"$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\"\n"
+		readID    = "IFS= read -r line\n" + parseID
+		emitNoise = "while :; do\n  printf '{\"jsonrpc\":\"2.0\",\"method\":\"noise\",\"params\":{\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}\\n'\ndone\n"
+	)
 	postReadyNoisyPIDFile := filepath.Join(tmp, "post-ready-noisy.pid")
-	mcpPostReadyNoisy := filepath.Join(customBin, "mcp-post-ready-noisy")
-	mcpPostReadyNoisyScript := "#!/bin/sh\nprintf '%s\\n' \"$$\" > " + postReadyNoisyPIDFile + "\n" +
-		"IFS= read -r line\n" +
-		"id=\"$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\"\n" +
-		"printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"ok\":true}}\\n' \"$id\"\n" +
-		"while :; do\n  printf '{\"jsonrpc\":\"2.0\",\"method\":\"noise\",\"params\":{\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}\\n'\ndone\n"
-	if err := os.WriteFile(mcpPostReadyNoisy, []byte(mcpPostReadyNoisyScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
 	noisyPIDFile := filepath.Join(tmp, "noisy.pid")
-	mcpNoisy := filepath.Join(customBin, "mcp-noisy")
-	mcpNoisyScript := "#!/bin/sh\nprintf '%s\\n' \"$$\" > " + noisyPIDFile + "\nwhile :; do\n  printf '{\"jsonrpc\":\"2.0\",\"method\":\"noise\",\"params\":{\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}\\n'\ndone\n"
-	if err := os.WriteFile(mcpNoisy, []byte(mcpNoisyScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
 	stubbornPIDFile := filepath.Join(tmp, "stubborn.pid")
-	mcpStubborn := filepath.Join(customBin, "mcp-stubborn")
 	// Build the bytes in Go so the fixture emits an oversized frame on both
 	// BSD and GNU systems, then keep the writer alive until SIGKILL.
 	stubbornFrame := filepath.Join(tmp, "stubborn-frame")
-	if err := os.WriteFile(stubbornFrame, bytes.Repeat([]byte{'x'}, 17<<20), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mcpStubbornScript := "#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' \"$$\" > " + stubbornPIDFile + "\ncat " + stubbornFrame + "\nexec sleep 60\n"
-	if err := os.WriteFile(mcpStubborn, []byte(mcpStubbornScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test fixture.
-		t.Fatal(err)
-	}
-	hsSpec := map[string]any{
-		"work_dir": workDir,
-		"servers": []map[string]any{
-			{"name": "ok-srv", "command": mcpOK},
-			{"name": "discover-srv", "command": mcpDiscover},
-			{"name": "fallback-srv", "command": mcpFallback},
-			{"name": "err-srv", "command": mcpErr},
-			{"name": "post-ready-noisy-srv", "command": mcpPostReadyNoisy},
-			{"name": "bad-srv", "command": "/bin/false"},
-			{"name": "noisy-srv", "command": mcpNoisy},
-			{"name": "stubborn-srv", "command": mcpStubborn},
-		},
-	}
-	hsBytes, err := json.Marshal(hsSpec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hsSpecPath := filepath.Join(tmp, "private-hs-spec.json")
-	if err := os.WriteFile(hsSpecPath, hsBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	hsSum := sha256.Sum256(hsBytes)
-	hsDigest := hex.EncodeToString(hsSum[:])
+	writeTestFile(t, stubbornFrame, strings.Repeat("x", 17<<20), 0o600)
 
-	// Compute the canonical private runtime directory under /tmp (independent of TMPDIR).
-	hsRTDir := sessionMCPRuntimeDirForTest(t, hsRunDir)
-	t.Cleanup(func() { _ = os.RemoveAll(hsRTDir) })
-	require.NoError(t, os.MkdirAll(hsRTDir, 0o700))
-	require.NoError(t, mcpprocs.Activate(hsRTDir))
+	servers := []map[string]any{{"name": "bad-srv", "command": "/bin/false"}}
+	for name, script := range map[string]string{
+		"ok-srv": "while IFS= read -r line; do\n" + parseID +
+			"  case \"$line\" in\n" +
+			"    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"mcp-ok\",\"version\":\"1.0\"}}}\\n' \"$id\" ;;\n" +
+			"    *'\"method\":\"tools/list\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[]}}\\n' \"$id\" ;;\n" +
+			"  esac\n" +
+			"done\n",
+		// MCP 2026-07-28 server: answers server/discover (no initialize at all),
+		// then switches to raw cat so post-readiness >16 MiB stdin+stdout passthrough
+		// is exercised at full speed through the real wrapper binary.
+		"discover-srv": readID +
+			"printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{}}}\\n' \"$id\"\n" +
+			"exec cat\n",
+		// Legacy server probed with server/discover (-32601) before falling back to initialize.
+		"fallback-srv": "while IFS= read -r line; do\n" + parseID +
+			"  case \"$line\" in\n" +
+			"    *'\"method\":\"server/discover\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\\n' \"$id\" ;;\n" +
+			"    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"mcp-fallback\",\"version\":\"1.0\"}}}\\n' \"$id\" ;;\n" +
+			"  esac\n" +
+			"done\n",
+		// Server returning a non--32601 startup JSON-RPC error.
+		"err-srv": readID +
+			"printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32603,\"message\":\"boom\"}}\\n' \"$id\"\n",
+		// Server that completes startup handshake then floods stdout to exercise post-readiness EPIPE.
+		"post-ready-noisy-srv": "printf '%s\\n' \"$$\" > " + postReadyNoisyPIDFile + "\n" + readID +
+			"printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"ok\":true}}\\n' \"$id\"\n" + emitNoise,
+		"noisy-srv":    "printf '%s\\n' \"$$\" > " + noisyPIDFile + "\n" + emitNoise,
+		"stubborn-srv": "trap '' TERM\nprintf '%s\\n' \"$$\" > " + stubbornPIDFile + "\ncat " + stubbornFrame + "\nexec sleep 60\n",
+	} {
+		path := filepath.Join(customBin, name)
+		writeTestFile(t, path, "#!/bin/sh\n"+script, 0o700)
+		servers = append(servers, map[string]any{"name": name, "command": path})
+	}
+	hs := newSessionMCPWrapperFixture(t, alBin, filepath.Join(tmp, "hs-run"), map[string]any{"work_dir": workDir, "servers": servers})
 
 	hsTmp := filepath.Join(tmp, "hs-tmp")
-	if err := os.MkdirAll(hsTmp, 0o700); err != nil {
-		t.Fatal(err)
+	require.NoError(t, os.MkdirAll(hsTmp, 0o700))
+	handshakeCmd := func(server string) *exec.Cmd {
+		cmd := hs.command(server, "--verify-handshake")
+		cmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
+		return cmd
 	}
-	okCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "ok-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	okCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
-	okCmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n")
-	if out, err := okCmd.CombinedOutput(); err != nil {
-		t.Fatalf("--verify-handshake ok-srv failed: %v\n%s", err, out)
+	runHandshake := func(server, stdin string) (string, error) {
+		cmd := handshakeCmd(server)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
 	}
-	if _, statErr := os.Stat(filepath.Join(hsRunDir, "session-mcp-handshake", "ok-srv.json")); !errors.Is(statErr, os.ErrNotExist) {
+	const initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"
+	const discover = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}\n"
+
+	out, err := runHandshake("ok-srv", initialize+"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n")
+	require.NoError(t, err, out)
+	if _, statErr := os.Stat(filepath.Join(hs.runDir, "session-mcp-handshake", "ok-srv.json")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("handshake status must not be written inside workspace runDir: %v", statErr)
 	}
 	if entries, _ := os.ReadDir(hsTmp); len(entries) != 0 {
 		t.Fatalf("TMPDIR override unexpectedly redirected runtime state into %s: %v", hsTmp, entries)
 	}
-	okStatusBytes, err := os.ReadFile(filepath.Join(hsRTDir, "session-mcp-handshake", "ok-srv.json")) // #nosec G304 -- test handshake status file in canonical private runtime dir.
-	if err != nil {
-		t.Fatalf("read ok-srv handshake status: %v", err)
-	}
-	if !strings.Contains(string(okStatusBytes), `"ready":true`) || strings.Contains(string(okStatusBytes), `"failed":true`) {
-		t.Fatalf("ok-srv handshake status unexpected: %s", okStatusBytes)
-	}
+	hs.requireReady(t, "ok-srv")
 
 	// Verify MCP 2026-07-28 (server/discover without initialize) marks ready=true
 	// and switches both stdin and stdout to raw passthrough for >16 MiB frames
 	// immediately upon receiving the handshake response (without waiting for status file).
-	discoverCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "discover-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	discoverCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
+	discoverCmd := handshakeCmd("discover-srv")
 	discoverIn, err := discoverCmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	discoverOut, err := discoverCmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := discoverCmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	var discoverWaitErr error
-	discoverWaitStarted := false
-	discoverWaitDone := make(chan struct{})
-	startDiscoverWait := func() {
-		discoverWaitStarted = true
-		go func() {
-			defer close(discoverWaitDone)
-			discoverWaitErr = discoverCmd.Wait()
-		}()
-	}
-	t.Cleanup(func() {
-		_ = discoverIn.Close()
-		_ = discoverOut.Close()
-		if !discoverWaitStarted {
-			if discoverCmd.Process != nil {
-				_ = syscall.Kill(-discoverCmd.Process.Pid, syscall.SIGKILL)
-				_ = discoverCmd.Process.Kill()
-				_ = discoverCmd.Wait()
-			}
-			return
-		}
-		select {
-		case <-discoverWaitDone:
-		default:
-			if discoverCmd.Process != nil {
-				_ = syscall.Kill(-discoverCmd.Process.Pid, syscall.SIGKILL)
-				_ = discoverCmd.Process.Kill()
-			}
-			<-discoverWaitDone
-		}
-	})
-	if _, err := io.WriteString(discoverIn, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}\n"); err != nil {
-		t.Fatalf("write server/discover: %v", err)
-	}
-	readLineBounded := func(r *bufio.Reader, closer io.Closer, desc string) string {
-		t.Helper()
-		type res struct {
-			s   string
-			err error
-		}
-		ch := make(chan res, 1)
-		go func() {
-			s, err := r.ReadString('\n')
-			ch <- res{s, err}
-		}()
-		select {
-		case got := <-ch:
-			if got.err != nil {
-				t.Fatalf("%s: %v", desc, got.err)
-			}
-			return got.s
-		case <-time.After(10 * time.Second):
-			_ = closer.Close()
-			t.Fatalf("timed out waiting for %s", desc)
-			return ""
-		}
-	}
-	readAllBounded := func(r io.Reader, closer io.Closer, desc string) []byte {
-		t.Helper()
-		type res struct {
-			data []byte
-			err  error
-		}
-		ch := make(chan res, 1)
-		go func() {
-			data, err := io.ReadAll(r)
-			ch <- res{data, err}
-		}()
-		select {
-		case got := <-ch:
-			if got.err != nil {
-				t.Fatalf("%s: %v", desc, got.err)
-			}
-			return got.data
-		case <-time.After(10 * time.Second):
-			_ = closer.Close()
-			t.Fatalf("timed out waiting for %s", desc)
-			return nil
-		}
-	}
-
+	require.NoError(t, err)
+	waitDiscover := startSessionMCPWrapper(t, discoverCmd)
+	_, err = io.WriteString(discoverIn, discover)
+	require.NoError(t, err)
 	discoverReader := bufio.NewReaderSize(discoverOut, 64*1024)
-	discoverInitLine := readLineBounded(discoverReader, discoverOut, "read server/discover response")
-	if !strings.Contains(discoverInitLine, `"protocolVersion":"2026-07-28"`) {
-		t.Fatalf("unexpected server/discover response: %q", discoverInitLine)
-	}
+	discoverInitLine := readBounded(t, discoverOut, "server/discover response", func() (string, error) { return discoverReader.ReadString('\n') })
+	require.Contains(t, discoverInitLine, `"protocolVersion":"2026-07-28"`)
 	// Blast >16 MiB payload immediately upon reading the startup response (without
 	// polling discover-srv.json first) to exercise the passthrough-arming race.
 	largePayload := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"blob":"` + strings.Repeat("Q", 17*1024*1024) + `"}}` + "\n"
@@ -651,231 +605,78 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 		_ = discoverIn.Close()
 		writeErrCh <- wErr
 	}()
-	echoedLarge := readAllBounded(discoverReader, discoverOut, "read post-readiness >16 MiB stdout payload")
+	echoedLarge := readBounded(t, discoverOut, "post-readiness >16 MiB stdout payload", func() ([]byte, error) { return io.ReadAll(discoverReader) })
 	select {
 	case wErr := <-writeErrCh:
-		if wErr != nil {
-			t.Fatalf("write post-readiness >16 MiB stdin payload: %v", wErr)
-		}
+		require.NoError(t, wErr, "write post-readiness >16 MiB stdin payload")
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out writing post-readiness >16 MiB stdin payload")
 	}
-	startDiscoverWait()
-	select {
-	case <-discoverWaitDone:
-		if discoverWaitErr != nil {
-			t.Fatalf("discover-srv wait failed: %v", discoverWaitErr)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for discover-srv exit")
-	}
+	require.NoError(t, waitDiscover("discover-srv"))
 	if string(echoedLarge) != largePayload {
 		t.Fatalf("post-readiness >16 MiB passthrough mismatch: got %d bytes, want %d bytes", len(echoedLarge), len(largePayload))
 	}
-	discoverStatusPath := filepath.Join(hsRTDir, "session-mcp-handshake", "discover-srv.json")
-	discoverStatusBytes, err := os.ReadFile(discoverStatusPath) // #nosec G304 -- test handshake status file in canonical private runtime dir.
-	if err != nil {
-		t.Fatalf("read discover-srv handshake status: %v", err)
-	}
-	if !strings.Contains(string(discoverStatusBytes), `"ready":true`) || strings.Contains(string(discoverStatusBytes), `"failed":true`) {
-		t.Fatalf("discover-srv handshake status unexpected: %s", discoverStatusBytes)
-	}
+	hs.requireReady(t, "discover-srv")
 
 	// Verify -32601 version-negotiation fallback (server/discover -> -32601, then initialize -> result).
-	fallbackCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "fallback-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	fallbackCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
-	fallbackCmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{}}\n")
-	if out, err := fallbackCmd.CombinedOutput(); err != nil {
-		t.Fatalf("--verify-handshake fallback-srv failed: %v\n%s", err, out)
-	}
-	fallbackStatusBytes, err := os.ReadFile(filepath.Join(hsRTDir, "session-mcp-handshake", "fallback-srv.json")) // #nosec G304 -- test handshake status file in canonical private runtime dir.
-	if err != nil {
-		t.Fatalf("read fallback-srv handshake status: %v", err)
-	}
-	if !strings.Contains(string(fallbackStatusBytes), `"ready":true`) || strings.Contains(string(fallbackStatusBytes), `"failed":true`) {
-		t.Fatalf("fallback-srv handshake status unexpected: %s", fallbackStatusBytes)
-	}
+	out, err = runHandshake("fallback-srv", discover+"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{}}\n")
+	require.NoError(t, err, out)
+	hs.requireReady(t, "fallback-srv")
 
 	// Verify non--32601 startup JSON-RPC error records failed=true with generic sanitized diagnostic.
-	errCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "err-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	errCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
-	errCmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
-	_ = errCmd.Run()
-	errStatusBytes, err := os.ReadFile(filepath.Join(hsRTDir, "session-mcp-handshake", "err-srv.json")) // #nosec G304 -- test handshake status file in canonical private runtime dir.
-	if err != nil {
-		t.Fatalf("read err-srv handshake status: %v", err)
-	}
-	if !strings.Contains(string(errStatusBytes), `"failed":true`) || !strings.Contains(string(errStatusBytes), `startup request returned JSON-RPC error -32603`) {
-		t.Fatalf("err-srv handshake status unexpected: %s", errStatusBytes)
-	}
+	_, _ = runHandshake("err-srv", initialize)
+	hs.requireFailed(t, "err-srv", "startup request returned JSON-RPC error -32603")
 
 	// Verify post-readiness stdout close (EPIPE in raw passthrough mode) still
 	// terminates and reaps the child without deadlocking Wait.
-	postNoisyCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "post-ready-noisy-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	postNoisyCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
+	postNoisyCmd := handshakeCmd("post-ready-noisy-srv")
 	postNoisyIn, err := postNoisyCmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	postNoisyOut, err := postNoisyCmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := postNoisyCmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	postNoisyWaitStarted := false
-	postNoisyDone := make(chan struct{})
-	t.Cleanup(func() {
-		_ = postNoisyIn.Close()
-		_ = postNoisyOut.Close()
-		if !postNoisyWaitStarted {
-			if postNoisyCmd.Process != nil {
-				_ = syscall.Kill(-postNoisyCmd.Process.Pid, syscall.SIGKILL)
-				_ = postNoisyCmd.Process.Kill()
-				_ = postNoisyCmd.Wait()
-			}
-			return
-		}
-		select {
-		case <-postNoisyDone:
-		default:
-			if postNoisyCmd.Process != nil {
-				_ = syscall.Kill(-postNoisyCmd.Process.Pid, syscall.SIGKILL)
-				_ = postNoisyCmd.Process.Kill()
-			}
-			<-postNoisyDone
-		}
-	})
-	if _, err := io.WriteString(postNoisyIn, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	waitPostNoisy := startSessionMCPWrapper(t, postNoisyCmd)
+	_, err = io.WriteString(postNoisyIn, initialize)
+	require.NoError(t, err)
 	postNoisyReader := bufio.NewReader(postNoisyOut)
-	readLineBounded(postNoisyReader, postNoisyOut, "read post-ready-noisy-srv handshake response")
-	var postNoisyPID int
-	postNoisyStatusPath := filepath.Join(hsRTDir, "session-mcp-handshake", "post-ready-noisy-srv.json")
-	postDeadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(postDeadline) {
-		rawStatus, statusErr := os.ReadFile(postNoisyStatusPath) // #nosec G304 -- test handshake status file in canonical private runtime dir.
-		rawPID, pidErr := os.ReadFile(postReadyNoisyPIDFile)     // #nosec G304 -- test PID file.
-		if statusErr == nil && strings.Contains(string(rawStatus), `"ready":true`) && pidErr == nil {
-			if parsed, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && parsed > 0 {
-				postNoisyPID = parsed
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if postNoisyPID <= 0 {
-		t.Fatal("post-ready-noisy-srv did not reach ready=true with valid PID within deadline")
-	}
+	readBounded(t, postNoisyOut, "post-ready-noisy-srv handshake response", func() (string, error) { return postNoisyReader.ReadString('\n') })
+	postNoisyPID := waitForPIDFile(t, postReadyNoisyPIDFile, 5*time.Second)
+	require.Eventually(t, func() bool {
+		status, err := os.ReadFile(hs.statusPath("post-ready-noisy-srv")) // #nosec G304 -- test-owned runtime directory.
+		return err == nil && strings.Contains(string(status), `"ready":true`)
+	}, 5*time.Second, 20*time.Millisecond, "post-ready-noisy-srv did not reach ready=true")
 	_ = postNoisyOut.Close()
 	_ = postNoisyIn.Close()
-	postNoisyWaitStarted = true
-	go func() {
-		defer close(postNoisyDone)
-		_ = postNoisyCmd.Wait()
-	}()
-	select {
-	case <-postNoisyDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("handshake wrapper deadlocked in Wait after post-readiness stdout closed (EPIPE)")
-	}
-	if err := syscall.Kill(postNoisyPID, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("post-readiness noisy child process %d still alive after wrapper exit on EPIPE: %v", postNoisyPID, err)
-	}
+	_ = waitPostNoisy("post-readiness stdout closed (EPIPE)")
+	requireProcessGone(t, postNoisyPID, "post-readiness wrapper exit on EPIPE")
 
-	badCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "bad-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	badCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
-	badCmd.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
-	_ = badCmd.Run()
-	badStatusBytes, err := os.ReadFile(filepath.Join(hsRTDir, "session-mcp-handshake", "bad-srv.json")) // #nosec G304 -- test handshake status file in canonical private runtime dir.
-	if err != nil {
-		t.Fatalf("read bad-srv handshake status: %v", err)
-	}
-	if !strings.Contains(string(badStatusBytes), `"failed":true`) {
-		t.Fatalf("bad-srv handshake status did not record failed=true: %s", badStatusBytes)
-	}
+	_, _ = runHandshake("bad-srv", initialize)
+	hs.requireFailed(t, "bad-srv", "")
 
 	// Verify closing wrapper stdout while child keeps writing never deadlocks Wait
 	// and cleanly terminates/reaps the child process (SIGPIPE ignored).
-	noisyCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "noisy-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	noisyCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
+	noisyCmd := handshakeCmd("noisy-srv")
 	noisyOut, err := noisyCmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := noisyCmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	waitNoisy := startSessionMCPWrapper(t, noisyCmd)
 	// Read at least one byte so the child is confirmed running and emitting output.
-	oneByte := make([]byte, 1)
-	if _, err := noisyOut.Read(oneByte); err != nil {
-		t.Fatalf("read first byte from noisy-srv: %v", err)
-	}
-	var noisyPID int
-	pidDeadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(pidDeadline) {
-		if rawPID, readErr := os.ReadFile(noisyPIDFile); readErr == nil { // #nosec G304 -- test PID file.
-			if parsed, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); convErr == nil && parsed > 0 {
-				noisyPID = parsed
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if noisyPID <= 0 {
-		_ = noisyCmd.Process.Kill()
-		t.Fatal("noisy-srv did not write a valid PID before closing stdout")
-	}
+	_, err = noisyOut.Read(make([]byte, 1))
+	require.NoError(t, err, "read first byte from noisy-srv")
+	noisyPID := waitForPIDFile(t, noisyPIDFile, 5*time.Second)
 	_ = noisyOut.Close()
-	noisyDone := make(chan error, 1)
-	go func() { noisyDone <- noisyCmd.Wait() }()
-	select {
-	case <-noisyDone:
-	case <-time.After(10 * time.Second):
-		_ = noisyCmd.Process.Kill()
-		t.Fatal("handshake wrapper deadlocked in Wait after stdout closed (EPIPE)")
-	}
-	if err := syscall.Kill(noisyPID, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("noisy child process %d still alive after wrapper exit on EPIPE: %v", noisyPID, err)
-	}
+	_ = waitNoisy("stdout closed during handshake (EPIPE)")
+	requireProcessGone(t, noisyPID, "wrapper exit on EPIPE")
 
 	// Verify an oversized frame from a SIGTERM-ignoring server triggers bounded
 	// SIGKILL escalation so the wrapper exits and reaps the child cleanly.
-	stubbornCmd := exec.Command(alBin, "__dispatch-session-mcp", "--run-dir", hsRunDir, "--server", "stubborn-srv", "--spec", hsSpecPath, "--digest", hsDigest, "--verify-handshake")
-	stubbornCmd.Env = append(os.Environ(), "TMPDIR="+hsTmp)
+	stubbornCmd := handshakeCmd("stubborn-srv")
 	var stubbornStderr bytes.Buffer
 	stubbornCmd.Stderr = &stubbornStderr
-	stubbornDone := make(chan error, 1)
-	if err := stubbornCmd.Start(); err != nil {
-		t.Fatal(err)
+	err = startSessionMCPWrapper(t, stubbornCmd)("oversized frame from SIGTERM-ignoring server")
+	if err == nil || !strings.Contains(stubbornStderr.String(), "signal: killed") {
+		t.Fatalf("expected SIGKILL escalation, got %v: %s", err, &stubbornStderr)
 	}
-	go func() { stubbornDone <- stubbornCmd.Wait() }()
-	select {
-	case err := <-stubbornDone:
-		if err == nil || !strings.Contains(stubbornStderr.String(), "signal: killed") {
-			t.Fatalf("expected SIGKILL escalation, got %v: %s", err, &stubbornStderr)
-		}
-	case <-time.After(10 * time.Second):
-		_ = stubbornCmd.Process.Kill()
-		t.Fatal("handshake wrapper deadlocked on oversized frame from SIGTERM-ignoring server")
-	}
-	stubbornStatus, err := os.ReadFile(filepath.Join(hsRTDir, "session-mcp-handshake", "stubborn-srv.json")) // #nosec G304 -- test-owned run directory.
-	if err != nil || !bytes.Contains(stubbornStatus, []byte("line exceeded 16777216 byte limit")) {
-		t.Fatalf("oversized frame failure missing from handshake status: %s, %v", stubbornStatus, err)
-	}
-	rawStubbornPID, err := os.ReadFile(stubbornPIDFile) // #nosec G304 -- test PID file.
-	if err != nil {
-		t.Fatalf("read stubborn-srv PID file: %v", err)
-	}
-	stubbornPID, err := strconv.Atoi(strings.TrimSpace(string(rawStubbornPID)))
-	if err != nil || stubbornPID <= 0 {
-		t.Fatalf("invalid stubborn-srv PID %q: %v", string(rawStubbornPID), err)
-	}
-	if err := syscall.Kill(stubbornPID, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("SIGTERM-ignoring child %d still alive after oversized-frame escalation: %v", stubbornPID, err)
-	}
+	require.Contains(t, readTestFile(t, hs.statusPath("stubborn-srv")), "line exceeded 16777216 byte limit")
+	requireProcessGone(t, waitForPIDFile(t, stubbornPIDFile, time.Second), "oversized-frame escalation")
 }
 
 func TestDispatchSessionMCPFullLifecycleParallelAndCancel(t *testing.T) {
@@ -890,11 +691,7 @@ func TestDispatchSessionMCPFullLifecycleParallelAndCancel(t *testing.T) {
 	fakeBin := filepath.Join(tmp, "fake-bin")
 	customBin := filepath.Join(tmp, "custom-bin")
 	logsDir := filepath.Join(tmp, "logs")
-	for _, dir := range []string{fakeBin, customBin, logsDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	require.NoError(t, os.MkdirAll(logsDir, 0o700))
 
 	// Fake session MCP server in customBin (NOT on outer PATH): records its
 	// runtime context or sleeps until killed when asked to linger.
@@ -908,9 +705,7 @@ if [ "$mode" = "linger" ]; then
   exec sleep 60
 fi
 `
-	if err := os.WriteFile(filepath.Join(customBin, "wf-mcp"), []byte(mcpScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test script.
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(customBin, "wf-mcp"), mcpScript, 0o700)
 
 	// Fake codex CLI: reports supported version, logs exact -c mcp_servers.*
 	// flags, invokes every staged `al __dispatch-session-mcp` command it was
@@ -970,152 +765,99 @@ fi
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok:%s"}}\n' "$prompt"
 printf '{"type":"turn.completed"}\n'
 `
-	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(codexScript), 0o700); err != nil { // #nosec G306 -- synthetic executable test script.
-		t.Fatal(err)
-	}
+	writeTestFile(t, filepath.Join(fakeBin, "codex"), codexScript, 0o700)
 
-	writeMCPConfig := func(filename, token, outPath, mode string) string {
-		cfgPath := filepath.Join(tmp, filename)
-		payload := map[string]any{
-			"mcpServers": map[string]any{
-				"wf-b": map[string]any{
-					"command": "wf-mcp",
-					"args":    []string{outPath, mode, "b"},
-					"env": map[string]string{
-						"PATH":     customBin + ":/usr/bin:/bin",
-						"WF_TOKEN": token + "-b-${LITERAL}",
-					},
+	writeMCPConfig := func(name, token, outPath, mode string) string {
+		t.Helper()
+		servers := map[string]any{}
+		for _, id := range []string{"b", "a"} {
+			servers["wf-"+id] = map[string]any{
+				"command": "wf-mcp",
+				"args":    []string{outPath, mode, id},
+				"env": map[string]string{
+					"PATH":     customBin + ":/usr/bin:/bin",
+					"WF_TOKEN": token + "-" + id + "-${LITERAL}",
 				},
-				"wf-a": map[string]any{
-					"command": "wf-mcp",
-					"args":    []string{outPath, mode, "a"},
-					"env": map[string]string{
-						"PATH":     customBin + ":/usr/bin:/bin",
-						"WF_TOKEN": token + "-a-${LITERAL}",
-					},
-				},
-			},
+			}
 		}
-		data, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		data, err := json.Marshal(map[string]any{"mcpServers": servers})
+		require.NoError(t, err)
+		cfgPath := filepath.Join(tmp, name)
+		writeTestFile(t, cfgPath, string(data), 0o600)
 		return cfgPath
 	}
 
-	runAl := func(args ...string) (string, string, int) {
-		cmd := exec.Command(alBin, args...)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		logs, _ := filepath.Glob(filepath.Join(root, projectpaths.Runs, "*", "provider.stderr"))
+		for _, path := range logs {
+			data, err := os.ReadFile(path) // #nosec G304 -- test run diagnostic log.
+			t.Logf("%s: %q (%v)", path, data, err)
+		}
+	})
+	// runDispatch requires `al dispatch args...` to succeed and returns its result.
+	runDispatch := func(args ...string) agentdispatch.Result {
+		t.Helper()
+		cmd := exec.Command(alBin, append([]string{"dispatch"}, args...)...)
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(),
 			"PATH="+fakeBin+":/usr/bin:/bin",
 			"AL_NO_NETWORK=1",
 			"FAKE_CODEX_LOG_DIR="+logsDir,
 		)
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		err := cmd.Run()
-		code := 0
-		if err != nil {
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				code = exitErr.ExitCode()
-			} else {
-				t.Fatalf("exec al %v: %v", args, err)
-			}
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("al dispatch %v: %v: stdout=%s stderr=%s", args, err, &stdout, &stderr)
 		}
-		return outBuf.String(), errBuf.String(), code
+		var result agentdispatch.Result
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+			t.Fatalf("al dispatch %v wrote invalid JSON %q: %v", args, &stdout, err)
+		}
+		return result
 	}
-
-	mustJSON := func(raw string, label string) agentdispatch.Result {
-		var res agentdispatch.Result
-		if err := json.Unmarshal([]byte(raw), &res); err != nil {
-			t.Fatalf("%s invalid JSON %q: %v", label, raw, err)
+	start := func(cfgPath, prompt string) string {
+		t.Helper()
+		started := runDispatch("start", "--agent", "codex", "--mcp-config", cfgPath, "--prompt", prompt)
+		require.NotEmpty(t, started.Handle, prompt)
+		return started.Handle
+	}
+	requireTurn := func(handle, prompt, wantState string) {
+		t.Helper()
+		waited := runDispatch("wait", "--condition", "termination_confirmed", handle)
+		if waited.State != wantState || !waited.TerminationConfirmed || waited.ConditionMet == nil || !*waited.ConditionMet {
+			t.Fatalf("expected %s+confirmed %s: %#v", wantState, prompt, waited)
 		}
-		return res
 	}
 
 	// 1. Start -> Wait -> Continue -> Continue-after-failure -> Continue-after-cancel.
 	obsMain := filepath.Join(logsDir, "main.obs")
-	cfgMain := writeMCPConfig("main.json", "main", obsMain, "once")
+	handle := start(writeMCPConfig("main.json", "main", obsMain, "once"), "start")
+	requireTurn(handle, "start", "completed")
 
-	out, stderr, code := runAl("dispatch", "start", "--agent", "codex", "--mcp-config", cfgMain, "--prompt", "start")
-	if code != 0 {
-		t.Fatalf("start failed (%d): stdout=%s stderr=%s", code, out, stderr)
+	// Session MCP servers must persist without re-supplying --mcp-config,
+	// including after a failed turn and after a cancelled turn.
+	for _, turn := range []struct{ prompt, wantState string }{
+		{"continue-ok", "completed"},
+		{"fail-once", "failed"},
+		{"after-fail", "completed"},
+	} {
+		runDispatch("continue", handle, "--prompt", turn.prompt)
+		requireTurn(handle, turn.prompt, turn.wantState)
 	}
-	started := mustJSON(out, "start")
-	if started.Handle == "" {
-		t.Fatalf("expected non-empty handle: %#v", started)
-	}
-	if out, stderr, code = runAl("dispatch", "wait", "--condition", "termination_confirmed", started.Handle); code != 0 {
-		pStderr, _ := os.ReadFile(filepath.Join(root, ".agent-layer", "state", "runs", started.InvocationID, "provider.stderr")) // #nosec G304 -- test run diagnostic log.
-		t.Fatalf("wait start failed (%d): stdout=%s stderr=%s provider_stderr=%q", code, out, stderr, string(pStderr))
-	}
-	if waited := mustJSON(out, "wait start"); waited.State != "completed" || !waited.TerminationConfirmed {
-		t.Fatalf("expected completed+confirmed start: %#v", waited)
-	}
-
-	// Continue without re-supplying --mcp-config.
-	if out, stderr, code = runAl("dispatch", "continue", started.Handle, "--prompt", "continue-ok"); code != 0 {
-		t.Fatalf("continue-ok failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if out, stderr, code = runAl("dispatch", "wait", "--condition", "termination_confirmed", started.Handle); code != 0 {
-		t.Fatalf("wait continue-ok failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if waited := mustJSON(out, "wait continue-ok"); waited.State != "completed" || !waited.TerminationConfirmed {
-		t.Fatalf("expected completed+confirmed continue-ok: %#v", waited)
-	}
-
-	// Continue that fails, then continue again — session MCP servers must persist.
-	if out, stderr, code = runAl("dispatch", "continue", started.Handle, "--prompt", "fail-once"); code != 0 {
-		t.Fatalf("continue fail-once launch failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if out, stderr, code = runAl("dispatch", "wait", "--condition", "termination_confirmed", started.Handle); code != 0 {
-		t.Fatalf("wait fail-once failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if waited := mustJSON(out, "wait fail-once"); waited.State != "failed" || !waited.TerminationConfirmed {
-		t.Fatalf("expected failed+confirmed fail-once: %#v", waited)
-	}
-	if out, stderr, code = runAl("dispatch", "continue", started.Handle, "--prompt", "after-fail"); code != 0 {
-		t.Fatalf("continue after-fail failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if out, stderr, code = runAl("dispatch", "wait", "--condition", "termination_confirmed", started.Handle); code != 0 {
-		t.Fatalf("wait after-fail failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if waited := mustJSON(out, "wait after-fail"); waited.State != "completed" || !waited.TerminationConfirmed {
-		t.Fatalf("expected completed+confirmed after-fail: %#v", waited)
-	}
-
-	// Continue that gets cancelled, then continue again — session MCP servers must persist.
-	if out, stderr, code = runAl("dispatch", "continue", started.Handle, "--prompt", "hang-mcp"); code != 0 {
-		t.Fatalf("continue hang-mcp failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if out, stderr, code = runAl("dispatch", "cancel", started.Handle); code != 0 {
-		t.Fatalf("cancel started handle failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if out, stderr, code = runAl("dispatch", "continue", started.Handle, "--prompt", "after-cancel"); code != 0 {
-		t.Fatalf("continue after-cancel failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if out, stderr, code = runAl("dispatch", "wait", "--condition", "termination_confirmed", started.Handle); code != 0 {
-		t.Fatalf("wait after-cancel failed (%d): stdout=%s stderr=%s", code, out, stderr)
-	}
-	if waited := mustJSON(out, "wait after-cancel"); waited.State != "completed" || !waited.TerminationConfirmed {
-		t.Fatalf("expected completed+confirmed after-cancel: %#v", waited)
-	}
+	runDispatch("continue", handle, "--prompt", "hang-mcp")
+	runDispatch("cancel", handle)
+	runDispatch("continue", handle, "--prompt", "after-cancel")
+	requireTurn(handle, "after-cancel", "completed")
 
 	// Verify deterministic ordering (wf-a before wf-b) and identical specs across invocations.
-	argsBytes, err := os.ReadFile(filepath.Join(logsDir, "args.log")) // #nosec G304 -- test log file.
-	if err != nil {
-		t.Fatalf("read args.log: %v", err)
-	}
-	var perPrompt = map[string][]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(argsBytes)), "\n") {
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) == 2 {
-			perPrompt[parts[0]] = append(perPrompt[parts[0]], parts[1])
+	perPrompt := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join(logsDir, "args.log"))), "\n") {
+		if prompt, arg, ok := strings.Cut(line, "\t"); ok {
+			perPrompt[prompt] = append(perPrompt[prompt], arg)
 		}
 	}
 	for _, prompt := range []string{"start", "continue-ok", "fail-once", "after-fail", "after-cancel"} {
@@ -1127,96 +869,31 @@ printf '{"type":"turn.completed"}\n'
 			t.Fatalf("prompt %q server order not deterministic (wf-a then wf-b): %v", prompt, got)
 		}
 	}
-	obsMainData, err := os.ReadFile(obsMain) // #nosec G304 -- test observation log.
-	if err != nil {
-		t.Fatalf("read main.obs: %v", err)
-	}
 	realRoot, _ := filepath.EvalSymlinks(root)
-	if !strings.Contains(string(obsMainData), "TOKEN=main-a-${LITERAL} CWD="+realRoot+" ") {
-		t.Fatalf("main.obs missing expected token/cwd:\n%s", string(obsMainData))
-	}
+	require.Contains(t, readTestFile(t, obsMain), "TOKEN=main-a-${LITERAL} CWD="+realRoot+" ")
 
 	// 2. Parallel isolation: two concurrent conversations in the same checkout.
 	obsParA := filepath.Join(logsDir, "par-a.obs")
 	obsParB := filepath.Join(logsDir, "par-b.obs")
-	cfgParA := writeMCPConfig("par-a.json", "parA", obsParA, "once")
-	cfgParB := writeMCPConfig("par-b.json", "parB", obsParB, "once")
-
-	outA, stderrA, codeA := runAl("dispatch", "start", "--agent", "codex", "--mcp-config", cfgParA, "--prompt", "parallel-a")
-	outB, stderrB, codeB := runAl("dispatch", "start", "--agent", "codex", "--mcp-config", cfgParB, "--prompt", "parallel-b")
-	if codeA != 0 || codeB != 0 {
-		t.Fatalf("parallel starts failed: A=(%d %s) B=(%d %s)", codeA, stderrA, codeB, stderrB)
-	}
-	resA := mustJSON(outA, "parallel-a")
-	resB := mustJSON(outB, "parallel-b")
-	for _, parallel := range []struct {
-		label  string
-		handle string
-	}{
-		{"parallel-a", resA.Handle},
-		{"parallel-b", resB.Handle},
-	} {
-		out, stderr, code := runAl("dispatch", "wait", "--condition", "termination_confirmed", parallel.handle)
-		if code != 0 {
-			t.Fatalf("wait %s failed (%d): %s %s", parallel.label, code, out, stderr)
-		}
-		waited := mustJSON(out, "wait "+parallel.label)
-		if waited.State != "completed" || !waited.TerminationConfirmed || waited.ConditionMet == nil || !*waited.ConditionMet {
-			t.Fatalf("wait %s did not report completed+confirmed before timeout: %s", parallel.label, out)
-		}
-	}
-	dataA, err := os.ReadFile(obsParA) // #nosec G304 -- test observation log.
-	if err != nil {
-		t.Fatal(err)
-	}
-	dataB, err := os.ReadFile(obsParB) // #nosec G304 -- test observation log.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(dataA), "TOKEN=parA-a-") || strings.Contains(string(dataA), "parB") {
-		t.Fatalf("parallel-a isolation violated:\n%s", string(dataA))
-	}
-	if !strings.Contains(string(dataB), "TOKEN=parB-a-") || strings.Contains(string(dataB), "parA") {
-		t.Fatalf("parallel-b isolation violated:\n%s", string(dataB))
-	}
+	handleA := start(writeMCPConfig("par-a.json", "parA", obsParA, "once"), "parallel-a")
+	handleB := start(writeMCPConfig("par-b.json", "parB", obsParB, "once"), "parallel-b")
+	requireTurn(handleA, "parallel-a", "completed")
+	requireTurn(handleB, "parallel-b", "completed")
+	dataA, dataB := readTestFile(t, obsParA), readTestFile(t, obsParB)
+	require.Contains(t, dataA, "TOKEN=parA-a-")
+	require.NotContains(t, dataA, "parB")
+	require.Contains(t, dataB, "TOKEN=parB-a-")
+	require.NotContains(t, dataB, "parA")
 
 	// 3. Real Cancel kills lingering session MCP process group before termination_confirmed,
 	// and conversation remains continuable afterwards with the same session MCP servers.
 	obsCancel := filepath.Join(logsDir, "cancel.obs")
-	cfgCancel := writeMCPConfig("cancel.json", "cancelTok", obsCancel, "linger")
-	outC, stderrC, codeC := runAl("dispatch", "start", "--agent", "codex", "--mcp-config", cfgCancel, "--prompt", "hang-mcp")
-	if codeC != 0 {
-		t.Fatalf("start hang-mcp failed (%d): %s %s", codeC, outC, stderrC)
-	}
-	resC := mustJSON(outC, "hang-mcp")
-	pidFile := obsCancel + ".pid"
-	var mcpPID int
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if raw, readErr := os.ReadFile(pidFile); readErr == nil { // #nosec G304 -- test PID file.
-			if parsed, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && parsed > 0 {
-				mcpPID = parsed
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if mcpPID == 0 {
-		t.Fatalf("lingering session MCP server did not write PID file %s within timeout", pidFile)
-	}
-
-	cancelOut, cancelStderr, cancelCode := runAl("dispatch", "cancel", resC.Handle)
-	if cancelCode != 0 {
-		t.Fatalf("cancel failed (%d): stdout=%s stderr=%s", cancelCode, cancelOut, cancelStderr)
-	}
-	cancelled := mustJSON(cancelOut, "cancel")
-	if !cancelled.TerminationConfirmed {
-		t.Fatalf("expected termination_confirmed=true after cancel: %#v", cancelled)
-	}
+	handleC := start(writeMCPConfig("cancel.json", "cancelTok", obsCancel, "linger"), "hang-mcp")
+	mcpPID := waitForPIDFile(t, obsCancel+".pid", 10*time.Second)
+	cancelled := runDispatch("cancel", handleC)
+	require.True(t, cancelled.TerminationConfirmed, "%#v", cancelled)
 	// Session MCP server process group must already be dead when termination_confirmed is reported.
-	if err := syscall.Kill(-mcpPID, 0); err != syscall.ESRCH {
-		t.Fatalf("session MCP process group %d still alive after termination_confirmed: %v", mcpPID, err)
-	}
+	requireProcessGone(t, -mcpPID, "termination_confirmed")
 	// Verify repo working tree has no session MCP servers written to .mcp.json.
 	if data, err := os.ReadFile(filepath.Join(root, ".mcp.json")); err == nil && strings.Contains(string(data), "wf-a") { // #nosec G304 -- test repository .mcp.json path.
 		t.Fatalf(".mcp.json was polluted with session MCP servers: %s", string(data))
