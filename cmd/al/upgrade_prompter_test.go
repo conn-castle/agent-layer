@@ -60,8 +60,9 @@ func TestBuildUpgradePrompter_SelectUnknownsToKeep(t *testing.T) {
 			// The candidate paths must be listed before the yes/no question so the
 			// user can decide with the actual list in view.
 			listed, _, asked := strings.Cut(out.String(), messages.UpgradeAddToKeepListPrompt)
-			require.True(t, asked, out.String())
-			requireOutput(t, listed, append([]string{tc.wantHeader}, tc.paths...), nil)
+			require.True(t, asked, "%s", out)
+			require.Contains(t, listed, tc.wantHeader)
+			requireOutput(t, listed, tc.paths, nil)
 		})
 	}
 }
@@ -96,133 +97,59 @@ func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, apply)
-	requireOutput(t, out.String(), []string{"User-owned statusline source", ".agent-layer/claude-statusline.sh"}, nil)
+	require.Contains(t, out.String(), "User-owned statusline source")
+	require.Contains(t, out.String(), ".agent-layer/claude-statusline.sh")
 }
 
-func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T) {
-	p, _ := newTestUpgradePrompter(defaultCLIDeps(), "y\nn\n")
-	accepted, err := p.ConfigSetDefaultFunc("new.required", "alpha", "needed for test", nil)
-	require.NoError(t, err)
-	require.Equal(t, "alpha", accepted)
-	_, err = p.ConfigSetDefaultFunc("new.required", "beta", "needed for test", nil)
-	require.ErrorContains(t, err, "user declined default value")
+func TestPrintDiffPreviews(t *testing.T) {
+	var buf bytes.Buffer
+	previews := []install.DiffPreview{
+		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
+		{Path: "file-b.txt", UnifiedDiff: ""},
+	}
+	require.NoError(t, printDiffPreviews(&buf, "Test Header", previews, false))
+	require.Contains(t, buf.String(), "Test Header")
+	require.Contains(t, buf.String(), "file-a.txt")
+	require.Contains(t, buf.String(), "Diff for file-a.txt:")
+	require.NotContains(t, buf.String(), "Diff for file-b.txt:")
+
+	var empty bytes.Buffer
+	require.NoError(t, printDiffPreviews(&empty, "Header", nil, false))
+	require.Empty(t, empty.String())
+
+	var noHeader bytes.Buffer
+	require.NoError(t, printDiffPreviews(&noHeader, "", previews[:1], false))
+	require.Contains(t, noHeader.String(), "Diff for file-a.txt:")
+	require.NotContains(t, noHeader.String(), "Test Header")
 }
 
 func TestBuildUpgradePrompter_ColorizesDiffsOnlyForColorTerminals(t *testing.T) {
-	for _, tc := range []struct {
-		name                    string
-		terminal, noColor, want bool
-	}{
-		{name: "color terminal", terminal: true, want: true},
-		{name: "color disabled", terminal: true, noColor: true},
-		{name: "no terminal"},
+	for _, tc := range []struct{ terminal, noColor, want bool }{
+		{terminal: true, want: true},
+		{terminal: true, noColor: true},
+		{},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			deps := defaultCLIDeps()
-			deps.noColor = tc.noColor
-			deps.isTerminal = func() bool { return tc.terminal }
-			p, out := newTestUpgradePrompter(deps, "y\n")
-			_, err := p.OverwritePreviewFunc(install.DiffPreview{
-				Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
-			})
-			require.NoError(t, err)
-			require.Equal(t, tc.want, strings.Contains(out.String(), "\x1b["), out.String())
-			require.Contains(t, out.String(), "Diff for file-a.txt:")
+		deps := defaultCLIDeps()
+		deps.noColor = tc.noColor
+		deps.isTerminal = func() bool { return tc.terminal }
+		p, out := newTestUpgradePrompter(deps, "y\n")
+		_, err := p.OverwritePreviewFunc(install.DiffPreview{
+			Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
 		})
+		require.NoError(t, err)
+		require.Equal(t, tc.want, strings.Contains(out.String(), "\x1b["), "%+v: %s", tc, out)
+		require.Contains(t, out.String(), "Diff for file-a.txt:")
 	}
 }
 
-func TestDiffPreviewOutput(t *testing.T) {
-	diffs := []install.DiffPreview{
-		{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"},
-		{Path: "file-b.txt"},
-	}
-	for _, tc := range []struct {
-		name          string
-		print         func(io.Writer, string, []install.DiffPreview, bool) error
-		header        string
-		previews      []install.DiffPreview
-		colorize      bool
-		want, notWant []string
-		wantEmpty     bool
-	}{
-		{
-			name: "diffs", print: printDiffPreviews, header: "Test Header", previews: diffs,
-			want: []string{"Test Header", "file-a.txt", "Diff for file-a.txt:"}, notWant: []string{"Diff for file-b.txt:"},
-		},
-		{name: "no diffs", print: printDiffPreviews, header: "Header", wantEmpty: true},
-		{name: "diffs without header", print: printDiffPreviews, previews: diffs[:1], notWant: []string{"Test Header"}},
-		{
-			name: "summary stats", print: printDiffPreviewSummary, header: "Header",
-			previews: []install.DiffPreview{
-				{Path: "file-a.txt", LinesAdded: 5, LinesRemoved: 2},
-				{Path: "longer-name.md", LinesAdded: 0, LinesRemoved: 7},
-			},
-			want: []string{"Header", "file-a.txt", "+5", "-2", "longer-name.md", "+0", "-7"}, notWant: []string{"Diff for"},
-		},
-		{
-			name: "summary colorized", print: printDiffPreviewSummary, header: "Header", colorize: true,
-			previews: []install.DiffPreview{{Path: "a.txt", LinesAdded: 3, LinesRemoved: 1}}, want: []string{"\x1b["},
-		},
-		{
-			name: "summary zero counts stay plain", print: printDiffPreviewSummary, header: "Header", colorize: true,
-			previews: []install.DiffPreview{{Path: "a.txt"}}, notWant: []string{"\x1b["},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			require.NoError(t, tc.print(&buf, tc.header, tc.previews, tc.colorize))
-			requireOutput(t, buf.String(), tc.want, tc.notWant)
-			require.Equal(t, tc.wantEmpty, buf.Len() == 0, buf.String())
-		})
-	}
-}
-
-func TestUpgradeSectionOutput(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		colorize bool
-		write    func(*errWriter)
-		want     []string
-	}{
-		{
-			name: "colorized preview block", colorize: true,
-			write: func(ew *errWriter) {
-				writeSinglePreviewBlock(ew, install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"})
-			},
-			want: []string{"\x1b[", "    diff:"},
-		},
-		{
-			name: "readiness truncates details",
-			write: func(ew *errWriter) {
-				writeReadinessSection(ew, []install.UpgradeReadinessCheck{{
-					ID: "unrecognized_config_keys", Summary: "check summary", Action: "check action",
-					Details: []string{"one", "two", "three", "four"},
-				}})
-			},
-			want: []string{"check summary", "recommendation: check action", "note: ... and 1 more"},
-		},
-		{
-			name: "summary without readiness warnings",
-			write: func(ew *errWriter) {
-				writeUpgradeSummary(ew, install.UpgradePlan{MigrationReport: install.UpgradeMigrationReport{
-					Entries: []install.UpgradeMigrationEntry{
-						{Status: install.UpgradeMigrationStatusPlanned},
-						{Status: install.UpgradeMigrationStatusNoop},
-					},
-				}})
-			},
-			want: []string{"migrations planned: 1", "needs review before apply: no"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			ew := &errWriter{w: &buf, colorize: tc.colorize}
-			tc.write(ew)
-			require.NoError(t, ew.err)
-			requireOutput(t, buf.String(), tc.want, nil)
-		})
-	}
+func TestWriteSinglePreviewBlock_ColorizedWhenInteractive(t *testing.T) {
+	var buf bytes.Buffer
+	preview := install.DiffPreview{Path: "file-a.txt", UnifiedDiff: "--- a\n+++ b\n-old\n+new\n"}
+	ew := &errWriter{w: &buf, colorize: true}
+	writeSinglePreviewBlock(ew, preview)
+	require.NoError(t, ew.err)
+	require.Contains(t, buf.String(), "\x1b[")
+	require.Contains(t, buf.String(), "    diff:")
 }
 
 func TestRenderUpgradePlanText_ConfigMigrationEntries(t *testing.T) {
@@ -237,11 +164,13 @@ func TestWriteUpgradeSkippedCategoryNotes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		policy install.ApplyPolicy
-		want   []string
+		want   string
 	}{
 		{
 			name: "all skipped", policy: install.ApplyPolicy{ApplyTmpDeletions: true},
-			want: []string{messages.UpgradeSkipManagedUpdatesInfo, messages.UpgradeSkipMemoryUpdatesInfo, messages.UpgradeSkipDeletionsInfo},
+			want: messages.UpgradeSkipManagedUpdatesInfo + "\n" +
+				messages.UpgradeSkipMemoryUpdatesInfo + "\n" +
+				messages.UpgradeSkipDeletionsInfo + "\n",
 		},
 		{
 			name:   "none skipped",
@@ -252,8 +181,81 @@ func TestWriteUpgradeSkippedCategoryNotes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			require.NoError(t, writeUpgradeSkippedCategoryNotes(&buf, tc.policy))
-			requireOutput(t, buf.String(), tc.want, nil)
-			require.Equal(t, len(tc.want) == 0, buf.Len() == 0, buf.String())
+			require.Equal(t, tc.want, buf.String())
+		})
+	}
+}
+
+func TestBuildUpgradePrompter_ConfigSetDefaultFallbackAcceptDecline(t *testing.T) {
+	p, _ := newTestUpgradePrompter(defaultCLIDeps(), "y\nn\n")
+	accepted, err := p.ConfigSetDefaultFunc("new.required", "alpha", "needed for test", nil)
+	require.NoError(t, err)
+	require.Equal(t, "alpha", accepted)
+	_, err = p.ConfigSetDefaultFunc("new.required", "beta", "needed for test", nil)
+	require.ErrorContains(t, err, "user declined default value")
+}
+
+func TestWriteReadinessSection_TruncatesDetails(t *testing.T) {
+	var buf bytes.Buffer
+	ew := &errWriter{w: &buf}
+	writeReadinessSection(ew, []install.UpgradeReadinessCheck{{
+		ID: "unrecognized_config_keys", Summary: "check summary", Action: "check action",
+		Details: []string{"one", "two", "three", "four"},
+	}})
+	require.NoError(t, ew.err)
+	require.Contains(t, buf.String(), "check summary")
+	require.Contains(t, buf.String(), "recommendation: check action")
+	require.Contains(t, buf.String(), "note: ... and 1 more")
+}
+
+func TestWriteUpgradeSummary_NoReadinessWarnings(t *testing.T) {
+	var buf bytes.Buffer
+	plan := install.UpgradePlan{
+		MigrationReport: install.UpgradeMigrationReport{
+			Entries: []install.UpgradeMigrationEntry{
+				{Status: install.UpgradeMigrationStatusPlanned},
+				{Status: install.UpgradeMigrationStatusNoop},
+			},
+		},
+	}
+	ew := &errWriter{w: &buf}
+	writeUpgradeSummary(ew, plan)
+	require.NoError(t, ew.err)
+	require.Contains(t, buf.String(), "migrations planned: 1")
+	require.Contains(t, buf.String(), "needs review before apply: no")
+}
+
+func TestPrintDiffPreviewSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		previews      []install.DiffPreview
+		colorize      bool
+		want, notWant []string
+	}{
+		{
+			name: "stats",
+			previews: []install.DiffPreview{
+				{Path: "file-a.txt", LinesAdded: 5, LinesRemoved: 2},
+				{Path: "longer-name.md", LinesRemoved: 7},
+			},
+			want:    []string{"Header", "file-a.txt", "+5", "-2", "longer-name.md", "+0", "-7"},
+			notWant: []string{"Diff for"},
+		},
+		{
+			name: "colorized", colorize: true,
+			previews: []install.DiffPreview{{Path: "a.txt", LinesAdded: 3, LinesRemoved: 1}},
+			want:     []string{"\x1b["},
+		},
+		{
+			name: "zero counts stay plain", colorize: true,
+			previews: []install.DiffPreview{{Path: "a.txt"}},
+			want:     []string{"a.txt", "+0", "-0"}, notWant: []string{"\x1b["},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			require.NoError(t, printDiffPreviewSummary(&buf, "Header", tc.previews, tc.colorize))
+			requireOutput(t, buf.String(), tc.want, tc.notWant)
 		})
 	}
 }
@@ -277,8 +279,8 @@ func TestPromptUnifiedOverwriteSections(t *testing.T) {
 		},
 		{
 			name: "asks to view diffs once", input: "y\ny\nn\n",
-			managed: install.DiffPreview{Path: "managed.txt", UnifiedDiff: diff, LinesAdded: 1, LinesRemoved: 1},
-			memory:  install.DiffPreview{Path: "docs/agent-layer/ROADMAP.md", UnifiedDiff: diff, LinesAdded: 1, LinesRemoved: 1},
+			managed: install.DiffPreview{Path: "managed.txt", UnifiedDiff: "--- a\n+++ b\n-x\n+y\n", LinesAdded: 1, LinesRemoved: 1},
+			memory:  install.DiffPreview{Path: "docs/agent-layer/ROADMAP.md", UnifiedDiff: "--- a\n+++ b\n-foo\n+bar\n", LinesAdded: 1, LinesRemoved: 1},
 			prompts: allPrompts, want: []string{"Diff for managed.txt:", "Diff for docs/agent-layer/ROADMAP.md:"},
 		},
 		{
@@ -295,7 +297,9 @@ func TestPromptUnifiedOverwriteSections(t *testing.T) {
 			require.True(t, managed)
 			require.False(t, memory)
 			requirePromptsOnce(t, out.String(), tc.prompts...)
-			requireOutput(t, out.String(), append(tc.want, tc.managed.Path, tc.memory.Path), tc.notWant)
+			require.Contains(t, out.String(), tc.managed.Path)
+			require.Contains(t, out.String(), tc.memory.Path)
+			requireOutput(t, out.String(), tc.want, tc.notWant)
 		})
 	}
 }
@@ -310,7 +314,8 @@ func TestBuildUpgradePrompter_UnifiedCallbackInteractive(t *testing.T) {
 	require.False(t, managed)
 	require.True(t, memory)
 	requirePromptsOnce(t, out.String(), messages.UpgradeViewDiffPrompt, messages.UpgradeOverwriteAllPrompt, messages.UpgradeOverwriteMemoryAllPrompt)
-	requireOutput(t, out.String(), []string{messages.UpgradeOverwriteManagedHeader, messages.UpgradeOverwriteMemoryHeader}, nil)
+	require.Contains(t, out.String(), messages.UpgradeOverwriteManagedHeader)
+	require.Contains(t, out.String(), messages.UpgradeOverwriteMemoryHeader)
 }
 
 func TestHasNonEmptyDiff(t *testing.T) {

@@ -199,12 +199,11 @@ func launchCmdNamed(t *testing.T, name string) *cobra.Command {
 func writeClientLaunchDiagnosticRepo(t *testing.T, quiet bool) string {
 	t.Helper()
 	root := t.TempDir()
-	writeTestRepo(t, root, func(repo *testRepo) {
-		repo.approvals, repo.muse = "yolo", false
-		if quiet {
-			repo.warnings = "noise_mode = \"quiet\"\n"
-		}
-	})
+	options := []testRepoOption{launchDiagnostics}
+	if quiet {
+		options = append(options, quietWarnings)
+	}
+	writeTestRepo(t, root, options...)
 
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "al")

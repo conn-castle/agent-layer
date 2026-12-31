@@ -190,7 +190,7 @@ func TestDoctorCommand_WithWarnings(t *testing.T) {
 
 func TestDoctorCommand_QuietNoiseModeStillShowsWarnings(t *testing.T) {
 	root := t.TempDir()
-	writeDoctorTestRepo(t, root, exceedTokenThreshold, func(repo *testRepo) { repo.warnings += "noise_mode = \"quiet\"\n" })
+	writeDoctorTestRepo(t, root, exceedTokenThreshold, quietWarnings)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
 	var out bytes.Buffer

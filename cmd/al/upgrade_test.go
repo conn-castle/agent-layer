@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,25 +19,22 @@ import (
 
 func TestUpgradeCmd_ApplyFlagErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
 		interactive bool
 		args        []string
 		want        string
 	}{
-		{"no terminal", false, nil, messages.UpgradeRequiresTerminal},
-		{"yes without apply", true, []string{"--yes"}, messages.UpgradeYesRequiresApply},
-		{"apply without yes", false, []string{"--apply-managed-updates"}, messages.UpgradeNonInteractiveRequiresYesApply},
-		{"invalid diff lines", false, []string{"--yes", "--apply-managed-updates", "--diff-lines=0"}, fmt.Sprintf(messages.UpgradeDiffLinesInvalidFmt, 0)},
+		{false, []string{"upgrade"}, messages.UpgradeRequiresTerminal},
+		{true, []string{"upgrade", "--yes"}, messages.UpgradeYesRequiresApply},
+		{false, []string{"upgrade", "--apply-managed-updates"}, messages.UpgradeNonInteractiveRequiresYesApply},
+		{false, []string{"upgrade", "--yes", "--apply-managed-updates", "--diff-lines=0"}, "invalid value for --diff-lines: 0 (must be > 0)"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			deps, root := upgradeTestDeps(t, tc.interactive)
-			deps.installRun = func(string, install.Options) error {
-				t.Fatal("invalid flags reached install")
-				return nil
-			}
-			_, _, err := runCLICmdWithDeps(t, deps, root, append([]string{"upgrade"}, tc.args...)...)
-			require.EqualError(t, err, tc.want)
-		})
+		deps, root := upgradeTestDeps(t, tc.interactive)
+		deps.installRun = func(string, install.Options) error {
+			t.Fatal("invalid flags reached install")
+			return nil
+		}
+		_, _, err := runCLICmdWithDeps(t, deps, root, tc.args...)
+		require.EqualError(t, err, tc.want)
 	}
 }
 
@@ -50,22 +46,20 @@ func TestUpgradeCmd_MissingAgentLayerErrors(t *testing.T) {
 }
 
 func TestUpgradeCmd_InstallOptions(t *testing.T) {
-	skipNotes := []string{messages.UpgradeSkipMemoryUpdatesInfo, messages.UpgradeSkipDeletionsInfo}
 	for _, tc := range []struct {
 		name        string
 		interactive bool
 		args        []string
 		wantPolicy  install.ApplyPolicy
-		wantNotes   []string
 	}{
 		{
 			name: "non-interactive apply managed", args: []string{"--yes", "--apply-managed-updates"},
-			wantPolicy: install.ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true}, wantNotes: skipNotes,
+			wantPolicy: install.ApplyPolicy{NonInteractive: true, ApplyManagedUpdates: true},
 		},
 		{name: "interactive", interactive: true},
 		{
 			name: "interactive apply managed", interactive: true, args: []string{"--apply-managed-updates"},
-			wantPolicy: install.ApplyPolicy{ApplyManagedUpdates: true}, wantNotes: skipNotes,
+			wantPolicy: install.ApplyPolicy{ApplyManagedUpdates: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +73,10 @@ func TestUpgradeCmd_InstallOptions(t *testing.T) {
 			stdout, stderr, err := runCLICmdWithDeps(t, deps, root, append([]string{"upgrade"}, tc.args...)...)
 			require.NoError(t, err)
 			require.Contains(t, stdout, messages.UpgradeSuccessful)
-			requireOutput(t, stderr, tc.wantNotes, nil)
+			if tc.wantPolicy.ApplyManagedUpdates {
+				require.Contains(t, stderr, messages.UpgradeSkipMemoryUpdatesInfo)
+				require.Contains(t, stderr, messages.UpgradeSkipDeletionsInfo)
+			}
 			require.True(t, captured.Overwrite)
 			require.Equal(t, tc.wantPolicy, captured.ApplyPolicy)
 			if !tc.interactive {
@@ -131,7 +128,8 @@ func TestUpgradeCmd_SuccessMigratesBackups(t *testing.T) {
 		_, err = os.Stat(filepath.Join(agentLayer, name))
 		require.ErrorIs(t, err, os.ErrNotExist, name)
 	}
-	requireOutput(t, stdout, []string{messages.UpgradeSuccessful, messages.UpgradeReviewSettingsHint}, nil)
+	require.Contains(t, stdout, messages.UpgradeSuccessful)
+	require.Contains(t, stdout, messages.UpgradeReviewSettingsHint)
 }
 
 func TestUpgradeCmd_RunsSyncAfterSuccessfulInstall(t *testing.T) {
@@ -139,18 +137,29 @@ func TestUpgradeCmd_RunsSyncAfterSuccessfulInstall(t *testing.T) {
 	var syncRoots []string
 	deps.syncRun = func(_ context.Context, gotRoot string) (*alsync.Result, error) {
 		syncRoots = append(syncRoots, canonicalPath(gotRoot))
+		return &alsync.Result{}, nil
+	}
+
+	stdout, _, err := runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates")
+	require.NoError(t, err)
+	require.Equal(t, []string{canonicalPath(root)}, syncRoots)
+	require.Contains(t, stdout, messages.UpgradeRunningSync)
+	require.Contains(t, stdout, messages.UpgradeSuccessful)
+}
+
+func TestUpgradeCmd_SyncWarningsPrintedToStderr(t *testing.T) {
+	deps, root := upgradeTestDeps(t, false)
+	deps.syncRun = func(context.Context, string) (*alsync.Result, error) {
 		return &alsync.Result{Warnings: []warnings.Warning{{Message: "trusted folders not set"}}}, nil
 	}
 
 	stdout, stderr, err := runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates")
 	require.NoError(t, err)
-	require.Equal(t, []string{canonicalPath(root)}, syncRoots)
-	requireOutput(t, stdout, []string{messages.UpgradeRunningSync, messages.UpgradeSuccessful}, nil)
 	require.Contains(t, stderr, "trusted folders not set")
+	require.Contains(t, stdout, messages.UpgradeSuccessful)
 }
 
 func TestUpgradeCmd_FailurePreservesLegacyBackup(t *testing.T) {
-	installErr, syncErr := errors.New("install boom"), errors.New("config invalid")
 	for _, tc := range []struct {
 		name                string
 		installErr, syncErr error
@@ -158,8 +167,8 @@ func TestUpgradeCmd_FailurePreservesLegacyBackup(t *testing.T) {
 		wantSyncCalls       int
 		wantErr             []string
 	}{
-		{name: "install", installErr: installErr, wantErr: []string{"install boom"}},
-		{name: "sync", syncErr: syncErr, wantSyncCalls: 1, wantErr: []string{"upgrade applied", "al sync"}},
+		{name: "install", installErr: errors.New("install boom"), wantErr: []string{"install boom"}},
+		{name: "sync", syncErr: errors.New("config invalid"), wantSyncCalls: 1, wantErr: []string{"upgrade applied", "al sync"}},
 		{name: "backup migration", blockBackups: true, wantSyncCalls: 1, wantErr: []string{"must be a real directory"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,7 +183,10 @@ func TestUpgradeCmd_FailurePreservesLegacyBackup(t *testing.T) {
 			syncCalls := 0
 			deps.syncRun = func(context.Context, string) (*alsync.Result, error) {
 				syncCalls++
-				return &alsync.Result{}, tc.syncErr
+				if tc.syncErr != nil {
+					return nil, tc.syncErr
+				}
+				return &alsync.Result{}, nil
 			}
 
 			stdout, _, err := runCLICmdWithDeps(t, deps, root, "upgrade", "--yes", "--apply-managed-updates")
@@ -253,16 +265,29 @@ func TestUpgradeCmd_VersionFlagValidationError(t *testing.T) {
 }
 
 func TestWriteMigrationReportSection(t *testing.T) {
-	const skillsNotice = "Slash-commands are being renamed to skills and converted to directory format."
+	skills := install.UpgradeMigrationEntry{
+		ID: "d-migrate-all-skills-to-directory-format", Kind: "migrate_skills_format", Rationale: "Migrate flat-format skills",
+		Status: install.UpgradeMigrationStatusPlanned, Breaking: true,
+		BreakingNotice:  "Slash-commands are being renamed to skills and converted to directory format.",
+		BreakingDetails: []string{".agent-layer/slash-commands/<name>.md  →  .agent-layer/skills/<name>/SKILL.md"},
+	}
+	skipped := skills
+	skipped.BreakingNotice = "Slash-commands are being renamed to skills."
+	skipped.BreakingDetails = nil
+	skipped.Status = install.UpgradeMigrationStatusSkippedUnknownSource
+	skipped.SkipReason = "source version is unknown"
+	tooOld := skipped
+	tooOld.Status = install.UpgradeMigrationStatusSkippedSourceTooOld
+	tooOld.SkipReason = "source version 0.5.0 is older than min prior version 0.8.0"
 	for _, tc := range []struct {
-		name          string
-		source        string
-		origin        install.UpgradeMigrationSourceOrigin
-		entry         install.UpgradeMigrationEntry
-		want, notWant []string
+		name           string
+		source, target string
+		origin         install.UpgradeMigrationSourceOrigin
+		entry          install.UpgradeMigrationEntry
+		want, notWant  []string
 	}{
 		{
-			name: "skipped for unknown source", source: "unknown", origin: install.UpgradeMigrationSourceUnknown,
+			name: "skipped for unknown source", source: "unknown", target: "0.7.0", origin: install.UpgradeMigrationSourceUnknown,
 			entry: install.UpgradeMigrationEntry{
 				ID: "rename_find_issues", Kind: "rename_file", Rationale: "Move legacy skill path",
 				Status: install.UpgradeMigrationStatusSkippedUnknownSource, SkipReason: "source version is unknown",
@@ -273,49 +298,34 @@ func TestWriteMigrationReportSection(t *testing.T) {
 			},
 		},
 		{
-			name: "breaking", source: "0.8.8", origin: install.UpgradeMigrationSourcePin,
-			entry: install.UpgradeMigrationEntry{
-				ID: "d-migrate-all-skills-to-directory-format", Kind: "migrate_skills_format", Rationale: "Migrate flat-format skills",
-				Status: install.UpgradeMigrationStatusPlanned, Breaking: true, BreakingNotice: skillsNotice,
-				BreakingDetails: []string{".agent-layer/slash-commands/<name>.md  →  .agent-layer/skills/<name>/SKILL.md"},
-			},
+			name: "breaking", source: "0.8.8", target: "0.9.0", origin: install.UpgradeMigrationSourcePin,
+			entry: skills,
 			want: []string{
 				"BREAKING CHANGE: Slash-commands are being renamed", ".agent-layer/slash-commands/<name>.md",
 				"Run 'al upgrade' to confirm and apply the migration",
 			},
 		},
 		{
-			name: "non-breaking", source: "0.6.0", origin: install.UpgradeMigrationSourcePin,
+			name: "non-breaking", source: "0.6.0", target: "0.7.0", origin: install.UpgradeMigrationSourcePin,
 			entry: install.UpgradeMigrationEntry{
 				ID: "d-some-rename", Kind: "rename_file", Rationale: "Rename old file", Status: install.UpgradeMigrationStatusPlanned,
 			},
 			notWant: []string{"BREAKING"},
 		},
 		{
-			name: "breaking skipped for unknown source", source: "unknown", origin: install.UpgradeMigrationSourceUnknown,
-			entry: install.UpgradeMigrationEntry{
-				ID: "d-migrate-all-skills-to-directory-format", Kind: "migrate_skills_format", Rationale: "Migrate flat-format skills",
-				Status: install.UpgradeMigrationStatusSkippedUnknownSource, SkipReason: "source version is unknown",
-				Breaking: true, BreakingNotice: skillsNotice,
-			},
-			want: []string{"reason:"}, notWant: []string{"BREAKING"},
+			name: "breaking skipped for unknown source", source: "unknown", target: "0.9.0", origin: install.UpgradeMigrationSourceUnknown,
+			entry: skipped, want: []string{"reason:"}, notWant: []string{"BREAKING"},
 		},
 		{
-			name: "breaking skipped for old source", source: "0.5.0", origin: install.UpgradeMigrationSourcePin,
-			entry: install.UpgradeMigrationEntry{
-				ID: "d-migrate-all-skills-to-directory-format", Kind: "migrate_skills_format", Rationale: "Migrate flat-format skills",
-				Status:     install.UpgradeMigrationStatusSkippedSourceTooOld,
-				SkipReason: "source version 0.5.0 is older than min prior version 0.8.0",
-				Breaking:   true, BreakingNotice: skillsNotice,
-			},
-			want: []string{"reason:"}, notWant: []string{"BREAKING"},
+			name: "breaking skipped for old source", source: "0.5.0", target: "0.9.0", origin: install.UpgradeMigrationSourcePin,
+			entry: tooOld, want: []string{"reason:"}, notWant: []string{"BREAKING"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			ew := &errWriter{w: &buf}
 			writeMigrationReportSection(ew, install.UpgradeMigrationReport{
-				TargetVersion: "0.9.0", SourceVersion: tc.source, SourceVersionOrigin: tc.origin,
+				TargetVersion: tc.target, SourceVersion: tc.source, SourceVersionOrigin: tc.origin,
 				Entries: []install.UpgradeMigrationEntry{tc.entry},
 			})
 			require.NoError(t, ew.err)
