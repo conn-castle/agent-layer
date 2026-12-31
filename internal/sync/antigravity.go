@@ -1,10 +1,9 @@
 package sync
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,9 +33,9 @@ type antigravityMCPServer struct {
 // writeAntigravitySettings patches Agent Layer-managed keys into the user's
 // native .agy/antigravity-cli/settings.json, preserving native state and the
 // file's existing permissions.
-func writeAntigravitySettings(sys System, root string, project *config.ProjectConfig) error {
+func writeAntigravitySettings(sys system, root string, project *config.ProjectConfig) error {
 	path := filepath.Join(root, projection.AntigravitySettingsPath)
-	if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
+	if err := ensureAntigravityPathContained(sys, root, path); err != nil {
 		return err
 	}
 	// Tighten the home before settings processing can abort sync and prevent
@@ -44,7 +43,7 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 	if err := ensureAntigravityHome(root); err != nil {
 		return err
 	}
-	existing, err := readAntigravitySettings(sys, path)
+	existing, err := readJSONObjectFile(sys, path, "Antigravity settings")
 	if err != nil {
 		return err
 	}
@@ -67,7 +66,7 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 	if err != nil {
 		return fmt.Errorf("merge Antigravity settings %s: %w", path, err)
 	}
-	data, err := sys.MarshalIndent(settings, "", "  ")
+	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalAntigravitySettingsFailedFmt, err)
 	}
@@ -79,53 +78,6 @@ func writeAntigravitySettings(sys System, root string, project *config.ProjectCo
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
 	return nil
-}
-
-// readAntigravitySettings loads and validates the user's native Antigravity
-// settings.json for merging. A missing, empty, or whitespace-only file yields a
-// fresh empty object because there is no native state to preserve. It rejects a
-// symlink or non-regular target, malformed or non-object JSON, and trailing
-// data so a corrupt native file fails loud before any write, and uses a
-// number-preserving decoder so large or high-precision native numbers survive
-// the round trip.
-func readAntigravitySettings(sys System, path string) (map[string]any, error) {
-	info, err := sys.Lstat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return make(map[string]any), nil
-		}
-		return nil, fmt.Errorf(messages.InstallFailedStatFmt, path, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("antigravity settings must be a regular file, not a symlink or special file: %s", path)
-	}
-	data, err := sys.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read Antigravity settings %s: %w", path, err)
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		// An empty or whitespace-only file holds no native state to preserve;
-		// treat it like a missing file so a truncated or editor-created empty
-		// file does not fail the whole sync.
-		return make(map[string]any), nil
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var settings map[string]any
-	if err := decoder.Decode(&settings); err != nil {
-		return nil, fmt.Errorf("decode Antigravity settings %s: %w", path, err)
-	}
-	if settings == nil {
-		return nil, fmt.Errorf("decode Antigravity settings %s: top-level JSON value must be an object", path)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("decode Antigravity settings %s: trailing JSON value", path)
-		}
-		return nil, fmt.Errorf("decode Antigravity settings %s: trailing data: %w", path, err)
-	}
-	return settings, nil
 }
 
 // mergeAntigravitySettings overlays the Agent Layer-managed projection (model,
@@ -155,7 +107,7 @@ func mergeAntigravitySettings(existing, desired map[string]any) (map[string]any,
 // bits when the file is already a regular file, falling back to owner-only
 // 0o600 for a newly created file so native trust or approval state is never
 // written with widened permissions.
-func antigravitySettingsFileMode(sys System, path string) os.FileMode {
+func antigravitySettingsFileMode(sys system, path string) os.FileMode {
 	if info, err := sys.Lstat(path); err == nil && info.Mode().IsRegular() {
 		return info.Mode().Perm()
 	}
@@ -223,12 +175,12 @@ func buildAntigravitySettings(project *config.ProjectConfig) map[string]any {
 }
 
 // writeAntigravityMCPConfig generates .agy/antigravity-cli/mcp_config.json.
-func (p Policy) writeAntigravityMCPConfig(sys System, root string, project *config.ProjectConfig) error {
+func (p Policy) writeAntigravityMCPConfig(sys system, root string, project *config.ProjectConfig) error {
 	cfg, err := buildAntigravityMCPConfig(project, p.dispatchLauncherOptions())
 	if err != nil {
 		return err
 	}
-	data, err := sys.MarshalIndent(cfg, "", "  ")
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalAntigravityMCPConfigFailedFmt, err)
 	}
@@ -238,7 +190,7 @@ func (p Policy) writeAntigravityMCPConfig(sys System, root string, project *conf
 	if err != nil {
 		return err
 	}
-	if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
+	if err := ensureAntigravityPathContained(sys, root, path); err != nil {
 		return err
 	}
 	if err := ensureAntigravityHome(root); err != nil {
@@ -264,7 +216,7 @@ func ensureAntigravityHome(root string) error {
 	return nil
 }
 
-func antigravityMCPConfigWritePath(sys System, root string) (string, error) {
+func antigravityMCPConfigWritePath(sys system, root string) (string, error) {
 	legacyPath := filepath.Join(root, projection.AntigravityMCPConfigPath)
 	migratedPath := filepath.Join(root, projection.AntigravityMigratedMCPConfigPath)
 
@@ -277,22 +229,12 @@ func antigravityMCPConfigWritePath(sys System, root string) (string, error) {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(legacyPath), target)
 		}
-		target = filepath.Clean(target)
-		if !antigravityPathIsUnderAgy(root, target) {
-			return "", fmt.Errorf("antigravity MCP config symlink points outside .agy: %s -> %s", legacyPath, target)
-		}
-		if err := ensureAntigravityPathRealParentContained(root, target); err != nil {
-			return "", err
-		}
-		return target, nil
+		return filepath.Clean(target), nil
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf(messages.InstallFailedStatFmt, legacyPath, err)
 	}
 	if migratedInfo, statErr := sys.Stat(migratedPath); statErr == nil && !migratedInfo.IsDir() {
-		if err := ensureAntigravityPathRealParentContained(root, migratedPath); err != nil {
-			return "", err
-		}
 		return migratedPath, nil
 	} else if statErr != nil && !os.IsNotExist(statErr) {
 		return "", fmt.Errorf(messages.InstallFailedStatFmt, migratedPath, statErr)
@@ -300,47 +242,21 @@ func antigravityMCPConfigWritePath(sys System, root string) (string, error) {
 	return legacyPath, nil
 }
 
-func antigravityPathIsUnderAgy(root string, path string) bool {
-	agyRoot := filepath.Clean(filepath.Join(root, ".agy"))
-	cleanPath := filepath.Clean(path)
-	return cleanPath == agyRoot || strings.HasPrefix(cleanPath, agyRoot+string(os.PathSeparator))
-}
-
-func ensureAntigravityPathRealParentContained(root string, path string) error {
-	if !antigravityPathIsUnderAgy(root, path) {
-		return fmt.Errorf("antigravity path points outside .agy: %s", path)
-	}
-	agyRoot := filepath.Clean(filepath.Join(root, ".agy"))
-	if info, err := os.Lstat(agyRoot); err == nil && info.Mode()&os.ModeSymlink != 0 {
+// ensureAntigravityPathContained rejects a path whose parent leaves .agy.
+// Links that stay inside .agy are allowed because Antigravity creates them.
+func ensureAntigravityPathContained(sys system, root string, path string) error {
+	agyRoot := filepath.Join(root, ".agy")
+	if info, err := sys.Lstat(agyRoot); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("antigravity data dir must not be a symlink: %s", agyRoot)
 	} else if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf(messages.InstallFailedStatFmt, agyRoot, err)
 	}
-	realAgyRoot, rootErr := filepath.EvalSymlinks(agyRoot)
-	if rootErr != nil {
-		if os.IsNotExist(rootErr) {
-			return nil
-		}
-		return fmt.Errorf(messages.InstallFailedStatFmt, agyRoot, rootErr)
-	}
-	parent := filepath.Dir(filepath.Clean(path))
-	realParent, parentErr := filepath.EvalSymlinks(parent)
-	// MkdirAll creates a missing parent under its deepest existing ancestor,
-	// so that ancestor is the one that must stay inside .agy.
-	for os.IsNotExist(parentErr) && parent != agyRoot {
-		parent = filepath.Dir(parent)
-		realParent, parentErr = filepath.EvalSymlinks(parent)
-	}
-	if parentErr != nil {
-		if os.IsNotExist(parentErr) {
-			return nil
-		}
-		return fmt.Errorf(messages.InstallFailedStatFmt, parent, parentErr)
-	}
-	realAgyRoot = filepath.Clean(realAgyRoot)
-	realParent = filepath.Clean(realParent)
-	if realParent != realAgyRoot && !strings.HasPrefix(realParent, realAgyRoot+string(os.PathSeparator)) {
+	err := requireContainedPath(sys, agyRoot, filepath.Dir(path), allowInternalLinks)
+	if errors.Is(err, errPathOutside) {
 		return fmt.Errorf("antigravity path resolves outside .agy: %s", path)
+	}
+	if err != nil {
+		return fmt.Errorf("resolve Antigravity path %s: %w", path, err)
 	}
 	return nil
 }
@@ -411,14 +327,14 @@ func buildAntigravityMCPConfig(project *config.ProjectConfig, options projection
 }
 
 // cleanAntigravityOutputs removes Agent Layer-managed Antigravity files.
-func cleanAntigravityOutputs(sys System, root string) error {
+func cleanAntigravityOutputs(sys system, root string) error {
 	for _, rel := range []string{
 		filepath.FromSlash(projection.AntigravityMCPConfigPath),
 		filepath.FromSlash(projection.AntigravityMigratedMCPConfigPath),
 	} {
 		path := filepath.Join(root, rel)
-		if _, statErr := os.Lstat(path); statErr == nil {
-			if err := ensureAntigravityPathRealParentContained(root, path); err != nil {
+		if _, statErr := sys.Lstat(path); statErr == nil {
+			if err := ensureAntigravityPathContained(sys, root, path); err != nil {
 				return err
 			}
 		} else if !os.IsNotExist(statErr) {

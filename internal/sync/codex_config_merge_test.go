@@ -1317,7 +1317,6 @@ func TestWriteCodexConfig_ReadErrorDoesNotWrite(t *testing.T) {
 	readErr := errors.New("read denied")
 	wrote := false
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		ReadFileFunc: func(name string) ([]byte, error) {
 			if name == path {
 				return nil, readErr

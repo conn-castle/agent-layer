@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
@@ -156,26 +157,37 @@ func TestMuseHerdRHooksRegisterFirstPromptAndPreserveBothEventGroups(t *testing.
 	}
 }
 
-func TestHerdRHookWritersRejectSymlinkedProviderDirectories(t *testing.T) {
-	for _, directory := range []string{
-		filepath.Join(".github", "hooks"),
-		filepath.Join(".grok", "hooks"),
-		filepath.Join(".agy", "config"),
+func TestHookPathsReportUnusableParentsAsConflicts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	for name, block := range map[string]func(string) error{
+		"regular file":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"link to file":   func(path string) error { return os.Symlink(file, path) },
+		"link to itself": func(path string) error { return os.Symlink(path, path) },
+		"external link":  func(path string) error { return os.Symlink(t.TempDir(), path) },
 	} {
-		t.Run(directory, func(t *testing.T) {
-			root := t.TempDir()
-			outside := t.TempDir()
-			path := filepath.Join(root, directory)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(outside, path); err != nil {
-				t.Fatal(err)
-			}
-			if err := ensureHerdRHookPathContained(RealSystem{}, root, filepath.Join(path, "agent-layer-herdr.json")); err == nil {
-				t.Fatal("symlinked HerdR hook directory was accepted")
-			}
-		})
+		for parent, provider := range map[string]string{
+			".agy": "agy", ".agy/config": "agy", ".grok": "grok", ".grok/hooks": "grok",
+			".github/hooks": "copilot", ".agents": "chime", ".agents/plugins": "chime",
+		} {
+			t.Run(name+" "+parent, func(t *testing.T) {
+				root := t.TempDir()
+				path := filepath.Join(root, parent)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, block(path))
+				// HerdR cleanup leaves user-managed paths alone. Chime reports the conflict.
+				switch provider {
+				case "chime":
+					require.ErrorContains(t, cleanAntigravityChimePlugin(RealSystem{}, root), path+" already exists")
+				case "agy":
+					require.ErrorContains(t, writeAgyHerdRHook(RealSystem{}, root), path)
+					require.NoError(t, cleanAgyHerdRHook(RealSystem{}, root))
+				default:
+					require.ErrorContains(t, writeProviderHerdRHook(RealSystem{}, root, provider, "test"), path)
+					require.NoError(t, cleanProviderHerdRHook(RealSystem{}, root, provider))
+				}
+			})
+		}
 	}
 }
 
@@ -198,7 +210,7 @@ func TestProviderRecoveryProjectionPreservesUserHooksOnResyncAndDisable(t *testi
 				t.Fatal(err)
 			}
 			for range 2 {
-				if err := writeProviderHerdRHook(RealSystem{}, root, provider, event, mustHerdRCommand(t, provider)); err != nil {
+				if err := writeProviderHerdRHook(RealSystem{}, root, provider, mustHerdRCommand(t, provider)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -293,7 +305,7 @@ func TestHerdRHookFiles(t *testing.T) {
 			name: "grok",
 			path: filepath.Join(".grok", "hooks", "agent-layer-herdr.json"),
 			write: func(root string) error {
-				return writeProviderHerdRHook(RealSystem{}, root, herdrGrokProvider, "SessionStart", "exec al hook herdr grok # agent-layer-herdr")
+				return writeProviderHerdRHook(RealSystem{}, root, herdrGrokProvider, "exec al hook herdr grok # agent-layer-herdr")
 			},
 			clean: func(root string) error { return cleanProviderHerdRHook(RealSystem{}, root, herdrGrokProvider) },
 		},
@@ -352,10 +364,10 @@ func TestHerdRJSONCleanup(t *testing.T) {
 	const agy = `"agent-layer-herdr":{},`
 	for _, tc := range []struct {
 		path, input, owned string
-		clean              func(System, string) error
+		clean              func(system, string) error
 	}{
 		{".claude/settings.json", mixed, managed, cleanClaudeHerdRHook},
-		{".grok/hooks/agent-layer-herdr.json", mixed, managed, func(sys System, root string) error {
+		{".grok/hooks/agent-layer-herdr.json", mixed, managed, func(sys system, root string) error {
 			return cleanProviderHerdRHook(sys, root, herdrGrokProvider)
 		}},
 		{".agy/config/hooks.json", `{` + agy + `"user":` + user + `}`, agy, cleanAgyHerdRHook},
@@ -382,11 +394,11 @@ func TestHerdRJSONCleanup(t *testing.T) {
 				json.Unmarshal([]byte(strings.Replace(tc.input, tc.owned, "", 1)), &want) != nil || !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %#v, want %#v", got, want)
 			}
-			sys := &MockSystem{Fallback: RealSystem{},
+			sys := &MockSystem{
 				WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { t.Fatal("unexpected write"); return nil },
 				RemoveFunc:          func(string) error { t.Fatal("unexpected removal"); return nil },
 			}
-			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid", tc.input + " {}": "invalid"}
+			diagnostics := map[string]string{cleaned: "", "": "", "{not json": "", "{agent-layer-herdr": "invalid", tc.input + " {}": "trailing data after JSON value"}
 			if path == providerHerdRHookPath(root, herdrGrokProvider) {
 				diagnostics[strings.Replace(escaped, `"Stop":[]`, `"Stop":{}`, 1)] = "clean grok hooks.Stop: must be an array"
 			}
@@ -397,6 +409,24 @@ func TestHerdRJSONCleanup(t *testing.T) {
 					t.Fatalf("cleanup of %q returned %v", content, err)
 				}
 			}
+		})
+	}
+}
+
+func TestHerdRHooksTolerateFileRemovedBeforeRead(t *testing.T) {
+	root := t.TempDir()
+	path := providerHerdRHookPath(root, herdrGrokProvider)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	for name, run := range map[string]func(system) error{
+		"clean": func(sys system) error { return cleanProviderHerdRHook(sys, root, herdrGrokProvider) },
+		"write": func(sys system) error { return writeProviderHerdRHook(sys, root, herdrGrokProvider, "true") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+			require.NoError(t, run(&MockSystem{ReadFileFunc: func(name string) ([]byte, error) {
+				require.NoError(t, os.Remove(name))
+				return os.ReadFile(name) // #nosec G304 -- test-owned path.
+			}}))
 		})
 	}
 }

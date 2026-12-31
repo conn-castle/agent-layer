@@ -82,7 +82,7 @@ func TestClaudeInstructionPublicationFailurePreservesCopy(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 			require.NoError(t, os.WriteFile(path, []byte(instructionHeader+"previous guidance"), 0o600))
 			failure := errors.New("injected publication failure")
-			sys := &MockSystem{Fallback: RealSystem{}}
+			sys := &MockSystem{}
 			if stage == "symlink" {
 				sys.SymlinkFunc = func(_, _ string) error { return failure }
 			} else {
@@ -311,7 +311,6 @@ func TestRemoveGeneratedInstructionShimInspectError(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, content, 0o600))
 	failure := errors.New("injected lstat failure")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == path {
 				return nil, failure

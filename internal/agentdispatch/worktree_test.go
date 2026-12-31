@@ -333,13 +333,18 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	// stub does not fork a grandchild sleep that could remain an orphaned
 	// zombie in the process group if a subreaper delays reaping.
 	writeDispatchProviderStub(t, binDir, "grok", "exec sleep 30")
-	var cancelStart bytes.Buffer
+	var cancelStart, slowStderr bytes.Buffer
+	parentOverlay := t.TempDir()
 	if err := Start(StartOptions{
 		Context: context.Background(), Root: mainDir, WorkspaceRoot: wtDir, WorkDir: wtDir,
-		Agent: AgentGrok, Prompt: "slow", Stdout: &cancelStart, Stderr: &bytes.Buffer{},
-		Env: testWorktreeEnv(binDir, homeDir, xdgDir, ""), launchWorker: launchWorker,
+		Agent: AgentGrok, Prompt: "slow", Stdout: &cancelStart, Stderr: &slowStderr,
+		Env:          testWorktreeEnv(binDir, homeDir, xdgDir, "", "GROK_HOME="+parentOverlay, injectedGrokHomeEnv+"=1"),
+		launchWorker: launchWorker,
 	}); err != nil {
 		t.Fatalf("Start slow grok: %v", err)
+	}
+	if strings.Contains(slowStderr.String(), parentOverlay) {
+		t.Fatalf("sync checked the parent session's Grok overlay: %s", slowStderr.String())
 	}
 	var slowRes Result
 	if err := json.Unmarshal(cancelStart.Bytes(), &slowRes); err != nil {

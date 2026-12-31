@@ -19,12 +19,12 @@ func antigravityChimePluginDir(root string) string {
 
 // writeAntigravityChimePlugin writes the Agent Layer-owned Antigravity Stop
 // hook plugin used by notifications.chime.
-func writeAntigravityChimePlugin(sys System, root string, project *config.ProjectConfig) error {
+func writeAntigravityChimePlugin(sys system, root string, project *config.ProjectConfig) error {
 	if !config.NotificationsChimeEnabled(project.Config) {
 		return cleanAntigravityChimePlugin(sys, root)
 	}
 	dir := antigravityChimePluginDir(root)
-	if err := ensureAntigravityChimePathContained(sys, root, dir); err != nil {
+	if err := checkChimeParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
 		return err
 	}
 	created := false
@@ -62,7 +62,7 @@ func writeAntigravityChimePlugin(sys System, root string, project *config.Projec
 
 // rollbackNewAntigravityChimePlugin removes only files proven to be written by
 // the failed invocation, preserving ambiguous filesystem state for resolution.
-func rollbackNewAntigravityChimePlugin(sys System, dir string, written []antigravityChimePluginFile) error {
+func rollbackNewAntigravityChimePlugin(sys system, dir string, written []antigravityChimePluginFile) error {
 	var rollbackErrs []error
 	for i := len(written) - 1; i >= 0; i-- {
 		path := filepath.Join(dir, written[i].name)
@@ -101,9 +101,9 @@ func rollbackNewAntigravityChimePlugin(sys System, dir string, written []antigra
 
 // cleanAntigravityChimePlugin removes the dedicated Agent Layer-owned
 // Antigravity chime plugin, preserving any other user plugins or .agents state.
-func cleanAntigravityChimePlugin(sys System, root string) error {
+func cleanAntigravityChimePlugin(sys system, root string) error {
 	dir := antigravityChimePluginDir(root)
-	if err := ensureAntigravityChimePathContained(sys, root, dir); err != nil {
+	if err := checkChimeParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
 		return err
 	}
 	info, err := sys.Lstat(dir)
@@ -154,7 +154,7 @@ func antigravityChimePluginFilesForCommand(command string) []antigravityChimePlu
 	}
 }
 
-func antigravityChimePluginIsManaged(sys System, dir string) error {
+func antigravityChimePluginIsManaged(sys system, dir string) error {
 	entries, err := sys.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, dir, err)
@@ -189,9 +189,4 @@ func antigravityChimePluginIsManaged(sys System, dir string) error {
 		}
 	}
 	return fmt.Errorf(messages.SyncAntigravityChimePluginConflictFmt, dir)
-}
-
-func ensureAntigravityChimePathContained(sys System, root string, target string) error {
-	return ensureChimePathContained(sys, root, target, ".agents", "plugins",
-		"antigravity chime plugin path points outside .agents/plugins: %s", messages.SyncAntigravityChimePluginConflictFmt)
 }

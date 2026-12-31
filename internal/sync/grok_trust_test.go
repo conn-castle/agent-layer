@@ -103,12 +103,12 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		readSystem := &MockSystem{Fallback: RealSystem{}, ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
+		readSystem := &MockSystem{ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
 		if err := writeGrokTrustedFolders(readSystem, root); !errors.Is(err, injected) {
 			t.Fatalf("read error = %v", err)
 		}
 
-		writeSystem := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+		writeSystem := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 		if err := writeGrokTrustedFolders(writeSystem, root); !errors.Is(err, injected) {
 			t.Fatalf("write error = %v", err)
 		}
@@ -403,7 +403,7 @@ func TestWriteGrokHomeClaudeCompatNoopWhenAlreadyFalse(t *testing.T) {
 		t.Fatal(err)
 	}
 	injected := errors.New("injected")
-	sys := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+	sys := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 	if err := writeGrokHomeClaudeCompat(sys, root); err != nil {
 		t.Fatalf("expected no write when already false, got %v", err)
 	}

@@ -236,11 +236,11 @@ func TestWriteGrokConfigSurfacesBuildAndFilesystemFailures(t *testing.T) {
 	}
 
 	project := &config.ProjectConfig{Env: map[string]string{}}
-	mkdirSystem := &MockSystem{Fallback: RealSystem{}, MkdirAllFunc: func(string, os.FileMode) error { return injected }}
+	mkdirSystem := &MockSystem{MkdirAllFunc: func(string, os.FileMode) error { return injected }}
 	if err := writeGrokConfig(mkdirSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("mkdir error = %v", err)
 	}
-	writeSystem := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+	writeSystem := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 	if err := writeGrokConfig(writeSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("write error = %v", err)
 	}
@@ -257,15 +257,15 @@ func TestCleanGrokOutputsSurfacesManagedFileFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	readSystem := &MockSystem{Fallback: RealSystem{}, ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
+	readSystem := &MockSystem{ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
 	if err := cleanGrokOutputs(readSystem, root); !errors.Is(err, injected) {
 		t.Fatalf("read error = %v", err)
 	}
-	removeSystem := &MockSystem{Fallback: RealSystem{}, RemoveFunc: func(string) error { return injected }}
+	removeSystem := &MockSystem{RemoveFunc: func(string) error { return injected }}
 	if err := cleanGrokOutputs(removeSystem, root); !errors.Is(err, injected) {
 		t.Fatalf("remove error = %v", err)
 	}
-	lstatSystem := &MockSystem{Fallback: RealSystem{}, LstatFunc: func(string) (os.FileInfo, error) { return nil, injected }}
+	lstatSystem := &MockSystem{LstatFunc: func(string) (os.FileInfo, error) { return nil, injected }}
 	if err := cleanGrokOutputs(lstatSystem, root); !errors.Is(err, injected) {
 		t.Fatalf("lstat error = %v", err)
 	}

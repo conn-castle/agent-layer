@@ -2,73 +2,22 @@ package sync
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
 
-const museDirectoryName = "muse"
-
-func readMuseSettings(sys System, path string) (map[string]any, error) {
-	info, err := sys.Lstat(path)
-	if os.IsNotExist(err) {
-		return map[string]any{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("stat Muse settings %s: %w", path, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("muse settings must be a regular file, not a symlink or special file: %s", path)
-	}
-	data, err := sys.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read Muse settings %s: %w", path, err)
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return map[string]any{}, nil
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var result map[string]any
-	if err := decoder.Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode Muse settings %s: %w", path, err)
-	}
-	if result == nil {
-		return nil, fmt.Errorf("decode Muse settings %s: top-level JSON value must be an object", path)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, fmt.Errorf("decode Muse settings %s: trailing data", path)
-	}
-	return result, nil
-}
-
-func cleanMuseSettings(sys System, root string) error {
-	for _, dir := range []string{filepath.Join(root, ".muse-config"), filepath.Join(root, ".muse-config", museDirectoryName)} {
-		info, err := sys.Lstat(dir)
-		if os.IsNotExist(err) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("stat Muse configuration directory %s: %w", dir, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil // Legacy user-owned paths are never followed for cleanup.
-		}
-	}
+func cleanMuseSettings(sys system, root string) error {
 	path := museSettingsPath(root)
-	data, err := museLocalOwnershipEvidence(sys, path)
+	data, err := readCleanupFile(sys, root, path)
 	if err != nil || !bytes.Contains(data, []byte(`"`+projection.MuseManagedMCPKey+`"`)) {
 		return err
 	}
-	settings, err := readMuseSettings(sys, path)
+	settings, err := decodeJSONObject(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("decode Muse settings %s: %w", path, err)
 	}
 	names := projection.MuseManagedMCPNames(settings[projection.MuseManagedMCPKey])
 	if len(names) == 0 {
@@ -93,31 +42,9 @@ func cleanMuseSettings(sys System, root string) error {
 		}
 		return nil
 	}
-	data, err = sys.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	return sys.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	return writeJSONObjectFile(sys, path, settings, 0o600)
 }
 
 func museSettingsPath(root string) string {
 	return filepath.Join(root, projection.MuseSettingsPath)
-}
-
-// museLocalOwnershipEvidence inspects only an ordinary local file. Evidence is
-// deliberately checked before schema validation: disabled clients do not own
-// arbitrary user configuration. A damaged file retaining our marker still goes
-// through strict validation, so cleanup failures cannot silently strand grants.
-func museLocalOwnershipEvidence(sys System, path string) ([]byte, error) {
-	info, err := sys.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil
-	}
-	return sys.ReadFile(path)
 }

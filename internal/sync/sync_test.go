@@ -130,7 +130,7 @@ func TestSharedSkillsStayWithOriginalDirectoryDuringClaudePublication(t *testing
 			for _, dir := range []string{"skills", "skills.al-discard"} {
 				writeSkillDir(t, filepath.Join(outside, dir, "personal"), "personal", dir)
 			}
-			sys := &MockSystem{Fallback: RealSystem{}, SymlinkFunc: func(target, path string) error {
+			sys := &MockSystem{SymlinkFunc: func(target, path string) error {
 				require.NoError(t, os.Rename(parent, parent+".old"))
 				require.NoError(t, os.Symlink(outside, parent))
 				if failure != nil {
@@ -184,7 +184,7 @@ func TestSyncRejectsExternalOutputDirectories(t *testing.T) {
 					_, err = EnsureForWorkspaceContext(t.Context(), main, workspace)
 					require.ErrorContains(t, err, dir)
 					project.Config.Agents = agentsForSkillsTest()
-					for _, write := range []func(System, string, []config.Skill) error{WriteAgentSkills, writeLinkedSkillRoots} {
+					for _, write := range []func(system, string, []config.Skill) error{writeAgentSkills, writeLinkedSkillRoots} {
 						require.ErrorContains(t, write(RealSystem{}, workspace, project.Skills), dir)
 					}
 					require.ErrorContains(t, cleanSharedAgentSkills(RealSystem{}, workspace), dir)

@@ -15,7 +15,7 @@ import (
 )
 
 // writeVSCodeSettings generates .vscode/settings.json.
-func writeVSCodeSettings(sys System, root string, project *config.ProjectConfig) error {
+func writeVSCodeSettings(sys system, root string, project *config.ProjectConfig) error {
 	settings := buildVSCodeSettings(project)
 
 	path := filepath.Join(root, projection.VSCodeSettingsPath)

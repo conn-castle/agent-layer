@@ -309,6 +309,16 @@ func TestSyncLinkedWorktreeConcurrentCodexTrustAndAntigravityMCP(t *testing.T) {
 		}
 	}
 
+	// A caller environment selects the home to check instead of the process one.
+	policy := PolicyForEnv([]string{"CODEX_HOME=" + t.TempDir()})
+	require.NoError(t, policy.WithLockedProjectForWorkspace(t.Context(), mainDir, extWT, func(project *config.ProjectConfig) error {
+		res, err = policy.EnsureLockedProjectForWorkspace(t.Context(), mainDir, extWT, project)
+		return err
+	}))
+	require.True(t, slices.ContainsFunc(res.AllWarnings, func(w warnings.Warning) bool {
+		return w.Code == warnings.CodeLinkedWorktreeCodexTrustRequired
+	}))
+
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", nestedWT)
 	testutil.RunGit(t, mainDir, "worktree", "remove", "--force", extWT)
 	if _, err := RunContext(context.Background(), mainDir); err != nil {
@@ -1102,7 +1112,7 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 	defer cancel()
 	instructions := filepath.Join(wt, "AGENTS.md")
 	real := RealSystem{}
-	sys := &MockSystem{Fallback: real, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+	sys := &MockSystem{WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
 		err := real.WriteFileAtomic(path, data, perm)
 		if path == instructions {
 			cancel()
@@ -1118,7 +1128,7 @@ func TestEnsureLockedProjectForWorkspaceContextStopsProjection(t *testing.T) {
 
 func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *testing.T) {
 	mainDir, _, extWT := setupLinkedWorktreeSyncRepo(t, "gitignored")
-	ensure := func(sys System, ws string) (*Result, error) {
+	ensure := func(sys system, ws string) (*Result, error) {
 		return runForWorkspace(t.Context(), sys, mainDir, ws, true)
 	}
 	synced := func() bool {
@@ -1137,8 +1147,8 @@ func TestEnsureLockedProjectForWorkspace_InitialOnlyPreflightsAndWarnings(t *tes
 
 	// Main storage removed mid-check leaves a dangling link, which is not a completed sync.
 	mainCache := filepath.Join(mainDir, ".agent-layer", "cache")
-	duringLinkCheck := func(change func()) System {
-		return &MockSystem{Fallback: RealSystem{}, LstatFunc: func(name string) (os.FileInfo, error) {
+	duringLinkCheck := func(change func()) system {
+		return &MockSystem{LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == filepath.Join(extWT, ".agent-layer", "cache") {
 				change()
 			}
@@ -1325,7 +1335,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 		t.Setenv(config.EnvNoUserConfig, "")
 		ctx, cancel := context.WithCancel(t.Context())
 		realSys := RealSystem{}
-		failAfterAgents := &MockSystem{Fallback: realSys, WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
+		failAfterAgents := &MockSystem{WriteFileAtomicFunc: func(path string, data []byte, perm os.FileMode) error {
 			writeErr := realSys.WriteFileAtomic(path, data, perm)
 			if path == agentsPath {
 				cancel()

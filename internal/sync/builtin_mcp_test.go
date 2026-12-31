@@ -336,24 +336,21 @@ func TestSyncDispatchLauncherInstalledEntry(t *testing.T) {
 					portable := &Policy{OmitInstalledExecutable: true}
 					for _, mode := range []struct {
 						name   string
-						sys    System
 						omit   bool
 						policy *Policy
 					}{
-						{"ordinary", RealSystem{}, false, nil},
-						{"omitted", RealSystem{}, true, portable},
-						{"omitted-through-wrapper", struct{ System }{RealSystem{}}, true, portable},
-						{"omitted-through-mock", &MockSystem{Fallback: RealSystem{}}, true, portable},
-						{"ordinary-after-omission", RealSystem{}, false, nil},
-						{"explicit-retain", RealSystem{}, false, &Policy{}},
+						{"ordinary", false, nil},
+						{"omitted", true, portable},
+						{"ordinary-after-omission", false, nil},
+						{"explicit-retain", false, &Policy{}},
 					} {
 						t.Run(mode.name, func(t *testing.T) {
 							var err error
 							if mode.policy == nil {
 								_, err = RunContext(t.Context(), root)
 							} else {
-								err = mode.policy.WithLockedProjectForWorkspace(t.Context(), mode.sys, root, root, func(project *config.ProjectConfig) error {
-									_, err := mode.policy.RunLockedProjectForWorkspace(t.Context(), mode.sys, root, root, project)
+								err = mode.policy.WithLockedProjectForWorkspace(t.Context(), root, root, func(project *config.ProjectConfig) error {
+									_, err := mode.policy.RunLockedProjectForWorkspace(t.Context(), root, root, project)
 									return err
 								})
 							}

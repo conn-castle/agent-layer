@@ -128,21 +128,18 @@ func TestGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 	project := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
 	root := t.TempDir()
 
-	mkdirSystem := &MockSystem{Fallback: RealSystem{}, MkdirAllFunc: func(string, os.FileMode) error { return injected }}
+	mkdirSystem := &MockSystem{MkdirAllFunc: func(string, os.FileMode) error { return injected }}
 	if err := writeGrokChimeHook(mkdirSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("mkdir error = %v", err)
 	}
 
-	writeSystem := &MockSystem{Fallback: RealSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+	writeSystem := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 	if err := writeGrokChimeHook(writeSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("write error = %v", err)
 	}
 
-	if err := ensureGrokChimePathContained(RealSystem{}, root, filepath.Join(root, "outside")); err == nil {
-		t.Fatal("expected containment error")
-	}
 	statSystem := &MockSystem{LstatFunc: func(string) (os.FileInfo, error) { return nil, injected }}
-	if err := ensureGrokChimePathContained(statSystem, root, filepath.Join(root, ".grok", "hooks")); !errors.Is(err, injected) {
+	if err := writeGrokChimeHook(statSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("lstat error = %v", err)
 	}
 }
@@ -164,21 +161,21 @@ func TestCleanGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 
 	t.Run("read hook", func(t *testing.T) {
 		root, _ := seed(t)
-		sys := &MockSystem{Fallback: RealSystem{}, ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
+		sys := &MockSystem{ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("read error = %v", err)
 		}
 	})
 	t.Run("remove hook", func(t *testing.T) {
 		root, _ := seed(t)
-		sys := &MockSystem{Fallback: RealSystem{}, RemoveFunc: func(string) error { return injected }}
+		sys := &MockSystem{RemoveFunc: func(string) error { return injected }}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("remove error = %v", err)
 		}
 	})
 	t.Run("read hooks directory", func(t *testing.T) {
 		root, _ := seed(t)
-		sys := &MockSystem{Fallback: RealSystem{}, ReadDirFunc: func(string) ([]os.DirEntry, error) { return nil, injected }}
+		sys := &MockSystem{ReadDirFunc: func(string) ([]os.DirEntry, error) { return nil, injected }}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("read directory error = %v", err)
 		}
@@ -186,7 +183,7 @@ func TestCleanGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 	t.Run("remove hooks directory", func(t *testing.T) {
 		root, path := seed(t)
 		dir := filepath.Dir(path)
-		sys := &MockSystem{Fallback: RealSystem{}, RemoveFunc: func(name string) error {
+		sys := &MockSystem{RemoveFunc: func(name string) error {
 			if name == dir {
 				return injected
 			}

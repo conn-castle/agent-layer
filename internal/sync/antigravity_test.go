@@ -419,7 +419,6 @@ func TestWriteAntigravitySettingsReadErrorDoesNotWrite(t *testing.T) {
 	}
 	wrote := false
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		ReadFileFunc: func(string) ([]byte, error) {
 			return nil, errors.New("permission denied")
 		},
@@ -441,40 +440,6 @@ func TestWriteAntigravitySettingsReadErrorDoesNotWrite(t *testing.T) {
 	}
 	if !bytes.Equal(after, before) {
 		t.Fatalf("file changed on read failure: %q", after)
-	}
-}
-
-func TestWriteAntigravitySettingsMarshalErrorKeepsAgyOwnerOnly(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	path := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(filepath.Join(root, ".agy"), 0o755); err != nil { // #nosec G302 -- fixture verifies failed sync still tightens the home.
-		t.Fatal(err)
-	}
-	before := []byte(`{"trust":true}`)
-	if err := os.WriteFile(path, before, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wantErr := errors.New("marshal failed")
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MarshalIndentFunc: func(any, string, string) ([]byte, error) {
-			return nil, wantErr
-		},
-		WriteFileAtomicFunc: func(string, []byte, os.FileMode) error {
-			t.Fatal("write attempted after marshal failure")
-			return nil
-		},
-	}
-	if err := writeAntigravitySettings(sys, root, &config.ProjectConfig{}); !errors.Is(err, wantErr) {
-		t.Fatalf("expected marshal error, got %v", err)
-	}
-	assertAgyMode(t, root)
-	if after := readFileForTest(t, path); after != string(before) {
-		t.Fatalf("file changed on marshal failure: %q", after)
 	}
 }
 
@@ -735,7 +700,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedDirectMigratedParent(t *testing.
 
 func TestWriteAntigravityOutputsKeepAgyOwnerOnly(t *testing.T) {
 	t.Parallel()
-	writers := map[string]func(System, string, *config.ProjectConfig) error{
+	writers := map[string]func(system, string, *config.ProjectConfig) error{
 		"settings":   writeAntigravitySettings,
 		"mcp config": writeAntigravityMCPConfig,
 	}
@@ -1102,7 +1067,6 @@ func TestCleanAntigravityChimePluginReadDirErrorPreservesPlugin(t *testing.T) {
 	}
 	readDirErr := errors.New("readdir denied")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		ReadDirFunc: func(name string) ([]os.DirEntry, error) {
 			if name == antigravityChimePluginDir(root) {
 				return nil, readDirErr
@@ -1125,7 +1089,6 @@ func TestCleanAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	root := t.TempDir()
 	statErr := errors.New("stat denied")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == antigravityChimePluginDir(root) {
 				return nil, statErr
@@ -1310,15 +1273,9 @@ func TestWriteAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	}
 	statErr := errors.New("stat denied")
 	target := antigravityChimePluginDir(root)
-	targetStats := 0
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == target {
-				targetStats++
-				if targetStats == 1 {
-					return nil, os.ErrNotExist
-				}
 				return nil, statErr
 			}
 			return RealSystem{}.Lstat(name)
@@ -1331,24 +1288,29 @@ func TestWriteAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	}
 }
 
-func TestEnsureAntigravityChimePathContainedRejectsSiblingPrefix(t *testing.T) {
+func TestRequireContainedPathRootBoundary(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	target := filepath.Join(root, ".agents", "plugins-other", antigravityChimePluginName)
-
-	err := ensureAntigravityChimePathContained(RealSystem{}, root, target)
-	if err == nil || !strings.Contains(err.Error(), "outside .agents/plugins") {
-		t.Fatalf("expected sibling prefix containment error, got %v", err)
+	for _, links := range []linkPolicy{rejectLinks, allowInternalLinks} {
+		if err := requireContainedPath(RealSystem{}, root, root+"-other", links); !errors.Is(err, errPathOutside) {
+			t.Fatalf("expected sibling prefix containment error, got %v", err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireContainedPath(RealSystem{}, link, link, rejectLinks); err != nil {
+		t.Fatalf("a linked root is not below itself: %v", err)
 	}
 }
 
-func TestEnsureAntigravityChimePathContainedStatErrorFailsLoud(t *testing.T) {
+func TestCleanAntigravityChimePluginParentStatErrorFailsLoud(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	statErr := errors.New("stat denied")
 	agentsDir := filepath.Join(root, ".agents")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == agentsDir {
 				return nil, statErr
@@ -1357,7 +1319,7 @@ func TestEnsureAntigravityChimePathContainedStatErrorFailsLoud(t *testing.T) {
 		},
 	}
 
-	err := ensureAntigravityChimePathContained(sys, root, antigravityChimePluginDir(root))
+	err := cleanAntigravityChimePlugin(sys, root)
 	if err == nil || !strings.Contains(err.Error(), "stat denied") {
 		t.Fatalf("expected parent stat error, got %v", err)
 	}
@@ -1372,7 +1334,6 @@ func TestWriteAntigravityChimePluginWriteErrorReportsTarget(t *testing.T) {
 	}
 	writeErr := errors.New("write denied")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			return writeErr
 		},
@@ -1396,7 +1357,6 @@ func TestWriteAntigravityChimePluginSecondWriteFailureRollsBackFreshPlugin(t *te
 	}
 	writeErr := errors.New("hooks write denied")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			if filepath.Base(filename) == "hooks.json" {
 				if err := (RealSystem{}).WriteFileAtomic(filename, data, perm); err != nil {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -31,11 +32,7 @@ const grokCompatKeyCompat = "compat"
 const grokCompatKeyClaude = "claude"
 const grokCompatKeyAgents = "agents"
 
-func writeGrokTrustedFolders(sys System, root string) error {
-	return writeGrokTrustedFoldersForWorkspace(sys, root, root)
-}
-
-func writeGrokTrustedFoldersForWorkspace(sys System, configRoot, workspaceRoot string) error {
+func (p Policy) writeGrokTrustedFoldersForWorkspace(sys system, configRoot, workspaceRoot string) error {
 	absRoot, err := grokTrustedFolderRoot(workspaceRoot)
 	if err != nil {
 		return err
@@ -52,6 +49,7 @@ func writeGrokTrustedFoldersForWorkspace(sys System, configRoot, workspaceRoot s
 		return fmt.Errorf(messages.SyncGrokTrustReadFailedFmt, path, err)
 	}
 
+	prefix := grokTrustedFoldersHeader
 	if len(existing) > 0 {
 		var parsed providertrust.GrokTrustedFolders
 		if err := toml.Unmarshal(existing, &parsed); err != nil {
@@ -60,14 +58,14 @@ func writeGrokTrustedFoldersForWorkspace(sys System, configRoot, workspaceRoot s
 		if _, exists := parsed.Folders[absRoot]; exists {
 			return nil
 		}
-		content := strings.TrimRight(string(existing), "\n") + "\n\n" + grokTrustedFolderSection(absRoot, sys.Now().Unix())
-		if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
-			return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-		}
-		return nil
+		prefix = strings.TrimRight(string(existing), "\n") + "\n\n"
 	}
 
-	content := grokTrustedFoldersHeader + grokTrustedFolderSection(absRoot, sys.Now().Unix())
+	decidedAt := p.TrustDecisionTime
+	if decidedAt.IsZero() {
+		decidedAt = time.Now()
+	}
+	content := prefix + grokTrustedFolderSection(absRoot, decidedAt.Unix())
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}
@@ -103,7 +101,7 @@ type grokHomeCompatFile struct {
 
 // writeGrokHomeClaudeCompat sets [compat.claude] agents = false in repo-local
 // GROK_HOME config so Grok does not load .claude/CLAUDE.md alongside AGENTS.md.
-func writeGrokHomeClaudeCompat(sys System, root string) error {
+func writeGrokHomeClaudeCompat(sys system, root string) error {
 	homeDir := filepath.Join(root, ".grok-config")
 	if err := fsutil.EnsurePrivateDir(homeDir); err != nil {
 		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)

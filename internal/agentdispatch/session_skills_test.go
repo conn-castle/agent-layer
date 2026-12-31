@@ -652,9 +652,9 @@ func TestSessionSkillsWithUserConfig(t *testing.T) {
 
 	policy := sync.PolicyForEnv(env)
 	var project *config.ProjectConfig
-	mustNoErr(t, policy.WithLockedProjectForWorkspace(t.Context(), sync.RealSystem{}, root, root, func(loaded *config.ProjectConfig) error {
+	mustNoErr(t, policy.WithLockedProjectForWorkspace(t.Context(), root, root, func(loaded *config.ProjectConfig) error {
 		project = loaded
-		_, err := policy.RunLockedProjectForWorkspace(t.Context(), sync.RealSystem{}, root, root, loaded)
+		_, err := policy.RunLockedProjectForWorkspace(t.Context(), root, root, loaded)
 		return err
 	}))
 	for _, agentName := range []string{AgentCodex, AgentClaude, AgentAntigravity, AgentGrok, AgentMuse} {

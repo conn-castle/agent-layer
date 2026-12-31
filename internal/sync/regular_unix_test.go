@@ -72,7 +72,7 @@ func TestLoadSourcesForInspectRefusesSkillLockFIFO(t *testing.T) {
 		path := config.DefaultPaths(root).SkillsLockPath
 		fifo := testutil.MakeFIFO(t, path, linked)
 		err := testutil.BoundedFIFO(t, fifo, func() error {
-			_, err := LoadSourcesForInspect(t.Context(), RealSystem{}, root, root)
+			_, err := LoadSourcesForInspect(t.Context(), root, root)
 			return err
 		})
 		if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {

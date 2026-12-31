@@ -17,11 +17,11 @@ const musePermissionRequestHook = "PermissionRequest"
 // command grants live in Muse's shared policy store but carry workspace scope.
 //
 //nolint:unparam // sys is kept for parity with writeMuseApprovalsForWorkspace and sync writers.
-func writeMuseApprovals(sys System, root string, project *config.ProjectConfig) error {
+func writeMuseApprovals(sys system, root string, project *config.ProjectConfig) error {
 	return writeMuseApprovalsForWorkspace(sys, root, root, project)
 }
 
-func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	enabled := config.IsAgentEnabled(project.Config.Agents.Muse.Enabled)
 	dir := filepath.Join(workspaceRoot, ".muse")
 	if info, err := sys.Lstat(dir); err == nil {
@@ -42,7 +42,7 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 		return musePolicyReceiptReadError(receiptPath, receiptErr)
 	}
 	if !enabled && os.IsNotExist(receiptErr) {
-		data, err := museLocalOwnershipEvidence(sys, path)
+		data, err := readCleanupFile(sys, workspaceRoot, path)
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 	if err != nil {
 		return err
 	}
-	document, err := readMuseSettings(sys, path)
+	document, err := readJSONObjectFile(sys, path, "Muse hooks")
 	if err != nil {
 		return err
 	}
@@ -187,12 +187,8 @@ func writeMuseApprovalsForWorkspace(sys System, configRoot, workspaceRoot string
 		}
 		return nil
 	}
-	data, err := sys.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return err
-	}
 	if err = sys.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return sys.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	return writeJSONObjectFile(sys, path, document, 0o600)
 }

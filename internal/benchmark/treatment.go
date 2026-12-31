@@ -45,17 +45,6 @@ var benchmarkReleaseHTTPClient = &http.Client{Timeout: 30 * time.Second}
 var benchmarkReleasesBaseURL = update.ReleasesBaseURL
 var renameStudyTreatmentPin = os.Rename
 
-// benchmarkSyncSystem keeps generated treatment projections content-addressed.
-// Ordinary syncs retain their real trust-decision timestamp; the synthetic
-// benchmark root /app has no user decision time and must be byte-stable.
-type benchmarkSyncSystem struct {
-	sync.RealSystem
-}
-
-func (benchmarkSyncSystem) Now() time.Time {
-	return time.Unix(0, 0).UTC()
-}
-
 //go:embed assets/pier_agent_layer.py assets/al_dispatch_gate.py
 var treatmentAssets embed.FS
 
@@ -396,14 +385,18 @@ func buildStudyTreatmentBundle(repoRoot string, experiment preparedStudyExperime
 	// Sync needs syntactically resolved values to render normal client
 	// projections. Resolve them only from disposable sentinel values, never
 	// from the host environment: projections are hashed and uploaded.
-	policy := sync.Policy{OmitInstalledExecutable: true, DisableCodexWebSearch: true, DisableUserConfig: true}
-	sys := benchmarkSyncSystem{}
-	if err := policy.WithLockedProjectForWorkspace(context.Background(), sys, root, root, func(project *alconfig.ProjectConfig) error {
+	// Projections are also content-addressed, and the synthetic root /app has no
+	// user decision time, so pin the trust timestamp.
+	policy := sync.Policy{
+		OmitInstalledExecutable: true, DisableCodexWebSearch: true, DisableUserConfig: true,
+		TrustDecisionTime: time.Unix(0, 0),
+	}
+	if err := policy.WithLockedProjectForWorkspace(context.Background(), root, root, func(project *alconfig.ProjectConfig) error {
 		project.PlaceholderEnvOverride = make(map[string]string, len(credentialNames))
 		for _, name := range credentialNames {
 			project.PlaceholderEnvOverride[name] = "benchmark-placeholder"
 		}
-		_, err := policy.RunLockedProjectForWorkspace(context.Background(), sys, root, root, project)
+		_, err := policy.RunLockedProjectForWorkspace(context.Background(), root, root, project)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("synchronize staged study inputs: %w", err)

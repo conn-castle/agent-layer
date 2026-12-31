@@ -226,7 +226,6 @@ func TestWriteClaudeStatusline_DisabledRemoveErrorSurfaces(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("remove boom")
 	sys := &MockSystem{
-		Fallback:   RealSystem{},
 		RemoveFunc: func(string) error { return boom },
 	}
 	disabled := false
@@ -244,7 +243,6 @@ func TestWriteClaudeStatusline_SourceReadErrorSurfaces(t *testing.T) {
 	writeSourceStatusline(t, root, "# custom")
 	boom := errors.New("read boom")
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		ReadFileFunc: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "claude-statusline.sh") {
 				return nil, boom

@@ -44,7 +44,7 @@ func newInspectCmd() *cobra.Command {
 					}
 				}
 			}
-			project, err := sync.LoadSourcesForInspect(cmd.Context(), sync.RealSystem{}, roots.ConfigRoot, roots.WorkspaceRoot)
+			project, err := sync.LoadSourcesForInspect(cmd.Context(), roots.ConfigRoot, roots.WorkspaceRoot)
 			if err != nil {
 				return err
 			}

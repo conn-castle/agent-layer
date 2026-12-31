@@ -51,7 +51,7 @@ func (s sharedSkillFS) WriteFileAtomic(path string, data []byte, mode os.FileMod
 
 // Pin the directory inspected by Lstat for the entire operation, including
 // any rollback after publishing Claude links. Cleanup never creates .agents.
-func withSharedSkills(sys System, workspace string, create bool, run func(skillFS, string) error) error {
+func withSharedSkills(sys system, workspace string, create bool, run func(skillFS, string) error) error {
 	path := filepath.Join(workspace, projection.SharedSkillsDir)
 	parent := filepath.Dir(path)
 	var info os.FileInfo
@@ -98,7 +98,11 @@ func withSharedSkills(sys System, workspace string, create bool, run func(skillF
 // WriteAgentSkills replaces the exclusively owned .agents/skills projection
 // with the complete canonical skill snapshot. Like every shared-skill writer,
 // it rejects a .agents symlink so staging and cleanup stay in the workspace.
-func WriteAgentSkills(sys System, root string, skills []config.Skill) error {
+func WriteAgentSkills(root string, skills []config.Skill) error {
+	return writeAgentSkills(realSystem{}, root, skills)
+}
+
+func writeAgentSkills(sys system, root string, skills []config.Skill) error {
 	return withSharedSkills(sys, root, true, func(shared skillFS, live string) error {
 		return writeSkillRoot(shared, live, skills, "", false)
 	})
@@ -106,11 +110,15 @@ func WriteAgentSkills(sys System, root string, skills []config.Skill) error {
 
 // WriteClaudeSkills replaces the exclusively owned .claude/skills projection
 // with the complete canonical skill snapshot.
-func WriteClaudeSkills(sys System, root string, skills []config.Skill) error {
+func WriteClaudeSkills(root string, skills []config.Skill) error {
+	return writeClaudeSkills(realSystem{}, root, skills)
+}
+
+func writeClaudeSkills(sys system, root string, skills []config.Skill) error {
 	return writeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir), skills, "", false)
 }
 
-func writeClaudeSkillLinksWithDiscard(sys System, root string, skills []config.Skill, retainPrevious bool) error {
+func writeClaudeSkillLinksWithDiscard(sys system, root string, skills []config.Skill, retainPrevious bool) error {
 	claudeDir := filepath.Join(root, ".claude")
 	linkRoot := filepath.Join("..", "..", projection.SharedSkillsDir)
 	info, err := sys.Lstat(claudeDir)
@@ -129,13 +137,13 @@ func writeClaudeSkillLinksWithDiscard(sys System, root string, skills []config.S
 
 // writeLinkedSkillRoots retains the old shared root while Claude links are
 // replaced, so a failed Claude write can restore their previous targets.
-func writeLinkedSkillRoots(sys System, root string, skills []config.Skill) error {
+func writeLinkedSkillRoots(sys system, root string, skills []config.Skill) error {
 	return withSharedSkills(sys, root, true, func(shared skillFS, sharedRoot string) error {
 		return publishLinkedSkillRoots(sys, root, shared, sharedRoot, skills)
 	})
 }
 
-func publishLinkedSkillRoots(sys System, root string, shared skillFS, sharedRoot string, skills []config.Skill) error {
+func publishLinkedSkillRoots(sys system, root string, shared skillFS, sharedRoot string, skills []config.Skill) error {
 	sharedChanged, err := publishSkillRoot(shared, sharedRoot, skills, "", true)
 	if err != nil {
 		return err
@@ -340,12 +348,12 @@ func materializeSkillTree(sys skillFS, dir string, tree skilltree.Tree) error {
 }
 
 // cleanSharedAgentSkills removes every disposable shared-skill projection path.
-func cleanSharedAgentSkills(sys System, root string) error {
+func cleanSharedAgentSkills(sys system, root string) error {
 	return withSharedSkills(sys, root, false, removeSkillRoot)
 }
 
 // cleanClaudeSkills removes every disposable Claude skill projection path.
-func cleanClaudeSkills(sys System, root string) error {
+func cleanClaudeSkills(sys system, root string) error {
 	return removeSkillRoot(sys, filepath.Join(root, projection.ClaudeSkillsDir))
 }
 

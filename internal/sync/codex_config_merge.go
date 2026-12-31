@@ -123,7 +123,7 @@ func codexTitleWithThreadID(value any) ([]string, error) {
 	return title, nil
 }
 
-func readExistingCodexConfig(sys System, path string) (string, error) {
+func readExistingCodexConfig(sys system, path string) (string, error) {
 	data, err := readRegularFile(sys, path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -319,7 +319,7 @@ func setManagedCodexPath(editor *tomlpatch.Editor, existing map[string]any, path
 // config merge path will not run. A symlinked config path is left alone unless
 // it holds the hook, which fails instead of rewriting a file outside the
 // repository.
-func cleanCodexChimeHook(sys System, root string) error {
+func cleanCodexChimeHook(sys system, root string) error {
 	target, exists, err := existingChimeCleanupTarget(sys, root, projection.CodexConfigPath)
 	if err != nil {
 		return err

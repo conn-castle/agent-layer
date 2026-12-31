@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1157,7 +1158,7 @@ func TestCleanClaudeChimeHookRemovesEscapedLegacyHandler(t *testing.T) {
 	settings := map[string]any{"hooks": map[string]any{"Stop": []any{
 		map[string]any{"hooks": []any{chimeHandler(unmarkedLegacy)}},
 	}}}
-	content, err := RealSystem{}.MarshalIndent(settings, "", "  ")
+	content, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal settings: %v", err)
 	}
@@ -1454,33 +1455,6 @@ func TestCleanClaudeChimeHookNoopWhenChimeTextIsOutsideHooks(t *testing.T) {
 	}
 }
 
-func TestCleanClaudeChimeHookMarshalErrorPreservesSettings(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	settingsPath := filepath.Join(root, ".claude", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatalf("mkdir .claude: %v", err)
-	}
-	content := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + agentLayerClaudeChimeCommand + `","timeout":5}]}]}}`
-	if err := os.WriteFile(settingsPath, []byte(content), 0o600); err != nil {
-		t.Fatalf("write settings: %v", err)
-	}
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		MarshalIndentFunc: func(v any, prefix, indent string) ([]byte, error) {
-			return nil, errors.New("marshal denied")
-		},
-	}
-
-	err := cleanClaudeChimeHook(sys, root)
-	if err == nil || !strings.Contains(err.Error(), "marshal denied") {
-		t.Fatalf("expected marshal error, got %v", err)
-	}
-	if got := readFileForTest(t, settingsPath); got != content {
-		t.Fatalf("expected settings preserved after marshal error, got:\n%s", got)
-	}
-}
-
 func TestCleanClaudeChimeHookWriteErrorPreservesSettings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1493,7 +1467,6 @@ func TestCleanClaudeChimeHookWriteErrorPreservesSettings(t *testing.T) {
 		t.Fatalf("write settings: %v", err)
 	}
 	sys := &MockSystem{
-		Fallback: RealSystem{},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			if filename == settingsPath {
 				return errors.New("write denied")

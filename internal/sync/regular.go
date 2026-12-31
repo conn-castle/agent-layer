@@ -2,7 +2,7 @@ package sync
 
 import "github.com/conn-castle/agent-layer/internal/fsutil"
 
-func readRegularFile(sys System, path string) ([]byte, error) {
+func readRegularFile(sys system, path string) ([]byte, error) {
 	info, err := sys.Stat(path)
 	if err != nil {
 		return nil, err

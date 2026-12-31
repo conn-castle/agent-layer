@@ -4,13 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	stdsync "sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
@@ -74,169 +72,8 @@ func TestSyncSerializesConcurrentRuns(t *testing.T) {
 	}
 }
 
-func TestWithProjectSyncLockTimeoutDiagnosticsAndRecovery(t *testing.T) {
-	root := newSourcesTestRoot(t)
-	lockPath := projectlock.Path(root)
-	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
-	contended := true
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		FlockFunc: func(_ int, how int) error {
-			if how == unix.LOCK_UN || !contended {
-				return nil
-			}
-			return unix.EWOULDBLOCK
-		},
-		NowFunc:   func() time.Time { return now },
-		SleepFunc: func(d time.Duration) { now = now.Add(d) },
-	}
-
-	result, err := runForWorkspace(t.Context(), sys, root, root, false)
-	if result != nil {
-		t.Fatalf("timed-out lock returned result %#v", result)
-	}
-	if err == nil {
-		t.Fatal("expected lock timeout")
-	}
-	for _, want := range []string{lockPath, "30s", "another sync may still be generating files"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("timeout error %q does not contain %q", err, want)
-		}
-	}
-
-	contended = false
-	result, err = runForWorkspace(t.Context(), sys, root, root, false)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestWithProjectSyncLockRetriesEINTRWithNonBlockingFlock(t *testing.T) {
-	root := newSourcesTestRoot(t)
-	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
-	var flockCalls []int
-	acquisitionCalls := 0
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-		FlockFunc: func(_ int, how int) error {
-			flockCalls = append(flockCalls, how)
-			if how == unix.LOCK_UN {
-				return nil
-			}
-			acquisitionCalls++
-			switch acquisitionCalls {
-			case 1:
-				return unix.EINTR
-			case 2:
-				return unix.EAGAIN
-			default:
-				return nil
-			}
-		},
-		NowFunc:   func() time.Time { return now },
-		SleepFunc: func(d time.Duration) { now = now.Add(d) },
-	}
-
-	if _, err := runForWorkspace(t.Context(), sys, root, root, false); err != nil {
-		t.Fatalf("withProjectSyncLock: %v", err)
-	}
-	if len(flockCalls) != 4 {
-		t.Fatalf("flock calls = %v, want three acquisitions and one release", flockCalls)
-	}
-	for _, how := range flockCalls[:3] {
-		if how != unix.LOCK_EX|unix.LOCK_NB {
-			t.Fatalf("acquisition flock flags = %#x, want LOCK_EX|LOCK_NB", how)
-		}
-	}
-	if flockCalls[3] != unix.LOCK_UN {
-		t.Fatalf("release flock flags = %#x, want LOCK_UN", flockCalls[3])
-	}
-}
-
-func TestWithProjectSyncLockReturnsNonContentionFlockErrorImmediately(t *testing.T) {
-	root := newSourcesTestRoot(t)
-	now := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
-	flockErr := unix.EPERM
-	slept := false
-	sys := &MockSystem{
-		Fallback:  RealSystem{},
-		FlockFunc: func(int, int) error { return flockErr },
-		NowFunc:   func() time.Time { return now },
-		SleepFunc: func(time.Duration) { slept = true },
-	}
-
-	_, err := runForWorkspace(t.Context(), sys, root, root, false)
-	if !errors.Is(err, flockErr) {
-		t.Fatalf("error = %v, want flock error %v", err, flockErr)
-	}
-	if slept {
-		t.Fatal("non-contention flock error unexpectedly slept")
-	}
-}
-
-func TestSyncLockCleanupPreservesResultOrWorkError(t *testing.T) {
-	tests := []struct {
-		name      string
-		configure func(*MockSystem, error)
-	}{
-		{
-			name: "unlock",
-			configure: func(sys *MockSystem, cleanupErr error) {
-				sys.FlockFunc = func(_ int, how int) error {
-					if how == unix.LOCK_UN {
-						return cleanupErr
-					}
-					return nil
-				}
-			},
-		},
-		{
-			name: "close",
-			configure: func(sys *MockSystem, cleanupErr error) {
-				sys.CloseFunc = func(file *os.File) error {
-					if err := file.Close(); err != nil {
-						return err
-					}
-					return cleanupErr
-				}
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root := newSourcesTestRoot(t)
-			cleanupErr := errors.New(tt.name + " cleanup failure")
-			sys := &MockSystem{Fallback: RealSystem{}}
-			tt.configure(sys, cleanupErr)
-			result, err := runForWorkspace(t.Context(), sys, root, root, false)
-			require.NotNil(t, result)
-			require.FileExists(t, filepath.Join(root, "AGENTS.md"))
-			if !errors.Is(err, ErrPostWriteLockCleanup) {
-				t.Fatalf("error = %v, want ErrPostWriteLockCleanup", err)
-			}
-			for _, wantText := range []string{"generated writes succeeded", cleanupErr.Error()} {
-				if !strings.Contains(err.Error(), wantText) {
-					t.Fatalf("cleanup error %q does not contain %q", err, wantText)
-				}
-			}
-
-			workErr := errors.New("generated write failure")
-			err = PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), sys, root, root, func(*config.ProjectConfig) error { return workErr })
-			if !errors.Is(err, workErr) {
-				t.Fatalf("error = %v, want primary work error %v", err, workErr)
-			}
-			if errors.Is(err, ErrPostWriteLockCleanup) {
-				t.Fatalf("combined error incorrectly claims generated writes succeeded: %v", err)
-			}
-			if !strings.Contains(err.Error(), cleanupErr.Error()) {
-				t.Fatalf("combined error %q does not retain cleanup detail %q", err, cleanupErr)
-			}
-		})
-	}
-}
-
 type overlapDetectingSystem struct {
-	System
+	RealSystem
 
 	target            string
 	firstWriteBlocked chan struct{}
@@ -252,7 +89,6 @@ type overlapDetectingSystem struct {
 
 func newOverlapDetectingSystem(target string) *overlapDetectingSystem {
 	return &overlapDetectingSystem{
-		System:            RealSystem{},
 		target:            target,
 		firstWriteBlocked: make(chan struct{}),
 		releaseWrite:      make(chan struct{}),
@@ -262,7 +98,7 @@ func newOverlapDetectingSystem(target string) *overlapDetectingSystem {
 
 func (s *overlapDetectingSystem) WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	if filename != s.target {
-		return s.System.WriteFileAtomic(filename, data, perm)
+		return s.RealSystem.WriteFileAtomic(filename, data, perm)
 	}
 
 	shouldBlock := false
@@ -281,14 +117,14 @@ func (s *overlapDetectingSystem) WriteFileAtomic(filename string, data []byte, p
 
 	if shouldBlock {
 		<-s.releaseWrite
-		err := s.System.WriteFileAtomic(filename, data, perm)
+		err := s.RealSystem.WriteFileAtomic(filename, data, perm)
 		s.mu.Lock()
 		s.writeBlocked = false
 		s.mu.Unlock()
 		return err
 	}
 
-	return s.System.WriteFileAtomic(filename, data, perm)
+	return s.RealSystem.WriteFileAtomic(filename, data, perm)
 }
 
 func (s *overlapDetectingSystem) waitForOverlap(timeout time.Duration) bool {

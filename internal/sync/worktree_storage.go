@@ -23,7 +23,7 @@ import (
 // preflightLinkedWorktreeSharedStorage verifies that linked-worktree shared
 // storage paths have no conflicts before sync writes any workspace files.
 // It returns the empty directories sync can replace with symlinks.
-func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) ([]string, error) {
+func preflightLinkedWorktreeSharedStorage(sys system, configRoot, workspaceRoot string) ([]string, error) {
 	wsAgentLayer := filepath.Join(workspaceRoot, ".agent-layer")
 	_, wsExists, wsErr := fsutil.InspectRealDirectory(sys.Lstat, wsAgentLayer)
 	if wsErr != nil {
@@ -53,7 +53,7 @@ func preflightLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot 
 // IsLinkedWorktreeSynced checks initial sync completion without taking a lock
 // or writing to either checkout.
 func IsLinkedWorktreeSynced(configRoot, workspaceRoot string) (bool, error) {
-	return isLinkedWorktreeSynced(RealSystem{}, configRoot, workspaceRoot)
+	return isLinkedWorktreeSynced(realSystem{}, configRoot, workspaceRoot)
 }
 
 // isLinkedWorktreeSynced reports whether workspaceRoot (a linked Git worktree
@@ -63,10 +63,7 @@ func IsLinkedWorktreeSynced(configRoot, workspaceRoot string) (bool, error) {
 // having both working/ and cache/ symlinks resolve to configRoot's real
 // directories alongside a regular AGENTS.md proves a completed sync without
 // maintaining extra state or parsing AGENTS.md contents.
-func isLinkedWorktreeSynced(sys System, configRoot, workspaceRoot string) (bool, error) {
-	if sys == nil {
-		return false, fmt.Errorf(messages.SyncSystemRequired)
-	}
+func isLinkedWorktreeSynced(sys system, configRoot, workspaceRoot string) (bool, error) {
 	if !linkedworktree.IsLinked(configRoot, workspaceRoot) {
 		return false, nil
 	}
@@ -151,7 +148,7 @@ type linkedWorktreeSyncStamp struct {
 	userKnown bool
 }
 
-func linkedWorktreeSyncFingerprint(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) (linkedWorktreeSyncStamp, error) {
+func linkedWorktreeSyncFingerprint(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) (linkedWorktreeSyncStamp, error) {
 	h := sha256.New()
 	for _, name := range linkedWorktreeSyncInputFiles {
 		writeHashField(h, []byte("file:"+name))
@@ -280,7 +277,7 @@ func isSHA256Hex(s string) bool {
 	return true
 }
 
-func readLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string) (linkedWorktreeSyncStamp, bool, error) {
+func readLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string) (linkedWorktreeSyncStamp, bool, error) {
 	raw, err := readRegularFile(sys, linkedWorktreeSyncStampPath(configRoot, workspaceRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -291,7 +288,7 @@ func readLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string) (
 	return parseLinkedWorktreeSyncStamp(raw), true, nil
 }
 
-func writeLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string, stamp linkedWorktreeSyncStamp) error {
+func writeLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string, stamp linkedWorktreeSyncStamp) error {
 	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
 	if err := sys.MkdirAll(filepath.Dir(stampPath), 0o750); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(stampPath), err)
@@ -306,7 +303,7 @@ func writeLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string, 
 // invalidateLinkedWorktreeSyncStamp removes any readable sync stamp before
 // generated files in workspaceRoot are modified so a partial or interrupted
 // sync/refresh cannot leave a stale stamp trusting partially written outputs.
-func invalidateLinkedWorktreeSyncStamp(sys System, configRoot, workspaceRoot string) error {
+func invalidateLinkedWorktreeSyncStamp(sys system, configRoot, workspaceRoot string) error {
 	stampPath := linkedWorktreeSyncStampPath(configRoot, workspaceRoot)
 	info, err := sys.Lstat(stampPath)
 	if err != nil {
@@ -336,7 +333,7 @@ func linkedWorktreeSyncStampWarning(configRoot string, err error) warnings.Warni
 	}
 }
 
-func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, project *config.ProjectConfig) *warnings.Warning {
+func checkLinkedWorktreeSyncStale(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) *warnings.Warning {
 	current, err := linkedWorktreeSyncFingerprint(sys, configRoot, workspaceRoot, project)
 	if err == nil {
 		if recorded, ok, readErr := readLinkedWorktreeSyncStamp(sys, configRoot, workspaceRoot); readErr == nil && ok &&
@@ -357,7 +354,7 @@ func checkLinkedWorktreeSyncStale(sys System, configRoot, workspaceRoot string, 
 // syncLinkedWorktreeSharedStorage links <workspaceRoot>/.agent-layer/working
 // and <workspaceRoot>/.agent-layer/cache to main's directories, refusing to
 // overwrite non-empty local directories or unexpected files/symlinks.
-func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot string) error {
+func syncLinkedWorktreeSharedStorage(sys system, configRoot, workspaceRoot string) error {
 	if _, err := ensureRealDirectory(sys, filepath.Join(workspaceRoot, ".agent-layer")); err != nil {
 		return fmt.Errorf("prepare worktree .agent-layer: %w", err)
 	}
@@ -377,7 +374,7 @@ func syncLinkedWorktreeSharedStorage(sys System, configRoot, workspaceRoot strin
 	return nil
 }
 
-func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
+func ensureRealDirectory(sys system, dir string) (os.FileInfo, error) {
 	info, exists, err := fsutil.InspectRealDirectory(sys.Lstat, dir)
 	if err != nil {
 		return nil, err
@@ -392,7 +389,7 @@ func ensureRealDirectory(sys System, dir string) (os.FileInfo, error) {
 	return info, err
 }
 
-func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget string) error {
+func publishLinkedWorktreeSharedLink(sys system, linkPath, canonicalTarget string) error {
 	state, err := linkedworktree.InspectEntry(sys, linkPath, canonicalTarget, false)
 	if err != nil {
 		return err
@@ -408,7 +405,7 @@ func publishLinkedWorktreeSharedLink(sys System, linkPath, canonicalTarget strin
 	return sys.Symlink(canonicalTarget, linkPath)
 }
 
-func removeEmptySharedStorageDir(sys System, path string) error {
+func removeEmptySharedStorageDir(sys system, path string) error {
 	_, exists, err := fsutil.InspectRealDirectory(sys.Lstat, path)
 	if err != nil || !exists {
 		return err

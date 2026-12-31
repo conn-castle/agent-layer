@@ -195,7 +195,7 @@ func TestWithLockedProjectRunsInsideTheCriticalSection(t *testing.T) {
 	writeSkillDir(t, filepath.Join(root, ".agent-layer", "skills", "local"), "local", "Local body")
 
 	var seen int
-	if err := PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), RealSystem{}, root, root, func(project *config.ProjectConfig) error {
+	if err := PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), root, root, func(project *config.ProjectConfig) error {
 		seen = len(project.Skills)
 		return nil
 	}); err != nil {
@@ -206,7 +206,7 @@ func TestWithLockedProjectRunsInsideTheCriticalSection(t *testing.T) {
 	}
 
 	callbackErr := errors.New("callback failed")
-	if err := PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), RealSystem{}, root, root, func(*config.ProjectConfig) error {
+	if err := PolicyForEnv(nil).WithLockedProjectForWorkspace(t.Context(), root, root, func(*config.ProjectConfig) error {
 		return callbackErr
 	}); !errors.Is(err, callbackErr) {
 		t.Fatalf("error = %v, want the callback error", err)

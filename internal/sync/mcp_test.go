@@ -62,9 +62,7 @@ func TestBuildMCPConfig(t *testing.T) {
 func TestWriteMCPConfig(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	sys := &MockSystem{
-		Fallback: RealSystem{},
-	}
+	sys := &MockSystem{}
 	enabled := true
 	project := &config.ProjectConfig{
 		Config: config.Config{

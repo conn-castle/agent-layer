@@ -2,6 +2,7 @@ package sync
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -193,32 +194,13 @@ func filterHookGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr
 	return result, changed, nil
 }
 
-// ensureChimePathContained rejects a chime target outside root/providerDir/ownedDir
-// and refuses symlinks at the provider directory, owned directory, or target.
-// outsideFmt receives the uncleaned target; conflictFmt receives the symlinked path.
-func ensureChimePathContained(sys System, root string, target string, providerDir string, ownedDir string, outsideFmt string, conflictFmt string) error {
-	ownedRoot := filepath.Clean(filepath.Join(root, providerDir, ownedDir))
-	cleanTarget := filepath.Clean(target)
-	if cleanTarget != ownedRoot && !strings.HasPrefix(cleanTarget, ownedRoot+string(os.PathSeparator)) {
-		return fmt.Errorf(outsideFmt, target)
+// Chime writers inspect the final entry themselves with Lstat.
+func checkChimeParents(sys system, root string, target string, conflictFmt string) error {
+	err := requireContainedPath(sys, root, filepath.Dir(target), rejectLinks)
+	if conflict, ok := errors.AsType[*pathConflictError](err); ok {
+		return fmt.Errorf(conflictFmt, conflict.path)
 	}
-	for _, path := range []string{
-		filepath.Join(root, providerDir),
-		ownedRoot,
-		cleanTarget,
-	} {
-		info, err := sys.Lstat(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf(conflictFmt, path)
-		}
-	}
-	return nil
+	return err
 }
 
 func numericEquals(value any, want int) bool {
@@ -261,7 +243,7 @@ func (t chimeCleanupTarget) checkWritable() error {
 // user-managed symlinks so cleanup can inspect content it must not rewrite.
 // Missing paths and dangling symlinks are reported as not existing so cleanup
 // remains idempotent for disabled providers.
-func existingChimeCleanupTarget(sys System, root string, relPath string) (chimeCleanupTarget, bool, error) {
+func existingChimeCleanupTarget(sys system, root string, relPath string) (chimeCleanupTarget, bool, error) {
 	target := chimeCleanupTarget{path: filepath.Join(root, relPath)}
 	dir := filepath.Dir(target.path)
 	dirInfo, dirLinked, err := statChimeCleanupEntry(sys, dir)
@@ -290,7 +272,7 @@ func existingChimeCleanupTarget(sys System, root string, relPath string) (chimeC
 
 // statChimeCleanupEntry describes path, following a symlink and reporting
 // that it did. A missing path or dangling symlink returns nil info.
-func statChimeCleanupEntry(sys System, path string) (os.FileInfo, bool, error) {
+func statChimeCleanupEntry(sys system, path string) (os.FileInfo, bool, error) {
 	info, err := sys.Lstat(path)
 	linked := err == nil && info.Mode()&os.ModeSymlink != 0
 	if linked {
