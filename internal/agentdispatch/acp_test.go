@@ -350,8 +350,8 @@ func (s *acpFakeServer) serve() {
 }
 
 // dispatch runs command as one fresh ACP dispatch against the server and
-// returns its events once both sides have finished.
-func (s *acpFakeServer) dispatch(t *testing.T, run *dispatchRun, command providerCommand) ([]providerEvent, error) {
+// returns its events once both sides have finished. The run must belong to root.
+func (s *acpFakeServer) dispatch(t *testing.T, root string, run *dispatchRun, command providerCommand) ([]providerEvent, error) {
 	t.Helper()
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW, err := os.Pipe()
@@ -364,7 +364,6 @@ func (s *acpFakeServer) dispatch(t *testing.T, run *dispatchRun, command provide
 		defer func() { _ = stdoutW.Close() }()
 		s.serve()
 	}()
-	root := t.TempDir()
 	command.RunMode, command.UseACP, command.ACP.WorkDir = dispatchModeFresh, true, root
 	var events []providerEvent
 	var pipesForceClosed atomic.Bool
@@ -395,7 +394,8 @@ done`
 func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testing.T) {
 	t.Parallel()
 	t.Run("grok ACP auth, model/effort config, MCP ready check, permission callback, unsupported method error, and usage", func(t *testing.T) {
-		run := newSkillTestRun(t, t.TempDir(), AgentGrok, dispatchModeFresh)
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 		const nonce = "test-nonce-1234"
 		writeTestHandshakeReady(t, run.Dir, "wf", nonce)
 
@@ -420,7 +420,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 				"_meta":      map[string]any{"sessionId": runtimeSessionID, "usage": map[string]any{"inputTokens": 120, "outputTokens": 15}},
 			})
 		}
-		events, err := server.dispatch(t, run, providerCommand{
+		events, err := server.dispatch(t, root, run, providerCommand{
 			Provider: AgentGrok, Model: "grok-4.7-build-fast", Effort: "low", SessionMCPServers: []string{"wf"},
 			ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone, SessionMCPServers: []string{"wf"}, HandshakeNonce: nonce, Authenticate: true},
 		})
@@ -452,7 +452,8 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 	})
 
 	t.Run("fails closed BEFORE session/prompt when session MCP server fails handshake", func(t *testing.T) {
-		run := newSkillTestRun(t, t.TempDir(), AgentAntigravity, dispatchModeFresh)
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		rtDir, err := sessionRuntime.EnsureDir(run.Dir)
 		mustNoErr(t, err)
 		writeTestHandshake(t, rtDir, "broken", map[string]any{
@@ -460,7 +461,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		})
 		server := &acpFakeServer{}
 		server.prompt = server.endTurn
-		_, err = server.dispatch(t, run, providerCommand{
+		_, err = server.dispatch(t, root, run, providerCommand{
 			Provider: AgentAntigravity, SessionMCPServers: []string{"broken"},
 			ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeYOLO, SessionMCPServers: []string{"broken"}},
 		})
@@ -473,7 +474,8 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 	})
 
 	t.Run("fails dispatch when non-session tool call is denied by permission policy", func(t *testing.T) {
-		run := newSkillTestRun(t, t.TempDir(), AgentAntigravity, dispatchModeFresh)
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		var permReply string
 		server := &acpFakeServer{}
 		server.prompt = func(id json.RawMessage) {
@@ -483,7 +485,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 			server.chunk("denied")
 			server.endTurn(id)
 		}
-		_, err := server.dispatch(t, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone}})
+		_, err := server.dispatch(t, root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone}})
 		if !strings.Contains(permReply, `"optionId":"deny"`) {
 			t.Fatalf("expected deny option selected, got %q", permReply)
 		}
@@ -605,10 +607,11 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	}
 
 	// A session MCP server "wf" attached with every other approval off.
-	attached := func(t *testing.T) (*dispatchRun, providerCommand) {
-		run := newSkillTestRun(t, t.TempDir(), AgentAntigravity, dispatchModeFresh)
+	attached := func(t *testing.T) (string, *dispatchRun, providerCommand) {
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		writeTestHandshakeReady(t, run.Dir, "wf", "nonce")
-		return run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{
+		return root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{
 			ApprovalsMode: config.ApprovalModeNone, SessionMCPServers: []string{"wf"}, HandshakeNonce: "nonce",
 		}}
 	}
@@ -616,7 +619,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	// 1. tool_call with array content must decode cleanly and seed toolCallId metadata
 	// for a subsequent session/request_permission that omits name/kind.
 	t.Run("tool_call_array_content_and_metadata_merge", func(t *testing.T) {
-		run, command := attached(t)
+		root, run, command := attached(t)
 		var permReply string
 		server := &acpFakeServer{}
 		server.prompt = func(id json.RawMessage) {
@@ -628,7 +631,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 			server.chunk("merged ok")
 			server.endTurn(id)
 		}
-		_, err := server.dispatch(t, run, command)
+		_, err := server.dispatch(t, root, run, command)
 		if err != nil {
 			t.Fatalf("runACPDispatch failed: %v", err)
 		}
@@ -640,7 +643,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	// 2. When policy allows a tool but provider offers only allow_always (no allow_once),
 	// client must cancel AND fail finishPrompt with an actionable denial error.
 	t.Run("missing_allow_once_fails_dispatch", func(t *testing.T) {
-		run, command := attached(t)
+		root, run, command := attached(t)
 		server := &acpFakeServer{}
 		server.prompt = func(id json.RawMessage) {
 			server.askPermission(56, map[string]any{"kind": "other", "name": "mcp_wf_ping"},
@@ -648,7 +651,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 			server.chunk("completed anyway")
 			server.endTurn(id)
 		}
-		_, err := server.dispatch(t, run, command)
+		_, err := server.dispatch(t, root, run, command)
 		if err == nil || !strings.Contains(err.Error(), "no once-only approval option") {
 			t.Fatalf("expected missing allow_once denial error, got %v", err)
 		}
@@ -656,14 +659,15 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 
 	// 3. Trailing malformed JSON after prompt completion must fail capture instead of returning nil.
 	t.Run("trailing_malformed_frame_fails_drain", func(t *testing.T) {
-		run := newSkillTestRun(t, t.TempDir(), AgentAntigravity, dispatchModeFresh)
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		server := &acpFakeServer{}
 		server.prompt = func(id json.RawMessage) {
 			server.chunk("done")
 			server.endTurn(id)
 			_, _ = server.stdout.WriteString("not-valid-json\n")
 		}
-		_, err := server.dispatch(t, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone}})
+		_, err := server.dispatch(t, root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone}})
 		if err == nil || !strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
 			t.Fatalf("expected trailing malformed JSON-RPC error, got %v", err)
 		}
@@ -1125,12 +1129,13 @@ func TestACPForcedPipeCloseMidFrameAndMalformedFrame(t *testing.T) {
 
 	t.Run("unexpected os.ErrClosed without forced close still emits failure event", func(t *testing.T) {
 		t.Parallel()
-		run := newSkillTestRun(t, t.TempDir(), AgentAntigravity, dispatchModeFresh)
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		server := &acpFakeServer{}
 		// Close the read end without setting pipesForceClosed to simulate an
 		// unexpected os.ErrClosed outside runner forced pipe closure.
 		server.prompt = func(json.RawMessage) { _ = server.clientStdout.Close() }
-		events, err := server.dispatch(t, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{}})
+		events, err := server.dispatch(t, root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{}})
 		if !errors.Is(err, os.ErrClosed) {
 			t.Fatalf("runACPDispatch error = %v, want os.ErrClosed", err)
 		}
