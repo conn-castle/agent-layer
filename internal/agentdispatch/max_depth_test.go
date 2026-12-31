@@ -2,13 +2,11 @@ package agentdispatch
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 )
@@ -38,29 +36,18 @@ func markInvocationTerminalConfirmed(t *testing.T, root string, runID string, ha
 			t.Fatalf("write answer for %s: %v", runID, err)
 		}
 	}
-	now := time.Now().UTC()
-	updated, err := updateRunEvidence(dir, func(r *RunRecord) error {
-		r.State = state
-		r.CompletedAt = &now
-		r.ProviderSessionID = providerSessionID
+	updated := mustUpdateRun(t, root, runID, func(r *RunRecord) {
+		recovery := recoveryRetrySafe
 		if providerSessionID != "" {
-			r.RecoveryState = recoveryResumeRequired
-		} else {
-			r.RecoveryState = recoveryRetrySafe
+			recovery = recoveryResumeRequired
 		}
+		settleRecord(r, state, recovery)
+		r.ProviderSessionID = providerSessionID
 		if state != dispatchStateCompleted {
 			r.TerminalReason = "synthetic " + state
 			r.TerminalExitCode = ExitTargetFailure
 		}
-		r.LaunchFenced = true
-		r.TerminationConfirmed = true
-		r.TerminationConfirmedAt = &now
-		r.TerminationProof = terminationProofPrelaunchNoIntent
-		return nil
 	})
-	if err != nil {
-		t.Fatalf("update run %s: %v", runID, err)
-	}
 	if providerSessionID != "" {
 		if _, err := persistOwnedSession(root, handle, runID, func(s *Session) {
 			s.ProviderSessionID = providerSessionID
@@ -303,10 +290,7 @@ func TestMaxDepthRejectsMalformedInheritedEnv(t *testing.T) {
 				"continue": Continue(ContinueOptions{Root: root, Handle: "tiny-round-relay", Prompt: "Review", Env: env}),
 				"cancel":   Cancel(CancelRequest{Root: root, Handle: "tiny-round-relay", Env: env}),
 			} {
-				var exitErr *ExitError
-				if !errors.As(err, &exitErr) || exitErr.Code != ExitNested {
-					t.Fatalf("%s with %s=%q: got %T (%v), want ExitNested", name, clients.EnvDispatchMaxDepth, value, err, err)
-				}
+				exitErr := requireDispatchExitError(t, err, ExitNested)
 				if !strings.Contains(exitErr.Error(), clients.EnvDispatchMaxDepth) {
 					t.Fatalf("%s error %q did not name %s", name, exitErr.Error(), clients.EnvDispatchMaxDepth)
 				}
@@ -604,13 +588,7 @@ func TestContinueRejectsAtSessionCapBeforeHousekeepingWrites(t *testing.T) {
 
 	// Reserve a continuation and backdate its expiry so housekeeping under the session lock would retire it.
 	reserved := mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &startRes.Handle, Env: []string{}})
-	past := time.Now().UTC().Add(-time.Hour)
-	if _, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
-		r.ReservationExpiresAt = &past
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustUpdateRun(t, root, reserved.InvocationID, markReservationExpired)
 
 	// Caller at depth 1 with no AL_DISPATCH_MAX_DEPTH in env (repo max_depth=3, session.MaxDepth=1):
 	// both plain continue and continue --reservation must fail immediately with ExitNested before

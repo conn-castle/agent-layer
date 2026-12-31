@@ -21,41 +21,22 @@ import (
 func completedConversationForTest(t *testing.T, root string, agent string, providerSessionID string, reservedStart bool) (Session, *dispatchRun) {
 	t.Helper()
 	var run *dispatchRun
-	var err error
-	if reservedStart {
-		expires := time.Now().UTC().Add(24 * time.Hour)
-		run, err = newReservedDispatchRun(root, expires)
-		if err != nil {
-			t.Fatal(err)
-		}
+	if !reservedStart {
+		run = newSkillTestRun(t, root, agent, dispatchModeFresh)
+	} else {
+		var err error
+		run, err = newReservedDispatchRun(root, time.Now().UTC().Add(24*time.Hour))
+		mustNoErr(t, err)
 		run.Record.Agent = agent
 		run.Record.ProviderVersion = supportedProviderVersions[agent]
 		run.Record.LaunchDigest = reservationLaunchClaim
-	} else {
-		run, err = newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
-	session, err := reserveSession(root, run, 30*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(run.Record.AnswerPath, []byte("initial answer\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(run.Record.EventsPath, []byte(`{"type":"complete"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	run.Record.State = dispatchStateCompleted
-	run.Record.RecoveryState = recoveryResumeRequired
-	run.Record.CompletedAt = &now
+	session, err := reserveSession(root, run, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	writeTestFile(t, run.Record.AnswerPath, "initial answer\n", 0o600)
+	writeTestFile(t, run.Record.EventsPath, `{"type":"complete"}`+"\n", 0o600)
+	settleRecord(&run.Record, dispatchStateCompleted, recoveryResumeRequired)
 	run.Record.ProviderSessionID = providerSessionID
-	run.Record.LaunchFenced = true
-	run.Record.TerminationConfirmed = true
-	run.Record.TerminationConfirmedAt = &now
-	run.Record.TerminationProof = terminationProofPrelaunchNoIntent
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session.Agent = agent
 	session.Model = "test-model"
@@ -70,9 +51,68 @@ func completedConversationForTest(t *testing.T, root string, agent string, provi
 	return session, run
 }
 
+// failedConversationForTest creates a conversation whose only invocation failed
+// with confirmed termination.
+func failedConversationForTest(t *testing.T, root, agent, recovery string, exitCode int, providerSessionID string) Session {
+	t.Helper()
+	run := newSkillTestRun(t, root, agent, dispatchModeFresh)
+	session, err := reserveSession(root, run, testDispatchSessionRetention)
+	mustNoErr(t, err)
+	settleRecord(&run.Record, dispatchStateFailed, recovery)
+	run.Record.ProviderSessionID = providerSessionID
+	run.Record.TerminalReason = "simulated failure"
+	run.Record.TerminalExitCode = exitCode
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
+	session.State = sessionStatePending
+	if providerSessionID != "" {
+		session.State = sessionStateDurable
+	}
+	session.ProviderSessionID = providerSessionID
+	session.ActiveRunID = ""
+	session.ActiveClaimKnown = true
+	mustNoErr(t, persistSession(root, session))
+	return session
+}
+
+// crashDuringWorkerLaunch runs launch with a worker launcher that dies after
+// recording a dead launcher, as if the calling process were killed.
+func crashDuringWorkerLaunch(t *testing.T, root string, launch func(workerLauncher) error) {
+	t.Helper()
+	const crash = "process died before launching its worker"
+	defer func() {
+		if got := recover(); got != crash {
+			t.Fatalf("expected simulated worker launch crash, got %v", got)
+		}
+	}()
+	_ = launch(func(_ string, runID string, _ string) (launchedWorker, error) {
+		mustUpdateRun(t, root, runID, markLauncherDead)
+		panic(crash)
+	})
+}
+
 func reserveContinuationInTest(t *testing.T, root string, handle string) Result {
 	t.Helper()
 	return mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &handle})
+}
+
+func testContinueOpts(root, handle, prompt string, launch workerLauncher) ContinueOptions {
+	return ContinueOptions{
+		Root: root, WorkDir: root, Handle: handle, Prompt: prompt, Env: []string{},
+		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launch,
+	}
+}
+
+func testReservedOpts(root, reservation, prompt string, launch workerLauncher) ContinueOptions {
+	opts := testContinueOpts(root, "", prompt, launch)
+	opts.Reservation = &reservation
+	return opts
+}
+
+func testStartOpts(root, reservation, prompt string, launch workerLauncher) StartOptions {
+	return StartOptions{
+		Root: root, WorkDir: root, Agent: AgentCodex, Reservation: &reservation, Prompt: prompt, Env: []string{},
+		LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: launch,
+	}
 }
 
 func fakeWorkerLauncher(launches *atomic.Int32) workerLauncher {
@@ -173,23 +213,16 @@ func TestContinuationReservationNoDisturbanceAndExclusivity(t *testing.T) {
 
 	// Competing ordinary continue is refused without launching anything.
 	var launches atomic.Int32
-	err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Handle: session.Name, Prompt: "competing",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  fakeWorkerLauncher(&launches),
-	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), reserved.InvocationID) {
+	err := Continue(testContinueOpts(root, session.Name, "competing", fakeWorkerLauncher(&launches)))
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	if !strings.Contains(err.Error(), reserved.InvocationID) {
 		t.Fatalf("competing continue = %v, want ExitUnavailable mentioning %s", err, reserved.InvocationID)
 	}
 	if launches.Load() != 0 {
 		t.Fatalf("competing continue launched %d workers", launches.Load())
 	}
 	entries, err := os.ReadDir(dispatchRunPath(root))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, err)
 	if len(entries) != 2 {
 		t.Fatalf("competing continue created run dirs: got %d, want 2", len(entries))
 	}
@@ -208,25 +241,22 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 	ready := make(chan struct{})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	launch := func(handle string, selector string, prompt string) (Result, error) {
+	launch := func(selector string, prompt string) (Result, error) {
 		var stdout bytes.Buffer
-		err := Continue(ContinueOptions{
-			Context: ctx, Root: root, WorkDir: root, Handle: handle, Reservation: &selector, Prompt: prompt,
-			Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			BeforeProvider: func(ctx context.Context, _ string) (func(), error) {
-				if arrived.Add(1) == concurrent {
-					close(ready)
-				}
-				select {
-				case <-ready:
-					return func() {}, nil
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			},
-			launchWorker: launcher,
-		})
+		opts := testReservedOpts(root, selector, prompt, launcher)
+		opts.Context, opts.Stdout = ctx, &stdout
+		opts.BeforeProvider = func(ctx context.Context, _ string) (func(), error) {
+			if arrived.Add(1) == concurrent {
+				close(ready)
+			}
+			select {
+			case <-ready:
+				return func() {}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		err := Continue(opts)
 		var res Result
 		if err == nil {
 			if decErr := json.Unmarshal(stdout.Bytes(), &res); decErr != nil {
@@ -244,7 +274,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = launch("", reserved.InvocationID, "Follow-up prompt")
+			results[i], errs[i] = launch(reserved.InvocationID, "Follow-up prompt")
 		}()
 	}
 	wg.Wait()
@@ -258,10 +288,7 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 			}
 			continue
 		}
-		var exitErr *ExitError
-		if !errors.As(errs[i], &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-			t.Fatalf("loser %d error = %v, want exit %d", i, errs[i], ExitReservationAlreadyStarted)
-		}
+		requireDispatchExitCode(t, errs[i], ExitReservationAlreadyStarted)
 		already++
 	}
 	if started != 1 || already != concurrent-1 || launches.Load() != 1 {
@@ -275,59 +302,23 @@ func TestContinuationReservationLaunchesAtMostOnceAndSurvivesMoveOn(t *testing.T
 	}
 
 	// Complete the reserved continuation, then move the conversation on to a third invocation.
-	now := time.Now().UTC()
-	if err := os.WriteFile(filepath.Join(filepathForRun(root, reserved.InvocationID), "result.md"), []byte("second answer\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	completed, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
-		r.State = dispatchStateCompleted
-		r.RecoveryState = recoveryResumeRequired
-		r.CompletedAt = &now
-		r.LaunchFenced = true
-		r.TerminationConfirmed = true
-		r.TerminationConfirmedAt = &now
-		r.TerminationProof = terminationProofPrelaunchNoIntent
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := releaseConversation(root, completed); err != nil {
-		t.Fatal(err)
-	}
+	markInvocationTerminalConfirmed(t, root, reserved.InvocationID, session.Name, dispatchStateCompleted, "provider-sess-3")
 
 	// Start a third invocation via ordinary continue so the conversation has moved on.
-	var thirdBuf bytes.Buffer
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Handle: session.Name, Prompt: "Third turn",
-		Stdout: &thirdBuf, Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  launcher,
-	}); err != nil {
-		t.Fatalf("third continue failed: %v", err)
-	}
+	mustContinue(t, testContinueOpts(root, session.Name, "Third turn", launcher))
 	if launches.Load() != 2 {
 		t.Fatalf("launches after third turn = %d, want 2", launches.Load())
 	}
 
 	// Replaying the earlier continuation reservation after move-on still reports already started.
-	_, err = launch("", reserved.InvocationID, "Replay after move-on")
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted || !strings.Contains(err.Error(), "already started") {
+	_, err := launch(reserved.InvocationID, "Replay after move-on")
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
+	if !strings.Contains(err.Error(), "already started") {
 		t.Fatalf("replay after move-on = %v, want exit %d", err, ExitReservationAlreadyStarted)
 	}
 
 	// Replaying the original start reservation still reports already started.
-	startHandle := session.Name
-	err = Start(StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Replay start", Reservation: &startHandle,
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  launcher,
-	})
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-		t.Fatalf("start reservation replay after reserved continuation = %v, want exit %d", err, ExitReservationAlreadyStarted)
-	}
+	requireDispatchExitCode(t, Start(testStartOpts(root, session.Name, "Replay start", launcher)), ExitReservationAlreadyStarted)
 	if launches.Load() != 2 {
 		t.Fatalf("replays launched extra workers: got %d, want 2", launches.Load())
 	}
@@ -340,28 +331,11 @@ func TestPlainStartConversationUnaffectedByContinuationReservation(t *testing.T)
 	reserved := reserveContinuationInTest(t, root, session.Name)
 
 	var launches atomic.Int32
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Follow up",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  fakeWorkerLauncher(&launches),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustContinue(t, testReservedOpts(root, reserved.InvocationID, "Follow up", fakeWorkerLauncher(&launches)))
 
 	// start --reservation on a plain-started conversation must still report NotFound (80),
 	// never mistaking the continuation reservation for a start reservation.
-	handle := session.Name
-	err := Start(StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Replay start", Reservation: &handle,
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  fakeWorkerLauncher(&launches),
-	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationNotFound {
-		t.Fatalf("start --reservation on plain-started conversation = %v, want exit %d", err, ExitReservationNotFound)
-	}
+	requireDispatchExitCode(t, Start(testStartOpts(root, session.Name, "Replay start", fakeWorkerLauncher(&launches))), ExitReservationNotFound)
 	if launches.Load() != 1 {
 		t.Fatalf("launches = %d, want 1", launches.Load())
 	}
@@ -387,72 +361,35 @@ func TestContinuationReservationCancelAndExpiryReturnToContinuable(t *testing.T)
 					t.Fatalf("cancel result = %#v", cancelled)
 				}
 			default:
-				if _, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
-					past := time.Now().UTC().Add(-time.Minute)
-					r.ReservationExpiresAt = &past
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
+				mustUpdateRun(t, root, reserved.InvocationID, markReservationExpired)
 				if mode == "expire_via_cancel" {
-					if err := Cancel(CancelRequest{Root: root, InvocationID: reserved.InvocationID}); err != nil {
-						t.Fatal(err)
-					}
+					mustCancel(t, CancelRequest{Root: root, InvocationID: reserved.InvocationID})
 				}
 				if mode == "expire_via_reserve" {
 					fresh := reserveContinuationInTest(t, root, session.Name)
 					if fresh.InvocationID == reserved.InvocationID {
 						t.Fatalf("reserve after expiry reused expired reservation %s", reserved.InvocationID)
 					}
-					if err := Cancel(CancelRequest{Root: root, InvocationID: fresh.InvocationID}); err != nil {
-						t.Fatal(err)
-					}
+					mustCancel(t, CancelRequest{Root: root, InvocationID: fresh.InvocationID})
 				}
 			}
 
 			// Launching the retired continuation reservation fails with the exact expected code.
-			err := Continue(ContinueOptions{
-				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Should not launch",
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker:  launcher,
-			})
-			var exitErr *ExitError
-			if !errors.As(err, &exitErr) || exitErr.Code != wantCode {
-				t.Fatalf("continue retired reservation = %v, want exit %d", err, wantCode)
-			}
+			requireDispatchExitCode(t, Continue(testReservedOpts(root, reserved.InvocationID, "Should not launch", launcher)), wantCode)
 			if launches.Load() != 0 {
 				t.Fatalf("retired reservation launched %d workers", launches.Load())
 			}
 
 			// Start reservation replay still reports already started.
-			startHandle := session.Name
-			err = Start(StartOptions{
-				Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Replay start", Reservation: &startHandle,
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker:  launcher,
-			})
-			if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-				t.Fatalf("start reservation replay = %v, want exit %d", err, ExitReservationAlreadyStarted)
-			}
+			requireDispatchExitCode(t, Start(testStartOpts(root, session.Name, "Replay start", launcher)), ExitReservationAlreadyStarted)
 
 			// Conversation is continuable again: both fresh reserve and ordinary continue work.
 			fresh := reserveContinuationInTest(t, root, session.Name)
 			if fresh.InvocationID == reserved.InvocationID || fresh.State != dispatchStateReserved {
 				t.Fatalf("fresh continuation reservation = %#v, want new ID distinct from %s", fresh, reserved.InvocationID)
 			}
-			if err := Cancel(CancelRequest{Root: root, InvocationID: fresh.InvocationID}); err != nil {
-				t.Fatal(err)
-			}
-			if err := Continue(ContinueOptions{
-				Root: root, WorkDir: root, Handle: session.Name, Prompt: "Ordinary continue works",
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker:  launcher,
-			}); err != nil {
-				t.Fatalf("ordinary continue after retirement failed: %v", err)
-			}
+			mustCancel(t, CancelRequest{Root: root, InvocationID: fresh.InvocationID})
+			mustContinue(t, testContinueOpts(root, session.Name, "Ordinary continue works", launcher))
 			if launches.Load() != 1 {
 				t.Fatalf("launches = %d, want 1", launches.Load())
 			}
@@ -467,44 +404,17 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		session, _ := completedConversationForTest(t, root, AgentCodex, "provider-sess-crash2", false)
 		reserved := reserveContinuationInTest(t, root, session.Name)
 
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Fatal("interrupted continue did not reach worker launch")
-				}
-			}()
-			_ = Continue(ContinueOptions{
-				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Crash mid-launch",
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker: func(_ string, runID string, _ string) (launchedWorker, error) {
-					rec := mustLoadRun(t, root, runID)
-					rec.LauncherPID = 99999999
-					rec.LauncherStartIdentity = "gone"
-					mustNoErr(t, writeRunRecord(filepathForRun(root, runID), &rec))
-					panic("continue process died before spawning worker")
-				},
-			})
-		}()
+		crashDuringWorkerLaunch(t, root, func(launch workerLauncher) error {
+			return Continue(testReservedOpts(root, reserved.InvocationID, "Crash mid-launch", launch))
+		})
 
 		// Replaying the same reservation never relaunches.
-		err := Continue(ContinueOptions{
-			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			launchWorker:  refuseWorkerLaunch(t, "replayed interrupted continuation reservation launched a worker"),
-		})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-			t.Fatalf("replay after crash = %v, want exit %d", err, ExitReservationAlreadyStarted)
-		}
+		retry := testReservedOpts(root, reserved.InvocationID, "Retry", refuseWorkerLaunch(t, "replay launched a worker"))
+		requireDispatchExitCode(t, Continue(retry), ExitReservationAlreadyStarted)
 
 		// Wait reconciles the interrupted invocation to failed and releases the active claim.
 		var waited bytes.Buffer
-		err = Wait(WaitRequest{Root: root, InvocationID: reserved.InvocationID, Stdout: &waited, Timeout: 2 * time.Second})
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitTargetFailure {
-			t.Fatalf("wait after crash = %v, want exit %d", err, ExitTargetFailure)
-		}
+		requireDispatchExitCode(t, Wait(WaitRequest{Root: root, InvocationID: reserved.InvocationID, Stdout: &waited, Timeout: 2 * time.Second}), ExitTargetFailure)
 		var result Result
 		if err := json.Unmarshal(waited.Bytes(), &result); err != nil || result.State != dispatchStateFailed || !result.TerminationConfirmed {
 			t.Fatalf("wait output after crash = %q, err=%v", waited.String(), err)
@@ -516,14 +426,7 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 			t.Fatalf("next reservation reused failed ID %s", reserved.InvocationID)
 		}
 		var launches atomic.Int32
-		if err := Continue(ContinueOptions{
-			Root: root, WorkDir: root, Reservation: &next.InvocationID, Prompt: "Next turn",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			launchWorker:  fakeWorkerLauncher(&launches),
-		}); err != nil {
-			t.Fatalf("continue after crash recovery failed: %v", err)
-		}
+		mustContinue(t, testReservedOpts(root, next.InvocationID, "Next turn", fakeWorkerLauncher(&launches)))
 		if launches.Load() != 1 {
 			t.Fatalf("launches = %d, want 1", launches.Load())
 		}
@@ -535,27 +438,15 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		reserved := reserveContinuationInTest(t, root, session.Name)
 
 		// Simulate crash after updating the run record to pending/claimed, before updating session.json.
-		if _, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
+		mustUpdateRun(t, root, reserved.InvocationID, func(r *RunRecord) {
 			r.LaunchDigest = reservationLaunchClaim
 			r.State = dispatchStatePending
-			r.LauncherPID = 99999999
-			r.LauncherStartIdentity = "gone"
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+			markLauncherDead(r)
+		})
 
 		// Replay never relaunches.
-		err := Continue(ContinueOptions{
-			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			launchWorker:  refuseWorkerLaunch(t, "replayed interrupted continuation reservation launched a worker"),
-		})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-			t.Fatalf("replay after crash window 1 = %v, want exit %d", err, ExitReservationAlreadyStarted)
-		}
+		retry := testReservedOpts(root, reserved.InvocationID, "Retry", refuseWorkerLaunch(t, "replay launched a worker"))
+		requireDispatchExitCode(t, Continue(retry), ExitReservationAlreadyStarted)
 
 		// Even without calling wait first, reserving a new continuation reconciles the orphan to failed
 		// and lets the conversation continue cleanly.
@@ -575,28 +466,17 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 	t.Run("running_and_unconfirmed_rejected", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
 		run, session := newWaitTestRun(t, root)
-		handle := session.Name
-		err := Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
-			t.Fatalf("reserve on running conversation = %v, want ExitUnavailable", err)
-		}
+		requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitUnavailable)
 
 		// Terminal but unconfirmed is also rejected.
 		now := time.Now().UTC()
-		if _, err := updateRunEvidence(run.Dir, func(r *RunRecord) error {
+		mustUpdateRun(t, root, run.Record.ID, func(r *RunRecord) {
 			r.State = dispatchStateCancelled
 			r.CompletedAt = &now
 			r.TerminalReason = terminalReasonCancelledByCaller
 			r.TerminalExitCode = ExitTargetFailure
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		err = Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
-			t.Fatalf("reserve on unconfirmed cancelled conversation = %v, want ExitUnavailable", err)
-		}
+		})
+		requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitUnavailable)
 		record, err := loadRunRecord(root, run.Record.ID)
 		if err != nil || record.TerminationConfirmed || record.LaunchFenced {
 			t.Fatalf("continue implicitly fenced unconfirmed cancellation: %#v, %v", record, err)
@@ -606,12 +486,7 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 	t.Run("unstarted_start_reservation_rejected", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
 		startRes := reserveInTest(t, root)
-		handle := startRes.Handle
-		err := Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationNeverStarted {
-			t.Fatalf("reserve --continue on unstarted start reservation = %v, want ExitReservationNeverStarted", err)
-		}
+		requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &startRes.Handle}), ExitReservationNeverStarted)
 	})
 
 	t.Run("rechecked_at_launch_without_claiming", func(t *testing.T) {
@@ -620,19 +495,9 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 		reserved := reserveContinuationInTest(t, root, session.Name)
 
 		// Remove the completed answer so the conversation is no longer eligible at launch.
-		if err := os.Remove(firstRun.Record.AnswerPath); err != nil {
-			t.Fatal(err)
-		}
-		err := Continue(ContinueOptions{
-			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Should fail eligibility",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			launchWorker:  refuseWorkerLaunch(t, "ineligible continuation launched a worker"),
-		})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitConfig {
-			t.Fatalf("launch after missing result = %v, want ExitConfig", err)
-		}
+		mustNoErr(t, os.Remove(firstRun.Record.AnswerPath))
+		opts := testReservedOpts(root, reserved.InvocationID, "Should fail eligibility", refuseWorkerLaunch(t, "ineligible continuation launched a worker"))
+		requireDispatchExitCode(t, Continue(opts), ExitConfig)
 		// Reservation must remain unstarted/reserved because eligibility failed before claim.
 		rec := mustLoadRun(t, root, reserved.InvocationID)
 		if rec.State != dispatchStateReserved || rec.LaunchDigest != "" {
@@ -651,65 +516,13 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 
 	t.Run("failed_without_provider_session_and_unknown_acceptance_rejected", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		session, err := reserveSession(root, run, 30*24*time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		now := time.Now().UTC()
-		run.Record.State = dispatchStateFailed
-		run.Record.RecoveryState = recoveryAcceptanceUnknown
-		run.Record.CompletedAt = &now
-		run.Record.TerminalReason = "network failure"
-		run.Record.TerminalExitCode = ExitTargetFailure
-		run.Record.LaunchFenced = true
-		run.Record.TerminationConfirmed = true
-		run.Record.TerminationConfirmedAt = &now
-		run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-		session.State = sessionStatePending
-		session.ProviderSessionID = ""
-		session.ActiveRunID = ""
-		session.ActiveClaimKnown = true
-		mustNoErr(t, persistSession(root, session))
-		handle := session.Name
-		err = Reserve(ReserveOptions{Root: root, ContinueHandle: &handle})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitContinuationAcceptanceUnknown {
-			t.Fatalf("reserve on unknown-acceptance conversation = %v, want ExitContinuationAcceptanceUnknown", err)
-		}
+		session := failedConversationForTest(t, root, AgentCodex, recoveryAcceptanceUnknown, ExitTargetFailure, "")
+		requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &session.Name}), ExitContinuationAcceptanceUnknown)
 	})
 
 	t.Run("failed_with_provider_session_eligible", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
-		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		session, err := reserveSession(root, run, 30*24*time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		now := time.Now().UTC()
-		run.Record.State = dispatchStateFailed
-		run.Record.RecoveryState = recoveryAcceptanceUnknown
-		run.Record.CompletedAt = &now
-		run.Record.ProviderSessionID = "provider-sess-failed"
-		run.Record.TerminalReason = "provider error"
-		run.Record.TerminalExitCode = ExitTargetFailure
-		run.Record.LaunchFenced = true
-		run.Record.TerminationConfirmed = true
-		run.Record.TerminationConfirmedAt = &now
-		run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-		session.State = sessionStateDurable
-		session.ProviderSessionID = "provider-sess-failed"
-		session.ActiveRunID = ""
-		session.ActiveClaimKnown = true
-		mustNoErr(t, persistSession(root, session))
+		session := failedConversationForTest(t, root, AgentCodex, recoveryAcceptanceUnknown, ExitTargetFailure, "provider-sess-failed")
 		reserved := reserveContinuationInTest(t, root, session.Name)
 		if reserved.State != dispatchStateReserved || reserved.Handle != session.Name {
 			t.Fatalf("reserve on failed conversation with provider session = %#v", reserved)
@@ -720,41 +533,10 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 func TestContinuationReservationRetrySafeFreshMode(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := reserveSession(root, run, 30*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	run.Record.State = dispatchStateFailed
-	run.Record.RecoveryState = recoveryRetrySafe
-	run.Record.CompletedAt = &now
-	run.Record.TerminalReason = "pre-start failure"
-	run.Record.TerminalExitCode = ExitUnavailable
-	run.Record.LaunchFenced = true
-	run.Record.TerminationConfirmed = true
-	run.Record.TerminationConfirmedAt = &now
-	run.Record.TerminationProof = terminationProofPrelaunchNoIntent
-	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
-	session.State = sessionStatePending
-	session.ProviderSessionID = ""
-	session.ActiveRunID = ""
-	session.ActiveClaimKnown = true
-	mustNoErr(t, persistSession(root, session))
-
+	session := failedConversationForTest(t, root, AgentCodex, recoveryRetrySafe, ExitUnavailable, "")
 	reserved := reserveContinuationInTest(t, root, session.Name)
 	var launches atomic.Int32
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry fresh",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  fakeWorkerLauncher(&launches),
-	}); err != nil {
-		t.Fatalf("continue retry-safe reservation failed: %v", err)
-	}
+	mustContinue(t, testReservedOpts(root, reserved.InvocationID, "Retry fresh", fakeWorkerLauncher(&launches)))
 	req := mustLoadWorkerRequest(t, root, reserved.InvocationID)
 	if req.Mode != dispatchModeFresh || launches.Load() != 1 {
 		t.Fatalf("retry-safe continuation request = %#v, launches=%d, want fresh mode", req, launches.Load())
@@ -785,30 +567,17 @@ func TestContinuationReservationRejectsInvalidSelectorsAndMismatchedHandle(t *te
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			selector := tc.selector
-			err := Continue(ContinueOptions{
-				Root: root, WorkDir: root, Handle: tc.handle, Reservation: &selector, Prompt: "Work",
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker:  refuseWorkerLaunch(t, "invalid selector launched a worker"),
-			})
-			var exitErr *ExitError
-			if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationNotFound {
-				t.Fatalf("continue --reservation %q (handle=%q) = %v, want exit %d", tc.selector, tc.handle, err, ExitReservationNotFound)
-			}
+			opts := testReservedOpts(root, tc.selector, "Work", refuseWorkerLaunch(t, "invalid selector launched a worker"))
+			opts.Handle = tc.handle
+			requireDispatchExitCode(t, Continue(opts), ExitReservationNotFound)
 		})
 	}
 
 	// Matching handle + reservation ID succeeds.
 	var launches atomic.Int32
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Handle: session1.Name, Reservation: &contRes.InvocationID, Prompt: "Matching handle",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  fakeWorkerLauncher(&launches),
-	}); err != nil {
-		t.Fatalf("continue with matching handle + reservation failed: %v", err)
-	}
+	opts := testReservedOpts(root, contRes.InvocationID, "Matching handle", fakeWorkerLauncher(&launches))
+	opts.Handle = session1.Name
+	mustContinue(t, opts)
 	if launches.Load() != 1 {
 		t.Fatalf("launches = %d, want 1", launches.Load())
 	}
@@ -882,18 +651,8 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 		t.Run(tc.agent, func(t *testing.T) {
 			t.Parallel()
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
-			rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test config path.
-			if err != nil {
-				t.Fatal(err)
-			}
-			enabledCfg := strings.Replace(
-				strings.Replace(string(rawCfg), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true\nlocal_config_dir = true", 1),
-				"[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true", 1,
-			)
-			if err := os.WriteFile(cfgPath, []byte(enabledCfg), 0o600); err != nil { // #nosec G703 -- test config path.
-				t.Fatal(err)
-			}
+			replaceDispatchConfigText(t, root, "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true\nlocal_config_dir = true")
+			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
 			providerSessionID := "sess-" + tc.agent + "-1"
 			session, firstRun := completedConversationForTest(t, root, tc.agent, providerSessionID, true)
 			reserved := reserveContinuationInTest(t, root, session.Name)
@@ -902,17 +661,9 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 			}
 
 			var launches atomic.Int32
-			var stdout bytes.Buffer
-			if err := Continue(ContinueOptions{
-				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Continue " + tc.agent,
-				Stdout: &stdout, Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: func(string, string) (string, error) {
-					return tc.version, nil
-				},
-				launchWorker: fakeWorkerLauncher(&launches),
-			}); err != nil {
-				t.Fatalf("%s continue --reservation failed: %v", tc.agent, err)
-			}
+			opts := testReservedOpts(root, reserved.InvocationID, "Continue "+tc.agent, fakeWorkerLauncher(&launches))
+			opts.VersionLookup = func(string, string) (string, error) { return tc.version, nil }
+			mustContinue(t, opts)
 			if launches.Load() != 1 {
 				t.Fatalf("%s launches = %d, want 1", tc.agent, launches.Load())
 			}
@@ -933,21 +684,14 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 			// Verify Muse recovery baseline accepts an interrupted reserved continuation
 			// reconciled through the real orphan reconciliation path.
 			if tc.agent == AgentMuse {
-				if _, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
+				rec := mustUpdateRun(t, root, reserved.InvocationID, func(r *RunRecord) {
 					r.State = dispatchStatePending
 					r.SupervisorPID = 0
 					r.SupervisorStartIdentity = ""
-					r.LauncherPID = 99999999
-					r.LauncherStartIdentity = "gone"
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				rec := mustLoadRun(t, root, reserved.InvocationID)
+					markLauncherDead(r)
+				})
 				reconciled, err := tryReconcileOrphan(root, rec)
-				if err != nil {
-					t.Fatal(err)
-				}
+				mustNoErr(t, err)
 				if reconciled.State != dispatchStateFailed || !reconciled.TerminationConfirmed {
 					t.Fatalf("reconciled muse continuation = %#v", reconciled)
 				}
@@ -977,10 +721,7 @@ func TestCancelledWorkerCannotClobberNewerContinuationReservation(t *testing.T) 
 	_, err := persistOwnedSession(root, session.Name, firstRun.Record.ID, func(s *Session) {
 		s.Model = "stale-worker-model"
 	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable {
-		t.Fatalf("stale worker persistOwnedSession = %v, want ExitUnavailable", err)
-	}
+	requireDispatchExitCode(t, err, ExitUnavailable)
 	reloaded := mustLoadSession(t, root, session.Name)
 	if reloaded.ContinuationReservationID != reserved.InvocationID || reloaded.Model != "test-model" {
 		t.Fatalf("stale worker clobbered session: %#v", reloaded)
@@ -1002,40 +743,9 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			agent := tc.agent
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			firstRun, err := newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchModeFresh)
-			if err != nil {
-				t.Fatal(err)
-			}
-			session, err := reserveSession(root, firstRun, 30*24*time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			now := time.Now().UTC()
-			firstRun.Record.State = dispatchStateFailed
-			firstRun.Record.RecoveryState = recoveryRetrySafe
-			firstRun.Record.CompletedAt = &now
-			firstRun.Record.TerminalReason = "pre-start error"
-			firstRun.Record.TerminalExitCode = ExitUnavailable
-			firstRun.Record.LaunchFenced = true
-			firstRun.Record.TerminationConfirmed = true
-			firstRun.Record.TerminationConfirmedAt = &now
-			firstRun.Record.TerminationProof = terminationProofPrelaunchNoIntent
-			mustNoErr(t, writeRunRecord(firstRun.Dir, &firstRun.Record))
-			session.State = sessionStatePending
-			session.ProviderSessionID = ""
-			session.ActiveRunID = ""
-			session.ActiveClaimKnown = true
-			mustNoErr(t, persistSession(root, session))
-
+			session := failedConversationForTest(t, root, agent, recoveryRetrySafe, ExitUnavailable, "")
 			reserved := reserveContinuationInTest(t, root, session.Name)
-			if err := Continue(ContinueOptions{
-				Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Retry fresh",
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker:  fakeWorkerLauncher(nil),
-			}); err != nil {
-				t.Fatal(err)
-			}
+			mustContinue(t, testReservedOpts(root, reserved.InvocationID, "Retry fresh", fakeWorkerLauncher(nil)))
 
 			// Claude assigns a provisional ID before publishing launch intent.
 			if agent == AgentClaude {
@@ -1048,15 +758,12 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 			}
 			switch {
 			case tc.terminalState == dispatchStateFailed:
-				if _, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
+				mustUpdateRun(t, root, reserved.InvocationID, func(r *RunRecord) {
 					r.SupervisorPID = 99999999
 					r.SupervisorStartIdentity = "gone"
 					r.LauncherPID = 99999998
 					r.LauncherStartIdentity = "gone"
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
+				})
 			case tc.skipCancellationCleanup:
 				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil); err != nil {
 					t.Fatal(err)
@@ -1065,9 +772,7 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 					t.Fatal(err)
 				}
 			default:
-				if err := Cancel(CancelRequest{Root: root, InvocationID: reserved.InvocationID}); err != nil {
-					t.Fatal(err)
-				}
+				mustCancel(t, CancelRequest{Root: root, InvocationID: reserved.InvocationID})
 				mapping, err := loadSession(root, session.Name)
 				if err != nil || mapping.ProviderSessionID != "" || mapping.State != sessionStatePending || mapping.ActiveRunID != "" {
 					t.Fatalf("cancel left provisional identity or ownership: %#v, %v", mapping, err)
@@ -1118,21 +823,9 @@ func TestContinuationReservationPostSessionClaimCrashContinuableWithoutWait(t *t
 	session, _ := completedConversationForTest(t, root, AgentCodex, "provider-sess-nowait", false)
 	reserved := reserveContinuationInTest(t, root, session.Name)
 
-	func() {
-		defer func() { _ = recover() }()
-		_ = Continue(ContinueOptions{
-			Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Crash",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			launchWorker: func(_ string, runID string, _ string) (launchedWorker, error) {
-				rec := mustLoadRun(t, root, runID)
-				rec.LauncherPID = 99999999
-				rec.LauncherStartIdentity = "gone"
-				mustNoErr(t, writeRunRecord(filepathForRun(root, runID), &rec))
-				panic("crash before worker launch")
-			},
-		})
-	}()
+	crashDuringWorkerLaunch(t, root, func(launch workerLauncher) error {
+		return Continue(testReservedOpts(root, reserved.InvocationID, "Crash", launch))
+	})
 
 	// Immediately calling reserve --continue without calling wait first reconciles
 	// the dead post-session-claim run and returns a fresh reservation.
@@ -1177,10 +870,7 @@ func TestContinuationSlotRejectsForeignOrWrongKindInvocation(t *testing.T) {
 				other, _ := completedConversationForTest(t, root, AgentCodex, "other", false)
 				wrongID = reserveContinuationInTest(t, root, other.Name).InvocationID
 			case "ordinary continuation":
-				run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeResume)
-				if err != nil {
-					t.Fatal(err)
-				}
+				run := newSkillTestRun(t, root, AgentCodex, dispatchModeResume)
 				run.Record.Name = session.Name
 				run.Record.PreviousRunID = initial.Record.ID
 				mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
@@ -1392,14 +1082,9 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			run, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
-			if err != nil {
-				t.Fatal(err)
-			}
+			run := newSkillTestRun(t, root, AgentClaude, dispatchModeFresh)
 			session, err := reserveSession(root, run, testDispatchSessionRetention)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, err)
 			session.State = sessionStateDurable
 			session.ProviderSessionID = "provisional-id"
 			mustNoErr(t, persistSession(root, session))
@@ -1417,12 +1102,7 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			// For ordinary continue, simulate a crash after the terminal
 			// write but before recording confirmation of the fenced run.
-			opts := ContinueOptions{
-				Root: root, WorkDir: root, Handle: session.Name, Prompt: "Retry without provider ID",
-				Env: []string{}, LookPath: alwaysFound,
-				VersionLookup: supportedVersionsLookup,
-				launchWorker:  fakeWorkerLauncher(nil),
-			}
+			opts := testContinueOpts(root, session.Name, "Retry without provider ID", fakeWorkerLauncher(nil))
 			if reserved {
 				reservation := reserveContinuationInTest(t, root, session.Name)
 				opts.Reservation = &reservation.InvocationID
@@ -1448,12 +1128,9 @@ func TestContinuationReservationExpiresDuringClaimPreparation(t *testing.T) {
 	reserved := reserveContinuationInTest(t, root, session.Name)
 	synctest.Test(t, func(t *testing.T) {
 		deadline := time.Now().UTC().Add(time.Second)
-		if _, err := updateRunEvidence(filepathForRun(root, reserved.InvocationID), func(r *RunRecord) error {
+		mustUpdateRun(t, root, reserved.InvocationID, func(r *RunRecord) {
 			r.ReservationExpiresAt = &deadline
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		record, _, claimed, err := claimContinuationReservationWithMaxDepth(t.Context(), root, session.Name, reserved.InvocationID, 0, 0, func(r *RunRecord, _ Session, _ RunRecord) {
 			time.Sleep(time.Until(deadline))
 			r.ProviderVersion = "launch metadata"
@@ -1510,35 +1187,21 @@ func TestContinuationReservationReplayWithDeletedPromptFileReportsStatus(t *test
 	reserved := reserveContinuationInTest(t, root, session.Name)
 
 	missingPromptFile := filepath.Join(t.TempDir(), "deleted-prompt.txt")
-	if err := Cancel(CancelRequest{Root: root, InvocationID: reserved.InvocationID}); err != nil {
-		t.Fatal(err)
-	}
+	mustCancel(t, CancelRequest{Root: root, InvocationID: reserved.InvocationID})
 	err := Continue(ContinueOptions{
 		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, PromptFile: missingPromptFile,
 		Env: []string{}, LookPath: alwaysFound,
 	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationCancelled {
-		t.Fatalf("cancelled replay with missing prompt file = %v, want exit %d", err, ExitReservationCancelled)
-	}
+	requireDispatchExitCode(t, err, ExitReservationCancelled)
 
 	// Same for already started.
 	reserved2 := reserveContinuationInTest(t, root, session.Name)
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Reservation: &reserved2.InvocationID, Prompt: "Launch once",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker:  fakeWorkerLauncher(nil),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	mustContinue(t, testReservedOpts(root, reserved2.InvocationID, "Launch once", fakeWorkerLauncher(nil)))
 	err = Continue(ContinueOptions{
 		Root: root, WorkDir: root, Reservation: &reserved2.InvocationID, PromptFile: missingPromptFile,
 		Env: []string{}, LookPath: alwaysFound,
 	})
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-		t.Fatalf("already-started replay with missing prompt file = %v, want exit %d", err, ExitReservationAlreadyStarted)
-	}
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
 }
 
 func TestCancelContinuationReservationPreservesAgedConversation(t *testing.T) {
@@ -1554,12 +1217,8 @@ func TestCancelContinuationReservationPreservesAgedConversation(t *testing.T) {
 	loaded.LastUsedAt = old
 	mustNoErr(t, persistSession(root, loaded))
 
-	if err := Cancel(CancelRequest{Root: root, InvocationID: reserved.InvocationID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := pruneDispatchEvidence(root, time.Now(), 24*time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	mustCancel(t, CancelRequest{Root: root, InvocationID: reserved.InvocationID})
+	mustNoErr(t, pruneDispatchEvidence(root, time.Now(), 24*time.Hour))
 	fresh := reserveContinuationInTest(t, root, session.Name)
 	if fresh.InvocationID == reserved.InvocationID || fresh.Handle != session.Name {
 		t.Fatalf("reserve after cancelling aged conversation = %#v", fresh)
@@ -1572,14 +1231,9 @@ func TestContinuationReservationFailBeforePublicationRollsBackAndBlocksReplay(t 
 	session, firstRun := completedConversationForTest(t, root, AgentCodex, "provider-sess-failpub", false)
 	reserved := reserveContinuationInTest(t, root, session.Name)
 
-	err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Fail launcher",
-		Env: []string{}, LookPath: alwaysFound,
-		VersionLookup: supportedVersionsLookup,
-		launchWorker: func(string, string, string) (launchedWorker, error) {
-			return launchedWorker{}, errors.New("boom launcher")
-		},
-	})
+	err := Continue(testReservedOpts(root, reserved.InvocationID, "Fail launcher", func(string, string, string) (launchedWorker, error) {
+		return launchedWorker{}, errors.New("boom launcher")
+	}))
 	if err == nil {
 		t.Fatal("expected launcher failure")
 	}
@@ -1593,10 +1247,7 @@ func TestContinuationReservationFailBeforePublicationRollsBackAndBlocksReplay(t 
 		Root: root, WorkDir: root, Reservation: &reserved.InvocationID, Prompt: "Replay",
 		Env: []string{}, LookPath: alwaysFound,
 	})
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != ExitReservationAlreadyStarted {
-		t.Fatalf("replay after failBeforePublication = %v, want exit %d", err, ExitReservationAlreadyStarted)
-	}
+	requireDispatchExitCode(t, err, ExitReservationAlreadyStarted)
 	// Conversation stays continuable.
 	next := reserveContinuationInTest(t, root, session.Name)
 	if next.InvocationID == reserved.InvocationID {
@@ -1610,19 +1261,15 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
 		session, firstRun := completedConversationForTest(t, root, AgentCodex, "provider-sess-race1", false)
 		var reserved Result
-		err := Continue(ContinueOptions{
-			Root: root, WorkDir: root, Handle: session.Name, Prompt: "Ordinary",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			BeforeProvider: func(context.Context, string) (func(), error) {
-				// Simulate a continuation reservation landing after pre-check and before claimConversationWithMaxDepth.
-				reserved = reserveContinuationInTest(t, root, session.Name)
-				return func() {}, nil
-			},
-			launchWorker: refuseWorkerLaunch(t, "ordinary continue launched despite mid-prep reservation"),
-		})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), reserved.InvocationID) {
+		opts := testContinueOpts(root, session.Name, "Ordinary", refuseWorkerLaunch(t, "ordinary continue launched despite mid-prep reservation"))
+		opts.BeforeProvider = func(context.Context, string) (func(), error) {
+			// Simulate a continuation reservation landing after pre-check and before claimConversationWithMaxDepth.
+			reserved = reserveContinuationInTest(t, root, session.Name)
+			return func() {}, nil
+		}
+		err := Continue(opts)
+		requireDispatchExitCode(t, err, ExitUnavailable)
+		if !strings.Contains(err.Error(), reserved.InvocationID) {
 			t.Fatalf("ordinary continue racing reserve = %v, want ExitUnavailable mentioning %s", err, reserved.InvocationID)
 		}
 		reloaded := mustLoadSession(t, root, session.Name)
@@ -1634,47 +1281,17 @@ func TestOrdinaryContinueRejectsStalePredecessorAndMidPrepReservation(t *testing
 	t.Run("stale_predecessor", func(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{})
 		session, _ := completedConversationForTest(t, root, AgentCodex, "provider-sess-race2", false)
-		err := Continue(ContinueOptions{
-			Root: root, WorkDir: root, Handle: session.Name, Prompt: "Stale ordinary",
-			Env: []string{}, LookPath: alwaysFound,
-			VersionLookup: supportedVersionsLookup,
-			BeforeProvider: func(context.Context, string) (func(), error) {
-				// Complete a reserved continuation after pre-check and before claimConversationWithMaxDepth.
-				res := reserveContinuationInTest(t, root, session.Name)
-				if err := Continue(ContinueOptions{
-					Root: root, WorkDir: root, Reservation: &res.InvocationID, Prompt: "Reserved turn",
-					Env: []string{}, LookPath: alwaysFound,
-					VersionLookup: supportedVersionsLookup,
-					launchWorker:  fakeWorkerLauncher(nil),
-				}); err != nil {
-					t.Fatal(err)
-				}
-				now := time.Now().UTC()
-				if err := os.WriteFile(filepath.Join(filepathForRun(root, res.InvocationID), "result.md"), []byte("turn 2\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				completed, err := updateRunEvidence(filepathForRun(root, res.InvocationID), func(r *RunRecord) error {
-					r.State = dispatchStateCompleted
-					r.RecoveryState = recoveryResumeRequired
-					r.CompletedAt = &now
-					r.LaunchFenced = true
-					r.TerminationConfirmed = true
-					r.TerminationConfirmedAt = &now
-					r.TerminationProof = terminationProofPrelaunchNoIntent
-					return nil
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := releaseConversation(root, completed); err != nil {
-					t.Fatal(err)
-				}
-				return func() {}, nil
-			},
-			launchWorker: refuseWorkerLaunch(t, "stale ordinary continue launched"),
-		})
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code != ExitUnavailable || !strings.Contains(err.Error(), "advanced to invocation") {
+		opts := testContinueOpts(root, session.Name, "Stale ordinary", refuseWorkerLaunch(t, "stale ordinary continue launched"))
+		opts.BeforeProvider = func(context.Context, string) (func(), error) {
+			// Complete a reserved continuation after pre-check and before claimConversationWithMaxDepth.
+			res := reserveContinuationInTest(t, root, session.Name)
+			mustContinue(t, testReservedOpts(root, res.InvocationID, "Reserved turn", fakeWorkerLauncher(nil)))
+			markInvocationTerminalConfirmed(t, root, res.InvocationID, session.Name, dispatchStateCompleted, "provider-sess-race2")
+			return func() {}, nil
+		}
+		err := Continue(opts)
+		requireDispatchExitCode(t, err, ExitUnavailable)
+		if !strings.Contains(err.Error(), "advanced to invocation") {
 			t.Fatalf("stale predecessor continue = %v, want ExitUnavailable about advanced invocation", err)
 		}
 	})

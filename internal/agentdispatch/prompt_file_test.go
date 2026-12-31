@@ -15,8 +15,8 @@ func TestPromptFileCancellationRacingEOF(t *testing.T) {
 		cancel()
 		return len("prompt"), io.EOF
 	})
-	var exit *ExitError
-	if !errors.As(err, &exit) || exit.Code != ExitUnavailable || !errors.Is(err, context.Canceled) {
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("EOF racing cancellation = %v, want cancellation with exit 69", err)
 	}
 }

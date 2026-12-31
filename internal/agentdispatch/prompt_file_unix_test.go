@@ -316,8 +316,8 @@ func TestPromptFileCancellationCreatesNoInvocation(t *testing.T) {
 
 func assertPromptFileExit(t *testing.T, err error, code int, message string) {
 	t.Helper()
-	var exit *ExitError
-	if !errors.As(err, &exit) || exit.Code != code || !strings.Contains(err.Error(), message) {
+	requireDispatchExitCode(t, err, code)
+	if !strings.Contains(err.Error(), message) {
 		t.Fatalf("error = %v, want exit %d containing %q", err, code, message)
 	}
 }

@@ -338,11 +338,7 @@ func TestWaitRecoversReusedProcessGroupWithoutSignallingIt(t *testing.T) {
 
 func TestWaitRejectsUnknownHandle(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	err := Wait(WaitRequest{Root: root, ID: "missing-handle", Stdout: io.Discard})
-	var dispatchErr *ExitError
-	if !errors.As(err, &dispatchErr) || dispatchErr.Code != ExitUsage {
-		t.Fatalf("error = %v", err)
-	}
+	requireDispatchExitCode(t, Wait(WaitRequest{Root: root, ID: "missing-handle", Stdout: io.Discard}), ExitUsage)
 }
 
 func newWaitTestRun(t *testing.T, root string) (*dispatchRun, Session) {

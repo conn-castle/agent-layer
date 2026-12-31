@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,7 +17,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
@@ -268,117 +269,161 @@ func writeTestHandshakeReady(t *testing.T, runDir string, server string, nonce s
 	})
 }
 
+// acpFakeServer stands in for a provider's ACP server in-process. It answers the
+// startup requests; prompt handles session/prompt and writes the turn's frames.
+type acpFakeServer struct {
+	initResult   map[string]any // added to the initialize result
+	afterSession func()         // runs once session/new is answered
+	prompt       func(id json.RawMessage)
+
+	t                    *testing.T
+	methods              []string // every request received, in order
+	requests             *json.Decoder
+	stdout, clientStdout *os.File
+}
+
+func (s *acpFakeServer) send(frame map[string]any) {
+	frame["jsonrpc"] = "2.0"
+	if err := json.NewEncoder(s.stdout).Encode(frame); err != nil {
+		s.t.Errorf("write ACP frame: %v", err)
+	}
+}
+
+func (s *acpFakeServer) respond(id json.RawMessage, result map[string]any) {
+	s.send(map[string]any{"id": id, "result": result})
+}
+
+func (s *acpFakeServer) endTurn(id json.RawMessage) {
+	s.respond(id, map[string]any{"stopReason": "end_turn"})
+}
+
+func (s *acpFakeServer) update(update map[string]any) {
+	s.send(map[string]any{"method": acpMethodSessionUpdate, "params": map[string]any{"sessionId": runtimeSessionID, "update": update}})
+}
+
+func (s *acpFakeServer) chunk(text string) {
+	s.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}})
+}
+
+// request sends the client a request and returns its reply.
+func (s *acpFakeServer) request(id any, method string, params map[string]any) (reply acpJSONRPCMessage) {
+	s.send(map[string]any{"id": id, "method": method, "params": params})
+	if err := s.requests.Decode(&reply); err != nil {
+		s.t.Errorf("read %s reply: %v", method, err)
+	}
+	return reply
+}
+
+func (s *acpFakeServer) askPermission(id any, tool map[string]any, options []map[string]string) string {
+	reply := s.request(id, acpMethodRequestPerm, map[string]any{
+		"sessionId": runtimeSessionID, "toolCall": tool, "options": options,
+	})
+	return string(reply.Result)
+}
+
+func (s *acpFakeServer) serve() {
+	for {
+		var msg acpJSONRPCMessage
+		if err := s.requests.Decode(&msg); err != nil {
+			return
+		}
+		s.methods = append(s.methods, msg.Method)
+		switch msg.Method {
+		case acpMethodInitialize:
+			result := map[string]any{"protocolVersion": 1}
+			maps.Copy(result, s.initResult)
+			s.respond(msg.ID, result)
+		case acpMethodAuthenticate, acpMethodSessionSetConfig:
+			s.respond(msg.ID, map[string]any{})
+		case acpMethodSessionNew:
+			s.respond(msg.ID, map[string]any{"sessionId": runtimeSessionID})
+			if s.afterSession != nil {
+				s.afterSession()
+			}
+		case acpMethodSessionPrompt:
+			s.prompt(msg.ID)
+		default:
+			s.t.Errorf("unexpected ACP request %q", msg.Method)
+			return
+		}
+	}
+}
+
+// dispatch runs command as one fresh ACP dispatch against the server and
+// returns its events once both sides have finished. The run must belong to root.
+func (s *acpFakeServer) dispatch(t *testing.T, root string, run *dispatchRun, command providerCommand) ([]providerEvent, error) {
+	t.Helper()
+	stdinR, stdinW := io.Pipe()
+	stdoutR, stdoutW, err := os.Pipe()
+	mustNoErr(t, err)
+	s.t, s.requests = t, json.NewDecoder(stdinR)
+	s.stdout, s.clientStdout = stdoutW, stdoutR
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		defer func() { _ = stdoutW.Close() }()
+		s.serve()
+	}()
+	command.RunMode, command.UseACP, command.ACP.WorkDir = dispatchModeFresh, true, root
+	var events []providerEvent
+	var pipesForceClosed atomic.Bool
+	err = runACPDispatch(stdinW, stdoutR, io.Discard, command, []byte("prompt"), root, run, func(e providerEvent) error {
+		events = append(events, e)
+		return nil
+	}, &pipesForceClosed)
+	<-served
+	_ = stdoutR.Close()
+	return events, err
+}
+
+// acpStub is a shell ACP server that answers initialize and session/new. The
+// given case arms take precedence, and any other request makes it exit.
+func acpStub(arms string) string {
+	return `while IFS= read -r line; do
+  [ -z "${AL_TEST_RPC_LOG:-}" ] || printf '%s\n' "$line" >> "$AL_TEST_RPC_LOG"
+  id="$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+  case "$line" in
+    ` + arms + `
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"` + runtimeSessionID + `"}}\n' "$id" ;;
+    *) exit 1 ;;
+  esac
+done`
+}
+
 func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testing.T) {
 	t.Parallel()
 	t.Run("grok ACP auth, model/effort config, MCP ready check, permission callback, unsupported method error, and usage", func(t *testing.T) {
 		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
+		run := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 		const nonce = "test-nonce-1234"
 		writeTestHandshakeReady(t, run.Dir, "wf", nonce)
 
-		clientInR, clientInW := io.Pipe()
-		serverOutR, serverOutW := io.Pipe()
-		var observedMethods []string
 		var permOutcome string
 		var unsupportedErr *acpRPCError
-
-		go func() {
-			defer func() { _ = serverOutW.Close() }()
-			dec := json.NewDecoder(clientInR)
-			enc := json.NewEncoder(serverOutW)
-			for {
-				var msg acpJSONRPCMessage
-				if decErr := dec.Decode(&msg); decErr != nil {
-					return
-				}
-				if msg.Method == "" {
-					continue
-				}
-				observedMethods = append(observedMethods, msg.Method)
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
-						"protocolVersion": 1,
-						"authMethods":     []map[string]any{{"id": "cached_token"}},
-					}})
-				case acpMethodAuthenticate:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
-				case acpMethodSessionNew:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": runtimeSessionID}})
-					// Emit _x.ai/mcp_initialized BEFORE _x.ai/mcp/server_status, matching live Grok 1.0.25 ordering.
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": acpGrokMCPInitMethod, "params": map[string]any{"sessionId": runtimeSessionID, "mcpToolCount": 1}})
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": acpGrokMCPStatusMethod, "params": map[string]any{"name": "wf", "status": "READY", "reason": "initialized"}})
-				case acpMethodSessionSetConfig:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
-				case acpMethodSessionPrompt:
-					// Emit pre-tool narration, then unsupported agent->client method, then permission request, then tool_call, then final text.
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": acpMethodSessionUpdate, "params": map[string]any{
-						"sessionId": runtimeSessionID,
-						"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Checking tool."}},
-					}})
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0", "id": 98, "method": "fs/read_text_file", "params": map[string]any{"path": "/etc/passwd"},
-					})
-					var unsupResp acpJSONRPCMessage
-					if decErr := dec.Decode(&unsupResp); decErr != nil {
-						return
-					}
-					unsupportedErr = unsupResp.Error
-
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": acpMethodSessionUpdate, "params": map[string]any{
-						"sessionId": runtimeSessionID,
-						"update":    map[string]any{"sessionUpdate": "tool_call"},
-					}})
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0", "id": 99, "method": acpMethodRequestPerm,
-						"params": map[string]any{
-							"sessionId": runtimeSessionID,
-							"toolCall":  map[string]any{"kind": "other", "title": "wf__run", "rawInput": map[string]any{"variant": "UseTool", "tool_name": "wf__run"}},
-							"options": []map[string]any{
-								{"optionId": "allow-once", "kind": "allow_once"},
-								{"optionId": "reject-once", "kind": "reject_once"},
-							},
-						},
-					})
-					var permResp acpJSONRPCMessage
-					if decErr := dec.Decode(&permResp); decErr != nil {
-						return
-					}
-					permOutcome = string(permResp.Result)
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": acpMethodSessionUpdate, "params": map[string]any{
-						"sessionId": runtimeSessionID,
-						"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "hello from grok acp"}},
-					}})
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
-						"stopReason": "end_turn",
-						"_meta":      map[string]any{"sessionId": runtimeSessionID, "usage": map[string]any{"inputTokens": 120, "outputTokens": 15}},
-					}})
-				}
-			}
-		}()
-
-		var rawOut bytes.Buffer
-		var events []providerEvent
-		err = runACPDispatch(clientInW, serverOutR, &rawOut, providerCommand{
-			Provider:          AgentGrok,
-			RunMode:           dispatchModeFresh,
-			Model:             "grok-4.7-build-fast",
-			Effort:            "low",
-			SessionMCPServers: []string{"wf"},
-			ACP: &acpLaunchConfig{
-				WorkDir:           root,
-				ApprovalsMode:     config.ApprovalModeNone,
-				SessionMCPServers: []string{"wf"},
-				HandshakeNonce:    nonce,
-				Authenticate:      true,
-			},
-		}, []byte("run wf"), root, run, func(e providerEvent) error {
-			events = append(events, e)
-			return nil
-		}, nil)
+		server := &acpFakeServer{initResult: map[string]any{"authMethods": []map[string]any{{"id": "cached_token"}}}}
+		server.afterSession = func() {
+			// Emit _x.ai/mcp_initialized BEFORE _x.ai/mcp/server_status, matching live Grok 1.0.25 ordering.
+			server.send(map[string]any{"method": acpGrokMCPInitMethod, "params": map[string]any{"sessionId": runtimeSessionID, "mcpToolCount": 1}})
+			server.send(map[string]any{"method": acpGrokMCPStatusMethod, "params": map[string]any{"name": "wf", "status": "READY", "reason": "initialized"}})
+		}
+		server.prompt = func(id json.RawMessage) {
+			server.chunk("Checking tool.")
+			unsupportedErr = server.request(98, "fs/read_text_file", map[string]any{"path": "/etc/passwd"}).Error
+			server.update(map[string]any{"sessionUpdate": "tool_call"})
+			permOutcome = server.askPermission(99,
+				map[string]any{"kind": "other", "title": "wf__run", "rawInput": map[string]any{"variant": "UseTool", "tool_name": "wf__run"}},
+				[]map[string]string{{"optionId": "allow-once", "kind": "allow_once"}, {"optionId": "reject-once", "kind": "reject_once"}})
+			server.chunk("hello from grok acp")
+			server.respond(id, map[string]any{
+				"stopReason": "end_turn",
+				"_meta":      map[string]any{"sessionId": runtimeSessionID, "usage": map[string]any{"inputTokens": 120, "outputTokens": 15}},
+			})
+		}
+		events, err := server.dispatch(t, root, run, providerCommand{
+			Provider: AgentGrok, Model: "grok-4.7-build-fast", Effort: "low", SessionMCPServers: []string{"wf"},
+			ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone, SessionMCPServers: []string{"wf"}, HandshakeNonce: nonce, Authenticate: true},
+		})
 		if err != nil {
 			t.Fatalf("runACPDispatch: %v", err)
 		}
@@ -401,122 +446,46 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		if gotAnswer != "Checking tool.\n\nhello from grok acp" || !gotUsage {
 			t.Fatalf("answer=%q usage=%t events=%#v", gotAnswer, gotUsage, events)
 		}
-		if !strings.Contains(strings.Join(observedMethods, ","), "authenticate,session/new,session/set_config_option,session/set_config_option,session/prompt") {
-			t.Fatalf("unexpected RPC sequence: %v", observedMethods)
+		if !strings.Contains(strings.Join(server.methods, ","), "authenticate,session/new,session/set_config_option,session/set_config_option,session/prompt") {
+			t.Fatalf("unexpected RPC sequence: %v", server.methods)
 		}
 	})
 
 	t.Run("fails closed BEFORE session/prompt when session MCP server fails handshake", func(t *testing.T) {
 		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		rtDir, err := sessionRuntime.EnsureDir(run.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
+		mustNoErr(t, err)
 		writeTestHandshake(t, rtDir, "broken", map[string]any{
 			"server": "broken", "ready": false, "failed": true, "error": "server exited before completing startup handshake",
 		})
-
-		clientInR, clientInW := io.Pipe()
-		serverOutR, serverOutW := io.Pipe()
-		promptCalled := false
-		go func() {
-			defer func() { _ = serverOutW.Close() }()
-			dec := json.NewDecoder(clientInR)
-			enc := json.NewEncoder(serverOutW)
-			for {
-				var msg acpJSONRPCMessage
-				if decErr := dec.Decode(&msg); decErr != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
-				case acpMethodSessionNew:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": runtimeSessionID}})
-				case acpMethodSessionPrompt:
-					promptCalled = true
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
-				}
-			}
-		}()
-
-		err = runACPDispatch(clientInW, serverOutR, io.Discard, providerCommand{
-			Provider:          AgentAntigravity,
-			RunMode:           dispatchModeFresh,
-			SessionMCPServers: []string{"broken"},
-			ACP: &acpLaunchConfig{
-				WorkDir:           root,
-				ApprovalsMode:     config.ApprovalModeYOLO,
-				SessionMCPServers: []string{"broken"},
-			},
-		}, []byte("hello"), root, run, func(providerEvent) error { return nil }, nil)
+		server := &acpFakeServer{}
+		server.prompt = server.endTurn
+		_, err = server.dispatch(t, root, run, providerCommand{
+			Provider: AgentAntigravity, SessionMCPServers: []string{"broken"},
+			ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeYOLO, SessionMCPServers: []string{"broken"}},
+		})
 		if err == nil || !strings.Contains(err.Error(), "broken") {
 			t.Fatalf("expected fail-closed handshake error for broken server, got %v", err)
 		}
-		if promptCalled {
+		if slices.Contains(server.methods, acpMethodSessionPrompt) {
 			t.Fatal("session/prompt was called despite failed session MCP handshake")
 		}
 	})
 
 	t.Run("fails dispatch when non-session tool call is denied by permission policy", func(t *testing.T) {
 		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		clientInR, clientInW := io.Pipe()
-		serverOutR, serverOutW := io.Pipe()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
 		var permReply string
-		go func() {
-			defer func() { _ = serverOutW.Close() }()
-			dec := json.NewDecoder(clientInR)
-			enc := json.NewEncoder(serverOutW)
-			for {
-				var msg acpJSONRPCMessage
-				if decErr := dec.Decode(&msg); decErr != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
-				case acpMethodSessionNew:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": runtimeSessionID}})
-				case acpMethodSessionPrompt:
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0", "id": "p1", "method": acpMethodRequestPerm,
-						"params": map[string]any{
-							"sessionId": runtimeSessionID,
-							"toolCall":  map[string]any{"kind": "execute", "name": "run_command", "args": map[string]any{"CommandLine": "rm -rf /"}},
-							"options":   []map[string]any{{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}},
-						},
-					})
-					var resp acpJSONRPCMessage
-					if decErr := dec.Decode(&resp); decErr != nil {
-						return
-					}
-					permReply = string(resp.Result)
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": acpMethodSessionUpdate, "params": map[string]any{
-						"sessionId": runtimeSessionID,
-						"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "denied"}},
-					}})
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
-				}
-			}
-		}()
-
-		err = runACPDispatch(clientInW, serverOutR, io.Discard, providerCommand{
-			Provider: AgentAntigravity,
-			RunMode:  dispatchModeFresh,
-			ACP: &acpLaunchConfig{
-				WorkDir:       root,
-				ApprovalsMode: config.ApprovalModeNone,
-			},
-		}, []byte("delete everything"), root, run, func(providerEvent) error { return nil }, nil)
+		server := &acpFakeServer{}
+		server.prompt = func(id json.RawMessage) {
+			permReply = server.askPermission("p1",
+				map[string]any{"kind": "execute", "name": "run_command", "args": map[string]any{"CommandLine": "rm -rf /"}},
+				[]map[string]string{{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}})
+			server.chunk("denied")
+			server.endTurn(id)
+		}
+		_, err := server.dispatch(t, root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone}})
 		if !strings.Contains(permReply, `"optionId":"deny"`) {
 			t.Fatalf("expected deny option selected, got %q", permReply)
 		}
@@ -637,93 +606,32 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 		t.Fatal("Grok cached RawInput was dropped when Args arrived on update/permission request")
 	}
 
-	root := t.TempDir()
-	run := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "run-acp-hardening"}}}
+	// A session MCP server "wf" attached with every other approval off.
+	attached := func(t *testing.T) (string, *dispatchRun, providerCommand) {
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
+		writeTestHandshakeReady(t, run.Dir, "wf", "nonce")
+		return root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{
+			ApprovalsMode: config.ApprovalModeNone, SessionMCPServers: []string{"wf"}, HandshakeNonce: "nonce",
+		}}
+	}
 
 	// 1. tool_call with array content must decode cleanly and seed toolCallId metadata
 	// for a subsequent session/request_permission that omits name/kind.
 	t.Run("tool_call_array_content_and_metadata_merge", func(t *testing.T) {
-		subRun := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "run-acp-merge"}}}
-		writeTestHandshakeReady(t, subRun.Dir, "wf", "merge-nonce")
-		clientInR, clientInW := io.Pipe()
-		clientOutR, clientOutW := io.Pipe()
+		root, run, command := attached(t)
 		var permReply string
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer func() { _ = clientOutW.Close() }()
-			dec := json.NewDecoder(clientInR)
-			enc := json.NewEncoder(clientOutW)
-			for {
-				var msg acpJSONRPCMessage
-				if err := dec.Decode(&msg); err != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
-				case acpMethodSessionNew:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "s-merge"}})
-				case acpMethodSessionPrompt:
-					// Emit tool_call with array content (per ACP spec) and metadata.
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"method":  acpMethodSessionUpdate,
-						"params": map[string]any{
-							"sessionId": "s-merge",
-							"update": map[string]any{
-								"sessionUpdate": "tool_call",
-								"toolCallId":    "tc-1",
-								"name":          "mcp_wf_ping",
-								"kind":          "other",
-								"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": "calling"}}},
-							},
-						},
-					})
-					// Request permission referencing only toolCallId.
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"id":      55,
-						"method":  acpMethodRequestPerm,
-						"params": map[string]any{
-							"sessionId": "s-merge",
-							"toolCall":  map[string]any{"toolCallId": "tc-1"},
-							"options":   []map[string]any{{"optionId": "once", "kind": "allow_once"}},
-						},
-					})
-					var reply map[string]any
-					_ = dec.Decode(&reply)
-					raw, _ := json.Marshal(reply)
-					permReply = string(raw)
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"method":  acpMethodSessionUpdate,
-						"params": map[string]any{
-							"sessionId": "s-merge",
-							"update": map[string]any{
-								"sessionUpdate": "agent_message_chunk",
-								"content":       map[string]any{"type": "text", "text": "merged ok"},
-							},
-						},
-					})
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
-					return
-				}
-			}
-		}()
-		var raw bytes.Buffer
-		err := runACPDispatch(clientInW, clientOutR, &raw, providerCommand{
-			Provider: AgentAntigravity,
-			RunMode:  dispatchModeFresh,
-			UseACP:   true,
-			ACP: &acpLaunchConfig{
-				WorkDir:           root,
-				ApprovalsMode:     config.ApprovalModeNone,
-				SessionMCPServers: []string{"wf"},
-				HandshakeNonce:    "merge-nonce",
-			},
-		}, []byte("ping"), root, subRun, func(providerEvent) error { return nil }, nil)
-		<-done
+		server := &acpFakeServer{}
+		server.prompt = func(id json.RawMessage) {
+			server.update(map[string]any{
+				"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "mcp_wf_ping", "kind": "other",
+				"content": []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": "calling"}}},
+			})
+			permReply = server.askPermission(55, map[string]any{"toolCallId": "tc-1"}, []map[string]string{{"optionId": "once", "kind": "allow_once"}})
+			server.chunk("merged ok")
+			server.endTurn(id)
+		}
+		_, err := server.dispatch(t, root, run, command)
 		if err != nil {
 			t.Fatalf("runACPDispatch failed: %v", err)
 		}
@@ -735,68 +643,15 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	// 2. When policy allows a tool but provider offers only allow_always (no allow_once),
 	// client must cancel AND fail finishPrompt with an actionable denial error.
 	t.Run("missing_allow_once_fails_dispatch", func(t *testing.T) {
-		subRun := &dispatchRun{Dir: t.TempDir(), Record: RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: "run-acp-no-once"}}}
-		writeTestHandshakeReady(t, subRun.Dir, "wf", "no-once-nonce")
-		clientInR, clientInW := io.Pipe()
-		clientOutR, clientOutW := io.Pipe()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer func() { _ = clientOutW.Close() }()
-			dec := json.NewDecoder(clientInR)
-			enc := json.NewEncoder(clientOutW)
-			for {
-				var msg acpJSONRPCMessage
-				if err := dec.Decode(&msg); err != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
-				case acpMethodSessionNew:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "s-no-once"}})
-				case acpMethodSessionPrompt:
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"id":      56,
-						"method":  acpMethodRequestPerm,
-						"params": map[string]any{
-							"sessionId": "s-no-once",
-							"toolCall":  map[string]any{"kind": "other", "name": "mcp_wf_ping"},
-							"options":   []map[string]any{{"optionId": "always", "kind": "allow_always"}},
-						},
-					})
-					var reply map[string]any
-					_ = dec.Decode(&reply)
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"method":  acpMethodSessionUpdate,
-						"params": map[string]any{
-							"sessionId": "s-no-once",
-							"update": map[string]any{
-								"sessionUpdate": "agent_message_chunk",
-								"content":       map[string]any{"type": "text", "text": "completed anyway"},
-							},
-						},
-					})
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
-					return
-				}
-			}
-		}()
-		var raw bytes.Buffer
-		err := runACPDispatch(clientInW, clientOutR, &raw, providerCommand{
-			Provider: AgentAntigravity,
-			RunMode:  dispatchModeFresh,
-			UseACP:   true,
-			ACP: &acpLaunchConfig{
-				WorkDir:           root,
-				ApprovalsMode:     config.ApprovalModeNone,
-				SessionMCPServers: []string{"wf"},
-				HandshakeNonce:    "no-once-nonce",
-			},
-		}, []byte("ping"), root, subRun, func(providerEvent) error { return nil }, nil)
-		<-done
+		root, run, command := attached(t)
+		server := &acpFakeServer{}
+		server.prompt = func(id json.RawMessage) {
+			server.askPermission(56, map[string]any{"kind": "other", "name": "mcp_wf_ping"},
+				[]map[string]string{{"optionId": "always", "kind": "allow_always"}})
+			server.chunk("completed anyway")
+			server.endTurn(id)
+		}
+		_, err := server.dispatch(t, root, run, command)
 		if err == nil || !strings.Contains(err.Error(), "no once-only approval option") {
 			t.Fatalf("expected missing allow_once denial error, got %v", err)
 		}
@@ -804,50 +659,15 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 
 	// 3. Trailing malformed JSON after prompt completion must fail capture instead of returning nil.
 	t.Run("trailing_malformed_frame_fails_drain", func(t *testing.T) {
-		clientInR, clientInW := io.Pipe()
-		clientOutR, clientOutW := io.Pipe()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer func() { _ = clientOutW.Close() }()
-			dec := json.NewDecoder(clientInR)
-			enc := json.NewEncoder(clientOutW)
-			for {
-				var msg acpJSONRPCMessage
-				if err := dec.Decode(&msg); err != nil {
-					return
-				}
-				switch msg.Method {
-				case acpMethodInitialize:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
-				case acpMethodSessionNew:
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "s-corrupt"}})
-				case acpMethodSessionPrompt:
-					_ = enc.Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"method":  acpMethodSessionUpdate,
-						"params": map[string]any{
-							"sessionId": "s-corrupt",
-							"update": map[string]any{
-								"sessionUpdate": "agent_message_chunk",
-								"content":       map[string]any{"type": "text", "text": "done"},
-							},
-						},
-					})
-					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
-					_, _ = clientOutW.Write([]byte("not-valid-json\n"))
-					return
-				}
-			}
-		}()
-		var raw bytes.Buffer
-		err := runACPDispatch(clientInW, clientOutR, &raw, providerCommand{
-			Provider: AgentAntigravity,
-			RunMode:  dispatchModeFresh,
-			UseACP:   true,
-			ACP:      &acpLaunchConfig{WorkDir: root, ApprovalsMode: config.ApprovalModeNone},
-		}, []byte("hi"), root, run, func(providerEvent) error { return nil }, nil)
-		<-done
+		root := t.TempDir()
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
+		server := &acpFakeServer{}
+		server.prompt = func(id json.RawMessage) {
+			server.chunk("done")
+			server.endTurn(id)
+			_, _ = server.stdout.WriteString("not-valid-json\n")
+		}
+		_, err := server.dispatch(t, root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeNone}})
 		if err == nil || !strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
 			t.Fatalf("expected trailing malformed JSON-RPC error, got %v", err)
 		}
@@ -1104,21 +924,11 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			binDir := t.TempDir()
 			logDir := t.TempDir()
 			rpcLog := filepath.Join(logDir, "grok-rpc.log")
-			writeDispatchStub(t, binDir, "grok", `
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$AL_TEST_RPC_LOG"
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":%s}}\n' "$AL_TEST_AUTH_METHODS"
-      ;;
+			writeDispatchStub(t, binDir, "grok", acpStub(`*'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":%s}}\n' "$AL_TEST_AUTH_METHODS" ;;
     *'"method":"authenticate"'*)
       [ -n "$AL_TEST_AUTH_RESPONSE" ] || exit 0
-      printf '%s\n' "$AL_TEST_AUTH_RESPONSE"
-      ;;
-    *) exit 1 ;;
-  esac
-done
-`)
+      printf '%s\n' "$AL_TEST_AUTH_RESPONSE" ;;`))
 			err := executeFreshDispatch(dispatchExecRequest{
 				Root:   root,
 				Agent:  AgentGrok,
@@ -1247,34 +1057,15 @@ func TestACPDispatchConfigurationAndPersistenceExitCodes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], tc.runMode)
-			if err != nil {
-				t.Fatal(err)
-			}
+			run := newSkillTestRun(t, root, AgentGrok, tc.runMode)
 			command := providerCommand{
-				Path: "/bin/sh",
-				Args: []string{"-c", `
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-      ;;
-    *'"method":"session/new"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"session-1"}}'
-      ;;
-    *) exit 1 ;;
-  esac
-done
-`},
-				Provider: AgentGrok,
-				RunMode:  tc.runMode,
-				UseACP:   true,
-				ACP:      &acpLaunchConfig{WorkDir: root, Authenticate: true},
+				Path: "/bin/sh", Args: []string{"-c", acpStub("")}, Provider: AgentGrok, RunMode: tc.runMode,
+				UseACP: true, ACP: &acpLaunchConfig{WorkDir: root, Authenticate: true},
 			}
 			if tc.omitConfig {
 				command.ACP = nil
 			}
-			_, err = executeProvider(command, nil, run, root, nil, func(string) error {
+			_, err := executeProvider(command, nil, run, root, nil, func(string) error {
 				return exitError(ExitUnavailable, "dispatch run no longer owns the conversation")
 			})
 			requireDispatchExitCode(t, err, tc.wantCode)
@@ -1288,37 +1079,21 @@ done
 func TestACPForcedPipeCloseMidFrameAndMalformedFrame(t *testing.T) {
 	t.Parallel()
 	const partialFrame = `{"jsonrpc":"2.0","method":"session/update"`
-	acpScript := func(promptAction string) string {
-		return `while IFS= read -r line; do
-  id="$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
-  case "$line" in
-    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
-    *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"` + runtimeSessionID + `"}}\n' "$id" ;;
-    *'"method":"session/prompt"'*) ` + promptAction + ` ;;
-  esac
-done`
+	setup := func(t *testing.T, promptAction string) (string, *dispatchRun, providerCommand) {
+		root := t.TempDir()
+		return root, newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh), providerCommand{
+			Path: "/bin/sh", Args: []string{"-c", acpStub(`*'"method":"session/prompt"'*) ` + promptAction + ` ;;`)}, Env: os.Environ(),
+			Provider: AgentAntigravity, RunMode: dispatchModeFresh, UseACP: true, ACP: &acpLaunchConfig{WorkDir: root},
+		}
 	}
 
 	t.Run("forced pipe close during incomplete frame preserves termination error", func(t *testing.T) {
 		t.Parallel()
-		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		command := providerCommand{
-			Path:     "/bin/sh",
-			Args:     []string{"-c", acpScript(`printf '%s' '` + partialFrame + `'; sleep 30`)},
-			Env:      os.Environ(),
-			Provider: AgentAntigravity,
-			RunMode:  dispatchModeFresh,
-			UseACP:   true,
-			ACP:      &acpLaunchConfig{WorkDir: root},
-		}
+		root, run, command := setup(t, `printf '%s' '`+partialFrame+`'; sleep 30`)
 		// io.TeeReader writes into StdoutPath inside bufio.Reader.fill(), so seeing
 		// partialFrame there proves readACPFrames has buffered the half frame
 		// before abandonUnproven forces stdoutPipe closed.
-		err = runUnprovenTermination(t, command, []byte("prompt"), run, root, func(record RunRecord) bool {
+		err := runUnprovenTermination(t, command, []byte("prompt"), run, root, func(record RunRecord) bool {
 			return fileContains(record.StdoutPath, partialFrame)
 		})
 		if strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
@@ -1343,27 +1118,8 @@ done`
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = executeProvider(
-				providerCommand{
-					Path:     "/bin/sh",
-					Args:     []string{"-c", acpScript(tc.promptAction)},
-					Env:      os.Environ(),
-					Provider: AgentAntigravity,
-					RunMode:  dispatchModeFresh,
-					UseACP:   true,
-					ACP:      &acpLaunchConfig{WorkDir: root},
-				},
-				[]byte("prompt"),
-				run,
-				root,
-				nil,
-				func(string) error { return nil },
-			)
+			root, run, command := setup(t, tc.promptAction)
+			_, err := executeProvider(command, []byte("prompt"), run, root, nil, func(string) error { return nil })
 			requireDispatchExitCode(t, err, ExitTargetFailure)
 			if !strings.Contains(err.Error(), "decode ACP JSON-RPC frame") {
 				t.Fatalf("malformed ACP frame error = %v, want decode ACP JSON-RPC frame", err)
@@ -1374,72 +1130,20 @@ done`
 	t.Run("unexpected os.ErrClosed without forced close still emits failure event", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentAntigravity, supportedProviderVersions[AgentAntigravity], dispatchModeFresh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		clientInR, clientInW := io.Pipe()
-		stdoutPipe, stdoutWrite, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			_ = clientInR.Close()
-			_ = clientInW.Close()
-			_ = stdoutPipe.Close()
-			_ = stdoutWrite.Close()
-		})
-		serverDone := make(chan struct{})
-		go func() {
-			defer close(serverDone)
-			dec := json.NewDecoder(clientInR)
-			for {
-				var req struct {
-					ID     json.RawMessage `json:"id"`
-					Method string          `json:"method"`
-				}
-				if err := dec.Decode(&req); err != nil {
-					return
-				}
-				switch req.Method {
-				case acpMethodInitialize:
-					_, _ = fmt.Fprintf(stdoutWrite, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}`+"\n", req.ID)
-				case acpMethodSessionNew:
-					_, _ = fmt.Fprintf(stdoutWrite, `{"jsonrpc":"2.0","id":%s,"result":{"sessionId":%q}}`+"\n", req.ID, runtimeSessionID)
-				case acpMethodSessionPrompt:
-					// Close the read end without setting pipesForceClosed to simulate an
-					// unexpected os.ErrClosed outside runner forced pipe closure.
-					_ = stdoutPipe.Close()
-					return
-				}
-			}
-		}()
-		var pipesForceClosed atomic.Bool
-		var failureEvents []string
-		err = runACPDispatch(
-			clientInW,
-			stdoutPipe,
-			io.Discard,
-			providerCommand{
-				Provider: AgentAntigravity,
-				RunMode:  dispatchModeFresh,
-				UseACP:   true,
-				ACP:      &acpLaunchConfig{WorkDir: root},
-			},
-			[]byte("prompt"),
-			root,
-			run,
-			func(e providerEvent) error {
-				if e.Kind == eventFailure {
-					failureEvents = append(failureEvents, e.Reason)
-				}
-				return nil
-			},
-			&pipesForceClosed,
-		)
-		<-serverDone
+		run := newSkillTestRun(t, root, AgentAntigravity, dispatchModeFresh)
+		server := &acpFakeServer{}
+		// Close the read end without setting pipesForceClosed to simulate an
+		// unexpected os.ErrClosed outside runner forced pipe closure.
+		server.prompt = func(json.RawMessage) { _ = server.clientStdout.Close() }
+		events, err := server.dispatch(t, root, run, providerCommand{Provider: AgentAntigravity, ACP: &acpLaunchConfig{}})
 		if !errors.Is(err, os.ErrClosed) {
 			t.Fatalf("runACPDispatch error = %v, want os.ErrClosed", err)
+		}
+		var failureEvents []string
+		for _, e := range events {
+			if e.Kind == eventFailure {
+				failureEvents = append(failureEvents, e.Reason)
+			}
 		}
 		if len(failureEvents) != 1 || !strings.Contains(failureEvents[0], os.ErrClosed.Error()) {
 			t.Fatalf("unexpected os.ErrClosed without pipesForceClosed failed to emit failure event: %#v", failureEvents)
