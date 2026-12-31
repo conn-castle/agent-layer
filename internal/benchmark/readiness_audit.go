@@ -85,6 +85,21 @@ type ReadinessAuditOutcome struct {
 	Tasks           []ReadinessAuditTask `json:"tasks"`
 }
 
+// DiskExhaustedTask returns the first task whose error shows that Docker ran
+// out of disk space.
+func (outcome ReadinessAuditOutcome) DiskExhaustedTask() (ReadinessAuditTask, bool) {
+	for _, task := range outcome.Tasks {
+		if isDockerDiskExhaustion(task.Error) {
+			return task, true
+		}
+	}
+	return ReadinessAuditTask{}, false
+}
+
+func isDockerDiskExhaustion(message string) bool {
+	return strings.Contains(strings.ToLower(message), "no space left on device")
+}
+
 // CheckAllTaskReadiness validates and certifies every task in the pinned
 // benchmark catalog without invoking a provider model or Pier.
 func CheckAllTaskReadiness(ctx context.Context, options ReadinessAuditOptions) (ReadinessAuditOutcome, error) {
@@ -403,9 +418,11 @@ func summarizeReadinessAudit(target benchmarkTarget, results []ReadinessAuditTas
 }
 
 func isReadinessInfrastructureFailure(err error) bool {
+	if isDockerDiskExhaustion(err.Error()) {
+		return true
+	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{
-		"no space left on device",
 		"toomanyrequests",
 		"rate exceeded",
 		"readiness timed out after",

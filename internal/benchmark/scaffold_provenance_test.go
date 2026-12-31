@@ -12,6 +12,27 @@ import (
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
+// TestScaffoldConfigBytes pins the exact file, whose hash is part of study identity.
+func TestScaffoldConfigBytes(t *testing.T) {
+	const header, disabled, footer = "[approvals]\nmode = \"yolo\"\n", "enabled = false\n", "\n[notifications]\nchime = false\n"
+	for agent, selected := range map[string]string{
+		"codex":       "enabled = true\nmodel = \"model-x\"\nreasoning_effort = \"low\"\n",
+		"antigravity": "enabled = true\nmodel = \"model-x\"\n",
+	} {
+		want := header
+		for _, name := range []string{"antigravity", "claude", "claude_vscode", "codex", "vscode", "copilot_cli", "grok"} {
+			body := disabled
+			if name == agent {
+				body = selected
+			}
+			want += "\n[agents." + name + "]\n" + body
+		}
+		got, err := scaffoldConfig(agent, "model-x", "low")
+		require.NoError(t, err)
+		require.Equal(t, want+footer, got)
+	}
+}
+
 func TestFrozenProvenanceUsesRecordedSelectorsAndIgnoresOnlyMetadata(t *testing.T) {
 	for _, kind := range []string{"alternate recorded set", "ignored metadata", "extra directory", "extra ordinary file", "extra hidden file", "unsafe selector", "glob selector", "exclusion selector", "duplicate leaf", "unnormalized selector", "changed tree", "linked skill", "linked root", "empty selectors", "invalid repository", "invalid commit", "invalid ref", "invalid manifest"} {
 		t.Run(kind, func(t *testing.T) {

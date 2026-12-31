@@ -117,7 +117,10 @@ func InitStudy(options InitStudyOptions) (string, error) {
 		return "", err
 	}
 
-	config := scaffoldConfig(model.Adapter, dispatchModel(model), effort)
+	config, err := scaffoldConfig(dispatchAgent(model), dispatchModel(model), effort)
+	if err != nil {
+		return "", err
+	}
 	for _, pos := range ordered {
 		literal, err := tomlpatch.FormatString(pos.Name)
 		if err != nil {
@@ -192,25 +195,32 @@ type SkillSnapshotSource struct {
 	InstructionHash string            `json:"instruction_hash,omitempty"`
 }
 
-func scaffoldConfig(adapter, model, effort string) string {
-	agent := adapter
-	if agent == adapterClaudeCode {
-		agent = providerClaude
-	}
-	var config strings.Builder
-	config.WriteString("[approvals]\nmode = \"yolo\"\n")
-	for _, name := range []string{adapterAntigravity, providerClaude, "claude_vscode", adapterCodex, "vscode", "copilot_cli", adapterGrok} {
-		fmt.Fprintf(&config, "\n[agents.%s]\nenabled = %t\n", name, name == agent)
-		if name != agent {
-			continue
+// scaffoldConfig renders the required config fields with only agent enabled.
+func scaffoldConfig(agent, model, effort string) (string, error) {
+	editor := tomlpatch.NewEditor("")
+	set := func(key string, value any) { editor.SetPathValue(strings.Split(key, "."), value) }
+	for _, field := range config.RequiredFields() {
+		name, isAgent := strings.CutPrefix(field.Key, "agents.")
+		name, isEnabled := strings.CutSuffix(name, ".enabled")
+		switch {
+		case field.Key == "approvals.mode":
+			set(field.Key, config.ApprovalModeYOLO)
+		case isAgent && isEnabled:
+			if name == agent {
+				// The editor inserts below the table header, so add keys in reverse.
+				effortKey := "agents." + name + ".reasoning_effort"
+				if _, supported := config.LookupField(effortKey); supported {
+					set(effortKey, effort)
+				}
+				set("agents."+name+".model", model)
+			}
+			set(field.Key, name == agent)
+		default:
+			return "", fmt.Errorf("benchmark scaffold has no value for required config field %s", field.Key)
 		}
-		fmt.Fprintf(&config, "model = %q\n", model)
-		if name != adapterAntigravity {
-			fmt.Fprintf(&config, "reasoning_effort = %q\n", effort)
-		}
 	}
-	config.WriteString("\n[notifications]\nchime = false\n")
-	return config.String()
+	set("notifications.chime", false)
+	return editor.Render(), nil
 }
 
 func copyScaffoldFile(source, destination string) error {

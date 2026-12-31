@@ -190,6 +190,17 @@ func LookupField(key string) (FieldDef, bool) {
 	return copyFieldDef(fields[i]), true
 }
 
+// RequiredFields returns the fields every config must set, in catalog order.
+func RequiredFields() []FieldDef {
+	var required []FieldDef
+	for _, f := range fields {
+		if f.Required {
+			required = append(required, copyFieldDef(f))
+		}
+	}
+	return required
+}
+
 // FieldOptionValues returns the option values for a field as a plain string slice.
 // Returns nil when the key is not in the catalog or has no options.
 func FieldOptionValues(key string) []string {
