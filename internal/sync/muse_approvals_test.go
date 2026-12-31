@@ -39,7 +39,7 @@ func TestMuseApprovalsSyncPreservesUserHooksAndRevokesOwnedRules(t *testing.T) {
 	require.Contains(t, string(data), "user-stop-hook")
 	require.Contains(t, string(data), "user-session-hook")
 	require.Contains(t, string(data), "user-prompt-hook")
-	require.Equal(t, 2, strings.Count(string(data), nativehook.HerdRMarker))
+	require.Equal(t, 2, strings.Count(string(data), agentLayerHerdRMarker))
 	policy := filepath.Join(native, "muse", "approval-policy.json")
 	require.Equal(t, [][]string{{"git", "status"}}, museOwnedCommandPrefixes(t, policy))
 	project.Config.Approvals.Mode = config.ApprovalModeNone
@@ -50,7 +50,7 @@ func TestMuseApprovalsSyncPreservesUserHooksAndRevokesOwnedRules(t *testing.T) {
 	data, err = os.ReadFile(path) // #nosec G304 -- test-controlled temporary path.
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "al hook muse-mcp")
-	require.NotContains(t, string(data), nativehook.HerdRMarker)
+	require.NotContains(t, string(data), agentLayerHerdRMarker)
 	require.Contains(t, string(data), "user-review-hook")
 	require.Contains(t, string(data), "user-stop-hook")
 	require.Contains(t, string(data), "user-session-hook")

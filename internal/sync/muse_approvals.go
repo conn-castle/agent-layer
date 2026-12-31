@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
@@ -68,20 +67,21 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 		if !ok {
 			return fmt.Errorf("muse PermissionRequest hooks must be an array: %s", path)
 		}
+		// Filtering leaves malformed groups intact for Muse's stricter validation.
+		rows, owned, _ = nativehook.FilterGroupHandlers(rows, projection.IsMuseApprovalHandler, nil)
 		for _, row := range rows {
 			entry, ok := row.(map[string]any)
 			if !ok {
 				return fmt.Errorf("muse PermissionRequest hook must be an object: %s", path)
 			}
-			if _, ok := entry[hooksKey].([]any); !ok {
+			handlers, ok := entry[hooksKey].([]any)
+			if !ok {
 				return fmt.Errorf("muse PermissionRequest entry must have a hooks array: %s", path)
 			}
+			if len(handlers) > 0 {
+				entries = append(entries, entry)
+			}
 		}
-		// A group left without handlers is dropped even if it keeps a matcher.
-		entries, owned, _ = nativehook.FilterGroupHandlers(rows, projection.IsMuseApprovalHandler, nil)
-		entries = slices.DeleteFunc(entries, func(entry any) bool {
-			return len(entry.(map[string]any)[hooksKey].([]any)) == 0
-		})
 	}
 	if !enabled && !owned && !herdROwned && receipt == nil {
 		return nil

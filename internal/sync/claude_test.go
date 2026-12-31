@@ -12,7 +12,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/sync/chime"
-	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -166,7 +165,7 @@ func TestBuildClaudeSettings(t *testing.T) {
 func TestBuildClaudeSettingsErrors(t *testing.T) {
 	t.Parallel()
 	const none = config.ApprovalModeNone
-	legacy := stopHooks(hookGroup(chime.Handler(chime.ClaudeHookCommand)))
+	legacy := stopHooks(hookGroup(chimeHandler(chime.ClaudeHookCommand)))
 	for _, tc := range []struct {
 		name    string
 		project *config.ProjectConfig
@@ -212,13 +211,13 @@ func TestBuildClaudeSettingsAgentSpecificMergeDoesNotMutateConfig(t *testing.T) 
 func TestInjectClaudeChimeHookDedupesManagedHandlers(t *testing.T) {
 	t.Parallel()
 	// Injection edits groups in place, so inputs and expectations never share one.
-	current := func() map[string]any { return hookGroup(chime.Handler(chime.ClaudeHookCommand)) }
+	current := func() map[string]any { return hookGroup(chimeHandler(chime.ClaudeHookCommand)) }
 	user := func() map[string]any {
 		return hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": 3})
 	}
 	for name, tc := range map[string]struct{ existing, want []any }{
 		"exact handler":      {[]any{current()}, []any{current()}},
-		"legacy and current": {[]any{current(), hookGroup(chime.Handler(chime.LegacyClaudeHookCommand)), user()}, []any{user(), current()}},
+		"legacy and current": {[]any{current(), hookGroup(chimeHandler(chime.LegacyClaudeHookCommand)), user()}, []any{user(), current()}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -260,13 +259,13 @@ func TestCleanClaudeChimeHookRemovesOnlyManagedHandler(t *testing.T) {
 	updated := readFileForTest(t, settingsPath)
 	require.NotContains(t, updated, "agent-layer-chime")
 	require.NotContains(t, updated, "/usr/bin/afplay")
-	for _, want := range []string{`"command": "echo user"`, `"theme": "keep"`, `"id": 9007199254740993`, nativehook.HerdRMarker} {
+	for _, want := range []string{`"command": "echo user"`, `"theme": "keep"`, `"id": 9007199254740993`, agentLayerHerdRMarker} {
 		require.Contains(t, updated, want)
 	}
 
 	require.NoError(t, cleanClaudeHerdRHook(RealSystem{}, root))
 	cleaned := readFileForTest(t, settingsPath)
-	require.NotContains(t, cleaned, nativehook.HerdRMarker)
+	require.NotContains(t, cleaned, agentLayerHerdRMarker)
 	require.Contains(t, cleaned, `"id": 9007199254740993`)
 	info, err := os.Stat(settingsPath)
 	require.NoError(t, err)
@@ -279,7 +278,7 @@ func TestCleanClaudeChimeHookRemovesHookWrittenBySync(t *testing.T) {
 	user := hookGroup(map[string]any{"type": "command", "command": "echo user", "timeout": int64(3)})
 	require.NoError(t, writeClaudeSettingsForWorkspace(RealSystem{}, root, root, claudeChimeProject(stopHooks(user))))
 	settingsPath := filepath.Join(root, ".claude", "settings.json")
-	require.Contains(t, readFileForTest(t, settingsPath), chime.HookMarker)
+	require.Contains(t, readFileForTest(t, settingsPath), agentLayerChimeMarker)
 
 	require.NoError(t, cleanClaudeChimeHook(RealSystem{}, root))
 	require.JSONEq(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user","timeout":3}]}]}}`, readFileForTest(t, settingsPath))
@@ -287,7 +286,7 @@ func TestCleanClaudeChimeHookRemovesHookWrittenBySync(t *testing.T) {
 
 func TestCleanClaudeChimeHookRemovesEscapedHandlers(t *testing.T) {
 	t.Parallel()
-	unmarked := func(command string) string { return strings.TrimSuffix(command, " # "+chime.HookMarker) }
+	unmarked := func(command string) string { return strings.TrimSuffix(command, " # "+agentLayerChimeMarker) }
 	// JSON permits any mix of raw and escaped characters, in either hex case.
 	escape := func(command string, oldnew ...string) string { return strings.NewReplacer(oldnew...).Replace(command) }
 	for name, command := range map[string]string{
@@ -311,7 +310,7 @@ func TestCleanClaudeChimeHookRemovesEscapedHandlers(t *testing.T) {
 	// A lone, unmarked legacy handler in Go-encoded JSON leaves no hooks.
 	root := t.TempDir()
 	legacy := unmarked(chime.LegacyClaudeHookCommand)
-	content, err := json.Marshal(stopHooks(hookGroup(chime.Handler(legacy))))
+	content, err := json.Marshal(stopHooks(hookGroup(chimeHandler(legacy))))
 	require.NoError(t, err)
 	require.NotContains(t, string(content), legacy)
 	path := seedSettings(t, root, ".claude", string(content))
@@ -411,12 +410,12 @@ func TestCleanClaudeChimeHookSymlinkedSettings(t *testing.T) {
 func TestRemoveClaudeChimeHookFiltersEarlierGroupsBeforeMalformedHandlerList(t *testing.T) {
 	t.Parallel()
 	userHandler := map[string]any{"type": "command", "command": "user stop"}
-	earlier := map[string]any{hooksKey: []any{chime.Handler(chime.ClaudeHookCommand), userHandler}}
+	earlier := map[string]any{hooksKey: []any{chimeHandler(chime.ClaudeHookCommand), userHandler}}
 	malformed := map[string]any{hooksKey: "bad"}
-	laterHandlers := []any{chime.Handler(chime.ClaudeHookCommand)}
+	laterHandlers := []any{chimeHandler(chime.ClaudeHookCommand)}
 	later := map[string]any{hooksKey: laterHandlers}
 	stop := []any{earlier, malformed, later}
-	hooks := map[string]any{nativehook.StopEvent: stop}
+	hooks := map[string]any{stopHookKey: stop}
 	settings := map[string]any{hooksKey: hooks}
 
 	changed, err := removeClaudeChimeHook(settings)
@@ -425,9 +424,9 @@ func TestRemoveClaudeChimeHookFiltersEarlierGroupsBeforeMalformedHandlerList(t *
 	if changed || err == nil || err.Error() != wantErr {
 		t.Fatalf("expected unchanged malformed handler-list error %q, got changed=%v err=%v", wantErr, changed, err)
 	}
-	gotStop, ok := hooks[nativehook.StopEvent].([]any)
+	gotStop, ok := hooks[stopHookKey].([]any)
 	if !ok || len(gotStop) != 3 || &gotStop[0] != &stop[0] {
-		t.Fatalf("expected original Stop list left in place, got %#v", hooks[nativehook.StopEvent])
+		t.Fatalf("expected original Stop list left in place, got %#v", hooks[stopHookKey])
 	}
 	for i, want := range []map[string]any{earlier, malformed, later} {
 		if got, ok := gotStop[i].(map[string]any); !ok || reflect.ValueOf(got).Pointer() != reflect.ValueOf(want).Pointer() {

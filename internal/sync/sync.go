@@ -355,7 +355,7 @@ func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspace
 			func() error { return p.writeGrokConfig(sys, workspaceRoot, project) },
 			func() error { return writeGrokChimeHook(sys, workspaceRoot, project) },
 			func() error {
-				command, err := herdrCommandForWorkspace(sys, "grok", configRoot, workspaceRoot)
+				command, err := herdrCommand(sys, "grok", configRoot, workspaceRoot)
 				if err != nil {
 					return err
 				}

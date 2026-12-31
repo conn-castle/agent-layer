@@ -86,7 +86,7 @@ command = "old-tool"
 		t.Fatalf("expected idempotent second sync\nfirst:\n%s\nsecond:\n%s", first, second)
 	}
 
-	if !strings.Contains(first, "# user note\n"+codexmerge.Header) {
+	if !strings.Contains(first, "# user note\n"+codexPartialHeader) {
 		t.Fatalf("expected user comment and partial header, got:\n%s", first)
 	}
 	for _, unexpected := range []string{"old-model", "old-status", `[mcp_servers."old"]`, "apps = false", "plugins = false", "browser_use = false"} {
@@ -174,7 +174,7 @@ func TestWriteCodexConfig_InlineTableProjectsSeedConflictFailsWithActionableErro
 	// projects defined as a root inline table lacking the trusted root: seeding a
 	// [projects."<root>"] header would break, so fail with the actionable message
 	// naming the offending path rather than the opaque go-toml render error.
-	existing := codexmerge.Header + "projects = { \"/other/repo\" = { trust_level = \"on-request\" } }\n"
+	existing := codexPartialHeader + "projects = { \"/other/repo\" = { trust_level = \"on-request\" } }\n"
 	writeExistingCodexConfig(t, root, existing)
 
 	err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}})
@@ -195,7 +195,7 @@ func TestWriteCodexConfig_InlineTableProjectsWithTrustedRootSucceeds(t *testing.
 	}
 	// The trusted root is already present in the inline table, so no header is
 	// appended and the config is left valid (no false shape conflict).
-	existing := codexmerge.Header + "projects = { " + tomlpatch.FormatKey(absRoot) + " = { trust_level = \"on-request\" } }\n"
+	existing := codexPartialHeader + "projects = { " + tomlpatch.FormatKey(absRoot) + " = { trust_level = \"on-request\" } }\n"
 	writeExistingCodexConfig(t, root, existing)
 
 	if err := writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{Env: map[string]string{}}); err != nil {
@@ -214,7 +214,7 @@ func TestWriteCodexConfig_InlineTableProjectsWithTrustedRootSucceeds(t *testing.
 func TestWriteCodexConfig_ManagedScalarAsTableHeaderFailsWithActionableError(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	existing := codexmerge.Header + "[model]\nname = \"custom\"\n"
+	existing := codexPartialHeader + "[model]\nname = \"custom\"\n"
 	writeExistingCodexConfig(t, root, existing)
 	enabled := true
 	project := &config.ProjectConfig{
@@ -239,7 +239,7 @@ func TestWriteCodexConfig_ManagedScalarAsTableHeaderFailsWithActionableError(t *
 func TestWriteCodexConfig_ManagedScalarTableHeaderPreservedWhenNotManaged(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	existing := codexmerge.Header + "[model]\nname = \"custom\"\n"
+	existing := codexPartialHeader + "[model]\nname = \"custom\"\n"
 	writeExistingCodexConfig(t, root, existing)
 	// No model set and approvals None: no managed root scalar is written, so the
 	// existing [model] table is not a conflict and is preserved untouched.
@@ -262,7 +262,7 @@ func TestWriteCodexConfig_ManagedScalarTableHeaderPreservedWhenNotManaged(t *tes
 func TestWriteCodexConfig_StatuslineUsesInjectedFragmentAndPreservesTUISiblings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [tui]
 status_line = ["old"]
 notifications = true
@@ -295,7 +295,7 @@ notifications = true
 func TestWriteCodexConfig_ChimeAppendsManagedBlockAndPreservesUserStopHooks(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
@@ -321,12 +321,12 @@ timeout = 2
 	if first != second {
 		t.Fatalf("expected idempotent chime merge\nfirst:\n%s\nsecond:\n%s", first, second)
 	}
-	for _, want := range []string{codexmerge.ChimeBeginMarker, chime.HookMarker, `command = "echo user"`} {
+	for _, want := range []string{codexChimeBeginMarker, agentLayerChimeMarker, `command = "echo user"`} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("expected %q in Codex config:\n%s", want, first)
 		}
 	}
-	if got := strings.Count(first, codexmerge.ChimeBeginMarker); got != 1 {
+	if got := strings.Count(first, codexChimeBeginMarker); got != 1 {
 		t.Fatalf("expected one managed chime block, got %d:\n%s", got, first)
 	}
 	assertValidTOML(t, first)
@@ -335,7 +335,7 @@ timeout = 2
 func TestWriteCodexConfig_ChimeConvertsInlineStopAssignmentAndPreservesUserHooks(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [hooks]
 state = { last_seen = "keep" }
 Stop = [
@@ -373,8 +373,8 @@ read = true
 		`state = { last_seen = "keep" }`,
 		`[notices]`,
 		`command = "echo user"`,
-		codexmerge.ChimeBeginMarker,
-		chime.HookMarker,
+		codexChimeBeginMarker,
+		agentLayerChimeMarker,
 	} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("expected %q in Codex config:\n%s", want, first)
@@ -438,7 +438,7 @@ func TestWriteCodexConfig_ChimePreservesAgentSpecificStopHooks(t *testing.T) {
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
-	for _, want := range []string{codexmerge.ChimeBeginMarker, chime.HookMarker, `command = 'echo user'`} {
+	for _, want := range []string{codexChimeBeginMarker, agentLayerChimeMarker, `command = 'echo user'`} {
 		if !strings.Contains(merged, want) {
 			t.Fatalf("expected %q in Codex config:\n%s", want, merged)
 		}
@@ -555,7 +555,7 @@ func TestWriteCodexConfig_AgentSpecificEmptyStopOverChimeOnly(t *testing.T) {
 		if !ok || !reflect.DeepEqual(stop, []any{}) {
 			t.Fatalf("expected explicit empty Stop array, got %#v", stop)
 		}
-		if strings.Contains(content, codexmerge.ChimeBeginMarker) || strings.Contains(content, chime.HookMarker) {
+		if strings.Contains(content, codexChimeBeginMarker) || strings.Contains(content, agentLayerChimeMarker) {
 			t.Fatalf("expected chime removed, got:\n%s", content)
 		}
 		if i > 0 && content != previous {
@@ -766,7 +766,7 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 	unmarkedChime := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = %q\ntimeout = 5\ntype = \"command\"\n", chime.CodexHookCommand)
 	// Shape left by earlier releases: duplicated user groups split by another table,
 	// an unmarked chime copy, and the marked chime block.
-	writeExistingCodexConfig(t, root, codexmerge.Header+"\n[hooks]\n"+userGroup+"\n[notice]\nhide = true\n\n"+
+	writeExistingCodexConfig(t, root, codexPartialHeader+"\n[hooks]\n"+userGroup+"\n[notice]\nhide = true\n\n"+
 		userGroup+"\n"+userGroup+unmarkedChime+"\n"+codexChimeBlockForTest())
 	enabled := true
 	project := &config.ProjectConfig{
@@ -798,7 +798,7 @@ func TestWriteCodexConfig_AgentSpecificStopRepairsDuplicatedHooks(t *testing.T) 
 func TestWriteCodexConfig_ChimeDisabledRemovesOnlyManagedBlock(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
@@ -815,7 +815,7 @@ timeout = 2
 		t.Fatalf("writeCodexConfig: %v", err)
 	}
 	merged := readCodexConfig(t, root)
-	if strings.Contains(merged, codexmerge.ChimeBeginMarker) || strings.Contains(merged, chime.HookMarker) {
+	if strings.Contains(merged, codexChimeBeginMarker) || strings.Contains(merged, agentLayerChimeMarker) {
 		t.Fatalf("expected managed chime block removed, got:\n%s", merged)
 	}
 	if !strings.Contains(merged, `command = "echo user"`) {
@@ -827,7 +827,7 @@ timeout = 2
 func TestWriteCodexConfig_ChimeRejectsManagedBlockWithTrailingAssignment(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	existing := codexmerge.Header + codexChimeBlockForTest() + `user_key = "would-move"
+	existing := codexPartialHeader + codexChimeBlockForTest() + `user_key = "would-move"
 
 [notices]
 read = true
@@ -850,7 +850,7 @@ read = true
 func TestCleanCodexChimeHookRemovesManagedBlockWhenCodexDisabled(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
@@ -867,7 +867,7 @@ timeout = 2
 		t.Fatalf("cleanCodexChimeHook: %v", err)
 	}
 	merged := readCodexConfig(t, root)
-	if strings.Contains(merged, codexmerge.ChimeBeginMarker) || strings.Contains(merged, chime.HookMarker) {
+	if strings.Contains(merged, codexChimeBeginMarker) || strings.Contains(merged, agentLayerChimeMarker) {
 		t.Fatalf("expected managed chime block removed, got:\n%s", merged)
 	}
 	if !strings.Contains(merged, `command = "echo user"`) {
@@ -885,7 +885,7 @@ timeout = 2
 
 func TestCodexChimeRejectsAugmentedMatchingHookWithoutMutation(t *testing.T) {
 	t.Parallel()
-	augmented := codexmerge.Header + fmt.Sprintf(`
+	augmented := codexPartialHeader + fmt.Sprintf(`
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
@@ -932,7 +932,7 @@ func TestCleanCodexChimeHookRejectsSymlinkConfigDir(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
 	outsideConfig := filepath.Join(outside, "config.toml")
-	if err := os.WriteFile(outsideConfig, []byte(codexmerge.Header+codexChimeBlockForTest()), 0o600); err != nil {
+	if err := os.WriteFile(outsideConfig, []byte(codexPartialHeader+codexChimeBlockForTest()), 0o600); err != nil {
 		t.Fatalf("write outside config: %v", err)
 	}
 	if err := os.Symlink(outside, filepath.Join(root, ".codex")); err != nil {
@@ -943,7 +943,7 @@ func TestCleanCodexChimeHookRejectsSymlinkConfigDir(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 		t.Fatalf("expected symlink cleanup error, got %v", err)
 	}
-	if got := readFileForTest(t, outsideConfig); !strings.Contains(got, chime.HookMarker) {
+	if got := readFileForTest(t, outsideConfig); !strings.Contains(got, agentLayerChimeMarker) {
 		t.Fatalf("outside config must not be rewritten, got:\n%s", got)
 	}
 }
@@ -1003,7 +1003,7 @@ func TestCleanCodexChimeHookRejectsSymlinkConfigFile(t *testing.T) {
 		t.Fatalf("mkdir .codex: %v", err)
 	}
 	outsideConfig := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(outsideConfig, []byte(codexmerge.Header+codexChimeBlockForTest()), 0o600); err != nil {
+	if err := os.WriteFile(outsideConfig, []byte(codexPartialHeader+codexChimeBlockForTest()), 0o600); err != nil {
 		t.Fatalf("write outside config: %v", err)
 	}
 	if err := os.Symlink(outsideConfig, filepath.Join(codexDir, "config.toml")); err != nil {
@@ -1014,7 +1014,7 @@ func TestCleanCodexChimeHookRejectsSymlinkConfigFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 		t.Fatalf("expected symlink cleanup error, got %v", err)
 	}
-	if got := readFileForTest(t, outsideConfig); !strings.Contains(got, chime.HookMarker) {
+	if got := readFileForTest(t, outsideConfig); !strings.Contains(got, agentLayerChimeMarker) {
 		t.Fatalf("outside config must not be rewritten, got:\n%s", got)
 	}
 }
@@ -1051,7 +1051,7 @@ func TestCleanCodexChimeHookIgnoresMalformedConfigWithoutActiveChime(t *testing.
 func TestWriteCodexConfig_ChimeMigratesExactUnmarkedStopGroup(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
@@ -1073,7 +1073,7 @@ timeout = 5
 	if got := strings.Count(merged, "[[hooks.Stop]]"); got != 1 {
 		t.Fatalf("expected exact unmarked chime group replaced by one managed Stop group, got %d:\n%s", got, merged)
 	}
-	if !strings.Contains(merged, codexmerge.ChimeBeginMarker) || !strings.Contains(merged, chime.HookMarker) {
+	if !strings.Contains(merged, codexChimeBeginMarker) || !strings.Contains(merged, agentLayerChimeMarker) {
 		t.Fatalf("expected managed marker after migration, got:\n%s", merged)
 	}
 	assertValidTOML(t, merged)
@@ -1091,9 +1091,9 @@ func TestWriteCodexConfig_ChimeMigratesLegacyDirectSoundGroups(t *testing.T) {
 			root := t.TempDir()
 			group := fmt.Sprintf("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 5\n", chime.LegacyCodexHookCommand)
 			if marked {
-				group = codexmerge.ChimeBeginMarker + "\n" + group + codexmerge.ChimeEndMarker + "\n"
+				group = codexChimeBeginMarker + "\n" + group + codexChimeEndMarker + "\n"
 			}
-			writeExistingCodexConfig(t, root, codexmerge.Header+"\n"+group)
+			writeExistingCodexConfig(t, root, codexPartialHeader+"\n"+group)
 			enabled := true
 			project := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}, Env: map[string]string{}}
 			if err := writeCodexConfig(RealSystem{}, root, project); err != nil {
@@ -1103,7 +1103,7 @@ func TestWriteCodexConfig_ChimeMigratesLegacyDirectSoundGroups(t *testing.T) {
 			if strings.Contains(merged, "/usr/bin/afplay") || !strings.Contains(merged, "al hook chime codex") {
 				t.Fatalf("legacy command was not migrated:\n%s", merged)
 			}
-			if strings.Count(merged, codexmerge.ChimeBeginMarker) != 1 {
+			if strings.Count(merged, codexChimeBeginMarker) != 1 {
 				t.Fatalf("expected one managed region:\n%s", merged)
 			}
 		})
@@ -1115,11 +1115,11 @@ func TestWriteCodexConfig_ChimePreservesHookTrustStateInsideManagedMarkers(t *te
 	root := t.TempDir()
 	trustKey := filepath.Join(root, ".codex", "config.toml") + ":stop:0:0"
 	trustState := "\n[hooks.state." + tomlpatch.FormatKey(trustKey) + "]\ntrusted_hash = \"sha256:keep\"\n"
-	chimeBlock := strings.Replace(codexChimeBlockForTest(), "\n"+codexmerge.ChimeEndMarker+"\n", trustState+codexmerge.ChimeEndMarker+"\n", 1)
+	chimeBlock := strings.Replace(codexChimeBlockForTest(), "\n"+codexChimeEndMarker+"\n", trustState+codexChimeEndMarker+"\n", 1)
 	if !strings.Contains(chimeBlock, trustState) {
 		t.Fatalf("test fixture did not insert trust state into managed chime block:\n%s", chimeBlock)
 	}
-	writeExistingCodexConfig(t, root, codexmerge.Header+"\n"+chimeBlock)
+	writeExistingCodexConfig(t, root, codexPartialHeader+"\n"+chimeBlock)
 	enabled := true
 	project := &config.ProjectConfig{
 		Config: config.Config{
@@ -1142,8 +1142,8 @@ func TestWriteCodexConfig_ChimePreservesHookTrustStateInsideManagedMarkers(t *te
 	for _, want := range []string{
 		"[hooks.state." + tomlpatch.FormatKey(trustKey) + "]",
 		`trusted_hash = "sha256:keep"`,
-		codexmerge.ChimeBeginMarker,
-		chime.HookMarker,
+		codexChimeBeginMarker,
+		agentLayerChimeMarker,
 	} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("expected %q in Codex config:\n%s", want, first)
@@ -1152,7 +1152,7 @@ func TestWriteCodexConfig_ChimePreservesHookTrustStateInsideManagedMarkers(t *te
 	if got := strings.Count(first, `trusted_hash = "sha256:keep"`); got != 1 {
 		t.Fatalf("expected one trusted hash entry, got %d:\n%s", got, first)
 	}
-	if got := strings.Count(first, codexmerge.ChimeBeginMarker); got != 1 {
+	if got := strings.Count(first, codexChimeBeginMarker); got != 1 {
 		t.Fatalf("expected one managed chime block, got %d:\n%s", got, first)
 	}
 	assertValidTOML(t, first)
@@ -1161,10 +1161,10 @@ func TestWriteCodexConfig_ChimePreservesHookTrustStateInsideManagedMarkers(t *te
 func TestWriteCodexConfig_ChimeIgnoresMarkersInsideMultilineStrings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`notes = """
-`+codexmerge.ChimeBeginMarker+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`notes = """
+`+codexChimeBeginMarker+`
 [[hooks.Stop]]
-`+codexmerge.ChimeEndMarker+`
+`+codexChimeEndMarker+`
 """
 `)
 	enabled := true
@@ -1181,10 +1181,10 @@ func TestWriteCodexConfig_ChimeIgnoresMarkersInsideMultilineStrings(t *testing.T
 	merged := readCodexConfig(t, root)
 	parsed := parseCodexConfig(t, merged)
 	notes, _ := parsed["notes"].(string)
-	if !strings.Contains(notes, codexmerge.ChimeBeginMarker) || !strings.Contains(notes, codexmerge.ChimeEndMarker) {
+	if !strings.Contains(notes, codexChimeBeginMarker) || !strings.Contains(notes, codexChimeEndMarker) {
 		t.Fatalf("expected multiline marker text preserved in notes, got %q\n%s", notes, merged)
 	}
-	if got := strings.Count(merged, codexmerge.ChimeBeginMarker); got != 2 {
+	if got := strings.Count(merged, codexChimeBeginMarker); got != 2 {
 		t.Fatalf("expected one marker in notes and one managed marker, got %d:\n%s", got, merged)
 	}
 	assertValidTOML(t, merged)
@@ -1193,7 +1193,7 @@ func TestWriteCodexConfig_ChimeIgnoresMarkersInsideMultilineStrings(t *testing.T
 func TestWriteCodexConfig_ChimeRootInlineHooksConflictFails(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	existing := codexmerge.Header + `hooks = { state = { last_seen = "keep" } }
+	existing := codexPartialHeader + `hooks = { state = { last_seen = "keep" } }
 `
 	writeExistingCodexConfig(t, root, existing)
 	enabled := true
@@ -1222,7 +1222,7 @@ func TestWriteCodexConfig_ChimeRejectsLegacyAgentSpecificHook(t *testing.T) {
 			Agents: config.AgentsConfig{
 				Codex: config.CodexConfig{AgentSpecific: map[string]any{
 					"hooks": map[string]any{
-						"Stop": []any{map[string]any{"hooks": []any{chime.Handler(chime.CodexHookCommand)}}},
+						"Stop": []any{map[string]any{"hooks": []any{chimeHandler(chime.CodexHookCommand)}}},
 					},
 				}},
 			},
@@ -1238,7 +1238,7 @@ func TestWriteCodexConfig_ChimeRejectsLegacyAgentSpecificHook(t *testing.T) {
 func TestWriteCodexConfig_CleansKnownFeatureAndStatuslineForms(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 features.apps = false
 features.plugins = false
 features.browser_use = false
@@ -1356,7 +1356,7 @@ func TestWriteCodexConfig_PreservesExistingQuotedProjectTrust(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonical root: %v", err)
 	}
-	writeExistingCodexConfig(t, root, codexmerge.Header+`
+	writeExistingCodexConfig(t, root, codexPartialHeader+`
 [projects.`+tomlpatch.FormatKey(absRoot)+`]
 trust_level = "on-request"
 `)
@@ -1430,7 +1430,7 @@ keep = true
 	}
 
 	merged := readCodexConfig(t, root)
-	if !strings.HasPrefix(merged, codexmerge.Header+"# user-owned comment") {
+	if !strings.HasPrefix(merged, codexPartialHeader+"# user-owned comment") {
 		t.Fatalf("expected inserted header with user comment preserved after it, got:\n%s", merged)
 	}
 	parsed := parseCodexConfig(t, merged)
@@ -1461,7 +1461,7 @@ keep = true
 func TestWriteCodexConfig_AgentSpecificManagedScalarTableFails(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	const existing = codexmerge.Header + "\n[unrelated]\nkeep = true\n"
+	const existing = codexPartialHeader + "\n[unrelated]\nkeep = true\n"
 	writeExistingCodexConfig(t, root, existing)
 	project := &config.ProjectConfig{
 		Config: config.Config{
@@ -1560,7 +1560,7 @@ func assertCodexStopEntries(t *testing.T, content string, command string, chimeE
 	if userCount != 1 || chimeCount != wantChime {
 		t.Fatalf("expected one user handler and %d chime handlers, got %d and %d", wantChime, userCount, chimeCount)
 	}
-	for _, marker := range []string{codexmerge.ChimeBeginMarker, codexmerge.ChimeEndMarker} {
+	for _, marker := range []string{codexChimeBeginMarker, codexChimeEndMarker} {
 		if count := strings.Count(content, marker); count != wantChime {
 			t.Fatalf("expected %d %q markers, got %d", wantChime, marker, count)
 		}

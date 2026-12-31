@@ -431,17 +431,16 @@ func parseDesktopExec(value string, desktopFile string) ([]string, error) {
 	return argv, nil
 }
 
-func TestVSCodeLauncherWriterReportsUnreadableTemplate(t *testing.T) {
+func TestWriteVSCodeLaunchersReportsUnreadableTemplate(t *testing.T) {
 	t.Parallel()
 	for _, file := range VSCodeTemplateFiles("") {
 		readErr := errors.New("unreadable template")
-		writer := vscodeLauncherWriter{sys: testSystem{}, readTemplate: func(path string) ([]byte, error) {
+		err := writeVSCodeLaunchers(testSystem{}, VSCodePaths(t.TempDir()), func(path string) ([]byte, error) {
 			if path == file.TemplatePath {
 				return nil, readErr
 			}
 			return []byte("content"), nil
-		}}
-		err := writer.write(VSCodePaths(t.TempDir()))
+		})
 		if !errors.Is(err, readErr) || !strings.Contains(err.Error(), file.TemplatePath) {
 			t.Fatalf("%s: error = %v, want the failing template named", file.TemplatePath, err)
 		}

@@ -28,23 +28,18 @@ const (
 // hook retaining Agent Layer's environment. A development sync records the
 // exact absolute source executable and bypass flag; release syncs use the
 // normal `al` resolution. This deliberately does not persist any other env.
-func herdrCommand(sys system, provider string, arguments ...string) (string, error) {
-	return herdrCommandWithDevRoots(sys, provider, arguments, arguments)
-}
-
-func herdrCommandForWorkspace(sys system, provider, configRoot, workspaceRoot string) (string, error) {
-	return herdrCommandWithDevRoots(sys, provider, []string{configRoot}, []string{configRoot, workspaceRoot})
-}
-
-func herdrCommandWithDevRoots(sys system, provider string, arguments []string, devRoots []string) (string, error) {
+// The first root is the config directory passed to the hook. All roots
+// participate in selecting a development executable.
+func herdrCommand(sys system, provider string, roots ...string) (string, error) {
 	argumentsText := ""
-	for index, argument := range arguments {
-		if canonical, err := sys.EvalSymlinks(argument); index == 0 && err == nil {
-			argument = canonical
+	if len(roots) > 0 {
+		root := roots[0]
+		if canonical, err := sys.EvalSymlinks(root); err == nil {
+			root = canonical
 		}
-		argumentsText += " " + shellSingleQuote(argument)
+		argumentsText = " " + shellSingleQuote(root)
 	}
-	executable, err := canonicalHerdRDevelopmentExecutable(sys, devRoots...)
+	executable, err := canonicalHerdRDevelopmentExecutable(sys, roots...)
 	if err != nil {
 		return "", err
 	}
@@ -75,9 +70,8 @@ func herdrHandler(command string) map[string]any {
 	return map[string]any{nativehook.TypeKey: nativehook.CommandType, nativehook.CommandKey: command, nativehook.TimeoutKey: herdrTimeout}
 }
 
-func injectClaudeHerdRHookAtRoot(sys system, settings map[string]any, configRoot string, devRoots ...string) error {
-	roots := append([]string{configRoot}, devRoots...)
-	command, err := herdrCommandWithDevRoots(sys, "claude", []string{configRoot}, roots)
+func injectClaudeHerdRHookAtRoot(sys system, settings map[string]any, roots ...string) error {
+	command, err := herdrCommand(sys, "claude", roots...)
 	if err != nil {
 		return err
 	}
@@ -274,7 +268,7 @@ func cleanProviderHerdRHook(sys system, root, provider string) error {
 	return writeJSONObjectFile(sys, path, document, 0o600)
 }
 
-func injectMuseHerdRHook(sys system, document map[string]any, enabled bool, configRoot string, devRoots ...string) error {
+func injectMuseHerdRHook(sys system, document map[string]any, enabled bool, roots ...string) error {
 	raw, exists := document[hooksKey]
 	hooks := map[string]any{}
 	if exists {
@@ -290,8 +284,7 @@ func injectMuseHerdRHook(sys system, document map[string]any, enabled bool, conf
 			return fmt.Errorf("muse hooks.%s: %w", event, err)
 		}
 		if enabled {
-			roots := append([]string{configRoot}, devRoots...)
-			command, err := herdrCommandWithDevRoots(sys, "muse", []string{configRoot}, roots)
+			command, err := herdrCommand(sys, "muse", roots...)
 			if err != nil {
 				return err
 			}

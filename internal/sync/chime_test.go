@@ -11,6 +11,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/sync/chime"
 )
 
+const agentLayerChimeMarker = "agent-layer-chime"
+
 func TestProjectedChimeCommandsFailOpen(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -4,6 +4,7 @@ package nativehook
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -19,13 +20,6 @@ const (
 	// TimeoutKey is the handler field bounding its run time in seconds.
 	TimeoutKey = "timeout"
 
-	// StopEvent fires when a turn ends.
-	StopEvent = "Stop"
-	// SessionStartEvent fires when a session starts or resumes.
-	SessionStartEvent = "SessionStart"
-	// UserPromptEvent fires when the user submits a prompt.
-	UserPromptEvent = "UserPromptSubmit"
-
 	// HerdRMarker ends every managed HerdR recovery command.
 	HerdRMarker = "agent-layer-herdr"
 )
@@ -40,11 +34,7 @@ func FilterGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr err
 	changed := false
 	result := make([]any, 0, len(entries))
 	for _, entry := range entries {
-		group, ok := entry.(map[string]any)
-		if !ok {
-			result = append(result, entry)
-			continue
-		}
+		group, _ := entry.(map[string]any)
 		handlersValue, present := group[HooksKey]
 		handlers, ok := handlersValue.([]any)
 		if !ok {
@@ -54,14 +44,8 @@ func FilterGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr err
 			result = append(result, entry)
 			continue
 		}
-		kept := make([]any, 0, len(handlers))
-		for _, handler := range handlers {
-			if drop(handler) {
-				changed = true
-				continue
-			}
-			kept = append(kept, handler)
-		}
+		kept := slices.DeleteFunc(append([]any{}, handlers...), drop)
+		changed = changed || len(kept) != len(handlers)
 		if len(handlers) > 0 && len(kept) == 0 && len(group) == 1 {
 			continue
 		}
@@ -74,10 +58,7 @@ func FilterGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr err
 // IsHerdRHandler reports whether value is a HerdR recovery handler that Agent
 // Layer wrote.
 func IsHerdRHandler(value any) bool {
-	handler, ok := value.(map[string]any)
-	if !ok {
-		return false
-	}
+	handler, _ := value.(map[string]any)
 	if handler[TypeKey] != CommandType {
 		return false
 	}

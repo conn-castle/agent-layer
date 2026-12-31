@@ -354,7 +354,7 @@ func TestWriteGrokChimeHookRejectsLegacyAgentSpecific(t *testing.T) {
 					AgentSpecific: map[string]any{
 						"hooks": map[string]any{
 							"Stop": []any{map[string]any{
-								"hooks": []any{chime.Handler(chime.GrokHookCommand)},
+								"hooks": []any{chimeHandler(chime.GrokHookCommand)},
 							}},
 						},
 					},

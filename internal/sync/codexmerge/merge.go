@@ -1,7 +1,4 @@
-// Package codexmerge overlays Agent Layer's managed Codex configuration on an
-// existing Codex config.toml. It transforms file contents; its caller reads,
-// checks, and publishes the file. Pruning worktree trust also asks Git which
-// worktrees are live.
+// Package codexmerge overlays managed settings on an existing Codex config.toml.
 package codexmerge
 
 import (
@@ -12,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -23,6 +21,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
@@ -80,20 +79,13 @@ const codexWorktreeTrustMarker = "Agent Layer managed linked worktree trust"
 
 // Managed is the Agent Layer-owned state to overlay on a Codex config.
 type Managed struct {
-	// Content is the complete generated config, used verbatim when no config exists.
-	Content string
-	// TrustedRoot is the canonical project root that Content trusts.
-	TrustedRoot string
-	// WorktreeTrustRoot is the linked worktree that Content also trusts, if any.
-	WorktreeTrustRoot string
-	// PruneWorktreeTrust removes tracked trust for worktrees that no longer exist.
+	Content            string // Generated TOML, used verbatim for a new file.
+	TrustedRoot        string
+	WorktreeTrustRoot  string
 	PruneWorktreeTrust bool
-	// AgentSpecific is the user's Codex passthrough configuration.
-	AgentSpecific map[string]any
-	// ChimeEnabled installs the managed chime hook.
-	ChimeEnabled bool
-	// HerdRCommand is the managed HerdR hook command. Empty means no hook.
-	HerdRCommand string
+	AgentSpecific      map[string]any
+	ChimeEnabled       bool
+	HerdRCommand       string // Empty disables HerdR.
 }
 
 type codexPathValue struct {
@@ -101,9 +93,41 @@ type codexPathValue struct {
 	value any
 }
 
-// TerminalTitle returns the terminal title items with the HerdR identity entry.
+// ForOutput prepares passthrough settings for a fresh file. Merge needs the
+// original title and empty event lists to distinguish overrides from defaults.
+func ForOutput(agentSpecific map[string]any, chimeEnabled, herdREnabled bool) (map[string]any, error) {
+	out := make(map[string]any, len(agentSpecific))
+	maps.Copy(out, agentSpecific)
+	if herdREnabled {
+		title, err := terminalTitle(agentSpecific, nil)
+		if err != nil {
+			return nil, err
+		}
+		tui, _ := agentSpecific[TUIKey].(map[string]any)
+		settings := make(map[string]any, len(tui)+1)
+		maps.Copy(settings, tui)
+		settings[herdr.CodexTitleKey] = title
+		out[TUIKey] = settings
+	}
+	// TOML cannot combine an empty array assignment with [[hooks.<event>]].
+	if hooks, _ := agentSpecific[hooksKey].(map[string]any); len(hooks) > 0 {
+		filtered := maps.Clone(hooks)
+		for _, event := range codexManagedHookEvents(chimeEnabled, herdREnabled) {
+			if isEmptyCodexHookList(hooks[event]) {
+				delete(filtered, event)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(out, hooksKey)
+		} else {
+			out[hooksKey] = filtered
+		}
+	}
+	return out, nil
+}
+
 // Explicit agent settings take precedence over the existing native title.
-func TerminalTitle(agentSpecific, existingNative map[string]any) ([]any, error) {
+func terminalTitle(agentSpecific, existingNative map[string]any) ([]any, error) {
 	if tui, exists := agentSpecific[TUIKey]; exists {
 		if _, ok := tui.(map[string]any); !ok {
 			return nil, errors.New("agents.codex.agent_specific.tui must be a table")
@@ -156,14 +180,9 @@ func Merge(path string, existing string, managed Managed) (string, *warnings.War
 			}
 		}
 	}
-	// Strip the managed chime before comparing managed paths so hooks.Stop compares
-	// only user entries and [[hooks.Stop]] replacement cannot split a marker region.
-	if _, err := removeCodexChimeHook(editor, path); err != nil {
-		return "", nil, err
-	}
-	// Strip the managed HerdR block for the same reason: hooks.SessionStart then
-	// compares only user entries, and the block is re-appended below.
-	if _, err := applyCodexHerdRHook(editor, path, ""); err != nil {
+	// Compare only user hook groups. Replacing an array table inside a
+	// managed block would separate its markers.
+	if _, err := removeManagedHooks(editor, path); err != nil {
 		return "", nil, err
 	}
 	existingMap = nil
@@ -171,48 +190,31 @@ func Merge(path string, existing string, managed Managed) (string, *warnings.War
 		return "", nil, fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
 	}
 
+	// Refresh each owned path, removing settings no longer projected.
+	var paths [][]string
 	for _, key := range codexManagedRootScalarKeys {
-		pathParts := []string{key}
-		if value, ok := tomlpatch.ValueAtPath(managedMap, pathParts); ok {
-			if err := setManagedCodexPath(editor, existingMap, pathParts, value); err != nil {
-				return "", nil, err
-			}
-			continue
-		}
-		editor.RemovePath(pathParts)
+		paths = append(paths, []string{key})
 	}
-
 	for _, key := range config.CodexKnownManagedFeatureKeys() {
-		pathParts := []string{FeaturesKey, key}
-		if value, ok := tomlpatch.ValueAtPath(managedMap, pathParts); ok {
-			if err := setManagedCodexPath(editor, existingMap, pathParts, value); err != nil {
-				return "", nil, err
-			}
+		paths = append(paths, []string{FeaturesKey, key})
+	}
+	paths = append(paths,
+		[]string{FeaturesKey, CodeModeKey, DirectOnlyToolNamespacesKey},
+		[]string{TUIKey, StatusLineKey},
+	)
+	for _, parts := range paths {
+		value, ok := tomlpatch.ValueAtPath(managedMap, parts)
+		if !ok {
+			editor.RemovePath(parts)
 			continue
 		}
-		editor.RemovePath(pathParts)
-	}
-
-	directOnlyNamespacesPath := []string{FeaturesKey, CodeModeKey, DirectOnlyToolNamespacesKey}
-	if value, ok := tomlpatch.ValueAtPath(managedMap, directOnlyNamespacesPath); ok {
-		if err := setManagedCodexPath(editor, existingMap, directOnlyNamespacesPath, value); err != nil {
+		if err := setManagedCodexPath(editor, existingMap, parts, value); err != nil {
 			return "", nil, err
 		}
-	} else {
-		editor.RemovePath(directOnlyNamespacesPath)
-	}
-
-	statuslinePath := []string{TUIKey, StatusLineKey}
-	if value, ok := tomlpatch.ValueAtPath(managedMap, statuslinePath); ok {
-		if err := setManagedCodexPath(editor, existingMap, statuslinePath, value); err != nil {
-			return "", nil, err
-		}
-	} else {
-		editor.RemovePath(statuslinePath)
 	}
 	if herdREnabled {
 		titlePath := []string{TUIKey, herdr.CodexTitleKey}
-		title, err := TerminalTitle(managed.AgentSpecific, existingMap)
+		title, err := terminalTitle(managed.AgentSpecific, existingMap)
 		if err != nil {
 			return "", nil, fmt.Errorf("invalid Codex tui.terminal_title in %s: %w", path, err)
 		}
@@ -233,15 +235,15 @@ func Merge(path string, existing string, managed Managed) (string, *warnings.War
 		if parsed, ok := tomlpatch.ValueAtPath(managedMap, item.path); ok {
 			value = parsed
 		}
-		if slices.Equal(item.path, []string{nativehook.HooksKey, nativehook.StopEvent}) {
+		if slices.Equal(item.path, []string{hooksKey, codexStopKey}) {
 			value = withoutCodexChimeStopEntries(value)
 		}
-		if slices.Equal(item.path, []string{nativehook.HooksKey, nativehook.SessionStartEvent}) || slices.Equal(item.path, []string{nativehook.HooksKey, nativehook.UserPromptEvent}) {
+		if slices.Equal(item.path, []string{hooksKey, codexSessionStartKey}) || slices.Equal(item.path, []string{hooksKey, codexUserPromptKey}) {
 			value = withoutCodexHerdRSessionStartEntries(value)
 		}
 		// An empty user list beside a managed hook block adds nothing; writing it
 		// would only declare a [hooks] parent that the expansion below leaves empty.
-		if len(item.path) == 2 && item.path[0] == nativehook.HooksKey && slices.Contains(managedHookEvents, item.path[1]) && isEmptyCodexHookList(value) {
+		if len(item.path) == 2 && item.path[0] == hooksKey && slices.Contains(managedHookEvents, item.path[1]) && isEmptyCodexHookList(value) {
 			if _, exists := tomlpatch.ValueAtPath(existingMap, item.path); !exists {
 				continue
 			}
@@ -261,14 +263,14 @@ func Merge(path string, existing string, managed Managed) (string, *warnings.War
 	if herdREnabled {
 		// Expand before the chime block is appended so user SessionStart groups
 		// keep a stable position ahead of both managed hook blocks.
-		if err := expandCodexHookAssignment(editor, path, nativehook.SessionStartEvent); err != nil {
+		if err := expandCodexHookAssignment(editor, path, codexSessionStartKey); err != nil {
 			return "", nil, err
 		}
-		if err := expandCodexHookAssignment(editor, path, nativehook.UserPromptEvent); err != nil {
+		if err := expandCodexHookAssignment(editor, path, codexUserPromptKey); err != nil {
 			return "", nil, err
 		}
 	}
-	if _, err := applyCodexChimeHook(editor, path, managed.ChimeEnabled); err != nil {
+	if err := applyCodexChimeHook(editor, path, managed.ChimeEnabled); err != nil {
 		return "", nil, err
 	}
 	if _, err := applyCodexHerdRHook(editor, path, managed.HerdRCommand); err != nil {
@@ -301,22 +303,21 @@ func setManagedCodexPath(editor *tomlpatch.Editor, existing map[string]any, path
 // is invalid, so callers can rank that error against their own write checks.
 func RemoveManagedHooks(path, existing string) (content string, changed bool, err error) {
 	editor := tomlpatch.NewEditor(existing)
-	chimeChanged, err := applyCodexChimeHook(editor, path, false)
-	if err != nil {
-		return "", false, err
-	}
-	herdRChanged, err := applyCodexHerdRHook(editor, path, "")
-	if err != nil {
-		return "", false, err
-	}
-	if !chimeChanged && !herdRChanged {
-		return existing, false, nil
+	changed, err = removeManagedHooks(editor, path)
+	if err != nil || !changed {
+		return existing, false, err
 	}
 	content = editor.Render()
-	if err := checkMergedTOML(content); err != nil {
-		return "", true, err
+	return content, true, checkMergedTOML(content)
+}
+
+func removeManagedHooks(editor *tomlpatch.Editor, path string) (bool, error) {
+	chimeChanged, err := removeCodexChimeHook(editor, path)
+	if err != nil {
+		return false, err
 	}
-	return content, true, nil
+	herdRChanged, err := applyCodexHerdRHook(editor, path, "")
+	return chimeChanged || herdRChanged, err
 }
 
 func checkMergedTOML(content string) error {
@@ -384,6 +385,312 @@ func leadingPreambleEnd(lines []string) int {
 		return i
 	}
 	return len(lines)
+}
+
+func applyCodexChimeHook(editor *tomlpatch.Editor, path string, enabled bool) error {
+	if _, err := removeCodexChimeHook(editor, path); err != nil || !enabled {
+		return err
+	}
+	if err := expandCodexHookAssignment(editor, path, codexStopKey); err != nil {
+		return err
+	}
+	if editor.HasRootAssignment(hooksKey) {
+		return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, hooksKey)
+	}
+	editor.AppendBlock(ChimeBlock())
+	return nil
+}
+
+// expandCodexHookAssignment converts an existing hooks.<event> assignment into
+// array-table blocks so a managed hook block can be appended without creating a
+// duplicate TOML path.
+func expandCodexHookAssignment(editor *tomlpatch.Editor, path string, event string) error {
+	eventPath := hooksKey + "." + event
+	eventHooksPath := eventPath + "." + hooksKey
+	var assignment tomlpatch.AssignmentInfo
+	var found bool
+	for info := range tomlpatch.Assignments(editor.Lines) {
+		if slices.Equal(info.FullPath, []string{hooksKey, event}) {
+			assignment = info
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	fragment := strings.Join(editor.Lines[assignment.Start:assignment.End+1], "\n")
+	var parsed map[string]any
+	if err := toml.Unmarshal([]byte(fragment), &parsed); err != nil {
+		return fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
+	}
+	value, _ := tomlpatch.ValueAtPath(parsed, assignment.KeyPath)
+	entries, ok := value.([]any)
+	if !ok {
+		return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, eventPath)
+	}
+	var lines []string
+	for _, entry := range entries {
+		entryMap, ok := entry.(map[string]any)
+		if !ok {
+			return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, eventPath)
+		}
+		lines = append(lines, "[["+eventPath+"]]")
+		entryKeys := make([]string, 0, len(entryMap))
+		for key := range entryMap {
+			if key != hooksKey {
+				entryKeys = append(entryKeys, key)
+			}
+		}
+		sort.Strings(entryKeys)
+		for _, key := range entryKeys {
+			lines = append(lines, tomlpatch.FormatKey(key)+" = "+tomlpatch.FormatValue(entryMap[key]))
+		}
+		if hooksValue, ok := entryMap[hooksKey]; ok {
+			hooks, ok := hooksValue.([]any)
+			if !ok {
+				return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, eventHooksPath)
+			}
+			if len(hooks) == 0 {
+				lines = append(lines, hooksKey+" = []")
+				continue
+			}
+			for _, hook := range hooks {
+				hookMap, ok := hook.(map[string]any)
+				if !ok {
+					return fmt.Errorf(messages.SyncCodexExistingConfigShapeConflictFmt, path, eventHooksPath)
+				}
+				lines = append(lines, "[["+eventHooksPath+"]]")
+				hookKeys := slices.Sorted(maps.Keys(hookMap))
+				for _, key := range hookKeys {
+					lines = append(lines, tomlpatch.FormatKey(key)+" = "+tomlpatch.FormatValue(hookMap[key]))
+				}
+			}
+		}
+	}
+	editor.Lines = slices.Delete(editor.Lines, assignment.Start, assignment.End+1)
+	editor.AppendBlock(lines)
+	return nil
+}
+
+func removeCodexChimeHook(editor *tomlpatch.Editor, path string) (bool, error) {
+	ranges, err := managedCodexChimeRegions(editor, path)
+	if err != nil {
+		return false, err
+	}
+	editor.RemoveRanges(ranges)
+	unmarked := unmarkedCodexChimeStopGroupRanges(editor)
+	editor.RemoveRanges(unmarked)
+	return len(ranges) > 0 || len(unmarked) > 0, rejectAmbiguousCodexChimeHook(editor, path)
+}
+
+// rejectAmbiguousCodexChimeHook reports remaining exact chime commands that
+// cannot be proven to belong to an Agent Layer-managed hook region.
+func rejectAmbiguousCodexChimeHook(editor *tomlpatch.Editor, path string) error {
+	if !containsActiveCodexChimeCommand(editor.Lines) {
+		return nil
+	}
+	content := editor.Render()
+	var parsed map[string]any
+	if err := toml.Unmarshal([]byte(content), &parsed); err != nil {
+		return fmt.Errorf(messages.SyncCodexExistingConfigInvalidFmt, path, err)
+	}
+	hooks, ok := parsed[hooksKey]
+	if !ok {
+		return nil
+	}
+	if chime.ContainsCommand(hooks, chime.CommandVariants(chime.CodexHookCommand)) {
+		return fmt.Errorf(messages.SyncCodexChimeOwnershipConflictFmt, path)
+	}
+	return nil
+}
+
+// containsActiveCodexChimeCommand finds an uncommented command assignment
+// whose complete string value is an Agent Layer-managed Codex chime command.
+func containsActiveCodexChimeCommand(lines []string) bool {
+	commands := chime.CommandVariants(chime.CodexHookCommand)
+	found := false
+	tomlpatch.WalkLinesOutsideMultiline(lines, func(_ int, line string, state tomlpatch.StringState) tomlpatch.LineWalkResult {
+		_, literal, ok := tomlpatch.ParseKeyValueWithState(line, nativehook.CommandKey, state)
+		if !ok {
+			return tomlpatch.LineWalkResult{}
+		}
+		command, err := strconv.Unquote(literal)
+		if err != nil {
+			return tomlpatch.LineWalkResult{}
+		}
+		if _, ok := commands[command]; ok {
+			found = true
+			return tomlpatch.LineWalkResult{Stop: true}
+		}
+		return tomlpatch.LineWalkResult{}
+	})
+	return found
+}
+
+func managedCodexChimeRegions(editor *tomlpatch.Editor, path string) ([]tomlpatch.LineRange, error) {
+	lines := editor.Lines
+	headers := editor.Tables()
+	open := -1
+	var invalid bool
+	markerCount := 0
+	var ranges []tomlpatch.LineRange
+	tomlpatch.WalkLinesOutsideMultiline(lines, func(i int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
+		trimmed := strings.TrimSpace(line)
+		switch trimmed {
+		case codexChimeBeginMarker:
+			if open >= 0 {
+				invalid = true
+				return tomlpatch.LineWalkResult{Stop: true}
+			}
+			open = i
+		case codexChimeEndMarker:
+			if open < 0 {
+				invalid = true
+				return tomlpatch.LineWalkResult{Stop: true}
+			}
+			if codexChimeRegionHasTrailingContent(lines, i+1) {
+				invalid = true
+				return tomlpatch.LineWalkResult{Stop: true}
+			}
+			removalRanges, ok := codexChimeRegionRemovalRanges(lines, headers, tomlpatch.LineRange{Start: open, End: i})
+			if !ok {
+				invalid = true
+				return tomlpatch.LineWalkResult{Stop: true}
+			}
+			markerCount++
+			ranges = append(ranges, removalRanges...)
+			open = -1
+		}
+		return tomlpatch.LineWalkResult{}
+	})
+	if invalid || open >= 0 || markerCount > 1 {
+		return nil, fmt.Errorf(messages.SyncCodexChimeMarkerConflictFmt, path)
+	}
+	return ranges, nil
+}
+
+func codexChimeRegionRemovalRanges(lines []string, headers []tomlpatch.Table, marker tomlpatch.LineRange) ([]tomlpatch.LineRange, bool) {
+	ranges := []tomlpatch.LineRange{
+		{Start: marker.Start, End: marker.Start},
+		{Start: marker.End, End: marker.End},
+	}
+	removedChimeGroup := false
+	for i, header := range headers {
+		if header.Start <= marker.Start || header.Start >= marker.End {
+			continue
+		}
+		if !header.Parsed {
+			return nil, false
+		}
+		if !header.IsArray || !slices.Equal(header.Path, []string{hooksKey, codexStopKey}) {
+			continue
+		}
+		if removedChimeGroup {
+			return nil, false
+		}
+		group := codexStopGroupRange(headers[i:])
+		group.End = min(group.End, marker.End-1)
+		if !codexStopGroupIsExactChimeOnly(lines, group) {
+			return nil, false
+		}
+		ranges = append(ranges, group)
+		removedChimeGroup = true
+	}
+	if !removedChimeGroup {
+		return nil, false
+	}
+	return ranges, true
+}
+
+func codexChimeRegionHasTrailingContent(lines []string, start int) bool {
+	for i := start; i < len(lines); i++ {
+		line := lines[i]
+		if _, _, ok := tomlpatch.ParseHeader(line); ok {
+			return false
+		}
+		trimmed := strings.TrimSpace(tomlpatch.StripLineComment(line))
+		if trimmed == "" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func unmarkedCodexChimeStopGroupRanges(editor *tomlpatch.Editor) []tomlpatch.LineRange {
+	lines := editor.Lines
+	headers := editor.Tables()
+	var ranges []tomlpatch.LineRange
+	for i, header := range headers {
+		if !header.Parsed || !header.IsArray || !slices.Equal(header.Path, []string{hooksKey, codexStopKey}) {
+			continue
+		}
+		r := codexStopGroupRange(headers[i:])
+		if codexStopGroupIsExactChimeOnly(lines, r) {
+			ranges = append(ranges, r)
+		}
+	}
+	return ranges
+}
+
+// A Stop group includes its consecutive nested tables, up to the next event.
+func codexStopGroupRange(tables []tomlpatch.Table) tomlpatch.LineRange {
+	group := tables[0].LineRange
+	for _, next := range tables[1:] {
+		if !next.Parsed || len(next.Path) <= len(tables[0].Path) || !tomlpatch.PathHasPrefix(next.Path, tables[0].Path) {
+			break
+		}
+		group.End = next.End
+	}
+	return group
+}
+
+func codexStopGroupIsExactChimeOnly(lines []string, r tomlpatch.LineRange) bool {
+	fragment := strings.Join(lines[r.Start:r.End+1], "\n")
+	var parsed map[string]any
+	if err := toml.Unmarshal([]byte(fragment), &parsed); err != nil {
+		return false
+	}
+	hooks, ok := parsed[hooksKey].(map[string]any)
+	if !ok || len(hooks) != 1 {
+		return false
+	}
+	stop, ok := hooks[codexStopKey].([]any)
+	if !ok || len(stop) != 1 {
+		return false
+	}
+	return codexStopEntryIsExactChimeOnly(stop[0])
+}
+
+func codexStopEntryIsExactChimeOnly(entry any) bool {
+	stopEntry, ok := entry.(map[string]any)
+	if !ok || len(stopEntry) != 1 {
+		return false
+	}
+	stopHooks, ok := stopEntry[hooksKey].([]any)
+	if !ok || len(stopHooks) != 1 {
+		return false
+	}
+	return chime.MatchesAny(stopHooks[0], chime.CommandVariants(chime.CodexHookCommand))
+}
+
+func withoutCodexChimeStopEntries(value any) any {
+	entries, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	return slices.DeleteFunc(slices.Clone(entries), codexStopEntryIsExactChimeOnly)
+}
+
+// withoutCodexHerdRSessionStartEntries drops managed HerdR handlers merged into
+// managed.Content so agent-specific SessionStart writes only user entries.
+func withoutCodexHerdRSessionStartEntries(value any) any {
+	entries, _, err := nativehook.RemoveHerdRHandlers(value)
+	if err != nil {
+		return value
+	}
+	return entries
 }
 
 func appendMissingProjects(editor *tomlpatch.Editor, path string, existing, managedMap map[string]any, managed Managed) error {

@@ -1,12 +1,15 @@
 package sync
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 func ensureNoLegacyAgentSpecificChime(path string, hooks any, command string) error {
@@ -17,6 +20,44 @@ func ensureNoLegacyAgentSpecificChime(path string, hooks any, command string) er
 		return fmt.Errorf(messages.SyncLegacyAgentSpecificChimeFmt, path)
 	}
 	return nil
+}
+
+// containsChimeCommandText reports whether JSON content mentions a managed
+// chime command, either raw or with any valid JSON string escaping.
+// It remains a pre-check; structural matching decides which hooks to remove.
+func containsChimeCommandText(content string, command string) bool {
+	variants := chime.CommandVariants(command)
+	for variant := range variants {
+		if strings.Contains(content, variant) {
+			return true
+		}
+		escaped, err := json.Marshal(variant)
+		if err == nil && strings.Contains(content, strings.Trim(string(escaped), `"`)) {
+			return true
+		}
+	}
+	decoder := json.NewDecoder(strings.NewReader(content))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if value, ok := token.(string); ok {
+			for variant := range variants {
+				if strings.Contains(value, variant) {
+					return true
+				}
+			}
+		}
+	}
+}
+
+func chimeHandler(command string) map[string]any {
+	return map[string]any{
+		nativehook.TypeKey:    nativehook.CommandType,
+		nativehook.CommandKey: command,
+		nativehook.TimeoutKey: chime.HookTimeoutSeconds,
+	}
 }
 
 // chimeCleanupTarget is an existing provider config file that may hold an

@@ -8,7 +8,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/herdr"
-	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -143,7 +142,7 @@ func TestRunWithProjectWarnsWhenCodexTitleRecoveryIsExplicitlyDisabled(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			root, project := loadSyncFixtureProject(t)
 			if tc.existing {
-				writeExistingCodexConfig(t, root, codexmerge.Header+"\n[tui]\nterminal_title = []\n")
+				writeExistingCodexConfig(t, root, codexPartialHeader+"\n[tui]\nterminal_title = []\n")
 			} else {
 				project.Config.Agents.Codex.AgentSpecific = map[string]any{
 					codexmerge.TUIKey: map[string]any{herdr.CodexTitleKey: []any{}},
@@ -178,7 +177,7 @@ func TestRunWithProject_ProjectsNotificationsChimeForEnabledProviders(t *testing
 		grokChimeHookPath(root),
 	} {
 		content := readFileForTest(t, path)
-		if !strings.Contains(content, chime.HookMarker) {
+		if !strings.Contains(content, agentLayerChimeMarker) {
 			t.Fatalf("expected %s to contain chime marker, got:\n%s", path, content)
 		}
 	}
@@ -260,7 +259,7 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersDisabled(t *testing
 	if err := os.WriteFile(claudeSettingsPath, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/afplay /System/Library/Sounds/Blow.aiff >/dev/null 2>&1 & # agent-layer-chime","timeout":5}]}]}}`), 0o600); err != nil {
 		t.Fatalf("seed Claude chime: %v", err)
 	}
-	writeExistingCodexConfig(t, root, codexmerge.Header+codexChimeBlockForTest())
+	writeExistingCodexConfig(t, root, codexPartialHeader+codexChimeBlockForTest())
 	enabled := true
 	chimeProject := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
 	if err := writeAntigravityChimePlugin(RealSystem{}, root, chimeProject); err != nil {
@@ -275,7 +274,7 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersDisabled(t *testing
 		filepath.Join(root, ".codex", "config.toml"),
 	} {
 		content := readFileForTest(t, path)
-		if strings.Contains(content, chime.HookMarker) {
+		if strings.Contains(content, agentLayerChimeMarker) {
 			t.Fatalf("expected stale chime marker removed from %s, got:\n%s", path, content)
 		}
 	}
@@ -300,7 +299,7 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersStayEnabled(t *test
 	}
 	for _, path := range paths {
 		content := readFileForTest(t, path)
-		if !strings.Contains(content, chime.HookMarker) {
+		if !strings.Contains(content, agentLayerChimeMarker) {
 			t.Fatalf("test setup error: expected %s to contain chime marker, got:\n%s", path, content)
 		}
 	}
@@ -312,7 +311,7 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersStayEnabled(t *test
 	}
 	for _, path := range paths[:2] {
 		content := readFileForTest(t, path)
-		if strings.Contains(content, chime.HookMarker) {
+		if strings.Contains(content, agentLayerChimeMarker) {
 			t.Fatalf("expected stale chime marker removed from %s, got:\n%s", path, content)
 		}
 	}

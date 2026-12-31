@@ -9,6 +9,8 @@ import (
 	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
+const stopHookKey = "Stop"
+
 func injectClaudeChimeHook(settings map[string]any) error {
 	existingHooks, present := settings[hooksKey]
 	var hooks map[string]any
@@ -22,12 +24,12 @@ func injectClaudeChimeHook(settings map[string]any) error {
 			return fmt.Errorf(messages.SyncChimeKeyTableConflictFmt, "agents.claude.agent_specific.hooks")
 		}
 	}
-	switch hooks[nativehook.StopEvent].(type) {
+	switch hooks[stopHookKey].(type) {
 	case nil, []any:
 	default:
 		return fmt.Errorf(messages.SyncChimeListConflictFmt, "agents.claude.agent_specific.hooks.Stop")
 	}
-	hooks[nativehook.StopEvent] = appendClaudeChimeStopHook(hooks[nativehook.StopEvent])
+	hooks[stopHookKey] = appendClaudeChimeStopHook(hooks[stopHookKey])
 	return nil
 }
 
@@ -38,7 +40,7 @@ func appendClaudeChimeStopHook(existing any) []any {
 		return chime.MatchesAny(handler, managedCommands)
 	}, nil)
 	return append(out, map[string]any{
-		hooksKey: []any{chime.Handler(chime.ClaudeHookCommand)},
+		hooksKey: []any{chimeHandler(chime.ClaudeHookCommand)},
 	})
 }
 
@@ -60,7 +62,7 @@ func cleanClaudeChimeHook(sys system, root string) error {
 	if err != nil {
 		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if !chime.ContainsCommandText(string(data), chime.ClaudeHookCommand) {
+	if !containsChimeCommandText(string(data), chime.ClaudeHookCommand) {
 		return nil
 	}
 	settings, err := decodeJSONObject(data)
@@ -93,7 +95,7 @@ func removeClaudeChimeHook(settings map[string]any) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf(messages.SyncChimeKeyTableConflictFmt, ".claude/settings.json hooks")
 	}
-	stopValue, ok := hooks[nativehook.StopEvent]
+	stopValue, ok := hooks[stopHookKey]
 	if !ok {
 		return false, nil
 	}
@@ -113,9 +115,9 @@ func removeClaudeChimeHook(settings map[string]any) (bool, error) {
 		return false, nil
 	}
 	if len(filteredStop) == 0 {
-		delete(hooks, nativehook.StopEvent)
+		delete(hooks, stopHookKey)
 	} else {
-		hooks[nativehook.StopEvent] = filteredStop
+		hooks[stopHookKey] = filteredStop
 	}
 	if len(hooks) == 0 {
 		delete(settings, hooksKey)

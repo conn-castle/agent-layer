@@ -32,8 +32,12 @@ func (p Policy) writeGrokConfig(sys system, root string, project *config.Project
 
 	path := filepath.Join(root, projection.GrokConfigPath)
 	grokDir := filepath.Dir(path)
-	if err := ensureGrokConfigTarget(sys, root, path); err != nil {
+	existing, exists, err := readGrokConfig(sys, root, path)
+	if err != nil {
 		return err
+	}
+	if exists && !projection.IsGeneratedGrokConfig(existing) {
+		return fmt.Errorf(messages.SyncGrokConfigOwnershipConflictFmt, path)
 	}
 	if err := sys.MkdirAll(grokDir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, grokDir, err)
@@ -46,26 +50,19 @@ func (p Policy) writeGrokConfig(sys system, root string, project *config.Project
 	return nil
 }
 
-func ensureGrokConfigTarget(sys system, root, path string) error {
+func readGrokConfig(sys system, root, path string) ([]byte, bool, error) {
 	if err := requireRealParents(sys, root, path, messages.SyncGrokConfigDirConflictFmt); err != nil {
-		return err
+		return nil, false, err
 	}
-
 	exists, err := regularFileExists(sys, path, messages.SyncGrokConfigTargetConflictFmt)
+	if err != nil || !exists {
+		return nil, false, err
+	}
+	data, err := sys.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, false, fmt.Errorf(messages.SyncReadFailedFmt, path, err)
 	}
-	if !exists {
-		return nil
-	}
-	existing, err := sys.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf(messages.SyncReadFailedFmt, path, err)
-	}
-	if !projection.IsGeneratedGrokConfig(existing) {
-		return fmt.Errorf(messages.SyncGrokConfigOwnershipConflictFmt, path)
-	}
-	return nil
+	return data, true, nil
 }
 
 func buildGrokConfig(project *config.ProjectConfig, options projection.DispatchLauncherOptions) (string, error) {
@@ -192,22 +189,13 @@ func writeGrokPermission(builder *strings.Builder, project *config.ProjectConfig
 // Call this when agents.grok is disabled so stale config does not persist.
 func cleanGrokOutputs(sys system, root string) error {
 	path := filepath.Join(root, projection.GrokConfigPath)
-	if err := requireRealParents(sys, root, path, messages.SyncGrokConfigDirConflictFmt); err != nil {
-		return err
-	}
-	exists, err := regularFileExists(sys, path, messages.SyncGrokConfigTargetConflictFmt)
+	data, exists, err := readGrokConfig(sys, root, path)
 	if err != nil {
 		return err
 	}
-	if exists {
-		data, readErr := sys.ReadFile(path)
-		if readErr != nil {
-			return fmt.Errorf(messages.SyncReadFailedFmt, path, readErr)
-		}
-		if projection.IsGeneratedGrokConfig(data) {
-			if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
-			}
+	if exists && projection.IsGeneratedGrokConfig(data) {
+		if err := sys.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf(messages.SyncRemoveFailedFmt, path, err)
 		}
 	}
 	return cleanGrokChimeHook(sys, root)
