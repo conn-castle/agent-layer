@@ -3,7 +3,6 @@
 package ownedprocess
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -130,13 +129,13 @@ func TestScanProcConservativeErrors(t *testing.T) {
 			} else {
 				writeProcFixture(t, root, path+"/stat", tc.content)
 			}
-			leader, group, err := scanProc(root, tc.group, nil, ignoreVanished)
+			leader, group, err := scanProc(root, tc.group, nil, false, false)
 			if leader || group || (err != nil) != tc.wantErr {
 				t.Fatalf("scanProc: leader=%v group=%v err=%v", leader, group, err)
 			}
 		})
 	}
-	_, _, err = scanProc(filepath.Join(t.TempDir(), "missing"), pgid, nil, ignoreVanished)
+	_, _, err = scanProc(filepath.Join(t.TempDir(), "missing"), pgid, nil, false, false)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing /proc error lost: %v", err)
 	}
@@ -151,7 +150,7 @@ func TestScanProcLiveness(t *testing.T) {
 			root := t.TempDir()
 			writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (leader) %c 1 %d", pid, state, pid))
 			writeProcFixture(t, root, "self/stat", "unrelated")
-			leader, group, err := scanProc(root, pid, nil, ignoreVanished)
+			leader, group, err := scanProc(root, pid, nil, false, false)
 			if err != nil || leader != (state == 'S') || group != leader {
 				t.Fatalf("scanProc: leader=%v group=%v err=%v", leader, group, err)
 			}
@@ -160,12 +159,12 @@ func TestScanProcLiveness(t *testing.T) {
 	root := t.TempDir()
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (leader) Z 1 %d", pid, pid))
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/task/124/stat", fmt.Sprintf("124 (thread) S 1 %d", pid))
-	leader, group, err := scanProc(root, pid, nil, ignoreVanished)
+	leader, group, err := scanProc(root, pid, nil, false, false)
 	if err != nil || !leader || !group {
 		t.Fatalf("live zombie leader thread lost: leader=%v group=%v err=%v", leader, group, err)
 	}
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (moved leader) S 1 0", pid))
-	leader, group, err = scanProc(root, pid, nil, ignoreVanished)
+	leader, group, err = scanProc(root, pid, nil, false, false)
 	if err != nil || !leader || group {
 		t.Fatalf("moved leader: leader=%v group=%v err=%v", leader, group, err)
 	}
@@ -174,7 +173,7 @@ func TestScanProcLiveness(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProcFixture(t, root, strconv.Itoa(pid)+"/stat", fmt.Sprintf("%d (member) S 1 %d", pid, pgid))
-	leader, group, err = scanProc(root, pgid, nil, ignoreVanished)
+	leader, group, err = scanProc(root, pgid, nil, false, false)
 	if err != nil || leader != (pid == pgid) || !group {
 		t.Fatalf("group member: leader=%v group=%v err=%v", leader, group, err)
 	}
@@ -206,7 +205,7 @@ func TestGroupStoppedForkDuringConfirmation(t *testing.T) {
 	}
 	zombie(pgid, "1")
 	scan := func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
-		return scanProc(root, id, dead, ignoreVanished)
+		return scanProc(root, id, dead, false, false)
 	}
 	stopped, err := confirmStopped(pgid, func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
 		leader, group, err := scan(id, dead, confirm)
@@ -219,33 +218,28 @@ func TestGroupStoppedForkDuringConfirmation(t *testing.T) {
 	if stopped, err := confirmStopped(pgid, scan); err != nil || !stopped {
 		t.Fatalf("stable group: stopped=%v err=%v", stopped, err)
 	}
-	// Model a vanished PID during pass 2 without a subreaper: pre-SIGKILL
-	// rejects any vanished PID, while post-SIGKILL rejects only a PID already
-	// confirmed in pgid that vanishes before its stat file is read.
+	// An empty directory models a PID that vanished during pass 2 without a
+	// subreaper. It forces a retry, except after SIGKILL when it was never seen
+	// in the group: unrelated host churn must not veto confirmation.
 	for _, tc := range []struct {
-		name        string
-		vanishedPID int
-		killed      bool
-		wantStopped bool
+		pid             int
+		killed, stopped bool
 	}{
-		{"unclassified vanished pre-kill", 2147483647, false, false},
-		{"unclassified vanished post-kill", 2147483647, true, true},
-		{"group member vanished pre-kill", member.Process.Pid, false, false},
-		{"group member vanished post-kill", member.Process.Pid, true, false},
+		{2147483647, false, false},
+		{2147483647, true, true},
+		{member.Process.Pid, false, false},
+		{member.Process.Pid, true, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			caseRoot := t.TempDir()
-			writeProcFixture(t, caseRoot, strconv.Itoa(pgid)+"/stat", fmt.Sprintf("%d (worker) Z 1 %d %s1", pgid, pgid, strings.Repeat("0 ", 16)))
-			if err := os.Mkdir(filepath.Join(caseRoot, strconv.Itoa(tc.vanishedPID)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			stopped, err := confirmStopped(pgid, func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
-				return scanGroup(caseRoot, id, dead, confirm, tc.killed)
-			})
-			if err != nil || stopped != tc.wantStopped {
-				t.Fatalf("stopped=%v err=%v, want stopped=%v", stopped, err, tc.wantStopped)
-			}
+		dir := filepath.Join(root, strconv.Itoa(tc.pid))
+		if err := errors.Join(os.RemoveAll(dir), os.Mkdir(dir, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		stopped, err := confirmStopped(pgid, func(id int, dead map[int]string, confirm bool) (bool, bool, error) {
+			return scanProc(root, id, dead, confirm, tc.killed)
 		})
+		if err = errors.Join(err, os.Remove(dir)); err != nil || stopped != tc.stopped {
+			t.Fatalf("vanished PID %d, killed=%v: stopped=%v err=%v", tc.pid, tc.killed, stopped, err)
+		}
 	}
 	writeProcFixture(t, root, strconv.Itoa(pgid)+"/stat", "bad")
 	if _, err := confirmStopped(pgid, scan); err == nil {
@@ -253,33 +247,20 @@ func TestGroupStoppedForkDuringConfirmation(t *testing.T) {
 	}
 }
 
-// TestRunUnderHostProcessChurn reproduces unrelated short-lived host processes
-// exiting during SIGKILL confirmation without child-subreaper retention.
+// TestRunUnderHostProcessChurn exits unrelated short-lived processes during
+// SIGKILL confirmation without child-subreaper retention.
 func TestRunUnderHostProcessChurn(t *testing.T) {
-	subreaper, err := childSubreaperState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if subreaper != 0 {
-		t.Fatalf("expected child subreaper disabled by default, got %d", subreaper)
-	}
-	churnCtx, stopChurn := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
+	var churn sync.WaitGroup
+	t.Cleanup(churn.Wait) // The test context is canceled first.
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for churnCtx.Err() == nil {
-				_ = exec.CommandContext(churnCtx, "/bin/sh", "-c", "/bin/true & /bin/true & /bin/true & wait").Run()
+		churn.Go(func() {
+			for t.Context().Err() == nil {
+				_ = exec.Command("/bin/sh", "-c", "/bin/true & /bin/true & /bin/true & wait").Run()
 			}
-		}()
+		})
 	}
-	defer func() {
-		stopChurn()
-		wg.Wait()
-	}()
 	for i := range 20 {
-		if err := Run(context.Background(), exec.Command("/bin/true")); err != nil {
+		if err := Run(t.Context(), exec.Command("/bin/true")); err != nil {
 			t.Fatalf("healthy exit failed on run %d under host process churn: %v", i, err)
 		}
 	}

@@ -53,10 +53,9 @@ func PIDLive(pid int) (bool, error) {
 
 // GroupStopped checks an unreaped leader and its original group while
 // RetainChildProcesses is active. Avoid a full scan while the leader runs.
-func GroupStopped(pgid int) (bool, error) {
-	return groupStopped(pgid, false)
-}
+func GroupStopped(pgid int) (bool, error) { return groupStopped(pgid, false) }
 
+// killed reports that the group was just sent SIGKILL.
 func groupStopped(pgid int, killed bool) (bool, error) {
 	if live, err := PIDLive(pgid); err != nil || live {
 		return false, err
