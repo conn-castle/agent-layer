@@ -229,7 +229,10 @@ func (inst *installer) statuslineSourceSeedBytes(source StatuslineSourceTemplate
 	return statuslineSeedBytes(inst.root, inst.readStatuslineSource, source)
 }
 
-// SeedStatuslineSource writes a missing wizard source, preserving legacy customizations.
+// SeedStatuslineSource writes source under root, preferring legacy
+// customizations over the template. It replaces an existing file, so callers
+// must first confirm the source is absent. The legacy file is read directly
+// from disk, not through sys, so that a FIFO there cannot block the read.
 func SeedStatuslineSource(root string, source StatuslineSourceTemplate, sys System) error {
 	data, _, err := statuslineSeedBytes(root, fsutil.ReadRegularFile, source)
 	if err != nil {

@@ -252,50 +252,50 @@ func (d *templateDiscovery) catalogSkillTemplateDir(id string) templateDir {
 // CatalogSkillHasMissingFiles reports whether any embedded file of catalog
 // skill id is absent under root's .agent-layer/skills/<id>/.
 func CatalogSkillHasMissingFiles(root, id string, sys System) (bool, error) {
-	missing, err := (&installer{root: root, sys: sys}).missingCatalogSkillFiles(id)
-	return len(missing) > 0, err
+	found := false
+	err := (&installer{root: root, sys: sys}).forEachMissingCatalogSkillFile(id, func(templateEntry) error {
+		found = true
+		return nil
+	})
+	return found, err
 }
 
 // SeedCatalogSkill writes the absent embedded files of catalog skill id under
 // root's .agent-layer/skills/<id>/, leaving existing files untouched.
 func SeedCatalogSkill(root, id string, sys System) error {
 	inst := &installer{root: root, sys: sys}
-	missing, err := inst.missingCatalogSkillFiles(id)
-	if err != nil {
-		return err
-	}
-	for _, entry := range missing {
-		if err := inst.copyTemplateFile(entry.destPath, entry.templatePath, 0o600, 0o750); err != nil {
-			return err
-		}
-	}
-	return nil
+	return inst.forEachMissingCatalogSkillFile(id, func(entry templateEntry) error {
+		return inst.copyTemplateFile(entry.destPath, entry.templatePath, 0o600, 0o750)
+	})
 }
 
-func (inst *installer) missingCatalogSkillFiles(id string) ([]templateEntry, error) {
+// forEachMissingCatalogSkillFile checks each file immediately before visiting
+// it, so seeding keeps a file that appears while earlier ones are written.
+func (inst *installer) forEachMissingCatalogSkillFile(id string, visit func(templateEntry) error) error {
 	if !templates.IsSafeCLISkillCatalogID(id) {
-		return nil, fmt.Errorf(messages.InstallInvalidCatalogSkillIDFmt, id)
+		return fmt.Errorf(messages.InstallInvalidCatalogSkillIDFmt, id)
 	}
 	d := inst.templates()
 	entries, err := d.templateDirEntries(d.catalogSkillTemplateDir(id))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var missing []templateEntry
 	for _, entry := range entries {
 		info, err := inst.sys.Stat(entry.destPath)
 		if errors.Is(err, os.ErrNotExist) {
-			missing = append(missing, entry)
+			if err := visit(entry); err != nil {
+				return err
+			}
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf(messages.InstallFailedStatFmt, entry.destPath, err)
+			return fmt.Errorf(messages.InstallFailedStatFmt, entry.destPath, err)
 		}
 		if err := fsutil.RequireRegularFile(info, entry.destPath); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return missing, nil
+	return nil
 }
 
 // installedCatalogSkillTemplateDirs filters retained catalog trees to installed skills.

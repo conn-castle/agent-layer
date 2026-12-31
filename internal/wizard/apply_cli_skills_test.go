@@ -1,6 +1,7 @@
 package wizard
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -137,6 +138,23 @@ func TestApplySkillsChanges_CatalogRepairCopiesOnlyMissingFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "custom skill text", string(data))
 	assertTemplateWritten(t, root, ".agent-layer/skills/benchmark/references/results-and-artifacts.md", "skills-catalog/benchmark/references/results-and-artifacts.md", 0o600)
+}
+
+func TestApplySkillsChanges_CatalogRepairKeepsFileCreatedDuringRepair(t *testing.T) {
+	root := t.TempDir()
+	skillDir := filepath.Join(root, ".agent-layer", "skills", "benchmark")
+	later := filepath.Join(skillDir, "references", "results-and-artifacts.md")
+	r := runnerWithWriteHook(func(path string, _ []byte) error {
+		if path != filepath.Join(skillDir, "SKILL.md") {
+			return nil
+		}
+		return errors.Join(os.MkdirAll(filepath.Dir(later), 0o700), os.WriteFile(later, []byte("user text"), 0o600))
+	})
+	require.NoError(t, r.applySkillsChanges(root, skillsChangeSet{catalogSkillsToRepair: []string{"benchmark"}}))
+
+	data, err := os.ReadFile(later) // #nosec G304 -- path is constructed from test-controlled inputs.
+	require.NoError(t, err)
+	assert.Equal(t, "user text", string(data))
 }
 
 func TestApplySkillsChanges_CatalogRemove(t *testing.T) {
