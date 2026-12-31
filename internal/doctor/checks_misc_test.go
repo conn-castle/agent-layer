@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -91,56 +93,57 @@ func TestCheckSecretsNoRequired(t *testing.T) {
 	}
 }
 
+// stubCLI replaces the binary lookup and command runner for the test.
+func stubCLI(t *testing.T, lookPath func(string) (string, error), output func(context.Context, string, ...string) ([]byte, error)) {
+	t.Helper()
+	originalLookPath, originalCommandOutput := lookPathFunc, commandOutputFunc
+	t.Cleanup(func() { lookPathFunc, commandOutputFunc = originalLookPath, originalCommandOutput })
+	lookPathFunc, commandOutputFunc = lookPath, output
+}
+
+func foundInTestBin(file string) (string, error) { return "/test/bin/" + file, nil }
+
+// stubCLIVersion makes every binary resolvable and report the given --version result.
+func stubCLIVersion(t *testing.T, output string, err error) {
+	t.Helper()
+	stubCLI(t, foundInTestBin, func(context.Context, string, ...string) ([]byte, error) { return []byte(output), err })
+}
+
+func requireSingleResult(t *testing.T, results []Result, status Status) Result {
+	t.Helper()
+	require.Len(t, results, 1)
+	require.Equal(t, status, results[0].Status, "%+v", results[0])
+	return results[0]
+}
+
 func TestCheckAgents(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	lookPathFunc = func(file string) (string, error) { return "/test/bin/" + file, nil }
 	// Match the real `agy --version` output shape so the tightened
 	// agyVersionRE (anchored on `^agy <version>`) finds the version.
-	commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		return []byte("agy 1.0.0\n"), nil
-	}
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-
-	tBool := true
-	fBool := false
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Antigravity:  config.AntigravityConfig{Enabled: &tBool},
-				Claude:       config.ClaudeConfig{Enabled: &fBool},
-				ClaudeVSCode: config.EnableOnlyConfig{Enabled: &fBool},
-				Codex:        config.CodexConfig{Enabled: nil},
-				VSCode:       config.EnableOnlyConfig{Enabled: &tBool},
-				CopilotCLI:   config.AgentConfig{Enabled: &fBool},
-			},
-		},
-	}
-
-	results := CheckAgents(context.Background(), cfg)
+	stubCLIVersion(t, "agy 1.0.0\n", nil)
+	cfg := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{
+		Antigravity:  config.AntigravityConfig{Enabled: new(true)},
+		Claude:       config.ClaudeConfig{Enabled: new(false)},
+		ClaudeVSCode: config.EnableOnlyConfig{Enabled: new(false)},
+		Codex:        config.CodexConfig{Enabled: nil},
+		VSCode:       config.EnableOnlyConfig{Enabled: new(true)},
+		CopilotCLI:   config.AgentConfig{Enabled: new(false)},
+	}}}
 
 	statusMap := make(map[string]Status)
-	for _, r := range results {
+	for _, r := range CheckAgents(context.Background(), cfg) {
 		statusMap[r.Message] = r.Status
 	}
-
-	if statusMap["Agent enabled: Antigravity"] != StatusOK {
-		t.Error("Antigravity should be reported enabled with StatusOK")
-	}
-	if statusMap["Agent disabled: Claude"] != StatusOK {
-		t.Error("disabled agents should report StatusOK (informational, not a problem)")
-	}
-	if statusMap["Agent disabled: Codex"] != StatusOK {
-		t.Error("agent with nil enabled flag should report StatusOK")
-	}
-	if statusMap["Agent disabled: CopilotCLI"] != StatusOK {
-		t.Error("Copilot CLI should be reported with StatusOK")
-	}
-	if statusMap["Antigravity version OK: 1.0.0"] != StatusOK {
-		t.Error("enabled Antigravity should check agy version")
+	// Disabled and unset agents are informational, not a problem.
+	for _, message := range []string{
+		"Agent enabled: Antigravity",
+		"Agent disabled: Claude",
+		"Agent disabled: Codex",
+		"Agent disabled: CopilotCLI",
+		"Antigravity version OK: 1.0.0",
+	} {
+		if statusMap[message] != StatusOK {
+			t.Errorf("%q status = %q, want %s", message, statusMap[message], StatusOK)
+		}
 	}
 }
 
@@ -233,27 +236,18 @@ func TestCommandOutputWithTimeoutStopsOwnedProcesses(t *testing.T) {
 }
 
 func TestCheckAgentsCancellationSkipsLaterVersionChecks(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var calls []string
-	lookPathFunc = func(file string) (string, error) { return "/test/bin/" + file, nil }
-	commandOutputFunc = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	stubCLI(t, foundInTestBin, func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name)
 		cancel()
 		return nil, ctx.Err()
-	}
-	enabled := true
+	})
 	cfg := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{
-		Antigravity: config.AntigravityConfig{Enabled: &enabled},
-		Grok:        config.GrokConfig{Enabled: &enabled},
-		Muse:        config.MuseConfig{Enabled: &enabled},
+		Antigravity: config.AntigravityConfig{Enabled: new(true)},
+		Grok:        config.GrokConfig{Enabled: new(true)},
+		Muse:        config.MuseConfig{Enabled: new(true)},
 	}}}
 
 	results := CheckAgents(ctx, cfg)
@@ -267,232 +261,66 @@ func TestCheckAgentsCancellationSkipsLaterVersionChecks(t *testing.T) {
 	}
 }
 
+type binaryCase struct {
+	name, output           string
+	missing                bool
+	outputErr              error
+	status                 Status
+	message, recommendHint string
+}
+
+func runBinaryCases(t *testing.T, check func(context.Context) []Result, cases []binaryCase) {
+	t.Helper()
+	// Inherited agent keys are redacted from version errors, which would alter exact messages.
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); config.IsAgentAPIKeyEnvVar(name) {
+			t.Setenv(name, "")
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.missing {
+				stubCLI(t, func(string) (string, error) { return "", os.ErrNotExist }, nil)
+			} else {
+				stubCLIVersion(t, tc.output, tc.outputErr)
+			}
+			result := requireSingleResult(t, check(t.Context()), tc.status)
+			require.Equal(t, tc.message, result.Message)
+			if tc.recommendHint != "" {
+				require.Contains(t, result.Recommendation, tc.recommendHint)
+			}
+		})
+	}
+}
+
 func TestCheckAntigravityBinary(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-
-	t.Run("missing", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "", os.ErrNotExist }
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail || results[0].Message != messages.DoctorAntigravityNotFound {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
-
-	t.Run("too old", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy 0.9.9\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail || !strings.Contains(results[0].Message, "below required") {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
-
-	t.Run("ok", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy 1.0.1\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK || results[0].Message != "Antigravity version OK: 1.0.1" {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
-
-	t.Run("ok at boundary 1.0.0", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy 1.0.0\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK {
-			t.Fatalf("expected OK at boundary, got: %#v", results)
-		}
-	})
-
-	t.Run("ok at large major", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy 12.0.0\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK {
-			t.Fatalf("expected OK at large major, got: %#v", results)
-		}
-	})
-
-	t.Run("ok with bare version output", func(t *testing.T) {
-		// Antigravity 1.0.x's `agy --version` prints just the bare triple
-		// (e.g. `1.0.2`) with no `agy` prefix. The parser must accept it
-		// rather than reporting "could not parse".
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) { return []byte("1.0.2\n"), nil }
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK || results[0].Message != "Antigravity version OK: 1.0.2" {
-			t.Fatalf("expected OK for bare `1.0.2`, got: %#v", results)
-		}
-	})
-
-	t.Run("ok with bare v-prefixed version output", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) { return []byte("v1.0.2\n"), nil }
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK || results[0].Message != "Antigravity version OK: 1.0.2" {
-			t.Fatalf("expected OK for bare `v1.0.2`, got: %#v", results)
-		}
-	})
-
-	t.Run("too old with bare version output", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) { return []byte("0.9.9\n"), nil }
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail || !strings.Contains(results[0].Message, "below required") {
-			t.Fatalf("expected FAIL below required for bare `0.9.9`, got: %#v", results)
-		}
-	})
-
-	t.Run("rejects bare dotted-numeric build noise with trailing content", func(t *testing.T) {
-		// The bare-version path only accepts output whose ENTIRE trimmed
-		// content is a version triple. A line like `1.0.2 (build 99)` carries
-		// trailing content, so it must NOT be silently accepted — it falls
-		// through to "could not parse".
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("1.0.2 (build 99)\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail {
-			t.Fatalf("expected FAIL on bare version with trailing content, got: %#v", results)
-		}
-		if !strings.Contains(results[0].Message, "Could not parse Antigravity version") {
-			t.Fatalf("expected 'Could not parse' message, got: %q", results[0].Message)
-		}
-	})
-
-	t.Run("version command failed", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy"), fmt.Errorf("boom")
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail {
-			t.Fatalf("expected FAIL when --version errors, got: %#v", results)
-		}
-		if !strings.Contains(results[0].Message, "Failed to read Antigravity version") {
-			t.Fatalf("expected version-failed marker in message, got: %q", results[0].Message)
-		}
-		if !strings.Contains(results[0].Recommendation, "agy") {
-			t.Fatalf("expected recommendation to mention agy, got: %q", results[0].Recommendation)
-		}
-	})
-
-	t.Run("unparseable version output", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy custom-build\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail {
-			t.Fatalf("expected FAIL on unparseable output, got: %#v", results)
-		}
-		if !strings.Contains(results[0].Message, "Could not parse Antigravity version") || strings.Contains(results[0].Message, "agy custom-build") {
-			t.Fatalf("expected sanitized unparseable marker, got: %q", results[0].Message)
-		}
-	})
-
-	t.Run("calendar-version after agy keyword is accepted (documented behavior)", func(t *testing.T) {
-		// Round 3 F-3-6: the widened agyVersionRE accepts `agy 2026.05.21`
-		// because the capture-group is just `\d+\.\d+\.\d+`. We lock the
-		// current behavior in a test: such a value is treated as a real
-		// semver, compared against 1.0.0, and reports OK (2026 > 1). If
-		// upstream ever ships calendar versions, the check still functions;
-		// if a future tightening makes calendar versions invalid, this
-		// test will fail loudly so the maintainer makes a conscious choice.
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy 2026.05.21\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK {
-			t.Fatalf("expected OK for `agy 2026.05.21`, got: %#v", results)
-		}
-	})
-
-	t.Run("rejects dotted-numeric build noise without version keyword", func(t *testing.T) {
-		// agyVersionRE only matches `agy <version>` or `agy version <version>`.
-		// `agy build 2026.05.21` has `build` between `agy` and the digits,
-		// so the regex returns no match — the result is "Could not parse"
-		// (NOT "below required"), pinning F-A-4 / F-B-12: a future regex
-		// relaxation that re-introduced silent wrong-version detection from
-		// build timestamps would flip the message to "below required" and
-		// break this assertion.
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/agy", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("agy build 2026.05.21\n"), nil
-		}
-		results := CheckAntigravityBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusFail {
-			t.Fatalf("expected FAIL when version line is missing, got: %#v", results)
-		}
-		if !strings.Contains(results[0].Message, "Could not parse Antigravity version") {
-			t.Fatalf("expected 'Could not parse' message, got: %q", results[0].Message)
-		}
+	const tooOld = "Antigravity version 0.9.9 is below required 1.0.0"
+	const unknown = "Could not parse Antigravity version from agy --version output"
+	runBinaryCases(t, CheckAntigravityBinary, []binaryCase{
+		{name: "missing", missing: true, status: StatusFail, message: messages.DoctorAntigravityNotFound},
+		{name: "too old", output: "agy 0.9.9\n", status: StatusFail, message: tooOld},
+		{name: "ok", output: "agy 1.0.1\n", status: StatusOK, message: "Antigravity version OK: 1.0.1"},
+		{name: "at boundary", output: "agy 1.0.0\n", status: StatusOK, message: "Antigravity version OK: 1.0.0"},
+		{name: "large major", output: "agy 12.0.0\n", status: StatusOK, message: "Antigravity version OK: 12.0.0"},
+		// agy 1.0.x can print a bare version, which must occupy the whole line.
+		{name: "bare version", output: "1.0.2\n", status: StatusOK, message: "Antigravity version OK: 1.0.2"},
+		{name: "bare v-prefixed version", output: "v1.0.2\n", status: StatusOK, message: "Antigravity version OK: 1.0.2"},
+		{name: "bare version too old", output: "0.9.9\n", status: StatusFail, message: tooOld},
+		{name: "bare version with trailing content", output: "1.0.2 (build 99)\n", status: StatusFail, message: unknown},
+		{name: "version command failed", output: "agy", outputErr: errors.New("boom"), status: StatusFail, message: "Failed to read Antigravity version: boom", recommendHint: "agy"},
+		{name: "unparseable output is hidden", output: "agy custom-build\n", status: StatusFail, message: unknown},
+		{name: "calendar version", output: "agy 2026.05.21\n", status: StatusOK, message: "Antigravity version OK: 2026.05.21"},
+		{name: "ignores build timestamp", output: "agy build 2026.05.21\n", status: StatusFail, message: unknown},
 	})
 }
 
 func TestCheckGrokBinary(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-
-	t.Run("missing is a warning", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "", os.ErrNotExist }
-		results := CheckGrokBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusWarn || results[0].Message != messages.DoctorGrokNotFound {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
-
-	t.Run("too old is a warning", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/grok", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("grok 1.0.2 (deadbeef) [stable]\n"), nil
-		}
-		results := CheckGrokBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusWarn || !strings.Contains(results[0].Message, "below tested") {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
-
-	t.Run("version command failure is a warning", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/grok", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return nil, errors.New("version failed")
-		}
-		results := CheckGrokBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusWarn || !strings.Contains(results[0].Message, "Failed to read Grok version") {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
-
-	t.Run("unparseable version is a warning", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/grok", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("grok development build sentinel-raw-output"), nil
-		}
-		results := CheckGrokBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusWarn || !strings.Contains(results[0].Message, "Could not parse") || strings.Contains(results[0].Message, "sentinel-raw-output") {
-			t.Fatalf("unexpected result: %#v", results)
-		}
+	runBinaryCases(t, CheckGrokBinary, []binaryCase{
+		{name: "missing", missing: true, status: StatusWarn, message: messages.DoctorGrokNotFound},
+		{name: "too old", output: "grok 1.0.2 (deadbeef) [stable]\n", status: StatusWarn, message: "Grok version 1.0.2 is below tested " + grok.SupportedVersion},
+		{name: "version command failure", outputErr: errors.New("version failed"), status: StatusWarn, message: "Failed to read Grok version: version failed"},
+		{name: "unparseable output is hidden", output: "grok development build sentinel-raw-output", status: StatusWarn, message: "Could not parse Grok version from grok --version output"},
+		{name: "at tested pin", output: "grok " + grok.SupportedVersion + " (deadbeef) [stable]\n", status: StatusOK, message: "Grok version OK: " + grok.SupportedVersion},
 	})
 
 	t.Run("version probe strips billing env vars", func(t *testing.T) {
@@ -508,53 +336,21 @@ func TestCheckGrokBinary(t *testing.T) {
 			t.Fatalf("commandOutputWithTimeout = (%q, %v), want stripped env", out, err)
 		}
 	})
-
-	t.Run("ok at tested pin", func(t *testing.T) {
-		lookPathFunc = func(file string) (string, error) { return "/test/bin/grok", nil }
-		commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-			return []byte("grok " + grok.SupportedVersion + " (deadbeef) [stable]\n"), nil
-		}
-		results := CheckGrokBinary(context.Background())
-		if len(results) != 1 || results[0].Status != StatusOK || results[0].Message != "Grok version OK: "+grok.SupportedVersion {
-			t.Fatalf("unexpected result: %#v", results)
-		}
-	})
 }
 
 func TestCheckMuseBinary(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-
-	lookPathFunc = func(file string) (string, error) {
-		if file != "muse" {
-			t.Fatalf("lookup = %q", file)
-		}
+	stubCLI(t, func(file string) (string, error) {
+		require.Equal(t, "muse", file)
 		return "/test/bin/muse", nil
-	}
-	commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		return []byte("muse 1.3.0-R3401.1\n"), nil
-	}
-	results := CheckMuseBinary(context.Background())
-	if len(results) != 1 || results[0].Status != StatusOK || !strings.Contains(results[0].Message, "Muse 1.3.0") {
-		t.Fatalf("unexpected result: %#v", results)
-	}
+	}, func(context.Context, string, ...string) ([]byte, error) { return []byte("muse 1.3.0-R3401.1\n"), nil })
+	result := requireSingleResult(t, CheckMuseBinary(t.Context()), StatusOK)
+	require.Contains(t, result.Message, "Muse 1.3.0")
 }
 
 // TestCheckBinaries_OverflowingVersionSegment pins the exact results each
 // binary check reports when a version segment overflows int, including the
 // bare strconv error text in the Grok compare-failure message.
 func TestCheckBinaries_OverflowingVersionSegment(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-
 	const overflowVersion = "99999999999999999999.0.0"
 	tests := []struct {
 		name   string
@@ -598,8 +394,7 @@ func TestCheckBinaries_OverflowingVersionSegment(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lookPathFunc = func(file string) (string, error) { return "/test/bin/" + file, nil }
-			commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) { return []byte(tt.output), nil }
+			stubCLIVersion(t, tt.output, nil)
 			results := tt.check(context.Background())
 			if len(results) != 1 || results[0] != tt.want {
 				t.Fatalf("results = %#v, want [%#v]", results, tt.want)
@@ -626,226 +421,81 @@ func TestParseGrokVersionFormats(t *testing.T) {
 // Antigravity is disabled (or unset), CheckAgents must NOT invoke the binary
 // check, so the user is not failed for missing `agy` on a Claude-only repo.
 func TestCheckAgents_DisabledAntigravitySkipsBinaryCheck(t *testing.T) {
-	originalLookPath := lookPathFunc
-	originalCommandOutput := commandOutputFunc
-	t.Cleanup(func() {
-		lookPathFunc = originalLookPath
-		commandOutputFunc = originalCommandOutput
-	})
-	binaryCheckCalled := false
-	lookPathFunc = func(file string) (string, error) {
-		binaryCheckCalled = true
+	stubCLI(t, func(file string) (string, error) {
+		t.Errorf("looked up %q while Antigravity is disabled", file)
 		return "", os.ErrNotExist
-	}
-	commandOutputFunc = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		binaryCheckCalled = true
-		return nil, fmt.Errorf("should not be invoked")
-	}
-
-	falseVal := false
-	cfg := &config.ProjectConfig{
-		Config: config.Config{
-			Agents: config.AgentsConfig{
-				Antigravity: config.AntigravityConfig{Enabled: &falseVal},
-			},
-		},
-	}
-	results := CheckAgents(context.Background(), cfg)
-	if binaryCheckCalled {
-		t.Fatal("CheckAgents must skip binary check when Antigravity is disabled")
-	}
-	if len(results) == 0 {
+	}, func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		t.Errorf("ran %q while Antigravity is disabled", name)
+		return nil, errors.New("should not be invoked")
+	})
+	cfg := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{
+		Antigravity: config.AntigravityConfig{Enabled: new(false)},
+	}}}
+	if len(CheckAgents(context.Background(), cfg)) == 0 {
 		t.Fatal("expected at least the disabled-agent informational result")
 	}
 }
 
 func TestCheckSkills_NoSkills(t *testing.T) {
-	cfg := &config.ProjectConfig{}
-	results := CheckSkills(cfg)
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result, got %d: %#v", len(results), results)
-	}
-	if results[0].Status != StatusOK {
-		t.Fatalf("status = %s, want %s", results[0].Status, StatusOK)
-	}
-	if results[0].CheckName != messages.DoctorCheckNameSkills {
-		t.Fatalf("check name = %q, want %q", results[0].CheckName, messages.DoctorCheckNameSkills)
-	}
-	if results[0].Message != messages.DoctorSkillsNoneConfigured {
-		t.Fatalf("message = %q, want %q", results[0].Message, messages.DoctorSkillsNoneConfigured)
-	}
+	result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{}), StatusOK)
+	require.Equal(t, messages.DoctorCheckNameSkills, result.CheckName)
+	require.Equal(t, messages.DoctorSkillsNoneConfigured, result.Message)
 }
 
-func TestCheckSkills_Compliant(t *testing.T) {
-	root := t.TempDir()
-	skillsDir := filepath.Join(root, ".agent-layer", "skills")
-	if err := os.MkdirAll(filepath.Join(skillsDir, "alpha"), 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	skillPath := filepath.Join(skillsDir, "alpha", "SKILL.md")
-	content := `---
-name: alpha
-description: test
----
-Body.
-`
-	if err := os.WriteFile(skillPath, []byte(content), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	cfg := &config.ProjectConfig{
-		Root: root,
-		Skills: []config.Skill{
-			{Name: "alpha", SourcePath: skillPath},
-		},
-	}
-	results := CheckSkills(cfg)
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result, got %d: %#v", len(results), results)
-	}
-	if results[0].Status != StatusOK {
-		t.Fatalf("status = %s, want %s", results[0].Status, StatusOK)
-	}
-	if !strings.Contains(results[0].Message, "Skills validated successfully") {
-		t.Fatalf("unexpected message: %q", results[0].Message)
-	}
-}
-
-func TestCheckSkills_AcceptsUnknownFrontmatter(t *testing.T) {
-	root := t.TempDir()
-	skillsDir := filepath.Join(root, ".agent-layer", "skills")
-	if err := os.MkdirAll(filepath.Join(skillsDir, "alpha"), 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	skillPath := filepath.Join(skillsDir, "alpha", "SKILL.md")
-	content := `---
-name: alpha
-description: test
-foo: bar
----
-Body.
-`
-	if err := os.WriteFile(skillPath, []byte(content), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	cfg := &config.ProjectConfig{
-		Root: root,
-		Skills: []config.Skill{
-			{Name: "alpha", SourcePath: skillPath},
-		},
-	}
-	results := CheckSkills(cfg)
-	if len(results) != 1 || results[0].Status != StatusOK {
-		t.Fatalf("unknown frontmatter must be accepted, got %#v", results)
-	}
-}
-
-func TestCheckSkills_DescriptionTooLongWarns(t *testing.T) {
-	root := t.TempDir()
-	skillsDir := filepath.Join(root, ".agent-layer", "skills")
-	if err := os.MkdirAll(filepath.Join(skillsDir, "alpha"), 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	skillPath := filepath.Join(skillsDir, "alpha", "SKILL.md")
-	description := strings.Repeat("a", skillvalidator.MaxDescriptionLength+1)
-	content := `---
-name: alpha
-description: ` + description + `
----
-Body.
-`
-	if err := os.WriteFile(skillPath, []byte(content), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	cfg := &config.ProjectConfig{
-		Root: root,
-		Skills: []config.Skill{
-			{Name: "alpha", Description: description, SourcePath: skillPath},
-		},
-	}
-	results := CheckSkills(cfg)
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result, got %d: %#v", len(results), results)
-	}
-	if results[0].Status != StatusWarn {
-		t.Fatalf("status = %s, want %s (%#v)", results[0].Status, StatusWarn, results[0])
-	}
-	if !strings.Contains(results[0].Message, "description") || !strings.Contains(results[0].Message, "exceeds") {
-		t.Fatalf("unexpected message: %q", results[0].Message)
-	}
-}
-
-// writeCatalogSkillsTotalingChars writes directory-format skills whose names
-// (a fixed 6 chars each, "cat000"..) plus descriptions sum to exactly totalChars
-// of ASCII, with each description kept under the 1,024-char per-skill limit so no
-// per-skill findings fire. EstimateTokens of the concatenated catalog depends only
-// on the total ASCII length, so callers can pin the doctor token-budget boundary.
-func writeCatalogSkillsTotalingChars(t *testing.T, root string, totalChars int) []config.Skill {
+// writeTestSkill writes a directory-format project skill, appending any extra
+// frontmatter lines, and returns its config entry.
+func writeTestSkill(t *testing.T, root, name, description, extraFrontmatter string) config.Skill {
 	t.Helper()
-	const nameLen = 6    // "cat000"
-	const maxDesc = 1000 // stays under the 1,024 per-skill description limit
-	if totalChars < nameLen {
-		t.Fatalf("totalChars %d too small for one skill", totalChars)
-	}
-	n := (totalChars + (nameLen + maxDesc) - 1) / (nameLen + maxDesc)
-	descTotal := totalChars - nameLen*n
-	if descTotal < 0 {
-		t.Fatalf("totalChars %d too small for %d skill names", totalChars, n)
-	}
-	base, extra := descTotal/n, descTotal%n
-	skillsDir := filepath.Join(root, ".agent-layer", "skills")
-	skills := make([]config.Skill, 0, n)
-	for i := 0; i < n; i++ {
-		descLen := base
-		if i < extra {
-			descLen++
-		}
-		name := fmt.Sprintf("cat%03d", i)
-		description := strings.Repeat("a", descLen)
-		skillDir := filepath.Join(skillsDir, name)
-		if err := os.MkdirAll(skillDir, 0o700); err != nil {
-			t.Fatalf("mkdir skill %s: %v", name, err)
-		}
-		skillPath := filepath.Join(skillDir, "SKILL.md")
-		content := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\nBody.\n", name, description)
-		if err := os.WriteFile(skillPath, []byte(content), 0o600); err != nil {
-			t.Fatalf("write skill %s: %v", name, err)
-		}
-		skills = append(skills, config.Skill{Name: name, Description: description, SourcePath: skillPath})
-	}
-	return skills
+	path := filepath.Join(root, ".agent-layer", "skills", name, "SKILL.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	content := fmt.Sprintf("---\nname: %s\ndescription: %s\n%s---\nBody.\n", name, description, extraFrontmatter)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return config.Skill{Name: name, Description: description, SourcePath: path}
 }
 
-func TestCheckSkills_CatalogMetadataAtBoundaryNoWarn(t *testing.T) {
-	root := t.TempDir()
-	// 10,908 catalog chars -> EstimateTokens == 4,000 (ceil(ceil(10908/3)*1.1)),
-	// exactly the budget, so no catalog-size warning fires.
-	skills := writeCatalogSkillsTotalingChars(t, root, 10908)
-
-	results := CheckSkills(&config.ProjectConfig{Root: root, Skills: skills})
-	for _, result := range results {
-		if strings.Contains(result.Message, "Skill catalog metadata exceeds") {
-			t.Fatalf("expected no catalog-size warning at boundary, got: %#v", result)
-		}
+func TestCheckSkills_Frontmatter(t *testing.T) {
+	for _, tc := range []struct {
+		name, description, extra string
+		status                   Status
+		contains                 []string
+	}{
+		{"compliant", "test", "", StatusOK, []string{"Skills validated successfully"}},
+		{"accepts unknown frontmatter", "test", "foo: bar\n", StatusOK, nil},
+		{"description too long warns", strings.Repeat("a", skillvalidator.MaxDescriptionLength+1), "", StatusWarn, []string{"description", "exceeds"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			skill := writeTestSkill(t, root, "alpha", tc.description, tc.extra)
+			result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{Root: root, Skills: []config.Skill{skill}}), tc.status)
+			for _, text := range tc.contains {
+				require.Contains(t, result.Message, text)
+			}
+		})
 	}
 }
 
-func TestCheckSkills_CatalogMetadataOneOverBoundaryWarns(t *testing.T) {
-	root := t.TempDir()
-	// 10,909 catalog chars -> EstimateTokens == 4,001, one token over the budget.
-	skills := writeCatalogSkillsTotalingChars(t, root, 10909)
-
-	results := CheckSkills(&config.ProjectConfig{Root: root, Skills: skills})
-	var catalogWarns []Result
-	for _, result := range results {
-		if strings.Contains(result.Message, "Skill catalog metadata exceeds") {
-			catalogWarns = append(catalogWarns, result)
-		}
-	}
-	if len(catalogWarns) != 1 {
-		t.Fatalf("expected exactly 1 catalog-size warn at boundary+1, got %d: %#v", len(catalogWarns), results)
-	}
-	if catalogWarns[0].Status != StatusWarn {
-		t.Fatalf("status = %s, want %s (%#v)", catalogWarns[0].Status, StatusWarn, catalogWarns[0])
+func TestCheckSkills_CatalogMetadataBoundary(t *testing.T) {
+	// 10,908 ASCII characters cost exactly 4,000 tokens. One more costs 4,001.
+	for _, tc := range []struct {
+		chars  int
+		status Status
+	}{
+		{10908, StatusOK},
+		{10909, StatusWarn},
+	} {
+		t.Run(strconv.Itoa(tc.chars), func(t *testing.T) {
+			root := t.TempDir()
+			var skills []config.Skill
+			// Keep each description under the per-skill limit.
+			for remaining := tc.chars; remaining > 0; {
+				name := fmt.Sprintf("cat%03d", len(skills))
+				description := strings.Repeat("a", min(1000, remaining-len(name)))
+				skills = append(skills, writeTestSkill(t, root, name, description, ""))
+				remaining -= len(name) + len(description)
+			}
+			result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{Root: root, Skills: skills}), tc.status)
+			require.Equal(t, tc.status == StatusWarn, strings.Contains(result.Message, "Skill catalog metadata exceeds"), "%s", result.Message)
+		})
 	}
 }
 
@@ -864,20 +514,9 @@ func TestSkillCatalogMetadata_ConcatenatesTrimmedText(t *testing.T) {
 
 func TestCheckSkills_ParseFailure(t *testing.T) {
 	root := t.TempDir()
-	cfg := &config.ProjectConfig{
-		Root: root,
-		Skills: []config.Skill{
-			{Name: "missing", SourcePath: filepath.Join(root, ".agent-layer", "skills", "missing", "SKILL.md")},
-		},
-	}
-	results := CheckSkills(cfg)
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result, got %d: %#v", len(results), results)
-	}
-	if results[0].Status != StatusFail {
-		t.Fatalf("status = %s, want %s", results[0].Status, StatusFail)
-	}
-	if results[0].Recommendation != messages.DoctorSkillValidationRecommend {
-		t.Fatalf("recommendation = %q, want %q", results[0].Recommendation, messages.DoctorSkillValidationRecommend)
-	}
+	result := requireSingleResult(t, CheckSkills(&config.ProjectConfig{
+		Root:   root,
+		Skills: []config.Skill{{Name: "missing", SourcePath: filepath.Join(root, ".agent-layer", "skills", "missing", "SKILL.md")}},
+	}), StatusFail)
+	require.Equal(t, messages.DoctorSkillValidationRecommend, result.Recommendation)
 }
