@@ -23,21 +23,21 @@ func writeGrokChimeHook(sys system, root string, project *config.ProjectConfig) 
 	if err := ensureNoLegacyAgentSpecificChime(
 		"agents.grok.agent_specific.hooks",
 		project.Config.Agents.Grok.AgentSpecific[hooksKey],
-		agentLayerGrokChimeCommand,
+		chime.GrokHookCommand,
 	); err != nil {
 		return err
 	}
 
 	path := grokChimeHookPath(root)
 	dir := filepath.Dir(path)
-	if err := checkChimeParents(sys, root, path, messages.SyncGrokChimeHookConflictFmt); err != nil {
+	if err := requireRealParents(sys, root, path, messages.SyncGrokChimeHookConflictFmt); err != nil {
 		return err
 	}
-	info, err := sys.Lstat(path)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf(messages.SyncGrokChimeHookConflictFmt, path)
-		}
+	exists, err := regularFileExists(sys, path, messages.SyncGrokChimeHookConflictFmt)
+	if err != nil {
+		return err
+	}
+	if exists {
 		existing, readErr := sys.ReadFile(path)
 		if readErr != nil {
 			return fmt.Errorf(messages.SyncReadFailedFmt, path, readErr)
@@ -52,9 +52,6 @@ func writeGrokChimeHook(sys system, root string, project *config.ProjectConfig) 
 			return nil
 		}
 		return fmt.Errorf(messages.SyncGrokChimeHookConflictFmt, path)
-	}
-	if !os.IsNotExist(err) {
-		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
 	}
 	if err := sys.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, dir, err)

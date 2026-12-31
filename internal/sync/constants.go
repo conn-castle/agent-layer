@@ -1,10 +1,10 @@
 package sync
 
+import "github.com/conn-castle/agent-layer/internal/sync/nativehook"
+
 const (
-	maxEffort          = "max"
-	matcherKey         = "matcher"
-	codexFeaturesKey   = "features"
-	codexStatusLineKey = "status_line"
-	codexProjectsKey   = "projects"
-	githubSkillsDir    = ".github/skills"
+	maxEffort       = "max"
+	matcherKey      = "matcher"
+	hooksKey        = nativehook.HooksKey
+	githubSkillsDir = ".github/skills"
 )

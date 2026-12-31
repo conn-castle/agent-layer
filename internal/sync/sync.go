@@ -83,7 +83,7 @@ func (p Policy) projectLocked(ctx context.Context, sys system, configRoot, works
 			return nil, err
 		}
 		if synced {
-			if err := runReadOnlyPreflights(configRoot, ws, project); err != nil {
+			if err := runReadOnlyPreflights(sys, configRoot, ws, project); err != nil {
 				return nil, err
 			}
 			var extra []warnings.Warning
@@ -169,8 +169,8 @@ func appendSkillRootSteps(steps []func() error, sys system, workspaceRoot string
 	return steps
 }
 
-func runReadOnlyPreflights(configRoot, workspaceRoot string, project *config.ProjectConfig) error {
-	if _, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot); err != nil {
+func runReadOnlyPreflights(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
+	if _, err := canonicalHerdRDevelopmentExecutable(sys, configRoot, workspaceRoot); err != nil {
 		return err
 	}
 	return preflightMuseApprovals(project)
@@ -198,7 +198,7 @@ func preflightOutputParent(sys system, workspaceRoot, output string) error {
 func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, automaticLinkedSync bool) (*Result, error) {
 	linked := linkedworktree.IsLinked(configRoot, workspaceRoot)
 
-	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
+	if err := runReadOnlyPreflights(sys, configRoot, workspaceRoot, project); err != nil {
 		return nil, err
 	}
 	var syncFingerprint linkedWorktreeSyncStamp
@@ -355,7 +355,7 @@ func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspace
 			func() error { return p.writeGrokConfig(sys, workspaceRoot, project) },
 			func() error { return writeGrokChimeHook(sys, workspaceRoot, project) },
 			func() error {
-				command, err := herdrCommandForWorkspace("grok", configRoot, workspaceRoot)
+				command, err := herdrCommandForWorkspace(sys, "grok", configRoot, workspaceRoot)
 				if err != nil {
 					return err
 				}

@@ -21,9 +21,9 @@ const (
 	linkedInstructionHeaderEnd   = "\n  Regenerate: al sync\n-->\n\n"
 )
 
-func linkedInstructionHeader(configRoot string) string {
+func linkedInstructionHeader(sys system, configRoot string) string {
 	canonical := configRoot
-	if resolved, err := filepath.EvalSymlinks(configRoot); err == nil {
+	if resolved, err := sys.EvalSymlinks(configRoot); err == nil {
 		canonical = resolved
 	}
 	return linkedInstructionHeaderStart + filepath.Clean(canonical) + linkedInstructionHeaderEnd
@@ -44,7 +44,7 @@ const ClaudeInstructionsTarget = "../AGENTS.md"
 // `f-delete-orphan-gemini-md` op removes any leftover GEMINI.md from
 // pre-0.10.2 repos.
 func writeInstructionShimsForWorkspace(sys system, configRoot, workspaceRoot string, instructions []config.InstructionFile) error {
-	header := instructionHeaderForWorkspace(configRoot, workspaceRoot)
+	header := instructionHeaderForWorkspace(sys, configRoot, workspaceRoot)
 	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
 		return err
 	}
@@ -182,12 +182,12 @@ func writeInstructionFileWithHeader(sys system, path string, header string, inst
 
 // RenderAgentInstructions returns the exact AGENTS.md content for this workspace.
 func RenderAgentInstructions(configRoot, workspaceRoot string, instructions []config.InstructionFile) string {
-	return buildInstructionShimWithHeader(instructionHeaderForWorkspace(configRoot, workspaceRoot), instructions)
+	return buildInstructionShimWithHeader(instructionHeaderForWorkspace(realSystem{}, configRoot, workspaceRoot), instructions)
 }
 
-func instructionHeaderForWorkspace(configRoot, workspaceRoot string) string {
+func instructionHeaderForWorkspace(sys system, configRoot, workspaceRoot string) string {
 	if configRoot != "" && workspaceRoot != "" && filepath.Clean(configRoot) != filepath.Clean(workspaceRoot) {
-		return linkedInstructionHeader(configRoot)
+		return linkedInstructionHeader(sys, configRoot)
 	}
 	return instructionHeader
 }

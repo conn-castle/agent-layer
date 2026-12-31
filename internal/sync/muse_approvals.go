@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 const musePermissionRequestHook = "PermissionRequest"
@@ -41,7 +43,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 			return err
 		}
 		if !projection.HasMuseApprovalHook(data) {
-			herdROwned = bytes.Contains(data, []byte(agentLayerHerdRMarker))
+			herdROwned = bytes.Contains(data, []byte(nativehook.HerdRMarker))
 			if !herdROwned {
 				return nil
 			}
@@ -71,28 +73,20 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 			if !ok {
 				return fmt.Errorf("muse PermissionRequest hook must be an object: %s", path)
 			}
-			handlers, ok := entry[hooksKey].([]any)
-			if !ok {
+			if _, ok := entry[hooksKey].([]any); !ok {
 				return fmt.Errorf("muse PermissionRequest entry must have a hooks array: %s", path)
 			}
-			kept := []any{}
-			for _, handler := range handlers {
-				if projection.IsMuseApprovalHandler(handler) {
-					owned = true
-					continue
-				}
-				kept = append(kept, handler)
-			}
-			if len(kept) > 0 {
-				entry[hooksKey] = kept
-				entries = append(entries, entry)
-			}
 		}
+		// A group left without handlers is dropped even if it keeps a matcher.
+		entries, owned, _ = nativehook.FilterGroupHandlers(rows, projection.IsMuseApprovalHandler, nil)
+		entries = slices.DeleteFunc(entries, func(entry any) bool {
+			return len(entry.(map[string]any)[hooksKey].([]any)) == 0
+		})
 	}
 	if !enabled && !owned && !herdROwned && receipt == nil {
 		return nil
 	}
-	canonical, err := filepath.EvalSymlinks(workspaceRoot)
+	canonical, err := sys.EvalSymlinks(workspaceRoot)
 	if err != nil {
 		return err
 	}
@@ -102,7 +96,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 	}
 	if enabled {
 		command := projection.MuseApprovalHookCommandPrefix + shellSingleQuote(canonical) + projection.MuseApprovalHookMarker
-		entries = append(entries, map[string]any{matcherKey: "mcp__.*", hooksKey: []any{map[string]any{chimeHandlerTypeKey: chimeHandlerCommandType, chimeHandlerCommandKey: command}}})
+		entries = append(entries, map[string]any{matcherKey: "mcp__.*", hooksKey: []any{map[string]any{nativehook.TypeKey: nativehook.CommandType, nativehook.CommandKey: command}}})
 	}
 	// Retire a previous native directory only for this trusted workspace root.
 	var nativeDir string
@@ -145,7 +139,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 			return fmt.Errorf("sync Muse command approvals: %w", err)
 		}
 	case receipt != nil:
-		if err := sys.Remove(receiptPath); err != nil && !os.IsNotExist(err) {
+		if err := musepolicy.RemoveReceipt(receiptPath); err != nil {
 			return err
 		}
 	case owned:
@@ -168,7 +162,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 	} else {
 		delete(document, hooksKey)
 	}
-	if err := injectMuseHerdRHook(document, enabled, configRoot, canonical); err != nil {
+	if err := injectMuseHerdRHook(sys, document, enabled, configRoot, canonical); err != nil {
 		return err
 	}
 	if len(document) == 0 {

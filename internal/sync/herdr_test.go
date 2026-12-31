@@ -9,11 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/tomlpatch"
+	"github.com/conn-castle/agent-layer/internal/herdr"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 func TestHerdRCommandPinsDevelopmentExecutableAtSync(t *testing.T) {
@@ -43,7 +45,7 @@ func TestHerdRCommandPinsDevelopmentExecutableAtSync(t *testing.T) {
 	if !strings.Contains(command, "AL_DEV_BYPASS_VERSION_DISPATCH=1") || !strings.Contains(command, "AL_DEV_EXECUTABLE='"+canonicalCandidate+"'") || !strings.Contains(command, "exec '"+canonicalCandidate+"' hook herdr muse '/scratch/project'") {
 		t.Fatalf("development command did not pin its source executable: %q", command)
 	}
-	if strings.Contains(command, "$AL_DEV_EXECUTABLE") || !isHerdRHandler(herdrHandler(command)) {
+	if strings.Contains(command, "$AL_DEV_EXECUTABLE") || !nativehook.IsHerdRHandler(herdrHandler(command)) {
 		t.Fatalf("command relies on hook environment: %q", command)
 	}
 }
@@ -88,42 +90,8 @@ func TestHerdRCommandKeepsCanonicalCandidateWhenLiveSymlinkChanges(t *testing.T)
 func TestHerdRCommandUsesReleaseResolutionWithoutDevelopmentContext(t *testing.T) {
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "")
 	t.Setenv("AL_DEV_EXECUTABLE", "/scratch/candidate/al")
-	if got, want := mustHerdRCommand(t, "claude"), "exec al hook herdr claude # agent-layer-herdr"; got != want || !isHerdRHandler(herdrHandler(got)) {
+	if got, want := mustHerdRCommand(t, "claude"), "exec al hook herdr claude # agent-layer-herdr"; got != want || !nativehook.IsHerdRHandler(herdrHandler(got)) {
 		t.Fatalf("release command = %q, want %q", got, want)
-	}
-}
-
-func TestCodexHerdRReplacementPreservesNativeTrustStateInsideOldMarker(t *testing.T) {
-	editor := tomlpatch.NewEditor(strings.Join([]string{
-		codexHerdRBeginMarker,
-		"[[hooks.SessionStart]]",
-		"[[hooks.SessionStart.hooks]]",
-		`type = "command"`,
-		`command = "exec al hook herdr codex # agent-layer-herdr"`,
-		"timeout = 5",
-		"[hooks.state]",
-		`trusted_hash = "sha256:keep"`,
-		codexHerdREndMarker,
-	}, "\n"))
-	if _, err := applyCodexHerdRHook(editor, "config.toml", true); err != nil {
-		t.Fatal(err)
-	}
-	output := editor.Render()
-	if !strings.Contains(output, "[hooks.state]\ntrusted_hash = \"sha256:keep\"") || strings.Count(output, codexHerdRBeginMarker) != 1 {
-		t.Fatalf("native trust state was not preserved during replacement:\n%s", output)
-	}
-	if !strings.Contains(output, "[[hooks.SessionStart]]") || !strings.Contains(output, "[[hooks.UserPromptSubmit]]") || strings.Contains(output, "[[hooks.Stop]]") {
-		t.Fatalf("Codex HerdR must install only session-start and first-prompt hooks:\n%s", output)
-	}
-	if strings.Contains(output, "PermissionRequest") {
-		t.Fatalf("Codex HerdR must not infer blocked from permission requests:\n%s", output)
-	}
-	if _, err := applyCodexHerdRHook(editor, "config.toml", false); err != nil {
-		t.Fatal(err)
-	}
-	output = editor.Render()
-	if strings.Contains(output, codexHerdRBeginMarker) || !strings.Contains(output, "trusted_hash = \"sha256:keep\"") {
-		t.Fatalf("native trust state was not preserved during cleanup:\n%s", output)
 	}
 }
 
@@ -133,25 +101,25 @@ func TestMuseHerdRHooksRegisterFirstPromptAndPreserveBothEventGroups(t *testing.
 		herdrMuseEvent:          []any{map[string]any{hooksKey: []any{map[string]any{"type": "command", "command": "echo start-user agent-layer-herdr"}}}},
 		herdrMuseFirstTurnEvent: []any{map[string]any{hooksKey: []any{map[string]any{"type": "prompt", "command": "echo prompt-user # agent-layer-herdr"}}}},
 	}}
-	if err := injectMuseHerdRHook(document, true, root); err != nil {
+	if err := injectMuseHerdRHook(RealSystem{}, document, true, root); err != nil {
 		t.Fatal(err)
 	}
 	for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
 		entries := document[hooksKey].(map[string]any)[event].([]any)
-		if len(entries) != 2 || !isHerdRHandler(entries[1].(map[string]any)[hooksKey].([]any)[0]) {
+		if len(entries) != 2 || !nativehook.IsHerdRHandler(entries[1].(map[string]any)[hooksKey].([]any)[0]) {
 			t.Fatalf("Muse %s hooks = %#v", event, entries)
 		}
 	}
-	if err := injectMuseHerdRHook(document, true, root); err != nil {
+	if err := injectMuseHerdRHook(RealSystem{}, document, true, root); err != nil {
 		t.Fatal(err)
 	}
-	if err := injectMuseHerdRHook(document, false, root); err != nil {
+	if err := injectMuseHerdRHook(RealSystem{}, document, false, root); err != nil {
 		t.Fatal(err)
 	}
 	hooks := document[hooksKey].(map[string]any)
 	for _, event := range []string{herdrMuseEvent, herdrMuseFirstTurnEvent} {
 		entries := hooks[event].([]any)
-		if len(entries) != 1 || isHerdRHandler(entries[0].(map[string]any)[hooksKey].([]any)[0]) {
+		if len(entries) != 1 || nativehook.IsHerdRHandler(entries[0].(map[string]any)[hooksKey].([]any)[0]) {
 			t.Fatalf("Muse %s cleanup = %#v", event, entries)
 		}
 	}
@@ -218,7 +186,7 @@ func TestProviderRecoveryProjectionPreservesUserHooksOnResyncAndDisable(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Count(string(data), "keep-user") != 2 || strings.Count(string(data), agentLayerHerdRMarker) != 3 {
+			if strings.Count(string(data), "keep-user") != 2 || strings.Count(string(data), nativehook.HerdRMarker) != 3 {
 				t.Fatalf("resync lost or duplicated hooks: %s", data)
 			}
 			for range 2 {
@@ -323,14 +291,14 @@ func TestHerdRHookFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			updated := readTestFile(t, path)
-			if !strings.Contains(updated, `"id": 9007199254740993`) || !strings.Contains(updated, agentLayerHerdRMarker) {
+			if !strings.Contains(updated, `"id": 9007199254740993`) || !strings.Contains(updated, nativehook.HerdRMarker) {
 				t.Fatalf("insertion lost user ID or managed hook: %s", updated)
 			}
 		})
 		t.Run(tc.name+"/symlink", func(t *testing.T) {
 			root := t.TempDir()
 			target := filepath.Join(t.TempDir(), "user-hooks.json")
-			content := `{"` + agentLayerHerdRMarker + `":{"enabled":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"exec al hook herdr # ` + agentLayerHerdRMarker + `"}]}]}}`
+			content := `{"` + nativehook.HerdRMarker + `":{"enabled":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"exec al hook herdr # ` + nativehook.HerdRMarker + `"}]}]}}`
 			if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -441,7 +409,7 @@ func TestCodexHerdRExpandsExistingSessionStartAssignment(t *testing.T) {
 		},
 		Env: map[string]string{},
 	}
-	writeExistingCodexConfig(t, root, codexPartialHeader+`
+	writeExistingCodexConfig(t, root, codexmerge.Header+`
 [hooks]
 SessionStart = [{ matcher = "startup", hooks = [{ type = "command", command = "echo user-start", timeout = 3 }] }]
 `)
@@ -464,7 +432,7 @@ SessionStart = [{ matcher = "startup", hooks = [{ type = "command", command = "e
 	if user["matcher"] != "startup" || userHook["command"] != "echo user-start" || userHook["timeout"] != int64(3) {
 		t.Fatalf("user SessionStart group changed: %#v", user)
 	}
-	if !isHerdRHandler(sessionStart[1].(map[string]any)[hooksKey].([]any)[0]) {
+	if !nativehook.IsHerdRHandler(sessionStart[1].(map[string]any)[hooksKey].([]any)[0]) {
 		t.Fatalf("managed HerdR SessionStart group missing: %#v", sessionStart[1])
 	}
 }
@@ -481,60 +449,60 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 	}{
 		{
 			name:      "native repeated identity aliases remain valid",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = [\"project-name\", \"session-id\", \"thread-id\"]\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = [\"project-name\", \"session-id\", \"thread-id\"]\n",
 			wantTitle: []any{"session-id", "project-name", "thread-id"},
 		},
 		{
 			name:      "existing identity stays after spinner",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = ['spinner', 'thread-id', 'project-name']\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = ['spinner', 'thread-id', 'project-name']\n",
 			wantTitle: []any{"spinner", "thread-id", "project-name"},
 		},
 		{
 			name:      "late alias moves after activity",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = ['activity', 'project-name', 'thread-name', 'session-id']\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = ['activity', 'project-name', 'thread-name', 'session-id']\n",
 			wantTitle: []any{"activity", "session-id", "project-name", "thread-name"},
 		},
 		{
 			name:      "existing title retains user order after activity",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = [\"activity\", \"project-name\", \"thread-name\"]\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = [\"activity\", \"project-name\", \"thread-name\"]\n",
 			wantTitle: []any{"activity", "thread-id", "project-name", "thread-name"},
 		},
 		{
 			name:     "explicit agent title wins and shares tui status line",
-			existing: codexPartialHeader + "\n[tui]\nterminal_title = [\"project-name\"]\n",
-			agentSpecific: map[string]any{codexTUIKey: map[string]any{
-				codexTerminalTitleKey: []any{"spinner", "project-name"},
-				codexStatusLineKey:    []any{"model"},
+			existing: codexmerge.Header + "\n[tui]\nterminal_title = [\"project-name\"]\n",
+			agentSpecific: map[string]any{codexmerge.TUIKey: map[string]any{
+				herdr.CodexTitleKey:      []any{"spinner", "project-name"},
+				codexmerge.StatusLineKey: []any{"model"},
 			}},
 			wantTitle: []any{"spinner", "thread-id", "project-name"},
 		},
 		{
 			name:      "malformed existing title fails without overwrite",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = \"not-a-list\"\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = \"not-a-list\"\n",
 			wantError: "invalid Codex tui.terminal_title",
 		},
 		{
 			name:      "non-string existing title item fails without overwrite",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = [\"project-name\", 3]\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = [\"project-name\", 3]\n",
 			wantError: "invalid Codex tui.terminal_title",
 		},
 		{
 			name:      "native empty title is preserved and idempotent",
-			existing:  codexPartialHeader + "\n[tui]\nterminal_title = []\n",
+			existing:  codexmerge.Header + "\n[tui]\nterminal_title = []\n",
 			wantTitle: []any{},
 		},
 		{
 			name:     "explicit empty title wins against native title",
-			existing: codexPartialHeader + "\n[tui]\nterminal_title = [\"activity\", \"project-name\"]\n",
-			agentSpecific: map[string]any{codexTUIKey: map[string]any{
-				codexTerminalTitleKey: []any{},
+			existing: codexmerge.Header + "\n[tui]\nterminal_title = [\"activity\", \"project-name\"]\n",
+			agentSpecific: map[string]any{codexmerge.TUIKey: map[string]any{
+				herdr.CodexTitleKey: []any{},
 			}},
 			wantTitle: []any{},
 		},
 		{
 			name: "empty title item remains malformed",
-			agentSpecific: map[string]any{codexTUIKey: map[string]any{
-				codexTerminalTitleKey: []any{""},
+			agentSpecific: map[string]any{codexmerge.TUIKey: map[string]any{
+				herdr.CodexTitleKey: []any{""},
 			}},
 			wantError: "must contain only non-empty title items",
 		},
@@ -565,8 +533,8 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 				t.Fatalf("second sync was not byte-idempotent\nfirst:\n%s\nsecond:\n%s", first, second)
 			}
 			parsed := parseCodexConfig(t, first)
-			tui := parsed[codexTUIKey].(map[string]any)
-			if got := tui[codexTerminalTitleKey]; !reflect.DeepEqual(got, tc.wantTitle) {
+			tui := parsed[codexmerge.TUIKey].(map[string]any)
+			if got := tui[herdr.CodexTitleKey]; !reflect.DeepEqual(got, tc.wantTitle) {
 				t.Fatalf("terminal_title = %#v, want %#v", got, tc.wantTitle)
 			}
 			if tc.agentSpecific != nil && strings.Count(first, "[tui]") != 1 {
@@ -576,7 +544,7 @@ func TestWriteCodexConfigHerdRTitleBoundary(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	user := codexPartialHeader + `
+	user := codexmerge.Header + `
 [hooks]
 UserPromptSubmit = [{ matcher = "prompt", hooks = [{ type = "command", command = "echo user-prompt" }] }]
 `
@@ -588,49 +556,9 @@ UserPromptSubmit = [{ matcher = "prompt", hooks = [{ type = "command", command =
 		}
 	}
 	content := readCodexConfig(t, root)
-	hooks := parseCodexConfig(t, content)[hooksKey].(map[string]any)[codexUserPromptKey].([]any)
-	if len(hooks) != 2 || hooks[0].(map[string]any)["matcher"] != "prompt" || !isHerdRHandler(hooks[1].(map[string]any)[hooksKey].([]any)[0]) {
+	hooks := parseCodexConfig(t, content)[hooksKey].(map[string]any)[nativehook.UserPromptEvent].([]any)
+	if len(hooks) != 2 || hooks[0].(map[string]any)["matcher"] != "prompt" || !nativehook.IsHerdRHandler(hooks[1].(map[string]any)[hooksKey].([]any)[0]) {
 		t.Fatalf("UserPromptSubmit order/dedupe = %#v\n%s", hooks, content)
-	}
-}
-
-func TestCodexHerdRIgnoresMarkersInsideMultilineStrings(t *testing.T) {
-	notes := strings.Join([]string{
-		`notes = """`,
-		codexHerdRBeginMarker,
-		"user text",
-		codexHerdREndMarker,
-		`"""`,
-	}, "\n")
-	managedEditor := tomlpatch.NewEditor("")
-	if _, err := applyCodexHerdRHook(managedEditor, "config.toml", true); err != nil {
-		t.Fatal(err)
-	}
-	managed := managedEditor.Render()
-	for name, content := range map[string]string{
-		"string only":        notes,
-		"string and managed": notes + "\n\n" + managed,
-	} {
-		t.Run(name, func(t *testing.T) {
-			for _, enabled := range []bool{true, false} {
-				editor := tomlpatch.NewEditor(content)
-				if _, err := applyCodexHerdRHook(editor, "config.toml", enabled); err != nil {
-					t.Fatalf("enabled=%t: %v", enabled, err)
-				}
-				output := editor.Render()
-				if !strings.HasPrefix(output, notes+"\n") {
-					t.Fatalf("enabled=%t: multiline string content changed:\n%s", enabled, output)
-				}
-				var parsed map[string]any
-				if err := toml.Unmarshal([]byte(output), &parsed); err != nil {
-					t.Fatalf("enabled=%t: invalid TOML: %v\n%s", enabled, err, output)
-				}
-				_, hasHooks := parsed[hooksKey]
-				if hasHooks != enabled {
-					t.Fatalf("enabled=%t: managed hook presence = %t:\n%s", enabled, hasHooks, output)
-				}
-			}
-		})
 	}
 }
 
@@ -667,7 +595,7 @@ func TestCodexHerdRPreservesAgentSpecificSessionStartAcrossResyncs(t *testing.T)
 					group := raw.(map[string]any)
 					managed := false
 					for _, handler := range group[hooksKey].([]any) {
-						if isHerdRHandler(handler) {
+						if nativehook.IsHerdRHandler(handler) {
 							herdRHandlers++
 							managed = true
 						}
@@ -686,10 +614,10 @@ func TestCodexHerdRPreservesAgentSpecificSessionStartAcrossResyncs(t *testing.T)
 				if userGroups[0]["matcher"] != "startup" || userHook["command"] != userCommand || userHook["timeout"] != int64(3) {
 					t.Fatalf("user SessionStart group changed: %#v\n%s", userGroups[0], content)
 				}
-				if got := strings.Count(content, codexHerdRBeginMarker); got != 1 {
+				if got := strings.Count(content, codexmerge.HerdRBeginMarker); got != 1 {
 					t.Fatalf("expected one HerdR begin marker, got %d:\n%s", got, content)
 				}
-				if got := strings.Count(content, codexHerdREndMarker); got != 1 {
+				if got := strings.Count(content, codexmerge.HerdREndMarker); got != 1 {
 					t.Fatalf("expected one HerdR end marker, got %d:\n%s", got, content)
 				}
 			}
@@ -738,7 +666,7 @@ func TestCodexEmptySessionStartReleaseRegression(t *testing.T) {
 			Agents: config.AgentsConfig{Codex: config.CodexConfig{
 				Enabled: &enabled,
 				AgentSpecific: map[string]any{
-					hooksKey: map[string]any{codexSessionStartKey: []any{}},
+					hooksKey: map[string]any{nativehook.SessionStartEvent: []any{}},
 				},
 			}},
 		},
@@ -767,21 +695,21 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 		user  map[string][]any
 	}{
 		"empty SessionStart": {
-			hooks: map[string]any{codexSessionStartKey: []any{}},
+			hooks: map[string]any{nativehook.SessionStartEvent: []any{}},
 		},
 		"empty UserPromptSubmit": {
-			hooks: map[string]any{codexUserPromptKey: []any{}},
+			hooks: map[string]any{nativehook.UserPromptEvent: []any{}},
 		},
 		"empty Stop": {
-			hooks: map[string]any{codexStopKey: []any{}},
+			hooks: map[string]any{nativehook.StopEvent: []any{}},
 		},
 		"empty SessionStart and Stop with nonempty other event": {
-			hooks: map[string]any{codexSessionStartKey: []any{}, codexUserPromptKey: []any{}, codexStopKey: []any{}, "PreToolUse": userPreToolUse},
+			hooks: map[string]any{nativehook.SessionStartEvent: []any{}, nativehook.UserPromptEvent: []any{}, nativehook.StopEvent: []any{}, "PreToolUse": userPreToolUse},
 			user:  map[string][]any{"PreToolUse": userPreToolUse},
 		},
 		"empty SessionStart with nonempty Stop": {
-			hooks: map[string]any{codexSessionStartKey: []any{}, codexUserPromptKey: []any{}, codexStopKey: userStop},
-			user:  map[string][]any{codexStopKey: userStop},
+			hooks: map[string]any{nativehook.SessionStartEvent: []any{}, nativehook.UserPromptEvent: []any{}, nativehook.StopEvent: userStop},
+			user:  map[string][]any{nativehook.StopEvent: userStop},
 		},
 	}
 	for name, tc := range cases {
@@ -842,7 +770,7 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 				}
 				content := readCodexConfig(t, root)
 				assertValidTOML(t, content)
-				if strings.Contains(content, codexHerdRBeginMarker) || strings.Contains(content, codexChimeBeginMarker) {
+				if strings.Contains(content, codexmerge.HerdRBeginMarker) || strings.Contains(content, codexmerge.ChimeBeginMarker) {
 					t.Fatalf("managed hooks remained after Codex was disabled:\n%s", content)
 				}
 				codexEnabled = true
@@ -855,8 +783,8 @@ func TestCodexEmptyManagedHookEventsAcrossSyncsAndTransitions(t *testing.T) {
 func TestCodexEmptyManagedHookEventsReplaceExistingUserEntries(t *testing.T) {
 	existing := map[string]string{
 		// v0.23.1 rendered explicitly empty lists as assignments with no managed hooks.
-		"v0.23.1 empty assignments": codexPartialHeader + "[hooks]\nSessionStart = []\nUserPromptSubmit = []\nStop = []\n",
-		"previous user array tables": codexPartialHeader + `[[hooks.SessionStart]]
+		"v0.23.1 empty assignments": codexmerge.Header + "[hooks]\nSessionStart = []\nUserPromptSubmit = []\nStop = []\n",
+		"previous user array tables": codexmerge.Header + `[[hooks.SessionStart]]
 matcher = "startup"
 [[hooks.SessionStart.hooks]]
 type = "command"
@@ -867,7 +795,7 @@ command = "echo old-start"
 type = "command"
 command = "echo old-stop"
 `,
-		"previous user inline lists": codexPartialHeader + `[hooks]
+		"previous user inline lists": codexmerge.Header + `[hooks]
 SessionStart = [{ hooks = [{ type = "command", command = "echo old-start" }] }]
 Stop = [{ hooks = [{ type = "command", command = "echo old-stop" }] }]
 `,
@@ -884,9 +812,9 @@ Stop = [{ hooks = [{ type = "command", command = "echo old-stop" }] }]
 						Agents: config.AgentsConfig{Codex: config.CodexConfig{
 							Enabled: &enabled,
 							AgentSpecific: map[string]any{hooksKey: map[string]any{
-								codexSessionStartKey: []any{},
-								codexUserPromptKey:   []any{},
-								codexStopKey:         []any{},
+								nativehook.SessionStartEvent: []any{},
+								nativehook.UserPromptEvent:   []any{},
+								nativehook.StopEvent:         []any{},
 							}},
 						}},
 						Notifications: config.NotificationsConfig{Chime: &chime},
@@ -917,7 +845,7 @@ Stop = [{ hooks = [{ type = "command", command = "echo old-stop" }] }]
 // the expected managed SessionStart, UserPromptSubmit, and Stop handlers, and
 // that every user hook event equals want (events absent from want must hold no
 // user entries).
-func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chime bool, want map[string][]any) {
+func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chimeEnabled bool, want map[string][]any) {
 	t.Helper()
 	hooks, _ := parseCodexConfig(t, content)[hooksKey].(map[string]any)
 	managedCounts := map[string]int{}
@@ -933,11 +861,11 @@ func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chim
 		for _, entry := range entries {
 			group, _ := entry.(map[string]any)
 			handlers, _ := group[hooksKey].([]any)
-			if len(handlers) == 1 && (event == codexSessionStartKey || event == codexUserPromptKey) && isHerdRHandler(handlers[0]) {
+			if len(handlers) == 1 && (event == nativehook.SessionStartEvent || event == nativehook.UserPromptEvent) && nativehook.IsHerdRHandler(handlers[0]) {
 				managedCounts[event]++
 				continue
 			}
-			if len(handlers) == 1 && event == codexStopKey && chimeHandlerMatchesAny(handlers[0], managedChimeCommandVariants(agentLayerCodexChimeCommand)) {
+			if len(handlers) == 1 && event == nativehook.StopEvent && chime.MatchesAny(handlers[0], chime.CommandVariants(chime.CodexHookCommand)) {
 				managedCounts[event]++
 				continue
 			}
@@ -955,8 +883,8 @@ func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chim
 			t.Fatalf("hooks.%s user entries missing:\n%s", event, content)
 		}
 	}
-	wantManaged := map[string]bool{codexSessionStartKey: herdR, codexUserPromptKey: herdR, codexStopKey: chime}
-	markers := map[string]string{codexSessionStartKey: codexHerdRBeginMarker, codexUserPromptKey: codexHerdRBeginMarker, codexStopKey: codexChimeBeginMarker}
+	wantManaged := map[string]bool{nativehook.SessionStartEvent: herdR, nativehook.UserPromptEvent: herdR, nativehook.StopEvent: chimeEnabled}
+	markers := map[string]string{nativehook.SessionStartEvent: codexmerge.HerdRBeginMarker, nativehook.UserPromptEvent: codexmerge.HerdRBeginMarker, nativehook.StopEvent: codexmerge.ChimeBeginMarker}
 	for event, enabled := range wantManaged {
 		want := 0
 		if enabled {
@@ -971,7 +899,7 @@ func assertCodexManagedHookEvents(t *testing.T, content string, herdR bool, chim
 
 func mustHerdRCommand(t *testing.T, provider string, arguments ...string) string {
 	t.Helper()
-	command, err := herdrCommand(provider, arguments...)
+	command, err := herdrCommand(RealSystem{}, provider, arguments...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package sync
 
 import (
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 )
 
 func writeCodexConfigWithCLISettings(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) error {
@@ -9,7 +10,7 @@ func writeCodexConfigWithCLISettings(sys system, root string, project *config.Pr
 	return err
 }
 
-func buildCodexManagedConfigWithSystem(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) (codexManagedConfig, error) {
+func buildCodexManagedConfigWithSystem(sys system, root string, project *config.ProjectConfig, includeCLISettings bool) (codexmerge.Managed, error) {
 	return PolicyForEnv(nil).buildCodexManagedConfigAtTarget(sys, root, root, root, project, project.PlaceholderEnv(), includeCLISettings)
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -864,14 +865,14 @@ func TestWriteAntigravityChimePluginWritesManagedFiles(t *testing.T) {
 			hooks := readFileForTest(t, filepath.Join(dir, "hooks.json"))
 			require.NotContains(t, hooks, "/usr/bin/afplay")
 			require.Contains(t, hooks, "al hook chime antigravity")
-			require.Contains(t, hooks, agentLayerChimeMarker)
+			require.Contains(t, hooks, chime.HookMarker)
 			require.Contains(t, hooks, `\"decision\":\"allow\"`)
 			var hooksConfig any
 			require.NoError(t, json.Unmarshal([]byte(hooks), &hooksConfig))
 			require.Equal(t, map[string]any{"agent-layer-chime": map[string]any{
 				"enabled": true,
 				"Stop": []any{map[string]any{
-					"type": "command", "command": agentLayerAntigravityChimeCommand, "timeout": float64(5),
+					"type": "command", "command": chime.AntigravityHookCommand, "timeout": float64(5),
 				}},
 			}}, hooksConfig)
 		})

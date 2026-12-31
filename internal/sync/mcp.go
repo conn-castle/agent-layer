@@ -56,7 +56,7 @@ func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectC
 		// Muse does not expand HTTP header placeholders. Its entries contain
 		// resolved values, just as the historical private settings file did.
 		mode = 0o600
-		if err := protectMuseMCPOutput(root); err != nil {
+		if err := protectMuseMCPOutput(sys, root); err != nil {
 			return err
 		}
 	}
@@ -215,8 +215,8 @@ func cleanMCPConfig(sys system, root string) error {
 
 // Non-Git projects need no Git executable. A marker (including a gitfile)
 // requires authoritative index/ignore checks before writing resolved values.
-func protectMuseMCPOutput(root string) error {
-	physical, err := filepath.EvalSymlinks(root)
+func protectMuseMCPOutput(sys system, root string) error {
+	physical, err := sys.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("locate Muse MCP output: %w", err)
 	}

@@ -1,222 +1,22 @@
 package sync
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/sync/chime"
 )
 
-const (
-	agentLayerChimeMarker                   = "agent-layer-chime"
-	agentLayerClaudeChimeCommand            = `al hook chime claude || { echo 'agent-layer chime handler unavailable' >&2; true; } # agent-layer-chime`
-	agentLayerCodexChimeCommand             = `al hook chime codex || { printf 'agent-layer chime handler unavailable\n' >&2; printf '{}\n'; } # agent-layer-chime`
-	agentLayerAntigravityChimeCommand       = `al hook chime antigravity || { printf 'agent-layer chime handler unavailable\n' >&2; printf '{"decision":"allow"}\n'; } # agent-layer-chime`
-	agentLayerGrokChimeCommand              = chime.GrokHookCommand
-	legacyAgentLayerClaudeChimeCommand      = "/usr/bin/afplay /System/Library/Sounds/Blow.aiff >/dev/null 2>&1 & # agent-layer-chime"
-	legacyAgentLayerCodexChimeCommand       = `/usr/bin/afplay /System/Library/Sounds/Blow.aiff >/dev/null 2>&1 & printf '{"continue":true}\n' # agent-layer-chime`
-	legacyAgentLayerAntigravityChimeCommand = `/usr/bin/afplay /System/Library/Sounds/Blow.aiff >/dev/null 2>&1 & printf '{"decision":"allow"}\n' # agent-layer-chime`
-	agentLayerChimeTimeout                  = chime.HookTimeoutSeconds
-	codexChimeBeginMarker                   = "# BEGIN Agent Layer-managed chime hook. Source: .agent-layer/config.toml [notifications].chime."
-	codexChimeEndMarker                     = "# END Agent Layer-managed chime hook."
-	chimeHandlerTypeKey                     = "type"
-	chimeHandlerCommandKey                  = "command"
-	chimeHandlerCommandType                 = "command" //nolint:goconst // The type value is independent from the same-named field key.
-	chimeHandlerTimeoutKey                  = "timeout"
-	hooksKey                                = "hooks"
-	stopHookKey                             = "Stop"
-)
-
-func legacyChimeCommandVariants(command string) map[string]struct{} {
-	variants := map[string]struct{}{command: {}}
-	if unmarked, ok := strings.CutSuffix(command, " # "+agentLayerChimeMarker); ok {
-		variants[unmarked] = struct{}{}
-	}
-	return variants
-}
-
-func managedChimeCommandVariants(command string) map[string]struct{} {
-	commands := []string{command}
-	switch command {
-	case agentLayerClaudeChimeCommand:
-		commands = append(commands, legacyAgentLayerClaudeChimeCommand)
-	case agentLayerCodexChimeCommand:
-		commands = append(commands, legacyAgentLayerCodexChimeCommand)
-	case agentLayerAntigravityChimeCommand:
-		commands = append(commands, legacyAgentLayerAntigravityChimeCommand)
-	}
-	variants := make(map[string]struct{}, len(commands)*2)
-	for _, candidate := range commands {
-		for variant := range legacyChimeCommandVariants(candidate) {
-			variants[variant] = struct{}{}
-		}
-	}
-	return variants
-}
-
 func ensureNoLegacyAgentSpecificChime(path string, hooks any, command string) error {
 	if hooks == nil {
 		return nil
 	}
-	if containsExactChimeCommand(hooks, managedChimeCommandVariants(command)) {
+	if chime.ContainsCommand(hooks, chime.CommandVariants(command)) {
 		return fmt.Errorf(messages.SyncLegacyAgentSpecificChimeFmt, path)
 	}
 	return nil
-}
-
-func containsExactChimeCommand(value any, commands map[string]struct{}) bool {
-	switch typed := value.(type) {
-	case map[string]any:
-		for key, nested := range typed {
-			if key == chimeHandlerCommandKey {
-				if command, ok := nested.(string); ok {
-					if _, match := commands[command]; match {
-						return true
-					}
-				}
-			}
-			if containsExactChimeCommand(nested, commands) {
-				return true
-			}
-		}
-	case []any:
-		for _, nested := range typed {
-			if containsExactChimeCommand(nested, commands) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// containsChimeCommandText reports whether JSON content mentions a managed
-// chime command, either raw or with any valid JSON string escaping.
-// It remains a pre-check; structural matching decides which hooks to remove.
-func containsChimeCommandText(content string, command string) bool {
-	variants := managedChimeCommandVariants(command)
-	for variant := range variants {
-		if strings.Contains(content, variant) {
-			return true
-		}
-		escaped, err := json.Marshal(variant)
-		if err == nil && strings.Contains(content, strings.Trim(string(escaped), `"`)) {
-			return true
-		}
-	}
-	decoder := json.NewDecoder(strings.NewReader(content))
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		if value, ok := token.(string); ok {
-			for variant := range variants {
-				if strings.Contains(value, variant) {
-					return true
-				}
-			}
-		}
-	}
-}
-
-func chimeHandler(command string) map[string]any {
-	return map[string]any{
-		chimeHandlerTypeKey:    chimeHandlerCommandType,
-		chimeHandlerCommandKey: command,
-		chimeHandlerTimeoutKey: agentLayerChimeTimeout,
-	}
-}
-
-func chimeHandlerMatchesAny(value any, commands map[string]struct{}) bool {
-	handler, ok := value.(map[string]any)
-	if !ok {
-		return false
-	}
-	if len(handler) != 3 {
-		return false
-	}
-	command, ok := handler[chimeHandlerCommandKey].(string)
-	if !ok {
-		return false
-	}
-	if handler[chimeHandlerTypeKey] != chimeHandlerCommandType {
-		return false
-	}
-	if _, ok := commands[command]; !ok {
-		return false
-	}
-	return numericEquals(handler[chimeHandlerTimeoutKey], agentLayerChimeTimeout)
-}
-
-// filterHookGroupHandlers removes handlers matching drop from every hook
-// group whose hooks value is a list, updating kept groups in place. Groups
-// emptied by filtering with no other keys are dropped; other entries are kept
-// unchanged. When nonListHooksErr is non-nil, a group whose present hooks
-// value is not a list stops filtering with that error, leaving groups already
-// filtered as updated. It reports whether any handler or group was removed.
-func filterHookGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr error) ([]any, bool, error) {
-	changed := false
-	result := make([]any, 0, len(entries))
-	for _, entry := range entries {
-		group, ok := entry.(map[string]any)
-		if !ok {
-			result = append(result, entry)
-			continue
-		}
-		handlersValue, present := group[hooksKey]
-		handlers, ok := handlersValue.([]any)
-		if !ok {
-			if present && nonListHooksErr != nil {
-				return nil, false, nonListHooksErr
-			}
-			result = append(result, entry)
-			continue
-		}
-		kept := make([]any, 0, len(handlers))
-		for _, handler := range handlers {
-			if drop(handler) {
-				changed = true
-				continue
-			}
-			kept = append(kept, handler)
-		}
-		if len(handlers) > 0 && len(kept) == 0 && len(group) == 1 {
-			continue
-		}
-		group[hooksKey] = kept
-		result = append(result, group)
-	}
-	return result, changed, nil
-}
-
-// Chime writers inspect the final entry themselves with Lstat.
-func checkChimeParents(sys system, root string, target string, conflictFmt string) error {
-	err := requireContainedPath(sys, root, filepath.Dir(target), rejectLinks)
-	if conflict, ok := errors.AsType[*pathConflictError](err); ok {
-		return fmt.Errorf(conflictFmt, conflict.path)
-	}
-	return err
-}
-
-func numericEquals(value any, want int) bool {
-	switch typed := value.(type) {
-	case int:
-		return typed == want
-	case int64:
-		return typed == int64(want)
-	case float64:
-		return typed == float64(want)
-	case json.Number:
-		timeout, err := typed.Float64()
-		return err == nil && timeout == float64(want)
-	default:
-		return false
-	}
 }
 
 // chimeCleanupTarget is an existing provider config file that may hold an

@@ -13,6 +13,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
@@ -213,7 +214,7 @@ func TestCodexRemovesAgentLayerDirectNamespaceWhenDispatchIsNotProjected(t *test
 	if err != nil {
 		t.Fatalf("build VS Code-only Codex config: %v", err)
 	}
-	merged, _, err := mergeCodexConfig(filepath.Join(project.Root, ".codex", "config.toml"), withDispatch.Content, withoutDispatch)
+	merged, _, err := codexmerge.Merge(filepath.Join(project.Root, ".codex", "config.toml"), withDispatch.Content, withoutDispatch)
 	if err != nil {
 		t.Fatalf("merge VS Code-only Codex config: %v", err)
 	}
@@ -222,7 +223,7 @@ func TestCodexRemovesAgentLayerDirectNamespaceWhenDispatchIsNotProjected(t *test
 	if err := toml.Unmarshal([]byte(merged), &decoded); err != nil {
 		t.Fatalf("parse merged Codex config: %v\n%s", err, merged)
 	}
-	if _, ok := tomlpatch.ValueAtPath(decoded, []string{codexFeaturesKey, codexCodeModeKey, codexDirectOnlyToolNamespacesKey}); ok {
+	if _, ok := tomlpatch.ValueAtPath(decoded, []string{codexmerge.FeaturesKey, codexmerge.CodeModeKey, codexmerge.DirectOnlyToolNamespacesKey}); ok {
 		t.Fatalf("stale Agent Layer direct-only namespace remains after dispatch removal:\n%s", merged)
 	}
 }

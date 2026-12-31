@@ -69,6 +69,14 @@ func WriteReceipt(path, directory, root string) error {
 	return fsutil.WriteFileAtomicIfChanged(path, append(data, '\n'), 0o600)
 }
 
+// RemoveReceipt drops the ownership record at path. A missing receipt is not an error.
+func RemoveReceipt(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // RetirementDirectory permits cleanup after HOME/XDG changes only when
 // the receipt names this exact workspace and both paths are clean.
 func (receipt *Receipt) RetirementDirectory(root string) (string, error) {

@@ -9,6 +9,8 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/sync/chime"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 const antigravityChimePluginName = "agent-layer-chime"
@@ -24,7 +26,7 @@ func writeAntigravityChimePlugin(sys system, root string, project *config.Projec
 		return cleanAntigravityChimePlugin(sys, root)
 	}
 	dir := antigravityChimePluginDir(root)
-	if err := checkChimeParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
+	if err := requireRealParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
 		return err
 	}
 	created := false
@@ -103,7 +105,7 @@ func rollbackNewAntigravityChimePlugin(sys system, dir string, written []antigra
 // Antigravity chime plugin, preserving any other user plugins or .agents state.
 func cleanAntigravityChimePlugin(sys system, root string) error {
 	dir := antigravityChimePluginDir(root)
-	if err := checkChimeParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
+	if err := requireRealParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
 		return err
 	}
 	info, err := sys.Lstat(dir)
@@ -131,11 +133,11 @@ type antigravityChimePluginFile struct {
 }
 
 func antigravityChimePluginFiles() []antigravityChimePluginFile {
-	return antigravityChimePluginFilesForCommand(agentLayerAntigravityChimeCommand)
+	return antigravityChimePluginFilesForCommand(chime.AntigravityHookCommand)
 }
 
 func legacyAntigravityChimePluginFiles() []antigravityChimePluginFile {
-	return antigravityChimePluginFilesForCommand(legacyAgentLayerAntigravityChimeCommand)
+	return antigravityChimePluginFilesForCommand(chime.LegacyAntigravityHookCommand)
 }
 
 func antigravityChimePluginFilesForCommand(command string) []antigravityChimePluginFile {
@@ -144,12 +146,12 @@ func antigravityChimePluginFilesForCommand(command string) []antigravityChimePlu
 		{name: "hooks.json", data: []byte(fmt.Sprintf(
 			"{\n  %q: {\n    \"enabled\": true,\n    \"Stop\": [\n      {\n        %q: %q,\n        %q: %q,\n        %q: %d\n      }\n    ]\n  }\n}\n",
 			antigravityChimePluginName,
-			chimeHandlerTypeKey,
-			chimeHandlerCommandType,
-			chimeHandlerCommandKey,
+			nativehook.TypeKey,
+			nativehook.CommandType,
+			nativehook.CommandKey,
 			command,
-			chimeHandlerTimeoutKey,
-			agentLayerChimeTimeout,
+			nativehook.TimeoutKey,
+			chime.HookTimeoutSeconds,
 		))},
 	}
 }

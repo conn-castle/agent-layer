@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
@@ -39,7 +38,7 @@ func writeAntigravitySettings(sys system, root string, project *config.ProjectCo
 	}
 	// Tighten the home before settings processing can abort sync and prevent
 	// launch from repairing permissions around existing native state.
-	if err := ensureAntigravityHome(root); err != nil {
+	if err := ensureAntigravityHome(sys, root); err != nil {
 		return err
 	}
 	existing, err := readJSONObjectFile(sys, path, "Antigravity settings")
@@ -187,7 +186,7 @@ func (p Policy) writeAntigravityMCPConfig(sys system, root string, project *conf
 	if err := ensureAntigravityPathContained(sys, root, path); err != nil {
 		return err
 	}
-	if err := ensureAntigravityHome(root); err != nil {
+	if err := ensureAntigravityHome(sys, root); err != nil {
 		return err
 	}
 	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -200,8 +199,8 @@ func (p Policy) writeAntigravityMCPConfig(sys system, root string, project *conf
 // owner-only permissions before sync creates anything beneath it, because agy
 // keeps auth, logs, and conversation state there and MkdirAll never tightens
 // an existing directory.
-func ensureAntigravityHome(root string) error {
-	if err := fsutil.EnsurePrivateDir(filepath.Join(root, ".agy")); err != nil {
+func ensureAntigravityHome(sys system, root string) error {
+	if err := sys.EnsurePrivateDir(filepath.Join(root, ".agy")); err != nil {
 		return fmt.Errorf(messages.SyncAntigravityHomeEnsureFailedFmt, err)
 	}
 	return nil

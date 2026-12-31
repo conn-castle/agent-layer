@@ -26,7 +26,7 @@ func RunWithProject(sys system, root string, project *config.ProjectConfig) (*Re
 // Single-root forms of the workspace writers, for tests without a linked worktree.
 
 func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string]any, error) {
-	return buildClaudeSettingsForWorkspace(root, root, project)
+	return buildClaudeSettingsForWorkspace(RealSystem{}, root, root, project)
 }
 
 func writeClaudeStatusline(sys system, root string, project *config.ProjectConfig) error {

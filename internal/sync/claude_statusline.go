@@ -9,6 +9,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
+	"github.com/conn-castle/agent-layer/internal/sync/nativehook"
 )
 
 // claudeStatuslineSourceName is the basename of the editable Claude status line
@@ -117,8 +118,8 @@ func sharedStatusline(sys system, root string) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{
-		chimeHandlerTypeKey:    chimeHandlerCommandType,
-		chimeHandlerCommandKey: "bash " + shellSingleQuote(src),
+		nativehook.TypeKey:    nativehook.CommandType,
+		nativehook.CommandKey: "bash " + shellSingleQuote(src),
 	}, nil
 }
 
@@ -127,8 +128,8 @@ func sharedStatusline(sys system, root string) (map[string]any, error) {
 // Any other entry, including one with added settings, belongs to the user.
 func isSharedStatusline(value any) bool {
 	entry, _ := value.(map[string]any)
-	command, _ := entry[chimeHandlerCommandKey].(string)
-	if len(entry) != 2 || entry[chimeHandlerTypeKey] != chimeHandlerCommandType {
+	command, _ := entry[nativehook.CommandKey].(string)
+	if len(entry) != 2 || entry[nativehook.TypeKey] != nativehook.CommandType {
 		return false
 	}
 

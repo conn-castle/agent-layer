@@ -11,6 +11,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -182,7 +183,7 @@ func TestBuildCodexConfig(t *testing.T) {
 			output, err := buildCodexConfigWithSystem(RealSystem{}, t.TempDir(), tc.project)
 			require.NoError(t, err)
 			// The header stays first, ahead of every managed setting.
-			body, ok := strings.CutPrefix(output, codexPartialHeader)
+			body, ok := strings.CutPrefix(output, codexmerge.Header)
 			require.True(t, ok, output)
 			require.Contains(t, output, "# PARTIALLY GENERATED FILE")
 			for _, want := range tc.want {
@@ -359,7 +360,7 @@ func TestWriteCodexConfigStatusline(t *testing.T) {
 			require.NoError(t, writeCodexConfig(RealSystem{}, root, codexProject(config.ApprovalModeNone, codex)))
 
 			output := readCodexConfig(t, root)
-			require.True(t, strings.HasPrefix(output, codexPartialHeader), output)
+			require.True(t, strings.HasPrefix(output, codexmerge.Header), output)
 			require.Equal(t, 1, strings.Count(output, "[tui]\n"), output)
 			require.Equal(t, tc.want, parseCodexConfig(t, output)["tui"])
 			if tc.source != "" {

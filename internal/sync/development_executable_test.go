@@ -125,7 +125,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 				if err := writeCodexConfigWithCLISettings(RealSystem{}, root, project, true); err == nil || !strings.Contains(err.Error(), "selected development executable") {
 					return errors.New("direct projection accepted unusable dev source")
 				}
-				if command, err := herdrCommand("codex", root); err == nil {
+				if command, err := herdrCommand(RealSystem{}, "codex", root); err == nil {
 					return fmt.Errorf("HerdR silently selected %q", command)
 				}
 				data, err := fsutil.ReadRegularFile(paths[1])
@@ -155,7 +155,7 @@ func TestHerdRSelectionDoesNotLeakToAnotherRoot(t *testing.T) {
 	t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 	t.Setenv("AL_DEV_SOURCE_ROOT", t.TempDir())
 	t.Setenv("AL_DEV_EXECUTABLE", filepath.Join(t.TempDir(), "missing-al"))
-	command, err := herdrCommand("muse", root)
+	command, err := herdrCommand(RealSystem{}, "muse", root)
 	if err != nil || !strings.HasPrefix(command, "exec al hook herdr muse ") {
 		t.Fatalf("cross-root source selection: %q %v", command, err)
 	}

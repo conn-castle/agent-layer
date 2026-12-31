@@ -22,6 +22,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/linkedworktree"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providertrust"
+	"github.com/conn-castle/agent-layer/internal/sync/codexmerge"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
@@ -809,7 +810,7 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 	}
 	codexConfigs := []string{filepath.Join(mainDir, ".codex", "config.toml"), filepath.Join(extWT, ".codex", "config.toml")}
 	for _, cfg := range codexConfigs {
-		if content := readTestFile(t, cfg); !strings.Contains(content, codexHerdRBeginMarker) {
+		if content := readTestFile(t, cfg); !strings.Contains(content, codexmerge.HerdRBeginMarker) {
 			t.Fatalf("fixture: expected HerdR hook in %s before disabling", cfg)
 		}
 	}
@@ -824,7 +825,7 @@ func TestSyncLinkedWorktreeRefreshesMainSharedHomes(t *testing.T) {
 		t.Fatalf("worktree sync with codex and vscode disabled: %v", err)
 	}
 	for _, cfg := range codexConfigs {
-		if content := readTestFile(t, cfg); strings.Contains(content, codexHerdRBeginMarker) {
+		if content := readTestFile(t, cfg); strings.Contains(content, codexmerge.HerdRBeginMarker) {
 			t.Fatalf("HerdR hook survived disabling Codex and VS Code in %s:\n%s", cfg, content)
 		}
 	}
@@ -1310,7 +1311,7 @@ func TestLinkedWorktreeInheritsAndRefreshesUserConfigWithoutRewritingUnrelatedFi
 	}
 
 	// Cleared, malformed legacy, or unreadable sync stamps must reconcile stale personal outputs when disabled.
-	stampPath := linkedWorktreeSyncStampPath(mainDir, extWT)
+	stampPath := linkedWorktreeSyncStampPath(RealSystem{}, mainDir, extWT)
 	for _, corrupt := range []string{"missing", "garbage", "dir"} {
 		t.Setenv(config.EnvNoUserConfig, "")
 		_, err = EnsureForWorkspaceContext(t.Context(), mainDir, extWT)
