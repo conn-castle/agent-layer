@@ -91,7 +91,8 @@ func EffectiveHomeDir(env []string) string {
 		return providerhome.ResolveHome(home)
 	}
 	if homeDir, ok := clients.GetEnv(env, "HOME"); ok && strings.TrimSpace(homeDir) != "" {
-		return filepath.Join(providerhome.ResolveHome(homeDir), ".grok")
+		// Join would clean away symlink/.. pairs.
+		return providerhome.ResolveHome(homeDir + string(os.PathSeparator) + ".grok")
 	}
 	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
 		return filepath.Join(homeDir, ".grok")

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
@@ -18,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/probe"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
@@ -170,25 +172,19 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 // home state. Explicit GROK_HOME wins, followed by this repo's managed home and
 // the default user home.
 func PreferredAuthHome(repoRoot string) string {
-	candidates := make([]string, 0, 3)
-	if value := os.Getenv(clientgrok.EnvHome); value != "" {
-		candidates = append(candidates, value)
-	}
+	// The probe imports a home's own login, not one that GROK_AUTH_PATH selects.
+	env := clients.UnsetEnv(os.Environ(), clientgrok.EnvAuthPath)
+	homes := []string{""} // No override selects the default user home.
 	if repoRoot != "" {
-		candidates = append(candidates, clientgrok.HomeDir(repoRoot))
+		homes = slices.Insert(homes, 0, clientgrok.HomeDir(repoRoot))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, filepath.Join(home, ".grok"))
+	if explicit, _ := clients.GetEnv(env, clientgrok.EnvHome); explicit != "" {
+		homes = slices.Insert(homes, 0, explicit)
 	}
-	seen := map[string]struct{}{}
-	for _, candidate := range candidates {
-		clean := filepath.Clean(candidate)
-		if _, ok := seen[clean]; ok {
-			continue
-		}
-		seen[clean] = struct{}{}
-		if info, err := os.Stat(filepath.Join(clean, "auth.json")); err == nil && info.Mode().IsRegular() { // #nosec G703 -- fixed auth.json child of the selected Grok home, not an arbitrary path.
-			return clean
+	for _, home := range homes {
+		path := providerauth.GrokAuthFile(clients.SetUniqueEnv(env, clientgrok.EnvHome, home), "")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { // #nosec G703 -- fixed auth.json child of the selected Grok home, not an arbitrary path.
+			return filepath.Dir(path)
 		}
 	}
 	return ""

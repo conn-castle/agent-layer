@@ -168,6 +168,13 @@ func TestLoginFileMissingDefersWithoutClaudeCredentialDirectory(t *testing.T) {
 		"a nil project must defer to the provider")
 	assert.False(t, host.loginFileMissing(agentClaude, &config.ProjectConfig{Root: dir}, dir, env),
 		"an unresolved credential directory must defer to the provider")
+	project := &config.ProjectConfig{Root: dir}
+	project.Config.Agents.Claude.AuthMethod = ptr("api_key")
+	project.Config.Agents.Codex.AuthMethod = ptr("api_key")
+	project.Config.Agents.Muse.AuthMethod = ptr("api_key")
+	for _, agent := range []string{agentClaude, agentCodex, agentMuse} {
+		assert.False(t, host.loginFileMissing(agent, project, dir, []string{"HOME=" + dir}), "%s uses an API key", agent)
+	}
 }
 
 func TestQuotaClaudeEndedLoginWithUnreadableKeychain(t *testing.T) {
@@ -274,7 +281,9 @@ func TestClaudeBooleanProviderFlags(t *testing.T) {
 }
 
 func TestClaudeUnverifiedAccountOnlyIdentityUnset(t *testing.T) {
-	auth, fail := parseClaudeCredential([]byte(`{"claudeAiOauth":{"accessToken":"fixture-token","accountUuid":"acct-1","subscriptionType":"max"}}`))
+	login, fail := parseClaudeLogin([]byte(`{"claudeAiOauth":{"accessToken":"fixture-token","accountUuid":"acct-1","subscriptionType":"max"}}`))
+	require.Empty(t, fail.Status)
+	auth, fail := login.credential()
 	require.Empty(t, fail.Status)
 	require.NotNil(t, auth.Identity)
 	assert.Empty(t, auth.Identity.ID)

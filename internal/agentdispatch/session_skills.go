@@ -436,9 +436,9 @@ func replaceGeminiDirArg(args []string, overlayDir string) []string {
 // .grok-config home is created or prepared; external/user homes (~/.grok) are
 // read-only.
 func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg config.GrokConfig, scope resolvedSessionSkillScope) ([]string, error) {
-	canonicalHome, err := resolveCanonicalGrokHome(env)
-	if err != nil {
-		return nil, err
+	canonicalHome := grok.EffectiveHomeDir(env)
+	if canonicalHome == "" {
+		return nil, exitError(ExitConfig, "resolve default Grok home: no home directory is set")
 	}
 	managedHome := config.GrokLocalConfigDirEnabled(cfg) && providerhome.SamePath(canonicalHome, grok.HomeDir(configRoot))
 	if managedHome {
@@ -506,20 +506,6 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 		}
 	}
 	return updatedEnv, nil
-}
-
-func resolveCanonicalGrokHome(env []string) (string, error) {
-	if current, ok := clients.GetEnv(env, grok.EnvHome); ok && strings.TrimSpace(current) != "" {
-		return providerhome.ResolveHome(current), nil
-	}
-	if homeDir, ok := clients.GetEnv(env, envHome); ok && strings.TrimSpace(homeDir) != "" {
-		return filepath.Join(providerhome.ResolveHome(homeDir), ".grok"), nil
-	}
-	homeDir, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(homeDir) == "" {
-		return "", wrapExitError(ExitConfig, "resolve default Grok home", err)
-	}
-	return filepath.Join(homeDir, ".grok"), nil
 }
 
 // ensureCanonicalGrokProtectedEntries ensures canonical hook/policy files exist

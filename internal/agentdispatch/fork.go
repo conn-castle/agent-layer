@@ -16,6 +16,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
+	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/version"
 )
 
@@ -233,8 +234,8 @@ func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
 		// component inside the session directory.
 		file, err = isolatedsession.OpenRegular(command.Isolated.SessionDir, url.PathEscape(isolatedbridge.WorkspaceDir), id, "chat_history.jsonl")
 	} else {
-		home, homeErr := resolveCanonicalGrokHome(command.Env)
-		if homeErr != nil || home == "" {
+		home := grok.EffectiveHomeDir(command.Env)
+		if home == "" {
 			return 0, fmt.Errorf("invalid Grok home or session ID")
 		}
 		dir := filepath.Join(home, "sessions", url.PathEscape(cwd), id)

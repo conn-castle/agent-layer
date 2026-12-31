@@ -75,7 +75,7 @@ func TestQuotaCodexVaultSelectsNativeSlot(t *testing.T) {
 	}
 	raw, fail := codexStoredCredential(t.Context(), settings, readKey)
 	require.Empty(t, fail.Status)
-	auth, fail := parseCodexCredential(raw)
+	auth, _, fail := parseCodexCredential(raw)
 	require.Empty(t, fail.Status)
 	assert.Equal(t, "vault-workspace", auth.Account)
 	retained, err := readBoundedFile(vault)
@@ -181,7 +181,7 @@ func TestQuotaMuseKeychainAPIKey(t *testing.T) {
 	assert.Equal(t, ptr(false), fail.Reauth)
 }
 
-func TestMuseKeychainRunUsage(t *testing.T) {
+func TestMuseKeychainRunNative(t *testing.T) {
 	host := testCredentialHost(t, missingKeyring)
 	const usage = `{"schemaVersion":1,"allowance":{"tier":"power"}}`
 	req, attempts := renewalTestRequest(t, agentMuse, agentMuse, ".config/muse/auth.json", museMetadata, "")
@@ -195,40 +195,63 @@ func TestMuseKeychainRunUsage(t *testing.T) {
 	require.NotNil(t, auth.native)
 	assert.Equal(t, host.osUserHome(), auth.native.lockDir)
 	assert.Equal(t, localIdentity(agentMuse, "local@example.test", ""), auth.Identity)
-	raw, exitedNonZero, runFail := auth.RunMuseUsage(t.Context())
-	require.Empty(t, runFail.Status)
-	assert.False(t, exitedNonZero)
+	release, err := auth.native.lock(t.Context())
+	require.NoError(t, err)
+	blocked, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, _, err = auth.RunNative(blocked, agentMuse, "usage", "--json")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NoFileExists(t, attempts, "a held renewal lock must keep the client from starting")
+	release()
+	raw, exitCode, err := auth.RunNative(t.Context(), agentMuse, "usage", "--json")
+	require.NoError(t, err)
+	assert.Zero(t, exitCode)
 	assert.FileExists(t, attempts)
 	assert.JSONEq(t, usage, string(raw))
 
-	for _, tc := range []struct {
-		name, script, status, reason string
-		wantNonZero                  bool
-	}{
-		{"missing CLI", "", StatusUnsupported, "muse_cli_unavailable", false},
-		{"non-zero normal exit returns stdout", `echo '{"schemaVersion":1,"allowance":null,"reason":"api_key"}'; exit 1`, "", "", true},
-		{"signaled fails", `echo '{"schemaVersion":1}'; kill -TERM $$`, StatusUnavailable, "muse_usage_failed", false},
-		{"timeout", "exec /bin/sleep 30", StatusUnavailable, ReasonTimeout, false},
+	_, _, err = Credential{}.RunNative(t.Context(), agentMuse)
+	require.Error(t, err)
+	root := t.TempDir()
+	shell := Credential{native: &nativeCredential{dir: root, lockDir: root}}
+	raw, exitCode, err = shell.RunNative(t.Context(), "/bin/sh", "-c", "printf partial; exit 3")
+	require.NoError(t, err)
+	assert.Equal(t, 3, exitCode)
+	assert.Equal(t, "partial", string(raw))
+	raw, _, err = shell.RunNative(t.Context(), "/bin/sh", "-c", "printf partial; kill -TERM $$")
+	require.Error(t, err)
+	assert.Empty(t, raw)
+}
+
+func TestLoadMatchesLoginKeysExactly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), authFilename)
+	for _, tc := range []struct{ agent, body, token, reason string }{
+		{agentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"selected"},"META":{"access_token":"other"}}}`, "selected", ""},
+		{agentClaude, `{"claudeAiOauth":{"accessToken":"selected","ACCESSTOKEN":"other"}}`, "", "invalid_credentials"},
+		{agentCodex, `{"tokens":{"access_token":"selected"},"TOKENS":{"access_token":"other"}}`, "", ReasonCredentialScopeMismatch},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("PATH", root)
-			cred := Credential{native: &nativeCredential{dir: root, lockDir: root}}
-			if tc.script != "" {
-				require.NoError(t, os.WriteFile(filepath.Join(root, agentMuse), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700)) // #nosec G306 -- executable fixture.
-			}
-			ctx := t.Context()
-			if tc.reason == ReasonTimeout {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
-				defer cancel()
-			}
-			_, nonZero, fail := cred.RunMuseUsage(ctx)
-			assert.Equal(t, tc.status, fail.Status)
-			assert.Equal(t, tc.reason, fail.Reason)
-			assert.Equal(t, tc.wantNonZero, nonZero)
-		})
+		writeFixture(t, file, tc.body)
+		auth, fail := Load(t.Context(), Request{Agent: tc.agent, File: file})
+		assert.Equal(t, tc.reason, fail.Reason, tc.agent)
+		assert.Equal(t, tc.token, auth.Token(), tc.agent)
 	}
+}
+
+func TestGrokAuthFileKeepsSymlinks(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(home, "child"), 0o700))
+	link := filepath.Join(work, "link")
+	require.NoError(t, os.Symlink(filepath.Join(home, "child"), link))
+	stored := filepath.Join(home, ".grok", authFilename)
+	writeFixture(t, stored, "{}")
+	require.NoError(t, os.Symlink(stored, filepath.Join(home, "login.json")))
+
+	// The kernel resolves link/.. to home, while lexical cleaning would yield work.
+	assert.FileExists(t, GrokAuthFile([]string{"HOME=" + link + "/.."}, ""))
+	entry := GrokAuthFile([]string{"HOME=" + home, "GROK_AUTH_PATH=link/../login.json"}, work)
+	info, err := os.Lstat(entry)
+	require.NoError(t, err)
+	assert.Equal(t, os.ModeSymlink, info.Mode().Type(), entry)
+	assert.Empty(t, GrokAuthFile(nil, work))
 }
 
 type syntheticSecretItem struct {

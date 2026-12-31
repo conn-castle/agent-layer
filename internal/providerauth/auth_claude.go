@@ -31,14 +31,22 @@ func claudeManagedSettingsPath() string {
 }
 
 func claudeCredential(ctx context.Context, s credentialSource) (Credential, Failure) {
+	var auth Credential
+	var raw []byte
+	var fail Failure
 	if s.file != "" {
-		return claudeFileCredential(s.file)
+		raw, fail = credentialFile(s.file)
+	} else {
+		auth, raw, fail = claudeStoredCredential(ctx, s)
 	}
-	auth, raw, fail := claudeStoredCredential(ctx, s)
 	if fail.Status != "" || auth.token != "" {
 		return auth, fail
 	}
-	parsed, fail := parseClaudeCredential(raw)
+	login, fail := parseClaudeLogin(raw)
+	if fail.Status != "" {
+		return Credential{}, fail
+	}
+	parsed, fail := login.credential()
 	parsed.native = auth.native
 	return parsed, fail
 }
@@ -227,46 +235,46 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	return env, settings, Failure{}
 }
 
-func claudeFileCredential(path string) (Credential, Failure) {
-	raw, fail := credentialFile(path)
-	if fail.Status != "" {
-		return Credential{}, fail
-	}
-	return parseClaudeCredential(raw)
+// claudeAccess holds the login fields that an isolated container may receive.
+type claudeAccess struct {
+	Access        string          `json:"accessToken"`
+	Expires       json.RawMessage `json:"expiresAt"`
+	Scopes        []string        `json:"scopes,omitempty"`
+	Tier          string          `json:"subscriptionType,omitempty"`
+	RateLimitTier string          `json:"rateLimitTier,omitempty"`
 }
 
-func parseClaudeCredential(raw []byte) (Credential, Failure) {
-	var data struct {
-		OAuth struct {
-			Access         string          `json:"accessToken"`
-			Refresh        string          `json:"refreshToken"`
-			Expires        json.RawMessage `json:"expiresAt"`
-			RefreshExpires int64           `json:"refreshTokenExpiresAt"`
-			Scopes         []string        `json:"scopes"`
-			Tier           string          `json:"subscriptionType"`
-			Account        string          `json:"accountUuid"`
-			Organization   string          `json:"organizationUuid"`
-			LoginEnded     string          `json:"loginEnded"`
-		} `json:"claudeAiOauth"`
-	}
-	if json.Unmarshal(raw, &data) != nil {
-		return Credential{}, invalidCredentials()
-	}
-	oauth := data.OAuth
-	if oauth.LoginEnded != "" {
+// claudeLogin is Claude's stored login record.
+type claudeLogin struct {
+	claudeAccess
+	Refresh        string `json:"refreshToken"`
+	RefreshExpires int64  `json:"refreshTokenExpiresAt"`
+	Account        string `json:"accountUuid"`
+	Organization   string `json:"organizationUuid"`
+	LoginEnded     string `json:"loginEnded"`
+}
+
+func parseClaudeLogin(raw []byte) (claudeLogin, Failure) {
+	var login claudeLogin
+	fail := decodeMember(raw, &login, "claudeAiOauth")
+	return login, fail
+}
+
+func (l claudeLogin) credential() (Credential, Failure) {
+	if l.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := Credential{refreshable: true, refreshExpires: jsontime.UnixMillis(oauth.RefreshExpires)}
+		ended := Credential{refreshable: true, refreshExpires: jsontime.UnixMillis(l.RefreshExpires)}
 		return ended, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
-	if oauth.Access == "" {
+	if l.Access == "" {
 		return Credential{}, missingCredentials()
 	}
 	return Credential{
-		token: oauth.Access, Account: oauth.Account, expires: jsontime.OptionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
-		refreshExpires: jsontime.UnixMillis(oauth.RefreshExpires),
-		Identity:       localIdentity(agentClaude, ClaudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
-		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
+		token: l.Access, Account: l.Account, expires: jsontime.OptionalTime(l.Expires), refreshable: l.Refresh != "",
+		refreshExpires: jsontime.UnixMillis(l.RefreshExpires),
+		Identity:       localIdentity(agentClaude, ClaudePrincipal(l.Organization, l.Account), l.Tier),
+		NoQuotaScope:   len(l.Scopes) > 0 && !slices.Contains(l.Scopes, "user:profile"),
 	}, Failure{}
 }
 

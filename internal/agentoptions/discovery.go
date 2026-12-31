@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	claudeprobe "github.com/conn-castle/agent-layer/internal/probe/claude"
-	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
@@ -336,33 +335,9 @@ func inspectGrokLogin(cmd *exec.Cmd) grokLoginState {
 	if auth, _ := clients.GetEnv(env, grok.EnvAuth); auth != "" {
 		return grokLoginState{}
 	}
-	path, _ := clients.GetEnv(env, grok.EnvAuthPath)
+	path := providerauth.GrokAuthFile(env, cmd.Dir)
 	if path == "" {
-		home, _ := clients.GetEnv(env, grok.EnvHome)
-		if home == "" {
-			userHome, _ := clients.GetEnv(env, "HOME")
-			if userHome == "" {
-				return grokLoginState{}
-			}
-			home = userHome + string(os.PathSeparator) + ".grok"
-		}
-		path = home + string(os.PathSeparator) + "auth.json"
-	}
-	if !filepath.IsAbs(path) {
-		if cmd.Dir != "" {
-			path = cmd.Dir + string(os.PathSeparator) + path
-		}
-		parent, leaf := filepath.Split(path)
-		if parent == "" {
-			parent = "."
-		}
-		// Resolve the parent only: retain the login entry for both snapshots,
-		// including when it is a symlink. Never clean away symlink/.. pairs.
-		parent = providerhome.ResolveHome(parent)
-		path = strings.TrimRight(parent, string(os.PathSeparator)) + string(os.PathSeparator) + leaf
-		if !filepath.IsAbs(parent) {
-			return grokLoginState{}
-		}
+		return grokLoginState{}
 	}
 	return inspectGrokLoginFile(path)
 }

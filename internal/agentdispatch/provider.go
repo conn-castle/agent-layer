@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -519,52 +518,24 @@ func applyClaudeDispatchEnv(env []string, settings config.ProviderPassthrough) (
 	return env, nil
 }
 
-// Check only fresh conversations. Inconclusive status commands leave the
-// decision to the provider. Never expose provider diagnostic text.
+// checkFreshLogin stops a fresh conversation whose provider is signed out.
 func checkFreshLogin(command providerCommand, project *config.ProjectConfig) error {
-	if !providerauth.LoginFileMissing(command.Provider, project, command.WorkDir, command.Env) {
+	fail := providerauth.CheckFreshLogin(command.Provider, command.Path, project, command.WorkDir, command.Env)
+	if fail.Status == "" {
 		return nil
 	}
-	if command.Provider == AgentMuse {
-		return withFailureKind(exitError(ExitTargetFailure, "Muse login file is missing. Sign in and continue this handle."), FailureKindAuthRequired)
+	message := "Claude reports no login. Sign in and continue this handle."
+	switch command.Provider {
+	case AgentMuse:
+		message = "Muse login file is missing. Sign in and continue this handle."
+	case AgentCodex:
+		message = "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle."
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), providerVersionTimeout)
-	defer cancel()
-	args := []string{"login", "status"}
-	if command.Provider == AgentClaude {
-		args = []string{"auth", "status", jsonFlag}
+	err := exitError(ExitTargetFailure, message)
+	if fail.Reauth != nil && *fail.Reauth {
+		return withFailureKind(err, FailureKindAuthRequired)
 	}
-	cmd := exec.CommandContext(ctx, command.Path, args...) // #nosec G204 -- same provider as dispatch.
-	cmd.Dir, cmd.Env, cmd.WaitDelay = command.WorkDir, command.Env, time.Second
-	if command.Provider == AgentCodex {
-		output, err := cmd.CombinedOutput()
-		if err != nil && ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
-			checkErr := exitError(ExitTargetFailure, "Codex login status check failed. Check your configuration and sign-in with `al codex login status`, then continue this handle.")
-			if codexLoginStatusNotLoggedIn(output) {
-				return withFailureKind(checkErr, FailureKindAuthRequired)
-			}
-			return checkErr
-		}
-		return nil
-	}
-	var status struct {
-		LoggedIn *bool `json:"loggedIn"`
-	}
-	output, err := cmd.Output()
-	if ctx.Err() == nil && (err == nil || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1)) &&
-		json.Unmarshal(output, &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
-		return withFailureKind(exitError(ExitTargetFailure, "Claude reports no login. Sign in and continue this handle."), FailureKindAuthRequired)
-	}
-	return nil
-}
-
-func codexLoginStatusNotLoggedIn(output []byte) bool {
-	for _, line := range strings.Split(string(output), "\n") {
-		if strings.TrimSpace(line) == "Not logged in" {
-			return true
-		}
-	}
-	return false
+	return err
 }
 
 func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {

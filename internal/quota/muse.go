@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -36,11 +38,7 @@ type museWindow struct {
 func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
 	// Only Keychain-backed logins delegate token access to Muse.
 	if auth.Token() == "" {
-		raw, nonZero, fail := auth.RunMuseUsage(ctx)
-		if fail.Status != "" {
-			return fromAuthFailure(fail)
-		}
-		return parseMuseUsage(h, raw, nonZero, r)
+		return readMuseCLI(ctx, h, auth, r)
 	}
 	headers := http.Header{userAgentHeader: {"muse-build/0.1.0"}}
 	headers.Set("x-api-version", "1.0.0")
@@ -69,6 +67,19 @@ func readMuse(ctx context.Context, h *httpReader, auth providerauth.Credential, 
 		return unavailable(reasonNoUsage)
 	}
 	return setMuseWindows(r, data.Usage.Short.window(fiveHourID, hours5), data.Usage.Weekly.window(weeklyID, week))
+}
+
+func readMuseCLI(ctx context.Context, h *httpReader, auth providerauth.Credential, r *Result) failure {
+	raw, exitCode, err := auth.RunNative(ctx, agentMuse, "usage", "--json")
+	switch {
+	case ctx.Err() != nil:
+		return contextFailure(ctx)
+	case errors.Is(err, exec.ErrNotFound):
+		return unsupportedAuth("muse_cli_unavailable")
+	case err != nil:
+		return unavailable("muse_usage_failed")
+	}
+	return parseMuseUsage(h, raw, exitCode != 0, r)
 }
 
 type museCLIWindow struct {

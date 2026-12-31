@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -194,61 +193,6 @@ func (c isolatedFreshness) expiry(stored json.RawMessage, token string) (time.Ti
 	return *exp, Failure{}
 }
 
-// decodeMember decodes the value at an exact key path of a JSON object.
-// Decoding into structs alone would also accept case variants of each field
-// key, letting a noncanonical entry override or stand in for the selected one.
-func decodeMember(raw []byte, out any, keys ...string) Failure {
-	for _, key := range keys {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(raw, &members) != nil || members == nil {
-			return invalidCredentials()
-		}
-		if raw = members[key]; rawJSONAbsent(raw) {
-			return missingCredentials()
-		}
-	}
-	if t := reflect.TypeOf(out); t != nil && t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil || fields == nil {
-			return invalidCredentials()
-		}
-		canonical := structJSONFields(t.Elem())
-		for k := range fields {
-			for _, want := range canonical {
-				if strings.EqualFold(k, want) && k != want {
-					return invalidCredentials()
-				}
-			}
-		}
-	}
-	if json.Unmarshal(raw, out) != nil {
-		return invalidCredentials()
-	}
-	return Failure{}
-}
-
-func structJSONFields(t reflect.Type) []string {
-	var fields []string
-	for f := range t.Fields() {
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name == "-" {
-			continue
-		}
-		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
-			fields = append(fields, structJSONFields(f.Type)...)
-			continue
-		}
-		if !f.IsExported() {
-			continue
-		}
-		if name == "" {
-			name = f.Name
-		}
-		fields = append(fields, name)
-	}
-	return fields
-}
-
 // formatExpiry formats exp in the same JSON representation (integer seconds,
 // integer milliseconds, or RFC3339 string) as stored.
 func formatExpiry(stored json.RawMessage, exp time.Time) json.RawMessage {
@@ -282,32 +226,26 @@ func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFresh
 		// CLAUDE_CODE_OAUTH_TOKEN replaces the stored subscription login.
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	var oauth struct {
-		AccessToken      string          `json:"accessToken"`
-		ExpiresAt        json.RawMessage `json:"expiresAt"`
-		Scopes           []string        `json:"scopes,omitempty"`
-		SubscriptionType string          `json:"subscriptionType,omitempty"`
-		RateLimitTier    string          `json:"rateLimitTier,omitempty"`
-	}
-	if fail := decodeMember(raw, &oauth, "claudeAiOauth"); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if oauth.AccessToken == "" {
-		return IsolatedCredential{}, missingCredentials()
-	}
-	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:inference") {
-		return IsolatedCredential{}, unsupportedAuth(ReasonOAuthScopeUnavailable)
-	}
-	exp, fail := check.expiry(oauth.ExpiresAt, oauth.AccessToken)
+	login, fail := parseClaudeLogin(raw)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	oauth.ExpiresAt = strconv.AppendInt(nil, exp.UnixMilli(), 10)
-	return isolatedJSON(path.Join(".claude", claudeCredentials), map[string]any{"claudeAiOauth": oauth})
+	if login.Access == "" {
+		return IsolatedCredential{}, missingCredentials()
+	}
+	if len(login.Scopes) > 0 && !slices.Contains(login.Scopes, "user:inference") {
+		return IsolatedCredential{}, unsupportedAuth(ReasonOAuthScopeUnavailable)
+	}
+	exp, fail := check.expiry(login.Expires, login.Access)
+	if fail.Status != "" {
+		return IsolatedCredential{}, fail
+	}
+	login.Expires = strconv.AppendInt(nil, exp.UnixMilli(), 10)
+	return isolatedJSON(path.Join(".claude", claudeCredentials), map[string]any{"claudeAiOauth": login.claudeAccess})
 }
 
 func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
-	auth, raw, fail := codexCredential(ctx, s)
+	auth, login, fail := codexCredential(ctx, s)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
@@ -317,78 +255,36 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	if len(slices.Compact(accounts)) > 1 {
 		return IsolatedCredential{}, Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
 	}
-	var mode string
-	if fail := decodeMember(raw, &mode, "auth_mode"); fail.Status != "" && fail.Reason != reasonMissingCredential {
-		return IsolatedCredential{}, fail
-	}
-	var tokens struct {
-		Access  string `json:"access_token"`
-		IDToken string `json:"id_token"`
-		Account string `json:"account_id"`
-	}
-	if fail := decodeMember(raw, &tokens, "tokens"); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if tokens.Access != auth.token {
-		return IsolatedCredential{}, invalidCredentials()
-	}
 	var idClaims map[string]any
-	if strings.TrimSpace(tokens.IDToken) == "" || !decodeJWTClaims(tokens.IDToken, &idClaims) || idClaims == nil {
+	if !decodeJWTClaims(login.Tokens.IDToken, &idClaims) || idClaims == nil {
 		return IsolatedCredential{}, invalidCredentials()
-	}
-	if tokens.Account != auth.Account || codexJWTAccount(tokens.IDToken) != auth.workspaceClaim {
-		return IsolatedCredential{}, Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
 	}
 	if _, fail := check.expiry(nil, auth.token); fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	var login struct {
-		Mode        string `json:"auth_mode"`
-		LastRefresh string `json:"last_refresh"`
-		Tokens      struct {
-			Access  string `json:"access_token"`
-			IDToken string `json:"id_token"`
-			Refresh string `json:"refresh_token"`
-			Account string `json:"account_id,omitempty"`
-		} `json:"tokens"`
-	}
-	login.Mode, login.LastRefresh = textFrom(mode, codexChatGPT), check.now.Format(time.RFC3339)
-	login.Tokens.Access, login.Tokens.IDToken, login.Tokens.Account = auth.token, tokens.IDToken, auth.Account
-	return isolatedJSON(path.Join(codex.HomeDirName, authFilename), login)
+	return isolatedJSON(path.Join(codex.HomeDirName, authFilename), struct {
+		Mode        string      `json:"auth_mode"`
+		LastRefresh string      `json:"last_refresh"`
+		Tokens      codexTokens `json:"tokens"`
+	}{
+		Mode: textFrom(login.Mode, codexChatGPT), LastRefresh: check.now.Format(time.RFC3339),
+		// Codex requires a refresh_token key, which must stay empty here.
+		Tokens: codexTokens{Access: login.Tokens.Access, IDToken: login.Tokens.IDToken, Account: login.Tokens.Account},
+	})
 }
 
 func isolatedAntigravity(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
-	_, raw, name, fail := antigravityCredential(ctx, s)
+	_, login, name, fail := antigravityCredential(ctx, s)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	var login struct {
-		Method  string `json:"auth_method"`
-		Unified *bool  `json:"unified,omitempty"`
-		Token   struct {
-			Access    string          `json:"access_token"`
-			TokenType string          `json:"token_type"`
-			Expiry    json.RawMessage `json:"expiry"`
-		} `json:"token"`
-	}
-	if fail := decodeMember(raw, &login.Method, "auth_method"); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if login.Method != agyAuthMethodConsumer {
-		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
-	}
-	if fail := decodeMember(raw, &login.Unified, "unified"); fail.Status != "" && fail.Reason != reasonMissingCredential {
-		return IsolatedCredential{}, fail
-	}
-	if fail := decodeMember(raw, &login.Token, "token"); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	exp, fail := check.expiry(login.Token.Expiry, login.Token.Access)
+	token := login.Token.antigravityAccess
+	exp, fail := check.expiry(token.Expires, token.Access)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	login.Token.TokenType = textFrom(login.Token.TokenType, "Bearer")
-	login.Token.Expiry = formatExpiry(login.Token.Expiry, exp)
+	token.TokenType = textFrom(token.TokenType, "Bearer")
+	token.Expires = formatExpiry(token.Expires, exp)
 	if name == "" {
 		// A keyring login records which native file it stands in for.
 		name = "antigravity-oauth-token"
@@ -396,54 +292,27 @@ func isolatedAntigravity(ctx context.Context, s credentialSource, check isolated
 			name += "-unified"
 		}
 	}
-	return isolatedJSON(path.Join(".agy", agyProfileDirectory, name), login)
+	return isolatedJSON(path.Join(".agy", agyProfileDirectory, name), struct {
+		Method  string            `json:"auth_method"`
+		Unified *bool             `json:"unified,omitempty"`
+		Token   antigravityAccess `json:"token"`
+	}{login.Method, login.Unified, token})
 }
 
 func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
-	var cred IsolatedCredential
-	stored := false
-	_, fail := grokCredential(s, func(file, client string) (Credential, Failure) {
-		stored = true
-		var fail Failure
-		cred, fail = isolatedGrokFile(file, client, check)
-		return Credential{}, fail
-	})
-	if fail.Status == "" && !stored {
-		// An inline GROK_AUTH session replaces the stored subscription login.
-		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
-	}
-	return cred, fail
-}
-
-func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCredential, Failure) {
-	raw, fail := credentialFile(file)
+	_, login, fail := grokCredential(s, true)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	var entries map[string]json.RawMessage
-	if json.Unmarshal(raw, &entries) != nil || entries == nil {
-		return IsolatedCredential{}, invalidCredentials()
+	if login.slot == "" {
+		// An inline GROK_AUTH session replaces the stored subscription login.
+		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	// Isolation is strict: a second first-party slot is ambiguous even when its
-	// metadata is mismatched and ordinary selection would skip it.
-	var slot, clientID string
-	for candidate := range entries {
-		issuer, id, ok := strings.Cut(candidate, "::")
-		if !ok || issuer != grokIssuer || id == "" || client != "" && id != client {
-			continue
-		}
-		if slot != "" {
-			return IsolatedCredential{}, unsupportedAuth(reasonAmbiguousSlot)
-		}
-		slot, clientID = candidate, id
+	exp, fail := check.expiry(login.Expires, login.Key)
+	if fail.Status != "" {
+		return IsolatedCredential{}, fail
 	}
-	if slot == "" {
-		if client == "" && len(entries) > 0 {
-			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
-		}
-		return IsolatedCredential{}, missingCredentials()
-	}
-	var session struct {
+	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{login.slot: struct {
 		Key       string          `json:"key"`
 		Mode      string          `json:"auth_mode"`
 		Issuer    string          `json:"oidc_issuer"`
@@ -453,24 +322,11 @@ func isolatedGrokFile(file, client string, check isolatedFreshness) (IsolatedCre
 		// Placeholders satisfy it without copying account identity.
 		CreateTime string `json:"create_time"`
 		UserID     string `json:"user_id"`
-	}
-	if fail := decodeMember(raw, &session, slot); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if session.ClientID != "" && session.ClientID != clientID || customEndpoint(session.Issuer, grokIssuer) {
-		return IsolatedCredential{}, invalidCredentials()
-	}
-	if _, fail := parseGrokSession(grokSession{Key: session.Key, Mode: session.Mode}); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	exp, fail := check.expiry(session.ExpiresAt, session.Key)
-	if fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	session.ExpiresAt = formatExpiry(session.ExpiresAt, exp)
-	session.Issuer, session.ClientID = grokIssuer, clientID
-	session.CreateTime, session.UserID = "1970-01-01T00:00:00Z", "00000000-0000-0000-0000-000000000000"
-	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{slot: session})
+	}{
+		Key: login.Key, Mode: login.Mode, Issuer: grokIssuer, ClientID: login.client,
+		ExpiresAt:  formatExpiry(login.Expires, exp),
+		CreateTime: "1970-01-01T00:00:00Z", UserID: "00000000-0000-0000-0000-000000000000",
+	}})
 }
 
 func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
@@ -499,80 +355,70 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 	if version != 0 && version != 1 {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	type login struct {
-		Access    string          `json:"access_token"`
-		Base      string          `json:"api_base_url,omitempty"`
-		Mechanism string          `json:"mechanism"`
-		ExpiresAt json.RawMessage `json:"expires_at,omitempty"`
-		// The pinned Muse CLI rejects a login without this non-secret label.
-		ObtainedVia string `json:"obtained_via,omitempty"`
-	}
-	var meta struct {
-		login
-		Key     string `json:"api_key"`
-		Refresh string `json:"refresh_token"`
-		Storage string `json:"storage"`
-	}
-	if fail := decodeMember(raw, &meta, "providers", "meta"); fail.Status != "" {
+	login, fail := parseMuseLogin(raw)
+	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if meta.Mechanism != "oauth" {
-		if meta.Mechanism == ReasonAPIKey || meta.Key != "" {
-			return IsolatedCredential{}, nonSubscription(ReasonAPIKey)
-		}
-		return IsolatedCredential{}, missingCredentials()
+	if fail := login.checkSubscription(); fail.Status != "" {
+		return IsolatedCredential{}, fail
 	}
-	if meta.Base != "" && customEndpoint(meta.Base, MuseBase) && customEndpoint(meta.Base, MuseBase+"/v1") {
-		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
-	}
-	if meta.Storage == credentialStoreKeychain && allowKeychain {
-		raw, fail := s.host.museKeyring(ctx, "ai.meta.dev.credentials", "meta")
-		if fail.Status != "" {
+	if login.Storage == credentialStoreKeychain && allowKeychain {
+		if fail := login.readKeychain(ctx, s.host.museKeyring); fail.Status != "" {
 			return IsolatedCredential{}, fail
 		}
-		// Apple's security tool prints passwords containing control bytes as hex.
-		if len(raw) > 0 && raw[0] != '{' {
-			if decoded, err := hex.DecodeString(string(raw)); err == nil {
-				raw = decoded
-			}
-		}
-		// Decode separately so missing secrets never inherit values from disk.
-		var secret struct {
-			Version int    `json:"secret_schema_version"`
-			Key     string `json:"api_key"`
-			Access  string `json:"access_token"`
-			Refresh string `json:"refresh_token"`
-		}
-		if fail := decodeMember(raw, &secret); fail.Status != "" {
-			return IsolatedCredential{}, fail
-		}
-		if secret.Version != 0 && secret.Version != 1 {
-			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
-		}
-		if strings.TrimSpace(secret.Access) == "" && strings.TrimSpace(secret.Key) != "" {
-			return IsolatedCredential{}, nonSubscription(ReasonAPIKey)
-		}
-		meta.Access, meta.Key, meta.Refresh = secret.Access, secret.Key, secret.Refresh
-	} else if meta.Storage != "" && meta.Storage != credentialStoreFile {
+	} else if login.Storage != "" && login.Storage != credentialStoreFile {
 		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
 	}
-	if strings.TrimSpace(meta.Access) == "" {
+	if strings.TrimSpace(login.Access) == "" {
 		return IsolatedCredential{}, invalidCredentials()
 	}
 	// Native file-backed Muse OAuth logins without refresh_token store an opaque
 	// bearer token with no local expires_at and cannot rotate a host refresh
 	// token. Keychain and refreshable logins, and files carrying an expiry,
 	// require freshness.
-	stored := meta.ExpiresAt
-	meta.ExpiresAt = nil
-	if meta.Storage == credentialStoreKeychain || !rawJSONAbsent(stored) || jwtExpiry(meta.Access) != nil || strings.TrimSpace(meta.Refresh) != "" {
-		exp, fail := check.expiry(stored, meta.Access)
+	access := login.museAccess
+	if login.Storage == credentialStoreKeychain || !rawJSONAbsent(access.Expires) || jwtExpiry(access.Access) != nil || strings.TrimSpace(login.Refresh) != "" {
+		exp, fail := check.expiry(access.Expires, access.Access)
 		if fail.Status != "" {
 			return IsolatedCredential{}, fail
 		}
-		meta.ExpiresAt = formatExpiry(stored, exp)
+		access.Expires = formatExpiry(access.Expires, exp)
+	} else {
+		access.Expires = nil
 	}
 	return isolatedJSON(path.Join(".config", agentMuse, authFilename), map[string]any{
-		"schema_version": 1, "providers": map[string]any{"meta": meta.login},
+		"schema_version": 1, "providers": map[string]any{"meta": access},
 	})
+}
+
+// readKeychain replaces the tokens on disk with those in Muse's Keychain item.
+func (l *museLogin) readKeychain(ctx context.Context, read keyringReader) Failure {
+	raw, fail := read(ctx, "ai.meta.dev.credentials", "meta")
+	if fail.Status != "" {
+		return fail
+	}
+	// Apple's security tool prints passwords containing control bytes as hex.
+	if len(raw) > 0 && raw[0] != '{' {
+		if decoded, err := hex.DecodeString(string(raw)); err == nil {
+			raw = decoded
+		}
+	}
+	// Decode separately so missing secrets never inherit values from disk.
+	var secret struct {
+		Version int    `json:"secret_schema_version"`
+		Key     string `json:"api_key"`
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if fail := decodeMember(raw, &secret); fail.Status != "" {
+		return fail
+	}
+	if secret.Version != 0 && secret.Version != 1 {
+		return unsupportedAuth(reasonCustomAuth)
+	}
+	if strings.TrimSpace(secret.Access) == "" && strings.TrimSpace(secret.Key) != "" {
+		return nonSubscription(ReasonAPIKey)
+	}
+	l.Access, l.Key, l.Refresh = secret.Access, secret.Key, secret.Refresh
+	return Failure{}
 }
