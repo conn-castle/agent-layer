@@ -198,36 +198,31 @@ func (h credentialHost) renew(ctx context.Context, req Request, auth Credential,
 	return auth, expired
 }
 
-// RunMuseUsage runs `muse usage --json` under the credential's flock with
-// clean network and non-interactive environment settings. It returns the
-// bounded stdout bytes and whether the process exited normally with a
-// non-zero status (in which case Muse may still emit structured JSON).
-func (c Credential) RunMuseUsage(ctx context.Context) ([]byte, bool, Failure) {
+// RunNative runs a native client command on the credential's login store while
+// holding its renewal lock, with the clean network environment renewal uses. It
+// returns the bounded stdout and the exit code. An error means that the command
+// did not run to a normal exit, and never contains its output.
+func (c Credential) RunNative(ctx context.Context, binary string, args ...string) ([]byte, int, error) {
 	if c.native == nil {
-		return nil, false, unavailable("muse_usage_failed")
+		return nil, 0, errors.New("login has no native client store")
 	}
 	n := *c.native
 	release, err := n.lock(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, false, contextFailure(ctx)
-		}
-		return nil, false, unavailable("muse_usage_failed")
+		return nil, 0, err
 	}
 	defer release()
 	n.cleanNetworkEnv()
 	var stdout cappedWriter
-	err = n.museUsage(ctx, &stdout)
-	if ctx.Err() != nil {
-		return nil, false, contextFailure(ctx)
-	}
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, false, unsupportedAuth("muse_cli_unavailable")
-	}
+	err = n.run(ctx, binary, args, &stdout, nil)
 	if !isCompletedProcess(err) {
-		return nil, false, unavailable("muse_usage_failed")
+		return nil, 0, err
 	}
-	return stdout.Bytes(), err != nil, Failure{}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return stdout.Bytes(), exit.ExitCode(), nil
+	}
+	return stdout.Bytes(), 0, nil
 }
 
 func (n *nativeCredential) cleanNetworkEnv() {
@@ -263,7 +258,8 @@ func (n nativeCredential) refresh(ctx context.Context, agent, root string) error
 	case agentAntigravity:
 		return n.antigravity(ctx, root, "models")
 	case agentMuse:
-		return n.museUsage(ctx, nil)
+		// Reading usage renews an expired Muse sign-in without starting a turn.
+		return n.run(ctx, agentMuse, []string{"usage", "--json"}, nil, nil)
 	default:
 		return nil
 	}
@@ -278,12 +274,6 @@ func (n *nativeCredential) command(binary string, args []string) (*exec.Cmd, err
 	cmd := exec.Command(path, args...) // #nosec G204 -- native command with fixed non-turn arguments.
 	cmd.Dir, cmd.Env = n.dir, n.env
 	return cmd, nil
-}
-
-func (n nativeCredential) museUsage(ctx context.Context, stdout io.Writer) error {
-	n.env = clients.SetUniqueEnv(n.env, "MUSE_NO_AUTO_UPDATE", "1")
-	n.env = clients.SetUniqueEnv(n.env, "MUSE_LOGIN", "0")
-	return n.run(ctx, agentMuse, []string{"usage", "--json"}, stdout, nil)
 }
 
 func (n *nativeCredential) run(ctx context.Context, binary string, args []string, stdout, stderr io.Writer) error {

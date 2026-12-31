@@ -659,7 +659,7 @@ func TestGrokDiscoveryDistinguishesLoginFileObservations(t *testing.T) {
 
 func TestGrokDiscoveryUnknownLoginStateKeepsGenericError(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"no-home", "stat-error"} {
+	for _, state := range []string{"no-home", "stat-error", "unreachable-home"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			req := harnessRequest(t, "unauthenticated-empty")
@@ -670,6 +670,14 @@ func TestGrokDiscoveryUnknownLoginStateKeepsGenericError(t *testing.T) {
 					t.Fatal(err)
 				}
 				req.Env = append(req.Env, grok.EnvHome+"="+loop)
+			}
+			if state == "unreachable-home" {
+				// The login exists, but no process can traverse a file to reach it.
+				home := grokFixtureDir(t)
+				if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				req.Env = append(req.Env, grok.EnvHome+"="+home+"/auth.json/../")
 			}
 			runs := filepath.Join(t.TempDir(), "runs")
 			req.Env = append(req.Env, "AL_TEST_GROK_RUNS="+runs)

@@ -100,11 +100,19 @@ func TestPreferredAuthHomeUsesExplicitThenRepoThenUserHome(t *testing.T) {
 	if got := PreferredAuthHome(repo); got != repoHome {
 		t.Fatalf("repo auth home = %q, want %q", got, repoHome)
 	}
+	t.Setenv(clientgrok.EnvHome, " ")
+	require.Equal(t, repoHome, PreferredAuthHome(repo))
 	writeAuth(explicit)
 	t.Setenv(clientgrok.EnvHome, explicit)
 	if got := PreferredAuthHome(repo); got != explicit {
 		t.Fatalf("explicit auth home = %q, want %q", got, explicit)
 	}
+	child := filepath.Join(explicit, "child")
+	link := filepath.Join(repo, "link")
+	require.NoError(t, os.Mkdir(child, 0o700))
+	require.NoError(t, os.Symlink(child, link))
+	t.Setenv(clientgrok.EnvHome, link+"/..")
+	require.Equal(t, testutil.PhysicalPath(t, explicit), PreferredAuthHome(repo))
 }
 
 func TestValidateStreamingJSONRejectsInvalidContracts(t *testing.T) {

@@ -31,9 +31,6 @@ func claudeManagedSettingsPath() string {
 }
 
 func claudeCredential(ctx context.Context, s credentialSource) (Credential, Failure) {
-	if s.file != "" {
-		return claudeFileCredential(s.file)
-	}
 	auth, raw, fail := claudeStoredCredential(ctx, s)
 	if fail.Status != "" || auth.token != "" {
 		return auth, fail
@@ -46,6 +43,10 @@ func claudeCredential(ctx context.Context, s credentialSource) (Credential, Fail
 // claudeStoredCredential returns the selected Claude login record unparsed with
 // its renewal settings, or the token CLAUDE_CODE_OAUTH_TOKEN supplies in its place.
 func claudeStoredCredential(ctx context.Context, s credentialSource) (Credential, []byte, Failure) {
+	if s.file != "" {
+		raw, fail := credentialFile(s.file)
+		return Credential{}, raw, fail
+	}
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
 		return Credential{}, nil, unsupportedAuth(reasonCredentialPath)
@@ -227,32 +228,36 @@ func claudeLaunchSettings(s credentialSource, home string, useDiskProject bool) 
 	return env, settings, Failure{}
 }
 
-func claudeFileCredential(path string) (Credential, Failure) {
-	raw, fail := credentialFile(path)
-	if fail.Status != "" {
-		return Credential{}, fail
-	}
-	return parseClaudeCredential(raw)
+// claudeAccess holds the login fields that an isolated container may receive.
+type claudeAccess struct {
+	Access        string          `json:"accessToken"`
+	Expires       json.RawMessage `json:"expiresAt"`
+	Scopes        []string        `json:"scopes,omitempty"`
+	Tier          string          `json:"subscriptionType,omitempty"`
+	RateLimitTier string          `json:"rateLimitTier,omitempty"`
+}
+
+// claudeLogin is Claude's stored login record.
+type claudeLogin struct {
+	claudeAccess
+	Refresh        string `json:"refreshToken"`
+	RefreshExpires int64  `json:"refreshTokenExpiresAt"`
+	Account        string `json:"accountUuid"`
+	Organization   string `json:"organizationUuid"`
+	LoginEnded     string `json:"loginEnded"`
+}
+
+func parseClaudeLogin(raw []byte) (claudeLogin, Failure) {
+	var login claudeLogin
+	fail := decodeMember(raw, &login, "claudeAiOauth")
+	return login, fail
 }
 
 func parseClaudeCredential(raw []byte) (Credential, Failure) {
-	var data struct {
-		OAuth struct {
-			Access         string          `json:"accessToken"`
-			Refresh        string          `json:"refreshToken"`
-			Expires        json.RawMessage `json:"expiresAt"`
-			RefreshExpires int64           `json:"refreshTokenExpiresAt"`
-			Scopes         []string        `json:"scopes"`
-			Tier           string          `json:"subscriptionType"`
-			Account        string          `json:"accountUuid"`
-			Organization   string          `json:"organizationUuid"`
-			LoginEnded     string          `json:"loginEnded"`
-		} `json:"claudeAiOauth"`
+	oauth, fail := parseClaudeLogin(raw)
+	if fail.Status != "" {
+		return Credential{}, fail
 	}
-	if json.Unmarshal(raw, &data) != nil {
-		return Credential{}, invalidCredentials()
-	}
-	oauth := data.OAuth
 	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.

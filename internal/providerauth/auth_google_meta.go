@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/jsontime"
 )
 
@@ -27,9 +28,27 @@ func readAntigravityKeyring(ctx context.Context, goos string, read keyringReader
 	return read(ctx, "gemini", agentAntigravity)
 }
 
+// antigravityAccess holds the token fields that an isolated container may receive.
+type antigravityAccess struct {
+	Access    string          `json:"access_token"`
+	TokenType string          `json:"token_type"`
+	Expires   json.RawMessage `json:"expiry"`
+}
+
+// antigravityLogin is Antigravity's stored login record.
+type antigravityLogin struct {
+	Method  string `json:"auth_method"`
+	Unified *bool  `json:"unified"`
+	Email   string `json:"id_token_email"`
+	Token   struct {
+		antigravityAccess
+		Refresh string `json:"refresh_token"`
+	} `json:"token"`
+}
+
 // antigravityCredential also returns the selected login record and the name of
 // the native file it was read from, empty for a keyring login.
-func antigravityCredential(ctx context.Context, s credentialSource) (Credential, []byte, string, Failure) {
+func antigravityCredential(ctx context.Context, s credentialSource) (Credential, *antigravityLogin, string, Failure) {
 	var useCredits *bool
 	canRenew := true
 	path := s.file
@@ -71,17 +90,9 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 	if fail.Status != "" {
 		return Credential{}, nil, "", fail
 	}
-	var data struct {
-		Method string `json:"auth_method"`
-		Email  string `json:"id_token_email"`
-		Token  struct {
-			Access  string          `json:"access_token"`
-			Refresh string          `json:"refresh_token"`
-			Expires json.RawMessage `json:"expiry"`
-		} `json:"token"`
-	}
-	if json.Unmarshal(raw, &data) != nil {
-		return Credential{}, nil, "", invalidCredentials()
+	var data antigravityLogin
+	if fail := decodeMember(raw, &data); fail.Status != "" {
+		return Credential{}, nil, "", fail
 	}
 	if data.Method != agyAuthMethodConsumer {
 		return Credential{}, nil, "", unsupportedAuth(reasonCustomAuth)
@@ -97,7 +108,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 		token: data.Token.Access, expires: jsontime.OptionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
 		Identity: localIdentity(agentAntigravity, data.Email, ""), UseCredits: useCredits,
 		native: native,
-	}, raw, name, Failure{}
+	}, &data, name, Failure{}
 }
 
 type antigravitySettings struct {
@@ -167,51 +178,88 @@ func museCredentialPath(s credentialSource) (string, bool, Failure) {
 	return path, allowKeychain, Failure{}
 }
 
+// museAccess holds the login fields that an isolated container may receive.
+type museAccess struct {
+	Access    string          `json:"access_token"`
+	Base      string          `json:"api_base_url,omitempty"`
+	Mechanism string          `json:"mechanism"`
+	Expires   json.RawMessage `json:"expires_at,omitempty"`
+	// The pinned Muse CLI rejects a login without this non-secret label.
+	ObtainedVia string `json:"obtained_via,omitempty"`
+}
+
+// museLogin is Muse's stored login record.
+type museLogin struct {
+	museAccess
+	Key     string `json:"api_key"`
+	Refresh string `json:"refresh_token"`
+	Storage string `json:"storage"`
+	Email   string `json:"user_email"`
+}
+
+func readMuseLogin(file string, isolated bool) (museLogin, Failure) {
+	raw, fail := credentialFile(file)
+	if fail.Status != "" {
+		return museLogin{}, fail
+	}
+	var record map[string]json.RawMessage
+	if json.Unmarshal(raw, &record) != nil || record == nil {
+		return museLogin{}, invalidCredentials()
+	}
+	if version := record["schema_version"]; isolated && !rawJSONAbsent(version) {
+		var v int
+		if json.Unmarshal(version, &v) != nil {
+			return museLogin{}, invalidCredentials()
+		}
+		if v != 0 && v != 1 {
+			return museLogin{}, unsupportedAuth(reasonCustomAuth)
+		}
+	}
+	if rawJSONAbsent(record["providers"]) {
+		return museLogin{}, missingCredentials()
+	}
+	var meta museLogin
+	fail = decodeMember(record["providers"], &meta, "meta")
+	return meta, fail
+}
+
+func (meta museLogin) checkSubscription() Failure {
+	if meta.Mechanism != "oauth" {
+		if meta.Mechanism == ReasonAPIKey || meta.Key != "" {
+			return nonSubscription(ReasonAPIKey)
+		}
+		return missingCredentials()
+	}
+	if customEndpoint(meta.Base, MuseBase) && customEndpoint(meta.Base, MuseBase+"/v1") {
+		return unsupportedAuth(reasonCustomEndpoint)
+	}
+	return Failure{}
+}
+
 func museCredential(s credentialSource) (Credential, Failure) {
 	path, allowKeychain, fail := museCredentialPath(s)
 	if fail.Status != "" {
 		return Credential{}, fail
 	}
-	raw, fail := credentialFile(path)
+	meta, fail := readMuseLogin(path, false)
 	if fail.Status != "" {
 		return Credential{}, fail
 	}
-	var data struct {
-		Providers struct {
-			Meta struct {
-				Access    string          `json:"access_token"`
-				Key       string          `json:"api_key"`
-				Refresh   string          `json:"refresh_token"`
-				Base      string          `json:"api_base_url"`
-				Mechanism string          `json:"mechanism"`
-				Storage   string          `json:"storage"`
-				Email     string          `json:"user_email"`
-				Expires   json.RawMessage `json:"expires_at"`
-			} `json:"meta"`
-		} `json:"providers"`
-	}
-	if json.Unmarshal(raw, &data) != nil {
-		return Credential{}, invalidCredentials()
-	}
-	meta := data.Providers.Meta
 	useKeychain := meta.Storage == credentialStoreKeychain
 	if useKeychain && !allowKeychain {
 		return Credential{}, unsupportedAuth(keyringUnavailable)
 	}
-	if meta.Mechanism != "oauth" {
-		if meta.Key != "" || (useKeychain && meta.Mechanism == ReasonAPIKey) {
-			return Credential{}, nonSubscription(ReasonAPIKey)
-		}
-		return Credential{}, missingCredentials()
+	if fail := meta.checkSubscription(); fail.Status != "" {
+		return Credential{}, fail
 	}
 	if !useKeychain && meta.Access == "" {
 		return Credential{}, invalidCredentials()
 	}
-	if meta.Base != "" && customEndpoint(meta.Base, MuseBase) && customEndpoint(meta.Base, MuseBase+"/v1") {
-		return Credential{}, unsupportedAuth(reasonCustomEndpoint)
-	}
 	auth := Credential{Identity: localIdentity(agentMuse, meta.Email, "")}
 	xdg := filepath.Dir(filepath.Dir(path))
+	// Native Muse calls must neither update the client nor start a sign-in.
+	s.env = clients.SetUniqueEnv(s.env, "MUSE_NO_AUTO_UPDATE", "1")
+	s.env = clients.SetUniqueEnv(s.env, "MUSE_LOGIN", "0")
 	if useKeychain {
 		// Muse owns both token access and renewal for the shared Keychain login.
 		auth.native = s.native(s.host.osUserLockDir(), "XDG_CONFIG_HOME", xdg)

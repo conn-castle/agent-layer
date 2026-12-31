@@ -505,12 +505,17 @@ func TestQuotaAPIKeyAuthReturnsNonSubscription(t *testing.T) {
 	out := query(t.Context(), Request{Project: project, Sources: sources}, h)
 	assert.Equal(t, ResponseNoReadings, out.Status)
 	require.Len(t, out.Results, len(agents))
+	status := filepath.Join(project.Root, "status")
+	require.NoError(t, os.WriteFile(status, []byte(`#!/bin/sh
+echo '{"loggedIn":false}'
+exit 1
+`), 0o700)) // #nosec G306 -- executable test fixture.
 	for i, agent := range agents {
 		res := out.Results[i]
 		assert.Equal(t, statusNonSubscription, res.Status, agent)
 		assert.Equal(t, reasonAPIKey, res.Reason, agent)
 		assert.Equal(t, ptr(false), res.Reauth, agent)
-		assert.False(t, providerauth.LoginFileMissing(agent, project, project.Root, nil), agent)
+		assert.Empty(t, providerauth.CheckFreshLogin(agent, status, project, project.Root, []string{"HOME=" + project.Root}).Status, agent)
 		_, err := providerauth.SelectIsolatedCredential(t.Context(), providerauth.IsolatedCredentialRequest{Agent: agent, Project: project})
 		var credErr *providerauth.IsolatedCredentialError
 		require.ErrorAs(t, err, &credErr)
@@ -565,6 +570,37 @@ func TestQuotaMuseUsageResults(t *testing.T) {
 				assert.Equal(t, ptr(int64(604800)), res.Pools[0].Windows[1].DurationSeconds)
 			}
 		})
+	}
+}
+
+func TestQuotaMuseCLIFailures(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, "muse", "auth.json"), `{"providers":{"meta":{"mechanism":"oauth","access_token":"fixture-token"}}}`)
+	auth, authFail := providerauth.Load(t.Context(), providerauth.Request{
+		Agent: agentMuse, Project: &config.ProjectConfig{Root: root}, WorkDir: root, Env: []string{"XDG_CONFIG_HOME=" + root},
+	})
+	require.Empty(t, authFail.Status)
+	for _, tc := range []struct{ script, status, reason string }{
+		{"", statusUnsupported, "muse_cli_unavailable"},
+		{`echo '{"schemaVersion":1,"allowance":null,"reason":"api_key"}'; exit 1`, statusNonSubscription, reasonAPIKey},
+		{`echo '{"schemaVersion":1}'; kill -TERM $$`, statusUnavailable, "muse_usage_failed"},
+		{"exec /bin/sleep 30", statusUnavailable, reasonTimeout},
+	} {
+		bin := t.TempDir()
+		t.Setenv("PATH", bin)
+		if tc.script != "" {
+			script := "#!/bin/sh\n" + `[ "$*" = "usage --json" ] || exit 2` + "\n" + tc.script
+			require.NoError(t, os.WriteFile(filepath.Join(bin, agentMuse), []byte(script), 0o700)) // #nosec G306 -- executable fixture.
+		}
+		ctx := t.Context()
+		if tc.reason == reasonTimeout {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+		}
+		fail := readMuseCLI(ctx, fixtureHTTP(nil), auth, &Result{})
+		assert.Equal(t, tc.status, fail.status, tc.script)
+		assert.Equal(t, tc.reason, fail.reason, tc.script)
 	}
 }
 
