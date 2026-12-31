@@ -18,7 +18,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -113,7 +112,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			if err != nil {
 				t.Fatalf("claude %s/%s: %v", mode, dispatchMode, err)
 			}
-			claudeRTDir, err := sessionruntime.Root.Dir(claudeRun.Dir)
+			claudeRTDir, err := sessionRuntime.Dir(claudeRun.Dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -618,7 +617,7 @@ const sessionMCPProcsFile = "session-mcp-procs.json"
 
 func activeSessionMCPDir(t *testing.T, runDir string) string {
 	t.Helper()
-	rtDir, err := sessionruntime.Root.EnsureDir(runDir)
+	rtDir, err := sessionRuntime.EnsureDir(runDir)
 	mustNoErr(t, err)
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
 	mustNoErr(t, mcpprocs.Activate(rtDir))
@@ -690,7 +689,7 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		go func() { waiter <- mcpprocs.Register(rtDir, late) }()
 		time.Sleep(50 * time.Millisecond)
 		mustNoErr(t, removeSessionMCPRuntimeDir(runDir))
-		_, err := sessionruntime.Root.EnsureDir(runDir)
+		_, err := sessionRuntime.EnsureDir(runDir)
 		return process, err
 	}))
 	require.Error(t, <-waiter)
@@ -705,7 +704,7 @@ func TestSessionMCPRuntimeCleanupRestoresPermissionsAndSparesLinkTargets(t *test
 
 	other := activeSessionMCPDir(t, t.TempDir())
 	linkedRun := t.TempDir()
-	linked, err := sessionruntime.Root.Dir(linkedRun)
+	linked, err := sessionRuntime.Dir(linkedRun)
 	mustNoErr(t, err)
 	mustNoErr(t, os.Symlink(other, linked))
 	require.NoError(t, removeSessionMCPRuntimeDir(linkedRun))
@@ -863,7 +862,7 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 		t.Fatalf("session not downgraded: %#v", reloaded)
 	}
 	// Private out-of-workspace runtime directory must be cleaned up after confirmed failure.
-	if rtDir, pErr := sessionruntime.Root.Dir(run.Dir); pErr == nil {
+	if rtDir, pErr := sessionRuntime.Dir(run.Dir); pErr == nil {
 		if _, statErr := os.Stat(rtDir); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("private session MCP runtime dir was not cleaned up after failure: %v", statErr)
 		}
@@ -889,7 +888,7 @@ func TestSessionMCPWrapperRejectsUnsafeServerNameBeforeCreatingFiles(t *testing.
 	err := RunSessionMCPServerWithOptions(runDir, "../../escape", "/nonexistent", "deadbeef", true)
 	requireDispatchExitCode(t, err, ExitUsage)
 	require.ErrorContains(t, err, "must contain only ASCII")
-	rtDir, err := sessionruntime.Root.Dir(runDir)
+	rtDir, err := sessionRuntime.Dir(runDir)
 	mustNoErr(t, err)
 	require.NoDirExists(t, rtDir)
 }
@@ -970,7 +969,7 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	}
 	defaultRoot := filepath.Join(canonicalTmp, fmt.Sprintf("agent-layer-dispatch-%d", os.Getuid()))
 	require.Equal(t, defaultRoot, string(sessionmcp.DefaultRuntimeRoot()))
-	require.NotEqual(t, defaultRoot, string(sessionruntime.Root))
+	require.NotEqual(t, defaultRoot, string(*sessionRuntime))
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	definition, err := sessionmcp.DefinitionPath(root, runtimeSessionID)
@@ -987,7 +986,7 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rtDir, err := sessionruntime.Root.Dir(run.Dir)
+	rtDir, err := sessionRuntime.Dir(run.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}

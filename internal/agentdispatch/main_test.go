@@ -23,6 +23,9 @@ import (
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
+// Tests use the same root that TestMain sets for dispatch.
+var sessionRuntime = &sessionruntime.Root
+
 // testSessionMCPRuntimeRootEnv is a test-binary-only environment variable used
 // by TestMain to propagate the isolated session MCP runtime root to re-execed
 // detached test workers. Production code never reads this variable.
@@ -38,7 +41,7 @@ const testSessionMCPRuntimeRootEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
 // leaked when it ends.
 func TestMain(m *testing.M) {
 	if inheritedRTRoot := strings.TrimSpace(os.Getenv(testSessionMCPRuntimeRootEnv)); inheritedRTRoot != "" {
-		sessionruntime.Root = sessionmcp.RuntimeRoot(inheritedRTRoot)
+		*sessionRuntime = sessionmcp.RuntimeRoot(inheritedRTRoot)
 	}
 	selfLeaseWorkerHelper()
 	if len(os.Args) > 1 && os.Args[1] == WorkerCommand {
@@ -60,7 +63,7 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		sessionMCPRTRoot, err = createIsolatedSessionMCPRuntimeRoot()
 		if err == nil {
-			sessionruntime.Root = sessionmcp.RuntimeRoot(sessionMCPRTRoot)
+			*sessionRuntime = sessionmcp.RuntimeRoot(sessionMCPRTRoot)
 			err = os.Setenv(testSessionMCPRuntimeRootEnv, sessionMCPRTRoot)
 		}
 	}

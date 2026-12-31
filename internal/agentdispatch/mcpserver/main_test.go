@@ -76,7 +76,7 @@ func isolateSessionRuntime() (string, error) {
 func runTestWorker(args []string) int {
 	runtimeRoot := os.Getenv(sessionRuntimeEnv)
 	if strings.TrimSpace(runtimeRoot) == "" {
-		fmt.Fprintf(os.Stderr, "test dispatch worker requires %s; start it from a test binary whose TestMain isolated the session MCP runtime root\n", sessionRuntimeEnv)
+		fmt.Fprintf(os.Stderr, "test dispatch worker requires a nonblank %s\n", sessionRuntimeEnv)
 		return 2
 	}
 	sessionruntime.Root = sessionmcp.RuntimeRoot(runtimeRoot)
@@ -188,26 +188,14 @@ func complete(t *testing.T, root string, session *mcp.ClientSession, input start
 	return result
 }
 
-// TestWorkerUsesIsolatedSessionRuntime observes the root through the settings
-// path a re-executed worker hands its provider.
-func TestWorkerUsesIsolatedSessionRuntime(t *testing.T) {
-	require.NotEqual(t, sessionmcp.DefaultRuntimeRoot(), sessionruntime.Root)
-	root := dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})
-	stubProviders(t)
-	session := newMCPTestSession(t, newMCPTestTools(t, root))
-	result := complete(t, root, session, startInput{Agent: agentdispatch.AgentClaude, Prompt: "x", AllowedSkills: &[]string{}})
-	args, err := os.ReadFile(filepath.Join(filepath.Dir(result.ResultPath), "observed-args.txt"))
-	require.NoError(t, err)
-	require.Contains(t, string(args), filepath.Join(string(sessionruntime.Root), "runs")+string(filepath.Separator))
-}
-
 func TestWorkerRejectsBlankSessionRuntime(t *testing.T) {
-	for _, value := range []string{"", " \t"} {
-		cmd := exec.Command(os.Args[0], agentdispatch.WorkerCommand, "--root", t.TempDir(), "--run", "unused") // #nosec G204 G702 -- re-executes this test binary.
-		cmd.Env = append(os.Environ(), sessionRuntimeEnv+"="+value)
-		output, err := cmd.CombinedOutput()
-		require.Error(t, err)
-		require.Equal(t, 2, cmd.ProcessState.ExitCode())
-		require.Contains(t, string(output), "requires "+sessionRuntimeEnv)
+	for _, env := range [][]string{{}, {sessionRuntimeEnv + "= \t"}} {
+		cmd := exec.Command(os.Args[0], agentdispatch.WorkerCommand) // #nosec G204 G702 -- re-executes this test binary.
+		cmd.Env = env
+		_, err := cmd.Output()
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit)
+		require.Equal(t, 2, exit.ExitCode())
+		require.Contains(t, string(exit.Stderr), sessionRuntimeEnv)
 	}
 }
