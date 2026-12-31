@@ -41,9 +41,8 @@ func ConfigureDevelopmentEnvironment(sys System) error {
 
 // DevelopmentExecutableForRoots returns source selection when
 // AL_DEV_SOURCE_ROOT matches any of the supplied roots (for example, either the
-// main checkout ConfigRoot or the linked worktree WorkspaceRoot). A Make session
-// inherited by another project cannot opt it in. Roots are compared with symlinks
-// resolved so alternate spellings of the same root retain provenance.
+// main checkout ConfigRoot or the linked worktree WorkspaceRoot).
+// Resolve symlinks so alternate spellings of the same root retain provenance.
 func DevelopmentExecutableForRoots(roots ...string) string {
 	if strings.TrimSpace(os.Getenv(EnvDevelopmentBypassVersionDispatch)) == "" {
 		return ""
@@ -81,9 +80,8 @@ func sameDevelopmentRoot(a, b string) bool {
 }
 
 // ValidateDevelopmentExecutableForRoots validates the selected development
-// executable when AL_DEV_SOURCE_ROOT matches any of the supplied roots, preventing
-// projection of an unusable source selection. Callers that write project outputs
-// invoke it while holding the project lock.
+// executable when AL_DEV_SOURCE_ROOT matches any of the supplied roots.
+// Callers that write project outputs invoke it while holding the project lock.
 func ValidateDevelopmentExecutableForRoots(roots ...string) error {
 	path := DevelopmentExecutableForRoots(roots...)
 	if path == "" {

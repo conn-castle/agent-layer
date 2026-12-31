@@ -10,14 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 // hostAsset is the release asset for the platform running the tests.
-var hostAsset = assetName(runtime.GOOS, runtime.GOARCH)
+const hostAsset = "al-" + runtime.GOOS + "-" + runtime.GOARCH
 
 // ensureCachedBinary returns the cached binary path, downloading and verifying it if missing.
 // Progress lines are written to progressOut when a download is required.
@@ -43,14 +42,13 @@ func writeCachedBinary(t *testing.T, cacheRoot, version string) string {
 // serves each named file of version and answers 404 for everything else.
 func serveRelease(t *testing.T, version string, files map[string]http.HandlerFunc) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, _ := strings.CutPrefix(r.URL.Path, "/download/v"+version+"/")
-		if handler := files[name]; handler != nil {
-			handler(w, r)
-			return
+	mux := http.NewServeMux()
+	for name, handler := range files {
+		if handler != nil {
+			mux.HandleFunc("/download/v"+version+"/"+name, handler)
 		}
-		http.NotFound(w, r)
-	}))
+	}
+	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	original := releaseBaseURL
 	releaseBaseURL = server.URL
@@ -68,10 +66,11 @@ func respond(status int, body string) http.HandlerFunc {
 // releaseFiles publishes content as each asset, with matching checksums.
 func releaseFiles(content string, assets ...string) map[string]http.HandlerFunc {
 	files := map[string]http.HandlerFunc{}
+	sum := sha256.Sum256([]byte(content))
 	checksums := ""
 	for _, asset := range assets {
 		files[asset] = respond(http.StatusOK, content)
-		checksums += fmt.Sprintf("%x %s\n", sha256.Sum256([]byte(content)), asset)
+		checksums += fmt.Sprintf("%x %s\n", sum, asset)
 	}
 	files["checksums.txt"] = respond(http.StatusOK, checksums+"otherhash otherfile\n")
 	return files

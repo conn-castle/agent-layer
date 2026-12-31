@@ -20,7 +20,7 @@ import (
 )
 
 // TestMain keeps dispatch tests independent of the outer development launcher.
-// Individual tests exercise the bypass explicitly through testSystem.
+// Individual tests enable the bypass explicitly.
 func TestMain(m *testing.M) {
 	imageHelper()
 	if err := os.Unsetenv(EnvDevelopmentBypassVersionDispatch); err != nil {
@@ -30,17 +30,16 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// pinnedRoot returns a new repository root whose al.version holds content.
-func pinnedRoot(t *testing.T, content string) string {
+// dispatchRoot creates a repository only when a pin is supplied.
+func dispatchRoot(t *testing.T, pin string) string {
 	t.Helper()
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, ".agent-layer"), 0o700))
-	require.NoError(t, os.WriteFile(pinPath(root), []byte(content), 0o600))
+	if pin != "" {
+		dir := filepath.Join(root, ".agent-layer")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "al.version"), []byte(pin), 0o600))
+	}
 	return root
-}
-
-func pinPath(root string) string {
-	return filepath.Join(root, ".agent-layer", "al.version")
 }
 
 func TestReadPinnedVersion(t *testing.T) {
@@ -54,24 +53,27 @@ func TestReadPinnedVersion(t *testing.T) {
 		{name: "multiple versions", content: "0.5.0\n0.5.1\n", wantWarning: "multiple version lines"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok, warning, err := readPinnedVersion(RealSystem{}, pinnedRoot(t, tc.content))
+			got, ok, warning, err := ReadPinnedVersion(dispatchRoot(t, tc.content))
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.want != "", ok)
 			if tc.wantWarning == "" {
 				require.Empty(t, warning)
+			} else {
+				require.Contains(t, warning, tc.wantWarning)
 			}
-			require.Contains(t, warning, tc.wantWarning)
 		})
 	}
+}
 
-	t.Run("permission denied", func(t *testing.T) {
-		root := pinnedRoot(t, "1.0.0")
-		require.NoError(t, os.Chmod(pinPath(root), 0))
-		_, _, warning, err := readPinnedVersion(RealSystem{}, root)
-		require.ErrorIs(t, err, os.ErrPermission)
-		require.Empty(t, warning)
-	})
+func TestUnreadablePin(t *testing.T) {
+	t.Setenv(EnvVersionOverride, "")
+	root := dispatchRoot(t, "1.0.0")
+	require.NoError(t, os.Chmod(filepath.Join(root, ".agent-layer", "al.version"), 0))
+	_, _, warning, err := ReadPinnedVersion(root)
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.Empty(t, warning)
+	require.ErrorIs(t, MaybeExec(t.Context(), &testSystem{}, []string{"cmd"}, "0.9.0", root), os.ErrPermission)
 }
 
 func TestResolveRequestedVersion(t *testing.T) {
@@ -84,7 +86,8 @@ func TestResolveRequestedVersion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EnvVersionOverride, tc.override)
-			got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, pinnedRoot(t, tc.pin), tc.pin != "", "0.5.0")
+			root := dispatchRoot(t, tc.pin)
+			got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, root, tc.pin != "", "0.5.0")
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.wantSource, source)
@@ -115,14 +118,10 @@ func TestCacheRootDir(t *testing.T) {
 	}
 }
 
-// TestMaybeExec_KeepsCurrentBinary covers every decision that does not hand off
-// to another binary; wantStderr counts occurrences of each diagnostic.
 func TestMaybeExec_KeepsCurrentBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name, current, override, shim, pin string
-		unreadablePin                      bool
-		wantErr                            string
-		wantStderr                         map[string]int
+		wantErr, wantStderr                string
 	}{
 		{name: "no pin or override", current: "1.0.0"},
 		{name: "current is dev", current: "dev"},
@@ -131,22 +130,13 @@ func TestMaybeExec_KeepsCurrentBinary(t *testing.T) {
 		{name: "invalid override", current: "1.0.0", override: "invalid-version", wantErr: "invalid " + EnvVersionOverride},
 		{name: "dev override", current: "1.0.0", override: "dev", wantErr: "invalid " + EnvVersionOverride},
 		{name: "dispatch already active", current: "1.0.0", override: "1.1.0", shim: "1", wantErr: "version dispatch already active"},
-		{name: "override warns about pin", current: "1.0.0", override: "1.0.0", pin: "0.9.0\n",
-			wantStderr: map[string]int{"version source: 1.0.0 (AL_VERSION)": 1, "overrides repo pin 0.9.0": 1}},
-		{name: "pin matches current", current: "1.0.0", pin: "1.0.0\n", wantStderr: map[string]int{"version source": 1}},
-		{name: "corrupt pin", current: "1.0.0", pin: "garbage\n", wantStderr: map[string]int{"invalid pinned version": 1}},
-		{name: "unreadable pin", current: "0.9.0", pin: "1.0.0", unreadablePin: true, wantErr: "permission denied"},
+		{name: "pin matches current", current: "1.0.0", pin: "1.0.0\n", wantStderr: "version source"},
+		{name: "corrupt pin", current: "1.0.0", pin: "garbage\n", wantStderr: "invalid pinned version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EnvVersionOverride, tc.override)
 			t.Setenv(EnvShimActive, tc.shim)
-			root := t.TempDir()
-			if tc.pin != "" {
-				root = pinnedRoot(t, tc.pin)
-			}
-			if tc.unreadablePin {
-				require.NoError(t, os.Chmod(pinPath(root), 0))
-			}
+			root := dispatchRoot(t, tc.pin)
 			var stderr bytes.Buffer
 			err := MaybeExec(t.Context(), RealSystem{StderrWriter: &stderr}, []string{"cmd"}, tc.current, root)
 			if tc.wantErr == "" {
@@ -154,8 +144,8 @@ func TestMaybeExec_KeepsCurrentBinary(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, tc.wantErr)
 			}
-			for want, count := range tc.wantStderr {
-				require.Equal(t, count, strings.Count(stderr.String(), want), "%q in %q", want, stderr.String())
+			if tc.wantStderr != "" {
+				require.Equal(t, 1, strings.Count(stderr.String(), tc.wantStderr), stderr.String())
 			}
 		})
 	}
@@ -252,34 +242,26 @@ func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
 		},
 		StderrFunc: func() io.Writer { return &stderr },
 	}
-	require.NoError(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "1.0.0", pinnedRoot(t, "0.9.0\n")))
+	require.NoError(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "1.0.0", dispatchRoot(t, "0.9.0\n")))
 	require.Equal(t, 1, readCount)
-	require.Contains(t, stderr.String(), "overrides repo pin 0.9.0")
+	require.Equal(t, 1, strings.Count(stderr.String(), "version source: 1.0.0 (AL_VERSION)"), stderr.String())
+	require.Equal(t, 1, strings.Count(stderr.String(), "overrides repo pin 0.9.0"), stderr.String())
 }
 
 func TestMaybeExec_DevelopmentBypassSkipsVersionResolution(t *testing.T) {
+	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(EnvDevelopmentSourceRoot, "")
 	sys := &testSystem{
-		GetenvFunc: func(key string) string {
-			if key == EnvDevelopmentBypassVersionDispatch {
-				return "1"
-			}
-			return ""
-		},
 		FindAgentLayerRootFunc: func(string) (string, bool, error) {
 			t.Fatal("development bypass must not inspect a repository version pin")
 			return "", false, nil
 		},
 	}
 
-	err := MaybeExec(context.Background(), sys, []string{"al", "dispatch"}, "dev", t.TempDir())
-	if err != nil {
-		t.Fatalf("expected development bypass to keep the source binary, got %v", err)
-	}
+	require.NoError(t, MaybeExec(t.Context(), sys, []string{"al", "dispatch"}, "dev", t.TempDir()))
 }
 
-// TestMaybeExec_DispatchRoundTrip_PrintsDiagnosticsOnce simulates the full
-// round-trip: the dispatching binary (0.9.0) hands off to the dispatched one
-// (1.0.0), and their combined stderr must hold each diagnostic exactly once.
+// Both binaries share stderr, so duplicate diagnostics are visible.
 func TestMaybeExec_DispatchRoundTrip_PrintsDiagnosticsOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name, override, pin string
@@ -293,7 +275,7 @@ func TestMaybeExec_DispatchRoundTrip_PrintsDiagnosticsOnce(t *testing.T) {
 			t.Setenv(EnvVersionOverride, tc.override)
 			t.Setenv(EnvCacheDir, t.TempDir())
 			t.Setenv(EnvShimActive, "")
-			root := pinnedRoot(t, tc.pin)
+			root := dispatchRoot(t, tc.pin)
 			var stderr bytes.Buffer
 			sys := &testSystem{StderrFunc: func() io.Writer { return &stderr }}
 			sys.ExecBinaryFunc = func(_ string, args []string, _ []string) error {
@@ -370,7 +352,7 @@ func TestSupportsQuietFlag(t *testing.T) {
 }
 
 func TestMaybeExec_UsesPinFromRealRootOfSymlinkedDescendant(t *testing.T) {
-	repo := pinnedRoot(t, "1.0.0\n")
+	repo := dispatchRoot(t, "1.0.0\n")
 	descendant := filepath.Join(repo, "packages", "service")
 	if err := os.MkdirAll(descendant, 0o700); err != nil {
 		t.Fatalf("mkdir descendant: %v", err)

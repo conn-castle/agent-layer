@@ -29,25 +29,11 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-type partialTimeoutBody struct {
-	wrote bool
-}
-
-func (b *partialTimeoutBody) Read(p []byte) (int, error) {
-	if b.wrote {
-		return 0, io.EOF
-	}
-	b.wrote = true
-	n := copy(p, []byte("partial"))
-	return n, &net.OpError{Op: "read", Net: "tcp", Err: &timeoutErr{}}
-}
-
-func (b *partialTimeoutBody) Close() error {
-	return nil
-}
+var timeoutRoundTrip = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+})
 
 func TestEnsureCachedBinary(t *testing.T) {
-	// 1. Setup mock server
 	version := "1.0.0"
 	content := "binary-content"
 	otherArch := "arm64"
@@ -57,26 +43,15 @@ func TestEnsureCachedBinary(t *testing.T) {
 	linuxAsset := "al-linux-" + otherArch
 	server := serveRelease(t, version, releaseFiles(content, hostAsset, linuxAsset))
 
-	// 2. Setup cache dir
 	cacheRoot := t.TempDir()
-
-	// 3. Run test - First time (download)
-	path, err := ensureCachedBinary(context.Background(), cacheRoot, version, io.Discard)
-	if err != nil {
-		t.Fatalf("ensureCachedBinary failed: %v", err)
-	}
-
-	// Verify file exists and content
-	if _, err := os.Stat(path); err != nil {
-		t.Errorf("binary not found at %s", path)
-	}
-	gotContent, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read binary: %v", err)
-	}
-	if string(gotContent) != content {
-		t.Errorf("content mismatch: got %q, want %q", string(gotContent), content)
-	}
+	var progress bytes.Buffer
+	path, err := ensureCachedBinary(t.Context(), cacheRoot, version, &progress)
+	require.NoError(t, err)
+	require.Contains(t, progress.String(), "Downloading al v1.0.0")
+	require.Contains(t, progress.String(), "Downloaded al v1.0.0")
+	gotContent, err := os.ReadFile(path) // #nosec G304 -- test cache path.
+	require.NoError(t, err)
+	require.Equal(t, content, string(gotContent))
 
 	t.Run("EnsureCachedBinaryForPlatform", func(t *testing.T) {
 		t.Setenv(EnvCacheDir, cacheRoot)
@@ -97,27 +72,21 @@ func TestEnsureCachedBinary(t *testing.T) {
 		}
 	})
 
-	// 4. Run test - Second time (cached)
-	// Stop server to ensure we don't hit network
+	// A cache hit needs neither the release server nor progress output.
 	server.Close()
-
-	path2, err := ensureCachedBinary(context.Background(), cacheRoot, version, io.Discard)
-	if err != nil {
-		t.Fatalf("ensureCachedBinary cached failed: %v", err)
-	}
-	if path2 != path {
-		t.Errorf("paths differ: %s vs %s", path2, path)
-	}
+	progress.Reset()
+	cached, err := ensureCachedBinary(t.Context(), cacheRoot, version, &progress)
+	require.NoError(t, err)
+	require.Equal(t, path, cached)
+	require.Empty(t, progress.String())
 }
 
-func TestEnsureCachedBinary_Errors(t *testing.T) {
+func TestEnsureCachedBinary_ReleaseErrors(t *testing.T) {
 	binary := respond(http.StatusOK, "binary-content")
 	serverError := respond(http.StatusInternalServerError, "")
 	for _, tc := range []struct {
 		name              string
 		binary, checksums http.HandlerFunc
-		noNetwork         string
-		setup             func(binPath string) error
 		want              string
 	}{
 		{name: "checksum mismatch", binary: binary, checksums: respond(http.StatusOK, "badchecksum "+hostAsset+"\n"), want: "checksum mismatch"},
@@ -125,29 +94,29 @@ func TestEnsureCachedBinary_Errors(t *testing.T) {
 		{name: "binary server error", binary: serverError, want: hostAsset + ": unexpected status 500"},
 		{name: "binary connection closed", binary: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, want: hostAsset + ": "},
 		{name: "checksums server error", binary: binary, checksums: serverError, want: "checksums.txt: unexpected status 500"},
-		{name: "network disabled", noNetwork: "1", want: EnvNoNetwork},
-		{name: "cache directory is a file", want: "check cached binary", setup: func(binPath string) error {
-			platformDir := filepath.Dir(binPath)
-			if err := os.MkdirAll(filepath.Dir(platformDir), 0o700); err != nil {
-				return err
-			}
-			return os.WriteFile(platformDir, []byte("block"), 0o600)
-		}},
-		{name: "lock path is a directory", want: "open lock", setup: func(binPath string) error {
-			return os.MkdirAll(binPath+".lock", 0o700)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvNoNetwork, tc.noNetwork)
 			serveRelease(t, "1.0.0", map[string]http.HandlerFunc{hostAsset: tc.binary, "checksums.txt": tc.checksums})
-			cacheRoot := t.TempDir()
-			if tc.setup != nil {
-				require.NoError(t, tc.setup(cachedBinaryPath(cacheRoot, "1.0.0")))
-			}
-			_, err := ensureCachedBinaryWithSystem(t.Context(), &testSystem{}, cacheRoot, "1.0.0")
+			_, err := ensureCachedBinaryWithSystem(t.Context(), &testSystem{}, t.TempDir(), "1.0.0")
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestEnsureCachedBinary_CacheDirectoryIsFile(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Dir(cachedBinaryPath(root, "1.0.0"))
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o700))
+	require.NoError(t, os.WriteFile(dir, []byte("block"), 0o600))
+	_, err := ensureCachedBinary(t.Context(), root, "1.0.0", io.Discard)
+	require.ErrorContains(t, err, "check cached binary")
+}
+
+func TestEnsureCachedBinary_LockCreationError(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(cachedBinaryPath(root, "1.0.0")+".lock", 0o700))
+	_, err := ensureCachedBinary(t.Context(), root, "1.0.0", io.Discard)
+	require.ErrorContains(t, err, "open lock")
 }
 
 func TestEnsureCachedBinary_RaceCondition(t *testing.T) {
@@ -182,11 +151,15 @@ func TestEnsureCachedBinary_RaceCondition(t *testing.T) {
 	}
 }
 
-func TestEnsureCachedBinary_NoNetwork_Exists(t *testing.T) {
+func TestEnsureCachedBinary_NoNetwork(t *testing.T) {
 	t.Setenv(EnvNoNetwork, "1")
 	cacheRoot := t.TempDir()
-	binPath := writeCachedBinary(t, cacheRoot, "1.0.0")
-	require.NoError(t, os.Rename(binPath, binPath+".target"))
+	_, err := ensureCachedBinary(t.Context(), cacheRoot, "1.0.0", io.Discard)
+	require.ErrorContains(t, err, EnvNoNetwork)
+
+	binPath := cachedBinaryPath(cacheRoot, "1.0.0")
+	require.NoError(t, os.MkdirAll(filepath.Dir(binPath), 0o700))
+	require.NoError(t, os.WriteFile(binPath+".target", []byte("fake-binary"), 0o600))
 	require.NoError(t, os.Symlink(filepath.Base(binPath)+".target", binPath))
 
 	for _, mode := range []os.FileMode{0o755, 0o644, 0o645} {
@@ -333,36 +306,6 @@ func TestVerifyChecksum_HashMismatch(t *testing.T) {
 	}
 }
 
-// timeoutRoundTrip simulates a network timeout.
-var timeoutRoundTrip = roundTripperFunc(func(*http.Request) (*http.Response, error) {
-	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &timeoutErr{}}
-})
-
-// timeoutErr satisfies net.Error with Timeout() == true.
-type timeoutErr struct{}
-
-func (e *timeoutErr) Error() string   { return "i/o timeout" }
-func (e *timeoutErr) Timeout() bool   { return true }
-func (e *timeoutErr) Temporary() bool { return true }
-
-func TestEnsureCachedBinary_ProgressOutput(t *testing.T) {
-	serveRelease(t, "1.0.0", releaseFiles("binary-content", hostAsset))
-	var buf bytes.Buffer
-	_, err := ensureCachedBinary(context.Background(), t.TempDir(), "1.0.0", &buf)
-	require.NoError(t, err)
-	require.Contains(t, buf.String(), "Downloading al v1.0.0")
-	require.Contains(t, buf.String(), "Downloaded al v1.0.0")
-}
-
-func TestEnsureCachedBinary_NoProgressOnCacheHit(t *testing.T) {
-	cacheRoot := t.TempDir()
-	writeCachedBinary(t, cacheRoot, "1.0.0")
-	var buf bytes.Buffer
-	_, err := ensureCachedBinary(context.Background(), cacheRoot, "1.0.0", &buf)
-	require.NoError(t, err)
-	require.Empty(t, buf.String())
-}
-
 func TestRequestTimeout_ContextIdentity(t *testing.T) {
 	for _, operation := range []string{"download", "checksum"} {
 		for _, parentDeadline := range []bool{true, false} {
@@ -443,27 +386,29 @@ func TestRequestTimeout_ContextIdentity(t *testing.T) {
 }
 
 func TestDownloadToFile_RetryReplacesContent(t *testing.T) {
-	okResponse := func(body io.ReadCloser) *http.Response {
-		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: body, Header: make(http.Header)}
+	okResponse := func(body io.Reader) *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}
 	}
+	partial := readerFunc(func(p []byte) (int, error) {
+		return copy(p, "partial"), &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	})
 	for _, tc := range []struct {
 		name  string
 		first roundTripperFunc
 	}{
 		{name: "transient dial error", first: timeoutRoundTrip},
-		{name: "partial body", first: func(*http.Request) (*http.Response, error) { return okResponse(&partialTimeoutBody{}), nil }},
+		{name: "partial body", first: func(*http.Request) (*http.Response, error) { return okResponse(partial), nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempt := 0
-			sys := &testSystem{HTTPClientFunc: func() *http.Client {
-				return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-					attempt++
-					if attempt == 1 {
-						return tc.first(req)
-					}
-					return okResponse(io.NopCloser(strings.NewReader("ok"))), nil
-				})}
-			}}
+			transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				attempt++
+				if attempt == 1 {
+					return tc.first(req)
+				}
+				return okResponse(strings.NewReader("ok")), nil
+			})
+			sys := &testSystem{HTTPClientFunc: func() *http.Client { return &http.Client{Transport: transport} }}
 			dest := downloadTestDestination(t)
 			require.NoError(t, downloadToFile(t.Context(), sys, "https://example.invalid/file", dest, downloadLimitsWithSystem(sys)))
 			require.Equal(t, 2, attempt)
