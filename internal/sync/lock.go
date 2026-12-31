@@ -3,8 +3,9 @@ package sync
 import (
 	"context"
 
+	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
+	"github.com/conn-castle/agent-layer/internal/skillmigration"
 )
 
 // ErrPostWriteLockCleanup identifies a fatal lock cleanup failure after sync
@@ -17,7 +18,7 @@ var ErrPostWriteLockCleanup = projectlock.ErrPostWriteCleanup
 // imports before fn can observe a partially applied transaction.
 func withProjectSyncLock(ctx context.Context, root string, fn func() error) error {
 	return projectlock.WithContext(ctx, projectlock.RealSystem{}, root, func() error {
-		if recoverErr := skilljournal.RecoverBoth(root); recoverErr != nil {
+		if recoverErr := skillmigration.RecoverBoth(config.DefaultPaths(root)); recoverErr != nil {
 			return recoverErr
 		}
 		return fn()

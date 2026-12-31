@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
@@ -269,7 +270,7 @@ func conflictMatches(st *state, entry skilllock.Entry, state conflictState) bool
 			return false
 		}
 		if state.DestinationWritePolicy == config.SkillWritePolicyBranch {
-			return skilllock.TrimRefPadding(block.PushBranch) == state.DestinationBranch
+			return gitref.TrimRefPadding(block.PushBranch) == state.DestinationBranch
 		}
 		// Direct writes follow the live default branch, which cannot be rechecked
 		// by this deliberately offline workspace validation.
@@ -322,7 +323,7 @@ func configuredTracking(block config.SkillImport, refKind string) string {
 	if tracking := strings.TrimSpace(block.Tracking); tracking != "" {
 		return tracking
 	}
-	if refKind == skilllock.RefKindBranch {
+	if refKind == gitref.RefKindBranch {
 		return config.SkillTrackingTracked
 	}
 	return config.SkillTrackingPinned

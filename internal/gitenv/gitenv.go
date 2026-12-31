@@ -64,9 +64,10 @@ func FilterDiscovery(environ []string) []string {
 
 // FilterNonInteractive returns a copy of environ with discovery and pathspec
 // variables removed and credential prompts and optional index locks disabled,
-// so git fails fast instead of blocking on a terminal.
-func FilterNonInteractive(environ []string) []string {
-	cleaned := slices.DeleteFunc(withoutDiscovery(environ), func(entry string) bool {
+// so git fails fast instead of blocking on a terminal. Discovery variables named
+// in keep are preserved.
+func FilterNonInteractive(environ []string, keep ...string) []string {
+	cleaned := slices.DeleteFunc(withoutDiscovery(environ, keep...), func(entry string) bool {
 		name, _, found := strings.Cut(entry, "=")
 		return found && slices.Contains(nonInteractiveVariables, name)
 	})
@@ -74,12 +75,12 @@ func FilterNonInteractive(environ []string) []string {
 }
 
 // withoutDiscovery filters an explicit environment, so the behavior is testable
-// without mutating the process.
-func withoutDiscovery(environ []string) []string {
+// without mutating the process. Variables named in keep are preserved.
+func withoutDiscovery(environ []string, keep ...string) []string {
 	cleaned := make([]string, 0, len(environ))
 	for _, entry := range environ {
 		name, _, found := strings.Cut(entry, "=")
-		if found && slices.Contains(discoveryVariables, name) {
+		if found && slices.Contains(discoveryVariables, name) && !slices.Contains(keep, name) {
 			continue
 		}
 		cleaned = append(cleaned, entry)

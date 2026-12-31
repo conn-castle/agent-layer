@@ -9,13 +9,13 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
+	"github.com/conn-castle/agent-layer/internal/skillmigration"
 )
 
 // instructionAddConfig prepares exact-file adoption for the shared add transaction.
 func instructionAddConfig(st *state, opts AddOptions, block config.SkillImport) (string, error) {
 	name := path.Base(opts.Selectors[0])
-	old := skilljournal.LegacyInstruction(name)
+	old := skillmigration.LegacyInstruction(name)
 	if old != "" && opts.replaceLocal == old {
 		// Conversion: the caller verified the local file as an unmodified shipped
 		// copy and removes it after this transaction commits. Dropping its block

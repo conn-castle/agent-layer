@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -294,7 +295,7 @@ func resolvePushBranch(ctx context.Context, branches *defaultBranchCache, block 
 // pushBranchForDefault applies write-policy branch selection against an already
 // resolved destination default branch. Branch policy may not target that default.
 func pushBranchForDefault(block config.SkillImport, destination gitrepo.Repository, defaultBranch string) (branch string, configured bool, err error) {
-	configuredBranch := skilllock.TrimRefPadding(block.PushBranch)
+	configuredBranch := gitref.TrimRefPadding(block.PushBranch)
 	if configuredBranch == "" {
 		return defaultBranch, false, nil
 	}

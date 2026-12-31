@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -239,7 +240,7 @@ func validateDesiredSet(desired []desiredSkill) error {
 		if !skill.Block.WriteEnabled() {
 			continue
 		}
-		key := skill.Block.EffectivePushRepository() + "\x00" + skilllock.TrimRefPadding(skill.Block.PushBranch)
+		key := skill.Block.EffectivePushRepository() + "\x00" + gitref.TrimRefPadding(skill.Block.PushBranch)
 		byPushGroup[key] = append(byPushGroup[key], skill)
 	}
 	for key, skills := range byPushGroup {
@@ -281,7 +282,7 @@ func shortCommit(commit string) string {
 // can prove: a branch may track or pin, while a tag or commit can only pin.
 func ensureTrackedRefKind(block config.SkillImport, resolution gitrepo.Resolution) (string, error) {
 	configured := strings.TrimSpace(block.Tracking)
-	if configured == config.SkillTrackingTracked && resolution.Kind != skilllock.RefKindBranch {
+	if configured == config.SkillTrackingTracked && resolution.Kind != gitref.RefKindBranch {
 		return "", fmt.Errorf("tracking = \"tracked\" requires a branch, but ref %q resolves to a %s; use tracking = \"pinned\" or configure a branch",
 			resolution.Ref, resolution.Kind)
 	}

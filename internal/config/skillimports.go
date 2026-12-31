@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 )
@@ -202,11 +203,11 @@ func (imp SkillImport) Identity() SkillImportBlockIdentity {
 	return SkillImportBlockIdentity{
 		FileSelector:   fileSelector,
 		Repository:     NormalizeSkillRepository(imp.Repository),
-		Ref:            skilllock.TrimRefPadding(imp.Ref),
+		Ref:            gitref.TrimRefPadding(imp.Ref),
 		Tracking:       strings.TrimSpace(imp.Tracking),
 		WritePolicy:    imp.EffectiveWritePolicy(),
 		PushRepository: NormalizeSkillRepository(imp.EffectivePushRepository()),
-		PushBranch:     skilllock.TrimRefPadding(imp.PushBranch),
+		PushBranch:     gitref.TrimRefPadding(imp.PushBranch),
 	}
 }
 
@@ -273,11 +274,11 @@ func validateSkillImportBlock(configPath string, index int, imp SkillImport) err
 	if NormalizeSkillRepository(imp.Repository) == "" {
 		return fmt.Errorf(messages.ConfigSkillImportRepositoryRequiredFmt, configPath, index)
 	}
-	if err := skilllock.ValidateRepository(NormalizeSkillRepository(imp.Repository)); err != nil {
+	if err := gitref.ValidateRepository(NormalizeSkillRepository(imp.Repository)); err != nil {
 		return fmt.Errorf(messages.ConfigSkillImportRepositoryInvalidFmt, configPath, index, err)
 	}
 	if pushRepository := NormalizeSkillRepository(imp.PushRepository); pushRepository != "" {
-		if err := skilllock.ValidateRepository(pushRepository); err != nil {
+		if err := gitref.ValidateRepository(pushRepository); err != nil {
 			return fmt.Errorf(messages.ConfigSkillImportPushRepositoryInvalidFmt, configPath, index, err)
 		}
 	}
@@ -310,7 +311,7 @@ func validateSkillImportBlock(configPath string, index int, imp SkillImport) err
 		return fmt.Errorf(messages.ConfigSkillImportWritePolicyInvalidFmt, configPath, index, imp.WritePolicy)
 	}
 
-	pushBranch := skilllock.TrimRefPadding(imp.PushBranch)
+	pushBranch := gitref.TrimRefPadding(imp.PushBranch)
 	if policy == SkillWritePolicyBranch {
 		if pushBranch == "" {
 			return fmt.Errorf(messages.ConfigSkillImportPushBranchRequiredFmt, configPath, index)

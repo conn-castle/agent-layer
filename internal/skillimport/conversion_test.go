@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
+	"github.com/conn-castle/agent-layer/internal/skillmigration"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -280,7 +281,7 @@ func TestInterruptedConversionIsCompletedByTheNextUpgrade(t *testing.T) {
 			require.NoError(t, upgradeWith(unrecovered, UpgradeConverter{}))
 			requireConverted(t, unrecovered)
 
-			require.NoError(t, skilljournal.RecoverBoth(crash))
+			require.NoError(t, skillmigration.RecoverBoth(config.DefaultPaths(crash)))
 			local := 0
 			for _, rel := range conversionLocalPaths {
 				if _, err := os.Lstat(filepath.Join(crash, rel)); err == nil {
@@ -330,7 +331,7 @@ func TestFailedInnerRollbackCannotReplayOverRestoredSnapshot(t *testing.T) {
 	for _, tier := range []string{config.DefaultPaths(root).ImportedSkillsDir, config.DefaultPaths(root).ImportedInstructionsDir} {
 		require.NoDirExists(t, skilljournal.StagingRoot(tier))
 	}
-	require.NoError(t, skilljournal.RecoverBoth(root))
+	require.NoError(t, skillmigration.RecoverBoth(config.DefaultPaths(root)))
 	require.Equal(t, before, testutil.SnapshotEvidence(t, filepath.Join(root, ".agent-layer/skills"), filepath.Join(root, ".agent-layer/instructions"), filepath.Join(root, ".agent-layer/config.toml")))
 	require.NoFileExists(t, config.DefaultPaths(root).SkillsLockPath)
 }

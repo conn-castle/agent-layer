@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -75,7 +76,7 @@ func TestPullImportsResolvesAndProjects(t *testing.T) {
 	if !ok {
 		t.Fatalf("lock has no alpha entry: %+v", lock.Skills)
 	}
-	if entry.Commit != commit || entry.ResolvedRef != "main" || entry.RefKind != skilllock.RefKindBranch {
+	if entry.Commit != commit || entry.ResolvedRef != "main" || entry.RefKind != gitref.RefKindBranch {
 		t.Fatalf("lock entry = %+v, want commit %s on branch main", entry, commit)
 	}
 	if entry.Tracking != "tracked" {
@@ -457,7 +458,7 @@ func TestPullPinnedRefStaysStationaryAndRetargets(t *testing.T) {
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `ref = "v1.0.0"`))
 	proj.MustPull()
 	entry, _ := proj.Lock().Entry("alpha")
-	if entry.RefKind != skilllock.RefKindTag || entry.Tracking != "pinned" {
+	if entry.RefKind != gitref.RefKindTag || entry.Tracking != "pinned" {
 		t.Fatalf("a tag resolved to %+v, want a pinned tag", entry)
 	}
 
@@ -1099,17 +1100,9 @@ func TestRetireUnconfiguredIgnoresRepositorySpelling(t *testing.T) {
 				local: map[string]localSkill{},
 			}
 			txn := newTransaction(pathSetFor(st), st.lock)
-			txn.SetLockEntry(skilllock.Entry{
-				Name:         "alpha",
-				Repository:   tt.entryRepository,
-				Selector:     "skills/alpha",
-				SelectedPath: "skills/alpha",
-				ResolvedRef:  "main",
-				RefKind:      skilllock.RefKindBranch,
-				Tracking:     skilllock.TrackingTracked,
-				Commit:       strings.Repeat("a", 40),
-				TreeHash:     "sha256:" + strings.Repeat("b", 64),
-			})
+			entry := lockEntry("alpha")
+			entry.Repository = tt.entryRepository
+			txn.SetLockEntry(entry)
 
 			report := &Report{}
 			retireUnconfigured(st, txn, report)

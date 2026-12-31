@@ -11,7 +11,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
 // loadSourcesForWorkspace combines local and imported project skills, validating
@@ -156,7 +155,7 @@ func (p *previewFS) ReadDir(name string) ([]fs.DirEntry, error) {
 }
 
 func loadSourcesReadOnlyForWorkspace(ctx context.Context, configRoot, workspaceRoot string) (*config.ProjectConfig, error) {
-	pending, err := skilljournal.HasPendingStagingInDir(config.DefaultPaths(configRoot).BaseDir)
+	pending, err := config.DefaultPaths(configRoot).PendingImportStaging()
 	if err != nil {
 		return nil, err
 	}

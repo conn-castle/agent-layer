@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 )
 
@@ -187,7 +188,7 @@ func (r *Report) Render(operation string) string {
 	var builder strings.Builder
 	for _, source := range r.Sources {
 		ref := source.Ref
-		if skilllock.TrimRefPadding(ref) == "" {
+		if gitref.TrimRefPadding(ref) == "" {
 			ref = "(default branch)"
 		}
 		fmt.Fprintf(&builder, "source %s @ %s failed: %v\n", source.Repository, ref, source.Err)

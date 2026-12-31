@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/templates"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -59,7 +60,7 @@ func TestCheckVersionLegacyProject(t *testing.T) {
 		}
 		lock.Upsert(skilllock.Entry{
 			Name: name, Repository: templates.GeneralSkillsRepository, Selector: selector, SelectedPath: selector,
-			ResolvedRef: "main", RefKind: skilllock.RefKindBranch, Tracking: skilllock.TrackingTracked,
+			ResolvedRef: "main", RefKind: gitref.RefKindBranch, Tracking: skilllock.TrackingTracked,
 			Commit: strings.Repeat("a", 40), TreeHash: "sha256:" + strings.Repeat("b", 64),
 		})
 		require.NoError(t, lock.Save(path))

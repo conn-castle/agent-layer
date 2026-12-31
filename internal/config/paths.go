@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
 const (
@@ -55,4 +56,25 @@ func pathsUnder(root, base string) Paths {
 		InstructionsLockPath:    filepath.Join(base, projectpaths.InstructionsLockFileName),
 		CommandsAllow:           filepath.Join(base, "commands.allow"),
 	}
+}
+
+// SkillTargets returns the live paths for a skill import transaction.
+func (p Paths) SkillTargets() skilljournal.Targets {
+	return skilljournal.Targets{
+		ImportedSkillsDir: p.ImportedSkillsDir, LocalSkillsDir: p.SkillsDir,
+		ConfigPath: p.ConfigPath, SkillsLockPath: p.SkillsLockPath,
+	}
+}
+
+// InstructionTargets returns the live paths for an exact-file instruction import.
+func (p Paths) InstructionTargets() skilljournal.Targets {
+	return skilljournal.Targets{
+		ImportedSkillsDir: p.ImportedInstructionsDir, LocalSkillsDir: p.InstructionsDir,
+		ConfigPath: p.ConfigPath, SkillsLockPath: p.InstructionsLockPath, ExactFiles: true,
+	}
+}
+
+// PendingImportStaging reports unfinished imports without mutating disk state.
+func (p Paths) PendingImportStaging() (string, error) {
+	return skilljournal.PendingStaging(p.BaseDir, p.SkillTargets(), p.InstructionTargets())
 }

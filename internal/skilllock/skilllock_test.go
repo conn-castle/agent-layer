@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/gitref"
 )
 
 func validEntry(name string) Entry {
@@ -19,7 +21,7 @@ func validEntry(name string) Entry {
 		SelectedPath:  "skills/" + name,
 		ConfiguredRef: "",
 		ResolvedRef:   "main",
-		RefKind:       RefKindBranch,
+		RefKind:       gitref.RefKindBranch,
 		Tracking:      TrackingTracked,
 		Commit:        "0123456789abcdef0123456789abcdef01234567",
 		TreeHash:      "sha256:" + strings.Repeat("ab", 32),
@@ -271,7 +273,7 @@ func TestParseRejectsUntrustworthyState(t *testing.T) {
 		},
 		{
 			name: "tracked tag",
-			data: lockDocument(t, mutated("alpha", func(e *Entry) { e.RefKind, e.ResolvedRef = RefKindTag, "v1.0.0" })),
+			data: lockDocument(t, mutated("alpha", func(e *Entry) { e.RefKind, e.ResolvedRef = gitref.RefKindTag, "v1.0.0" })),
 			want: "requires ref_kind",
 		},
 		{
@@ -293,7 +295,7 @@ func TestParseRejectsUntrustworthyState(t *testing.T) {
 		},
 		{
 			name: "commit ref kind whose resolved ref is not the commit",
-			data: lockDocument(t, mutated("alpha", func(e *Entry) { e.RefKind, e.Tracking = RefKindCommit, TrackingPinned })),
+			data: lockDocument(t, mutated("alpha", func(e *Entry) { e.RefKind, e.Tracking = gitref.RefKindCommit, TrackingPinned })),
 			want: "resolved_ref",
 		},
 		{

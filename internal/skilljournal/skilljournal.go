@@ -26,7 +26,6 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
@@ -519,48 +518,12 @@ func removeStaging(stagingRoot string) error {
 	return fsutil.SyncDir(filepath.Dir(stagingRoot))
 }
 
-// LegacyInstruction is the fixed trusted adoption rename map, never journal data.
-func LegacyInstruction(name string) string {
-	switch name {
-	case "rules.md":
-		return "00_rules.md"
-	case "memory.md":
-		return "01_memory.md"
-	}
-	return ""
-}
-
-// RecoverBoth uses trusted coordinates for both kinds before any source consumer.
-func RecoverBoth(root string) error {
-	return RecoverBothInDir(filepath.Join(root, projectpaths.AgentLayerDir))
-}
-
-func recoveryTargetsInDir(base string) []Targets {
-	configPath := filepath.Join(base, projectpaths.ConfigFileName)
-	return []Targets{
-		{
-			ImportedSkillsDir: filepath.Join(base, projectpaths.ImportedSkillsDirName),
-			LocalSkillsDir:    filepath.Join(base, projectpaths.SkillsDirName),
-			SkillsLockPath:    filepath.Join(base, projectpaths.SkillsLockFileName),
-			ConfigPath:        configPath,
-		},
-		{
-			ImportedSkillsDir: filepath.Join(base, projectpaths.ImportedInstructionsDirName),
-			LocalSkillsDir:    filepath.Join(base, projectpaths.InstructionsDirName),
-			SkillsLockPath:    filepath.Join(base, projectpaths.InstructionsLockFileName),
-			ConfigPath:        configPath,
-			ExactFiles:        true,
-		},
-	}
-}
-
-// RecoverBothInDir recovers interrupted skill and instruction transactions rooted
-// directly under base (such as <repo>/.agent-layer or <userConfigDir>).
-func RecoverBothInDir(base string) error {
+// RecoverAll recovers the transactions of every tier under base. All tiers are
+// preflighted first, so unsafe evidence in one leaves the others untouched.
+func RecoverAll(base string, targets ...Targets) error {
 	if _, err := recoveryDirectoryExists(base); err != nil {
 		return err
 	}
-	targets := recoveryTargetsInDir(base)
 	for _, target := range targets {
 		if err := validateRecoveryRoots(target, false); err != nil {
 			return err
@@ -577,14 +540,14 @@ func RecoverBothInDir(base string) error {
 	return nil
 }
 
-// HasPendingStagingInDir reports whether base has an unfinished skill or
-// instruction import staging directory without mutating disk state.
-func HasPendingStagingInDir(base string) (string, error) {
+// PendingStaging returns the first unfinished staging directory among the tiers
+// under base, or "" when there is none, without mutating disk state.
+func PendingStaging(base string, targets ...Targets) (string, error) {
 	exists, err := recoveryDirectoryExists(base)
 	if err != nil || !exists {
 		return "", err
 	}
-	for _, target := range recoveryTargetsInDir(base) {
+	for _, target := range targets {
 		if err := validateRecoveryRoots(target, false); err != nil {
 			return "", err
 		}

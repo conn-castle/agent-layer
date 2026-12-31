@@ -65,7 +65,7 @@ func TestSharedRecoveryPreservesAllEvidenceWhenRequiredBackupIsMissing(t *testin
 			}
 			require.NoError(t, skilljournal.Write(stage, doc))
 			before := testutil.SnapshotEvidence(t, root)
-			err := skilljournal.Recover(recoveryTargets(paths))
+			err := skilljournal.Recover(paths.SkillTargets())
 			require.ErrorContains(t, err, "could not be fully rolled back")
 			require.ErrorContains(t, err, wanted)
 			require.ErrorContains(t, err, "preserve")
@@ -85,12 +85,8 @@ func TestSharedRecoveryPreservesPostIntentBackupsWithoutJournal(t *testing.T) {
 			writeRecoveryEvidence(t, filepath.Join(backup, "SKILL.md"), "only surviving original tree")
 			writeRecoveryEvidence(t, filepath.Join(backup, "support", "policy.txt"), "only surviving support")
 			before := testutil.SnapshotEvidence(t, root)
-			require.ErrorContains(t, skilljournal.Recover(recoveryTargets(paths)), "preserve")
+			require.ErrorContains(t, skilljournal.Recover(paths.SkillTargets()), "preserve")
 			require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 		})
 	}
-}
-
-func recoveryTargets(paths config.Paths) skilljournal.Targets {
-	return skilljournal.Targets{ImportedSkillsDir: paths.ImportedSkillsDir, LocalSkillsDir: paths.SkillsDir, ConfigPath: paths.ConfigPath, SkillsLockPath: paths.SkillsLockPath}
 }
