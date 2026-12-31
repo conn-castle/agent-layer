@@ -252,14 +252,16 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &unconfigured.Name}), ExitContinuationAcceptanceUnknown)
 
 	// Pre-upgrade bare "pending" mappings (no origin or settings saved) also fail
-	// closed, including when a pre-upgrade `reserve --continue` saved MaxDepth.
+	// closed, including after a pre-upgrade `reserve --continue` saved MaxDepth
+	// or an interrupted pre-upgrade continuation advanced RunID.
 	for _, tc := range []struct {
-		sandbox  string
-		reserved bool
+		sandbox                  string
+		reserved, interruptedTry bool
 	}{
 		{sandbox: ""},
 		{sandbox: SandboxIsolated},
 		{sandbox: "", reserved: true},
+		{sandbox: "", interruptedTry: true},
 	} {
 		legacyRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
 		mustNoErr(t, err)
@@ -278,6 +280,16 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 			legacy.ContinuationReservationID = legacyRes.Record.ID
 			cont.Handle = ""
 			cont.Reservation = &legacyRes.Record.ID
+		}
+		if tc.interruptedTry {
+			retryRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
+			mustNoErr(t, err)
+			retryRun.Record.Name = legacy.Name
+			retryRun.Record.PreviousRunID = legacyRun.Record.ID
+			retryRun.Record.PromptDelivery = promptNotDelivered
+			markLauncherDead(&retryRun.Record)
+			mustNoErr(t, writeRunRecord(retryRun.Dir, &retryRun.Record))
+			legacy.RunID, legacy.ActiveRunID = retryRun.Record.ID, retryRun.Record.ID
 		}
 		mustNoErr(t, persistSession(root, legacy))
 		requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)

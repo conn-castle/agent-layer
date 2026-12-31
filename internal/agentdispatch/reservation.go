@@ -450,15 +450,15 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 
 // sessionStartUnconfigured reports whether a conversation mapping never
 // persisted its start settings, covering both new unconfigured mappings and
-// pre-fix bare pending mappings left by a failed or interrupted Start. Every
-// configured direct Start records OriginWorkspaceRoot alongside its sandbox
-// and isolated home, whereas a pre-fix bare mapping does not (even if a later
-// `reserve --continue` tightened MaxDepth).
+// pre-fix bare pending mappings left by a failed or interrupted Start (even
+// after a later pre-fix reservation or continuation attempt updated MaxDepth
+// or RunID). Every configured Start records OriginWorkspaceRoot alongside its
+// sandbox and isolated home.
 func sessionStartUnconfigured(session Session, current RunRecord) bool {
 	if session.State == sessionStateUnconfigured {
 		return true
 	}
-	if session.State != sessionStatePending || session.ProviderSessionID != "" || current.PreviousRunID != "" || current.LaunchDigest != "" {
+	if session.State != sessionStatePending || session.ProviderSessionID != "" {
 		return false
 	}
 	return session.OriginWorkspaceRoot == "" ||
