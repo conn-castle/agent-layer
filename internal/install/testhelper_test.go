@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
@@ -214,5 +216,40 @@ func configureLocalInstructions(t *testing.T, root string, names ...string) {
 	}
 	if err := os.WriteFile(path, raw, 0o600); err != nil { // #nosec G703 -- fixture path is rooted in t.TempDir.
 		t.Fatal(err)
+	}
+}
+
+// writeTestFile writes a private fixture file, creating its parent directories.
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600)) // #nosec G703 -- fixture paths are test-controlled and rooted in t.TempDir.
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
+	require.NoError(t, err)
+	return string(data)
+}
+
+func readTestTemplate(t *testing.T, name string) string {
+	t.Helper()
+	data, err := templates.Read(name)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func assertFileContent(t *testing.T, path string, want string) {
+	t.Helper()
+	require.Equal(t, want, readTestFile(t, path), path)
+}
+
+// requireAbsent requires that nothing exists at any path, not even a dangling symlink.
+func requireAbsent(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		_, err := os.Lstat(path)
+		require.ErrorIs(t, err, os.ErrNotExist, path)
 	}
 }

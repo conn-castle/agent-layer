@@ -8,107 +8,51 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/gitenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/tools/gitignorecheck"
 )
 
 func TestRenderGitignoreBlock_UsesSyncGuidance(t *testing.T) {
 	rendered := renderGitignoreBlock("foo\n")
-	if !strings.Contains(rendered, "re-run `al sync`") {
-		t.Fatalf("expected rendered block to guide al sync, got %q", rendered)
-	}
-	if strings.Contains(rendered, "al init") {
-		t.Fatalf("expected rendered block to avoid al init guidance, got %q", rendered)
-	}
+	require.Contains(t, rendered, "re-run `al sync`")
+	require.NotContains(t, rendered, "al init")
 }
 
 func TestEnsureGitignoreCreatesFile(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	block := "al\n"
-
-	if err := EnsureGitignore(RealSystem{}, path, block); err != nil {
-		t.Fatalf("EnsureGitignore error: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read gitignore: %v", err)
-	}
-	got := string(data)
-	// Assert hand-written structural invariants of a freshly created file so a
-	// defect in the render/wrap helpers (dropped marker, missing header, absent
-	// hash, lost block body) actually fails the test — re-deriving `expected`
-	// from the same helpers would mutate both sides together and never fail.
-	wantLines := []string{
-		"# >>> agent-layer",
+	path := filepath.Join(t.TempDir(), ".gitignore")
+	require.NoError(t, EnsureGitignore(RealSystem{}, path, "al\n"))
+	// Check the complete block independently of the production render helpers.
+	lines := strings.Split(readTestFile(t, path), "\n")
+	require.Len(t, lines, 8)
+	require.Equal(t, "# >>> agent-layer", lines[0])
+	require.Regexp(t, "^# Template hash: [0-9a-f]+$", lines[1])
+	require.Equal(t, []string{
 		"# Managed by Agent Layer. To customize, edit .agent-layer/gitignore.block",
 		"# and re-run `al sync` to apply changes.",
-		"al",
-		"# <<< agent-layer",
-	}
-	for _, line := range wantLines {
-		if !strings.Contains(got, line+"\n") {
-			t.Fatalf("expected gitignore to contain line %q, got:\n%s", line, got)
-		}
-	}
-	if !strings.Contains(got, "# Template hash: ") {
-		t.Fatalf("expected a template hash line, got:\n%s", got)
-	}
-	// The managed block must start at the start marker and the body must follow
-	// the header (start marker before hash before header before the block body).
-	startIdx := strings.Index(got, "# >>> agent-layer")
-	hashIdx := strings.Index(got, "# Template hash: ")
-	bodyIdx := strings.Index(got, "\nal\n")
-	endIdx := strings.Index(got, "# <<< agent-layer")
-	if startIdx != 0 || startIdx >= hashIdx || hashIdx >= bodyIdx || bodyIdx >= endIdx {
-		t.Fatalf("unexpected ordering of marker/hash/header/body/end markers: %q", got)
-	}
-	if !strings.HasSuffix(got, "# <<< agent-layer\n") || strings.HasSuffix(got, "\n\n") {
-		t.Fatalf("expected exactly one trailing newline after end marker, got %q", got)
-	}
+		"", "al", "# <<< agent-layer", "",
+	}, lines[2:])
 }
 
-func TestEnsureGitignoreReplacesBlock(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	original := "keep\n# >>> agent-layer\nold\n# <<< agent-layer\nend\n"
-	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
-		t.Fatalf("write gitignore: %v", err)
-	}
-
-	block := "new\n" // No markers - EnsureGitignore adds them
-	if err := EnsureGitignore(RealSystem{}, path, block); err != nil {
-		t.Fatalf("EnsureGitignore error: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read gitignore: %v", err)
-	}
-	if !strings.Contains(string(data), "new") || strings.Contains(string(data), "old") {
-		t.Fatalf("expected block to be replaced, got %q", string(data))
-	}
-}
-
-func TestEnsureGitignoreAppendsBlock(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	original := "keep\n"
-	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
-		t.Fatalf("write gitignore: %v", err)
-	}
-
-	block := "new\n" // No markers - EnsureGitignore adds them
-	if err := EnsureGitignore(RealSystem{}, path, block); err != nil {
-		t.Fatalf("EnsureGitignore error: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read gitignore: %v", err)
-	}
-	if !strings.Contains(string(data), "new") {
-		t.Fatalf("expected appended block, got %q", string(data))
+func TestEnsureGitignoreReplacesOrAppendsBlock(t *testing.T) {
+	for name, original := range map[string]string{
+		"replaces": "keep\n# >>> agent-layer\nold\n# <<< agent-layer\nend\n",
+		"appends":  "keep\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".gitignore")
+			writeTestFile(t, path, original)
+			// No markers in the block - EnsureGitignore adds them.
+			require.NoError(t, EnsureGitignore(RealSystem{}, path, "new\n"))
+			data := readTestFile(t, path)
+			require.Contains(t, data, "new")
+			require.NotContains(t, data, "old")
+		})
 	}
 }
 
@@ -125,185 +69,84 @@ func TestEnsureGitignoreRejectsCorruptManagedMarkersWithoutMutation(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), ".gitignore")
-			if err := os.WriteFile(path, []byte(test.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeTestFile(t, path, test.content)
 			err := EnsureGitignore(RealSystem{}, path, "new\n")
-			if err == nil || !strings.Contains(err.Error(), "# >>> agent-layer") || !strings.Contains(err.Error(), "# <<< agent-layer") {
-				t.Fatalf("corrupt marker error = %v", err)
-			}
-			data, readErr := os.ReadFile(path) // #nosec G304 -- test-owned path.
-			if readErr != nil || string(data) != test.content {
-				t.Fatalf("corrupt .gitignore changed: %q, %v", data, readErr)
-			}
+			require.ErrorContains(t, err, "# >>> agent-layer")
+			require.ErrorContains(t, err, "# <<< agent-layer")
+			assertFileContent(t, path, test.content)
 		})
 	}
 }
 
 func TestEnsureGitignoreSingleBlankLineAfterBlock(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	original := "keep\n# >>> agent-layer\nold\n# <<< agent-layer\n\n\nnext\n"
-	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
-		t.Fatalf("write gitignore: %v", err)
-	}
+	path := filepath.Join(t.TempDir(), ".gitignore")
+	writeTestFile(t, path, "keep\n# >>> agent-layer\nold\n# <<< agent-layer\n\n\nnext\n")
+	require.NoError(t, EnsureGitignore(RealSystem{}, path, "new\n"))
+	firstRun := readTestFile(t, path)
+	// The two blank lines before "next" must collapse to one.
+	require.Contains(t, firstRun, "# <<< agent-layer\n\nnext\n")
+	require.NotContains(t, firstRun, "# <<< agent-layer\n\n\n")
+	require.True(t, strings.HasPrefix(firstRun, "keep\n"), "expected pre-block content to be preserved, got %q", firstRun)
+	require.NotContains(t, firstRun, "old")
 
-	block := "new\n" // No markers - EnsureGitignore adds them
-	if err := EnsureGitignore(RealSystem{}, path, block); err != nil {
-		t.Fatalf("EnsureGitignore error: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read gitignore: %v", err)
-	}
-	firstRun := string(data)
-	// The input had TWO blank lines between the old end marker and `next`; the
-	// merge must collapse them to exactly one. Assert that hand-written
-	// invariant directly instead of re-deriving the expected output from the
-	// same production function (which could never catch a collapse defect).
-	if !strings.Contains(firstRun, "# <<< agent-layer\n\nnext\n") {
-		t.Fatalf("expected exactly one blank line between end marker and following content, got %q", firstRun)
-	}
-	if strings.Contains(firstRun, "# <<< agent-layer\n\n\n") {
-		t.Fatalf("blank lines after the managed block were not collapsed to one, got %q", firstRun)
-	}
-	if !strings.HasPrefix(firstRun, "keep\n") {
-		t.Fatalf("expected pre-block content to be preserved, got %q", firstRun)
-	}
-	if strings.Contains(firstRun, "old") {
-		t.Fatalf("expected the old managed block body to be replaced, got %q", firstRun)
-	}
-
-	// Re-running must be idempotent: a second apply produces byte-identical
-	// content (no drift, no extra blank lines accumulating).
-	if err := EnsureGitignore(RealSystem{}, path, block); err != nil {
-		t.Fatalf("EnsureGitignore second run error: %v", err)
-	}
-	data, err = os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read gitignore second run: %v", err)
-	}
-	if string(data) != firstRun {
-		t.Fatalf("second run not idempotent: %q != %q", string(data), firstRun)
-	}
+	// Applying the same block again must leave the file byte-identical.
+	require.NoError(t, EnsureGitignore(RealSystem{}, path, "new\n"))
+	assertFileContent(t, path, firstRun)
 }
 
 func TestEnsureGitignoreReadError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ".gitignore")
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	err := EnsureGitignore(RealSystem{}, path, "content\n")
-	if err == nil {
-		t.Fatalf("expected error for directory path")
-	}
+	// A directory at the path makes the read fail.
+	require.Error(t, EnsureGitignore(RealSystem{}, t.TempDir(), "content\n"))
 }
 
 func TestUpdateGitignoreMissingBlock(t *testing.T) {
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
 	inst := &installer{root: root, sys: RealSystem{}}
-	if err := inst.updateGitignore(); err == nil {
-		t.Fatalf("expected error")
-	}
+	require.Error(t, inst.updateGitignore())
 }
 
 func TestUpdateGitignoreRejectsManagedMarkers(t *testing.T) {
 	root := t.TempDir()
-	alDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(alDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	blockPath := filepath.Join(alDir, "gitignore.block")
-	block := "# >>> agent-layer\n# Template hash: abc\ncontent\n# <<< agent-layer\n"
-	if err := os.WriteFile(blockPath, []byte(block), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
+	writeTestFile(t, filepath.Join(root, ".agent-layer", "gitignore.block"), "# >>> agent-layer\n# Template hash: abc\ncontent\n# <<< agent-layer\n")
 	inst := &installer{root: root, sys: RealSystem{}}
-	err := inst.updateGitignore()
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-	if !strings.Contains(err.Error(), "gitignore block") {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	require.ErrorContains(t, inst.updateGitignore(), "gitignore block")
 }
 
-func TestWriteTemplateFile_GitignoreBlockKeepsTemplateVerbatim(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
+func TestWriteTemplateFile_GitignoreBlockWithoutOverwrite(t *testing.T) {
+	template := readTestTemplate(t, "gitignore.block")
+	for _, tc := range []struct {
+		name, content string
+		wantDiff      bool
+	}{
+		{name: "template is kept verbatim", content: normalizeGitignoreBlock(template)},
+		{name: "tracking-only change is not a diff", content: customizeGitignoreTracking(template)},
+		{name: "custom content is preserved and recorded", content: "# custom content\n/my-custom-path/\n", wantDiff: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := &installer{sys: RealSystem{}}
+			path := filepath.Join(t.TempDir(), ".agent-layer", "gitignore.block")
+			writeTestFile(t, path, tc.content)
 
-	templateBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	templateBlock := normalizeGitignoreBlock(string(templateBytes))
-	if err := os.WriteFile(path, []byte(templateBlock), 0o600); err != nil {
-		t.Fatalf("write template: %v", err)
-	}
+			// Recording a diff is optional.
+			require.NoError(t, inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, nil))
+			assertFileContent(t, path, tc.content)
 
-	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, nil); err != nil {
-		t.Fatalf("writeTemplateFile error: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read updated: %v", err)
-	}
-	if string(data) != templateBlock {
-		t.Fatalf("expected template to remain verbatim")
-	}
-}
-
-func TestWriteTemplateFile_GitignoreBlockPreservesCustom(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	custom := "# custom content\n/my-custom-path/\n"
-	if err := os.WriteFile(path, []byte(custom), 0o600); err != nil {
-		t.Fatalf("write custom: %v", err)
-	}
-
-	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, nil); err != nil {
-		t.Fatalf("writeTemplateFile error: %v", err)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read custom: %v", err)
-	}
-	if string(data) != custom {
-		t.Fatalf("expected custom gitignore block to remain")
+			require.NoError(t, inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, inst.recordDiff))
+			if tc.wantDiff {
+				require.Equal(t, []string{path}, inst.diffs)
+			} else {
+				require.Empty(t, inst.diffs)
+			}
+			assertFileContent(t, path, tc.content)
+		})
 	}
 }
 
 func TestWriteTemplateFile_GitignoreBlockMergesTrackingSettingsIntoTemplateUpdate(t *testing.T) {
-	root := t.TempDir()
 	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	templateBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	customized := customizeGitignoreTracking(string(templateBytes))
-	if err := os.WriteFile(path, []byte(customized), 0o600); err != nil {
-		t.Fatalf("write customized block: %v", err)
-	}
+	path := filepath.Join(t.TempDir(), ".agent-layer", "gitignore.block")
+	writeTestFile(t, path, customizeGitignoreTracking(readTestTemplate(t, "gitignore.block")))
 
 	originalRead := templates.ReadFunc
 	templates.ReadFunc = func(templatePath string) ([]byte, error) {
@@ -316,58 +159,13 @@ func TestWriteTemplateFile_GitignoreBlockMergesTrackingSettingsIntoTemplateUpdat
 	t.Cleanup(func() { templates.ReadFunc = originalRead })
 
 	approve := func(string) (bool, error) { return true, nil }
-	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, approve, nil); err != nil {
-		t.Fatalf("writeTemplateFile: %v", err)
-	}
-	updated, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read updated block: %v", err)
-	}
-	settings, err := parseGitignoreTrackingSettings(string(updated))
-	if err != nil {
-		t.Fatalf("parse updated tracking settings: %v", err)
-	}
-	if !settings.TrackAgentLayerDir || settings.TrackDocsAgentLayerDir {
-		t.Fatalf("tracking settings changed: %+v", settings)
-	}
-	if !strings.Contains(string(updated), "/new-generated-output/") {
-		t.Fatalf("template update was not applied:\n%s", updated)
-	}
-}
-
-func TestWriteTemplateFile_GitignoreBlockTrackingOnlyChangeIsNoop(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	templateBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	customized := customizeGitignoreTracking(string(templateBytes))
-	if err := os.WriteFile(path, []byte(customized), 0o600); err != nil {
-		t.Fatalf("write customized block: %v", err)
-	}
-
-	var recorded []string
-	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, func(p string) {
-		recorded = append(recorded, p)
-	}); err != nil {
-		t.Fatalf("writeTemplateFile error: %v", err)
-	}
-	if len(recorded) != 0 {
-		t.Fatalf("expected no outdated-file preview when merged write is a no-op, got %v", recorded)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read gitignore block: %v", err)
-	}
-	if string(data) != customized {
-		t.Fatalf("customized tracking block was rewritten")
-	}
+	require.NoError(t, inst.writeTemplateFile(path, "gitignore.block", 0o644, approve, nil))
+	updated := readTestFile(t, path)
+	settings, err := parseGitignoreTrackingSettings(updated)
+	require.NoError(t, err)
+	require.True(t, settings.TrackAgentLayerDir, "tracking settings changed: %+v", settings)
+	require.False(t, settings.TrackDocsAgentLayerDir, "tracking settings changed: %+v", settings)
+	require.Contains(t, updated, "/new-generated-output/")
 }
 
 func customizeGitignoreTracking(content string) string {
@@ -378,263 +176,123 @@ func customizeGitignoreTracking(content string) string {
 func TestGitignoreTrackingSettings(t *testing.T) {
 	t.Run("missing patterns are tracked", func(t *testing.T) {
 		settings, err := parseGitignoreTrackingSettings("# unrelated\n")
-		if err != nil {
-			t.Fatalf("parse settings: %v", err)
-		}
-		if !settings.TrackAgentLayerDir || !settings.TrackDocsAgentLayerDir {
-			t.Fatalf("missing patterns should be tracked: %+v", settings)
-		}
+		require.NoError(t, err)
+		require.True(t, settings.TrackAgentLayerDir, "missing patterns should be tracked: %+v", settings)
+		require.True(t, settings.TrackDocsAgentLayerDir, "missing patterns should be tracked: %+v", settings)
 	})
 
 	t.Run("unsupported inline comment is rejected", func(t *testing.T) {
 		content := agentLayerGitignorePattern + " # local reason\n"
-		if _, err := parseGitignoreTrackingSettings(content); err == nil ||
-			!strings.Contains(err.Error(), "unsupported inline comment") ||
-			!strings.Contains(err.Error(), agentLayerGitignorePattern) {
-			t.Fatalf("expected unsupported inline-comment parse error, got %v", err)
-		}
-		if _, err := applyGitignoreTrackingSettings(content, gitignoreTrackingSettings{}); err == nil ||
-			!strings.Contains(err.Error(), "unsupported inline comment") {
-			t.Fatalf("expected unsupported inline-comment apply error, got %v", err)
-		}
+		_, err := parseGitignoreTrackingSettings(content)
+		require.ErrorContains(t, err, "unsupported inline comment")
+		require.ErrorContains(t, err, agentLayerGitignorePattern)
+		_, err = applyGitignoreTrackingSettings(content, gitignoreTrackingSettings{})
+		require.ErrorContains(t, err, "unsupported inline comment")
 	})
 
 	t.Run("full-line comments with extra text stay tracked", func(t *testing.T) {
 		settings, err := parseGitignoreTrackingSettings("# " + agentLayerGitignorePattern + " # local reason\n")
-		if err != nil {
-			t.Fatalf("parse settings: %v", err)
-		}
-		if !settings.TrackAgentLayerDir {
-			t.Fatal("a commented pattern should remain tracked")
-		}
+		require.NoError(t, err)
+		require.True(t, settings.TrackAgentLayerDir, "a commented pattern should remain tracked")
 	})
 
-	t.Run("duplicate source patterns fail", func(t *testing.T) {
-		for _, content := range []string{
-			agentLayerGitignorePattern + "\n# " + agentLayerGitignorePattern + "\n",
-			docsAgentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
-		} {
+	t.Run("duplicate source and template patterns fail", func(t *testing.T) {
+		for _, pattern := range []string{agentLayerGitignorePattern, docsAgentLayerGitignorePattern} {
+			content := pattern + "\n# " + pattern + "\n"
 			_, err := parseGitignoreTrackingSettings(content)
-			if err == nil {
-				t.Fatalf("expected duplicate pattern error for %q", content)
-			}
-			if !strings.Contains(err.Error(), "managed gitignore block") {
-				t.Fatalf("expected managed gitignore block context, got %v", err)
-			}
-		}
-	})
-
-	t.Run("duplicate template patterns fail", func(t *testing.T) {
-		settings := gitignoreTrackingSettings{}
-		for _, content := range []string{
-			agentLayerGitignorePattern + "\n# " + agentLayerGitignorePattern + "\n",
-			docsAgentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
-		} {
-			_, err := applyGitignoreTrackingSettings(content, settings)
-			if err == nil {
-				t.Fatalf("expected duplicate pattern error for %q", content)
-			}
-			if !strings.Contains(err.Error(), "managed gitignore block") {
-				t.Fatalf("expected managed gitignore block context, got %v", err)
-			}
+			require.ErrorContains(t, err, "managed gitignore block", content)
+			_, err = applyGitignoreTrackingSettings(content, gitignoreTrackingSettings{})
+			require.ErrorContains(t, err, "managed gitignore block", content)
 		}
 	})
 
 	t.Run("missing ignored patterns are appended", func(t *testing.T) {
 		next, err := applyGitignoreTrackingSettings("# unrelated\n", gitignoreTrackingSettings{})
-		if err != nil {
-			t.Fatalf("apply settings: %v", err)
-		}
-		if !strings.Contains(next, "\n"+agentLayerGitignorePattern+"\n") ||
-			!strings.Contains(next, "\n"+docsAgentLayerGitignorePattern+"\n") {
-			t.Fatalf("ignored patterns were not appended:\n%s", next)
-		}
+		require.NoError(t, err)
+		require.Contains(t, next, "\n"+agentLayerGitignorePattern+"\n")
+		require.Contains(t, next, "\n"+docsAgentLayerGitignorePattern+"\n")
 	})
 }
 
-func TestWriteTemplateFile_GitignoreBlockRecordsDiff(t *testing.T) {
-	root := t.TempDir()
-	inst := &installer{sys: RealSystem{}}
-	path := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	// Write a custom block that differs from template.
-	custom := "# custom content\n"
-	if err := os.WriteFile(path, []byte(custom), 0o600); err != nil {
-		t.Fatalf("write custom: %v", err)
-	}
-
-	var recorded []string
-	recordDiff := func(p string) {
-		recorded = append(recorded, p)
-	}
-
-	// Call without overwrite - should record diff.
-	if err := inst.writeTemplateFile(path, "gitignore.block", 0o644, nil, recordDiff); err != nil {
-		t.Fatalf("writeTemplateFile error: %v", err)
-	}
-
-	if len(recorded) != 1 || recorded[0] != path {
-		t.Fatalf("expected diff to be recorded, got %v", recorded)
-	}
-}
-
-func TestSplitLinesEmpty(t *testing.T) {
-	lines := splitLines("")
-	if len(lines) != 0 {
-		t.Fatalf("expected empty slice for empty input, got %v", lines)
-	}
-}
-
-func TestSplitLinesCarriageReturn(t *testing.T) {
-	lines := splitLines("a\r\nb\rc")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 lines, got %d", len(lines))
-	}
-	if lines[0] != "a" || lines[1] != "b" || lines[2] != "c" {
-		t.Fatalf("unexpected lines: %v", lines)
-	}
+func TestSplitLines(t *testing.T) {
+	require.Empty(t, splitLines(""))
+	require.Equal(t, []string{"a", "b", "c"}, splitLines("a\r\nb\rc"))
 }
 
 func TestRepairGitignoreBlock(t *testing.T) {
 	root := t.TempDir()
-	agentLayerDir := filepath.Join(root, ".agent-layer")
-	if err := os.MkdirAll(agentLayerDir, 0o700); err != nil {
-		t.Fatalf("mkdir .agent-layer: %v", err)
-	}
+	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
+	writeTestFile(t, blockPath, "# >>> agent-layer\nbad\n")
+	writeTestFile(t, filepath.Join(root, ".gitignore"), "existing\n")
 
-	blockPath := filepath.Join(agentLayerDir, "gitignore.block")
-	if err := os.WriteFile(blockPath, []byte("# >>> agent-layer\nbad\n"), 0o600); err != nil {
-		t.Fatalf("write invalid block: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("existing\n"), 0o600); err != nil {
-		t.Fatalf("write root .gitignore: %v", err)
-	}
+	require.NoError(t, RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}))
 
-	if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}); err != nil {
-		t.Fatalf("RepairGitignoreBlock: %v", err)
-	}
+	assertFileContent(t, blockPath, readTestTemplate(t, "gitignore.block"))
+	gitignore := readTestFile(t, filepath.Join(root, ".gitignore"))
+	require.Contains(t, gitignore, "# >>> agent-layer")
+	require.Contains(t, gitignore, "# <<< agent-layer")
+}
 
-	templateBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	blockBytes, err := os.ReadFile(blockPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read repaired block: %v", err)
-	}
-	if string(blockBytes) != string(templateBytes) {
-		t.Fatalf("repaired block did not match template")
-	}
+// initGitRepo initializes root without the user's Git template. RunGit resolves
+// the repository from root, never from an inherited GIT_DIR: git exports it to
+// hooks, so under pre-commit a fixture would otherwise re-initialize the
+// developer's own checkout.
+func initGitRepo(t *testing.T, root string) {
+	t.Helper()
+	testutil.RunGit(t, root, "-c", "init.templateDir=", "init", "--quiet")
+}
 
-	gitignoreBytes, err := os.ReadFile(filepath.Join(root, ".gitignore")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read root .gitignore: %v", err)
+// gitIgnores reports whether the ignore files in root exclude path, failing t
+// when Git cannot tell.
+func gitIgnores(t *testing.T, root, path string) bool {
+	t.Helper()
+	cmd := exec.Command("git", "-c", "core.excludesFile=", "-C", root, "check-ignore", "--no-index", "--quiet", "--", path) // #nosec G204 -- fixed test command and test-controlled path.
+	cmd.Env = gitenv.WithoutDiscovery()
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
+		t.Fatalf("check ignore status for %q: %v", path, err)
 	}
-	if !strings.Contains(string(gitignoreBytes), "# >>> agent-layer") || !strings.Contains(string(gitignoreBytes), "# <<< agent-layer") {
-		t.Fatalf("expected managed agent-layer block markers in root .gitignore, got:\n%s", string(gitignoreBytes))
-	}
+	return err == nil
 }
 
 func TestRepairedGitignoreProtectsMuseGeneratedSecrets(t *testing.T) {
 	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("git", "-c", "init.templateDir=", "-C", root, "init", "--quiet")
-	cmd.Env = gitenv.WithoutDiscovery()
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer"), 0o700))
+	require.NoError(t, RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}))
+	initGitRepo(t, root)
 	for _, path := range []string{".mcp.json", ".mcp.json.tmp-123456", ".muse/agent-layer-policy.json"} {
-		cmd := exec.Command("git", "-C", root, "check-ignore", "--quiet", "--", path)
-		cmd.Env = gitenv.WithoutDiscovery()
-		if err := cmd.Run(); err != nil {
-			t.Errorf("generated private artifact %s is not ignored: %v", path, err)
-		}
+		assert.True(t, gitIgnores(t, root, path), "generated private artifact %s is not ignored", path)
 	}
 }
 
 func TestRepairedGitignoreKeepsHandAuthoredRootClaudeTracked(t *testing.T) {
 	root := t.TempDir()
-	blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-	if err := os.MkdirAll(filepath.Dir(blockPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	// The Claude shim moved in v0.17.1. Blocks written before that release
 	// still ignore root CLAUDE.md.
-	if err := os.WriteFile(blockPath, []byte("/.agent-layer/\n/AGENTS.md\n/CLAUDE.md\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("git", "-c", "init.templateDir=", "-C", root, "init", "--quiet")
-	cmd.Env = gitenv.WithoutDiscovery()
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, output)
-	}
-	checkIgnore := func(path string) error {
-		cmd := exec.Command("git", "-c", "core.excludesFile=", "-C", root, "check-ignore", "--quiet", "--", path) // #nosec G204 -- fixed test command and test-controlled path.
-		cmd.Env = gitenv.WithoutDiscovery()
-		return cmd.Run()
-	}
-	if err := checkIgnore("AGENTS.md"); err != nil {
-		t.Fatalf("generated AGENTS.md is not ignored: %v", err)
-	}
-	var exitErr *exec.ExitError
-	if err := checkIgnore("CLAUDE.md"); !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-		t.Fatalf("expected hand-authored root CLAUDE.md not to be ignored (check-ignore exit 1), got %v", err)
-	}
+	writeTestFile(t, filepath.Join(root, ".agent-layer", "gitignore.block"), "/.agent-layer/\n/AGENTS.md\n/CLAUDE.md\n")
+	require.NoError(t, RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}))
+	initGitRepo(t, root)
+	require.True(t, gitIgnores(t, root, "AGENTS.md"))
+	require.False(t, gitIgnores(t, root, "CLAUDE.md"), "hand-authored root CLAUDE.md must not be ignored")
 }
 
 func TestGitDoesNotTreatHashAfterPatternAsComment(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(agentLayerGitignorePattern+" # local reason\n"), 0o600); err != nil {
-		t.Fatalf("write gitignore: %v", err)
-	}
-	probe := filepath.Join(root, ".agent-layer", "probe")
-	if err := os.MkdirAll(filepath.Dir(probe), 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(probe, []byte("x\n"), 0o600); err != nil {
-		t.Fatalf("write probe: %v", err)
-	}
-	initCmd := exec.Command("git", "-C", root, "init", "--quiet") // #nosec G204 -- fixed test command and temp path.
-	initCmd.Env = gitenv.WithoutDiscovery()
-	if output, err := initCmd.CombinedOutput(); err != nil {
-		t.Fatalf("initialize gitignore fixture: %v: %s", err, output)
-	}
-	cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--quiet", "--", ".agent-layer/probe") // #nosec G204 -- fixed test command and test-controlled path.
-	cmd.Env = gitenv.WithoutDiscovery()
-	err := cmd.Run()
-	if err == nil {
-		t.Fatal("Git ignored .agent-layer/probe using a # suffix; that suffix is part of the pattern, not a comment")
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-		t.Fatalf("check ignore status: %v", err)
-	}
+	writeTestFile(t, filepath.Join(root, ".gitignore"), agentLayerGitignorePattern+" # local reason\n")
+	writeTestFile(t, filepath.Join(root, ".agent-layer", "probe"), "x\n")
+	initGitRepo(t, root)
+	require.False(t, gitIgnores(t, root, ".agent-layer/probe"))
 }
 
 func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
-	data, err := templates.Read("agent-layer.gitignore")
-	if err != nil {
-		t.Fatalf("read agent-layer.gitignore template: %v", err)
+	template := readTestTemplate(t, "agent-layer.gitignore")
+	require.NoError(t, gitignorecheck.Check(template))
+	lines := strings.Split(strings.TrimSpace(template), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
 	}
-	if err := gitignorecheck.Check(string(data)); err != nil {
-		t.Fatalf("agent-layer.gitignore template: %v", err)
-	}
-	lines := make(map[string]struct{})
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		lines[strings.TrimSpace(line)] = struct{}{}
-	}
-	required := []string{
+	for _, entry := range []string{
 		".env",
 		"config.toml.bak",
 		".env.bak",
@@ -650,97 +308,45 @@ func TestAgentLayerGitignoreTemplateEntries(t *testing.T) {
 		"open-vscode.command",
 		"open-vscode.desktop",
 		"open-vscode.sh",
-	}
-	for _, entry := range required {
-		if _, ok := lines[entry]; !ok {
-			t.Errorf("agent-layer.gitignore template missing required entry %q", entry)
-		}
+	} {
+		assert.Contains(t, lines, entry)
 	}
 
 	// Exercise Git's actual matching rules so equivalent patterns such as a
 	// leading slash, omitted trailing slash, or wildcard suffix cannot bypass an
 	// exact-line assertion.
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), data, 0o600); err != nil {
-		t.Fatalf("write template fixture: %v", err)
-	}
-	// Resolve the repository from -C above, never from an inherited GIT_DIR: git
-	// exports it to hooks, so under pre-commit this fixture would otherwise
-	// re-initialize the developer's own checkout.
-	initCmd := exec.Command("git", "-C", root, "init", "--quiet") // #nosec G204 -- fixed test command and temp path.
-	initCmd.Env = gitenv.WithoutDiscovery()
-	if output, err := initCmd.CombinedOutput(); err != nil {
-		t.Fatalf("initialize template fixture: %v: %s", err, output)
-	}
-	isIgnored := func(path string) bool {
-		t.Helper()
-		cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--quiet", "--", path) // #nosec G204 -- fixed test command and test-controlled path.
-		cmd.Env = gitenv.WithoutDiscovery()
-		err := cmd.Run()
-		if err == nil {
-			return true
-		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return false
-		}
-		t.Fatalf("check ignore status for %q: %v", path, err)
-		return false
-	}
+	writeTestFile(t, filepath.Join(root, ".gitignore"), template)
+	initGitRepo(t, root)
 	for _, path := range []string{"skills.lock.json", "skills-imported/example/SKILL.md"} {
-		if isIgnored(path) {
-			t.Errorf("agent-layer.gitignore template must not ignore %q", path)
-		}
+		assert.False(t, gitIgnores(t, root, path), "template must not ignore %q", path)
 	}
-	if !isIgnored("skills-imported/.staging/transaction") {
-		t.Error("agent-layer.gitignore template must ignore imported-skill staging content")
-	}
-	if !isIgnored(upgradeKeepListFileName) {
-		t.Error("agent-layer.gitignore template must ignore the repo-local upgrade keep list")
+	for _, path := range []string{
+		"skills-imported/.staging/transaction",
+		upgradeKeepListFileName,
+		strings.TrimPrefix(projectpaths.Worktrees, ".agent-layer/") + "/probe",
+		strings.TrimPrefix(projectpaths.Runs, ".agent-layer/") + "/probe",
+	} {
+		assert.True(t, gitIgnores(t, root, path), "template must ignore %q", path)
 	}
 
 	// /working and /cache must ignore linked-worktree symlinks and files in the
 	// real directories used by the main checkout. A later !/working/ leaves the
 	// symlink ignored while exposing working/probe, so check both shapes.
 	for _, name := range []string{"working", "cache"} {
-		if _, ok := lines["/"+name]; !ok {
-			t.Errorf("agent-layer.gitignore template must list /%s without trailing slash", name)
-		}
+		assert.Contains(t, lines, "/"+name, "template must list the path without a trailing slash")
 		link := filepath.Join(root, name)
-		if err := os.Symlink(t.TempDir(), link); err != nil {
-			t.Fatal(err)
-		}
-		if !isIgnored(name) {
-			t.Errorf("agent-layer.gitignore template must ignore symlink %q", name)
-		}
-		if err := os.Remove(link); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Symlink(t.TempDir(), link))
+		assert.True(t, gitIgnores(t, root, name), "template must ignore symlink %q", name)
+		require.NoError(t, os.Remove(link))
 		probe := name + "/probe"
-		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, probe), []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if !isIgnored(probe) {
-			t.Errorf("agent-layer.gitignore template must ignore %q", probe)
-		}
-	}
-	for _, dir := range []string{projectpaths.Worktrees, projectpaths.Runs} {
-		rel := strings.TrimPrefix(dir, ".agent-layer/") + "/probe"
-		if !isIgnored(rel) {
-			t.Errorf("agent-layer.gitignore template must ignore %q", rel)
-		}
+		writeTestFile(t, filepath.Join(root, probe), "x\n")
+		assert.True(t, gitIgnores(t, root, probe), "template must ignore %q", probe)
 	}
 }
 
 func TestCheckRepoGitignore(t *testing.T) {
-	data, err := templates.Read("agent-layer.gitignore")
-	if err != nil {
-		t.Fatalf("read agent-layer.gitignore template: %v", err)
-	}
-	valid := string(data)
+	valid := readTestTemplate(t, "agent-layer.gitignore")
 	for _, tc := range []struct {
 		name, content, want string
 	}{
@@ -758,78 +364,45 @@ func TestCheckRepoGitignore(t *testing.T) {
 	} {
 		err := gitignorecheck.Check(tc.content)
 		if tc.want == "" {
-			if err != nil {
-				t.Errorf("%s: %v", tc.name, err)
-			}
+			assert.NoError(t, err, tc.name)
 			continue
 		}
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: got %v, want substring %q", tc.name, err, tc.want)
-		}
+		assert.ErrorContains(t, err, tc.want, tc.name)
 	}
 }
 
 func TestRunUpgradeReplacesMarkedAgentLayerGitignore(t *testing.T) {
-	root := t.TempDir()
-	if err := Run(root, Options{System: RealSystem{}}); err != nil {
-		t.Fatalf("initialize repo: %v", err)
-	}
+	root := seedRepoForTest(t, "")
 	const legacy = "# Agent Layer repo-local ignores (non-user configuration).\n" +
 		".env\nstate/\n" +
 		"# BEGIN GENERATED PATHS\n/working\n/cache\n/worktrees/\n/state/runs/\n# END GENERATED PATHS\n" +
 		"tmp/\nupgrade-keep-list\n"
 	gitignorePath := filepath.Join(root, ".agent-layer", ".gitignore")
-	if err := os.WriteFile(gitignorePath, []byte(legacy), 0o600); err != nil { // #nosec G703 -- path is constructed from test-controlled inputs.
-		t.Fatalf("write marker gitignore: %v", err)
-	}
-	if err := Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter()}); err != nil {
-		t.Fatalf("upgrade repo: %v", err)
-	}
-	got, err := os.ReadFile(gitignorePath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read upgraded gitignore: %v", err)
-	}
-	want, err := templates.Read("agent-layer.gitignore")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
-	}
-	if string(got) != string(want) {
-		t.Fatalf("upgraded gitignore =\n%s\nwant template =\n%s", got, want)
-	}
+	writeTestFile(t, gitignorePath, legacy)
+	require.NoError(t, Run(root, Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter()}))
+	assertFileContent(t, gitignorePath, readTestTemplate(t, "agent-layer.gitignore"))
 }
 
 func TestRepairGitignoreBlock_KeepsStatedTrackingChoices(t *testing.T) {
-	templateBytes, err := templates.Read("gitignore.block")
-	if err != nil {
-		t.Fatalf("read template: %v", err)
+	template := readTestTemplate(t, "gitignore.block")
+	withSettings := func(settings gitignoreTrackingSettings) string {
+		block, err := applyGitignoreTrackingSettings(template, settings)
+		require.NoError(t, err)
+		return block
 	}
-	template := string(templateBytes)
-	privateMemory, err := applyGitignoreTrackingSettings(template, gitignoreTrackingSettings{TrackAgentLayerDir: true})
-	if err != nil {
-		t.Fatalf("apply tracking settings: %v", err)
-	}
-	trackedConfig, err := applyGitignoreTrackingSettings(template, gitignoreTrackingSettings{TrackAgentLayerDir: true, TrackDocsAgentLayerDir: true})
-	if err != nil {
-		t.Fatalf("apply tracking settings: %v", err)
-	}
-	ignoredMemory, err := applyGitignoreTrackingSettings(template, gitignoreTrackingSettings{})
-	if err != nil {
-		t.Fatalf("apply tracking settings: %v", err)
-	}
+	const agentLayer, docs = agentLayerGitignorePattern, docsAgentLayerGitignorePattern
 
-	cases := []struct {
+	for _, tc := range []struct {
 		name          string
-		block         string
-		noBlock       bool
+		block         string // Empty leaves the block file missing.
 		want          string
 		ignoredConfig bool
 		ignoredMemory bool
 	}{
 		{
 			name:          "pasted managed block keeps both stated choices",
-			block:         "# >>> agent-layer\r\n# Template hash: abc\r\n# " + agentLayerGitignorePattern + "\r\n" + docsAgentLayerGitignorePattern + "\r\n# <<< agent-layer\r\n",
-			want:          privateMemory,
-			ignoredConfig: false,
+			block:         "# >>> agent-layer\r\n# Template hash: abc\r\n# " + agentLayer + "\r\n" + docs + "\r\n# <<< agent-layer\r\n",
+			want:          withSettings(gitignoreTrackingSettings{TrackAgentLayerDir: true}),
 			ignoredMemory: true,
 		},
 		{
@@ -839,82 +412,44 @@ func TestRepairGitignoreBlock_KeepsStatedTrackingChoices(t *testing.T) {
 			block:         "# >>> agent-layer\nbad\n",
 			want:          template,
 			ignoredConfig: true,
-			ignoredMemory: false,
 		},
 		{
 			name:          "ambiguous pattern keeps its template default only",
-			block:         agentLayerGitignorePattern + "\n# " + agentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
+			block:         agentLayer + "\n# " + agentLayer + "\n# " + docs + "\n",
 			want:          template,
 			ignoredConfig: true,
-			ignoredMemory: false,
 		},
 		{
 			name:          "unsupported inline comment keeps its template default only",
-			block:         docsAgentLayerGitignorePattern + "\n" + agentLayerGitignorePattern + " # reason\n",
-			want:          ignoredMemory,
+			block:         docs + "\n" + agentLayer + " # reason\n",
+			want:          withSettings(gitignoreTrackingSettings{}),
 			ignoredConfig: true,
 			ignoredMemory: true,
 		},
 		{
-			name:          "one stated choice is kept beside an ambiguous one",
-			block:         "# " + agentLayerGitignorePattern + "\n" + docsAgentLayerGitignorePattern + "\n# " + docsAgentLayerGitignorePattern + "\n",
-			want:          trackedConfig,
-			ignoredConfig: false,
-			ignoredMemory: false,
+			name:  "one stated choice is kept beside an ambiguous one",
+			block: "# " + agentLayer + "\n" + docs + "\n# " + docs + "\n",
+			want:  withSettings(gitignoreTrackingSettings{TrackAgentLayerDir: true, TrackDocsAgentLayerDir: true}),
 		},
 		{
 			name:          "missing block uses template",
-			noBlock:       true,
 			want:          template,
 			ignoredConfig: true,
-			ignoredMemory: false,
 		},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			blockPath := filepath.Join(root, ".agent-layer", "gitignore.block")
-			if err := os.MkdirAll(filepath.Dir(blockPath), 0o700); err != nil {
-				t.Fatalf("mkdir .agent-layer: %v", err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(blockPath), 0o700))
+			if tc.block != "" {
+				writeTestFile(t, blockPath, tc.block)
 			}
-			if !tc.noBlock {
-				if err := os.WriteFile(blockPath, []byte(tc.block), 0o600); err != nil {
-					t.Fatalf("write block: %v", err)
-				}
-			}
+			require.NoError(t, RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}))
+			assertFileContent(t, blockPath, tc.want)
 
-			if err := RepairGitignoreBlock(root, RepairGitignoreBlockOptions{System: RealSystem{}}); err != nil {
-				t.Fatalf("RepairGitignoreBlock: %v", err)
-			}
-
-			got, err := os.ReadFile(blockPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-			if err != nil {
-				t.Fatalf("read repaired block: %v", err)
-			}
-			if string(got) != tc.want {
-				t.Fatalf("repaired block mismatch:\n%s", got)
-			}
-
-			cmd := exec.Command("git", "-c", "init.templateDir=", "-C", root, "init", "--quiet")
-			cmd.Env = gitenv.WithoutDiscovery()
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("git init: %v: %s", err, output)
-			}
-			for path, wantIgnored := range map[string]bool{
-				".agent-layer/.env":          tc.ignoredConfig,
-				"docs/agent-layer/ISSUES.md": tc.ignoredMemory,
-			} {
-				cmd := exec.Command("git", "-C", root, "check-ignore", "--no-index", "--quiet", "--", path) // #nosec G204 -- fixed test command and test-controlled path.
-				cmd.Env = gitenv.WithoutDiscovery()
-				err := cmd.Run()
-				var exitErr *exec.ExitError
-				if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
-					t.Fatalf("check ignore status for %s: %v", path, err)
-				}
-				if ignored := err == nil; ignored != wantIgnored {
-					t.Errorf("%s ignored = %v, want %v", path, ignored, wantIgnored)
-				}
-			}
+			initGitRepo(t, root)
+			assert.Equal(t, tc.ignoredConfig, gitIgnores(t, root, ".agent-layer/.env"))
+			assert.Equal(t, tc.ignoredMemory, gitIgnores(t, root, "docs/agent-layer/ISSUES.md"))
 		})
 	}
 }
