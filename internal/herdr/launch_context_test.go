@@ -182,7 +182,8 @@ func TestMuseLaunchContextRejectsStaleAndWrongProjectRecords(t *testing.T) {
 	if matches, err := filepath.Glob(filepath.Join(canonicalRuns, "*", launchContextName(os.Getpid(), stale.ProcessStart))); err != nil || len(matches) != 1 {
 		t.Fatalf("stale record not discoverable: matches=%#v err=%v", matches, err)
 	}
-	if _, found, err := newHookHandler().resolveLaunchContext(root, "muse"); err != nil || found {
+	resolveLaunchContext := newHookHandler().resolveLaunchContext
+	if _, found, err := resolveLaunchContext(root, "muse"); err != nil || found {
 		t.Fatalf("stale process identity was accepted: found=%t err=%v", found, err)
 	}
 
@@ -196,12 +197,12 @@ func TestMuseLaunchContextRejectsStaleAndWrongProjectRecords(t *testing.T) {
 	}
 	validOther := launchContext{Version: 1, PID: os.Getpid(), ProcessStart: start, ProjectRoot: canonicalOther, Provider: "muse", SocketPath: "/tmp/herdr.sock", PaneID: "w1:p1"}
 	writeLaunchContextFixture(t, filepath.Join(other, ".agent-layer", "tmp", "runs", "other", launchContextName(os.Getpid(), start)), validOther)
-	if _, found, err := newHookHandler().resolveLaunchContext(other, "muse"); err != nil || !found {
+	if _, found, err := resolveLaunchContext(other, "muse"); err != nil || !found {
 		t.Fatalf("other project record was not independently resolvable: found=%t err=%v", found, err)
 	}
 	// The first project's stale record cannot make a hook borrow the second
 	// project's live record.
-	if _, found, err := newHookHandler().resolveLaunchContext(root, "muse"); err != nil || found {
+	if _, found, err := resolveLaunchContext(root, "muse"); err != nil || found {
 		t.Fatalf("project resolution borrowed a context across roots: found=%t err=%v", found, err)
 	}
 }

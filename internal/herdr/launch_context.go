@@ -193,6 +193,10 @@ func launchContextName(pid int, start string) string {
 	return launchContextPrefix + launchGeneration(pid, start) + launchContextSuffix
 }
 
+func isLaunchContextName(name string) bool {
+	return strings.HasPrefix(name, launchContextPrefix) && strings.HasSuffix(name, launchContextSuffix)
+}
+
 // launchGeneration is bounded, non-secret metadata derived from the same
 // process identity that names a private launch record. It makes one Muse
 // resume command distinct from a prior native exec without creating another
@@ -375,7 +379,7 @@ func readLiveCodexLaunchContext(path, root string) (launchContext, bool, error) 
 // live owner and malformed/unsafe filename remain hard failures.
 func deadLaunchContextName(path string) (bool, error) {
 	name := filepath.Base(path)
-	if !strings.HasPrefix(name, launchContextPrefix) || !strings.HasSuffix(name, launchContextSuffix) {
+	if !isLaunchContextName(name) {
 		return false, fmt.Errorf("invalid HerdR launch context filename: %s", name)
 	}
 	generation := strings.TrimSuffix(strings.TrimPrefix(name, launchContextPrefix), launchContextSuffix)

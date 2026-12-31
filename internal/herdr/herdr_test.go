@@ -42,7 +42,6 @@ func TestHandleStoresExactResumeForEveryProviderAndBijectiveBase32Panes(t *testi
 		{name: "bijective_base32_thirty_six", paneID: "wV:p14", workspace: "wV", publicNumber: 36, internalPane: "89"},
 		{name: "bijective_base32_multidigit", paneID: "wV:p10", workspace: "wV", publicNumber: 64, internalPane: "83"},
 	}
-	handler := handlerWithPersistTiming(time.Millisecond, 25*time.Millisecond)
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
 			for _, pane := range panes {
@@ -54,7 +53,7 @@ func TestHandleStoresExactResumeForEveryProviderAndBijectiveBase32Panes(t *testi
 						internalPane:  pane.internalPane,
 					})
 					env := append([]string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=" + pane.paneID}, tc.env...)
-					if err := handler.handleForRoot(tc.provider, "", bytes.NewBufferString(tc.payload), &bytes.Buffer{}, &bytes.Buffer{}, env); err != nil {
+					if err := Handle(tc.provider, bytes.NewBufferString(tc.payload), &bytes.Buffer{}, &bytes.Buffer{}, env); err != nil {
 						t.Fatal(err)
 					}
 					waitFakeHerdR(t, done)
@@ -191,17 +190,14 @@ func TestHandleUsesCanonicalPaneAndPersistedSessionMapping(t *testing.T) {
 	}
 }
 
-func handlerWithPersistTiming(poll, wait time.Duration) hookHandler {
-	handler := newHookHandler()
-	handler.persistPollEvery, handler.persistWait = poll, wait
-	return handler
+func testHook() hookHandler {
+	return hookHandler{persistPollEvery: 10 * time.Millisecond, persistWait: 250 * time.Millisecond, readDir: os.ReadDir}
 }
 
 func TestHandleRejectsOkWithoutCurrentPaneCommand(t *testing.T) {
-	handler := handlerWithPersistTiming(10*time.Millisecond, 250*time.Millisecond)
 	// A matching command stored at public pane 2 must not acknowledge pane 1.
 	socket, reports, done := fakeHerdR(t, fakeHerdROptions{storedPublicNumber: 2, reportsExpected: reportAttempts, paneGetsExpected: 1})
-	err := handler.handleForRoot("claude", "", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"})
+	err := Handle("claude", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"})
 	if err == nil {
 		t.Fatal("Handle succeeded with a matching command in another pane")
 	}
@@ -212,9 +208,8 @@ func TestHandleRejectsOkWithoutCurrentPaneCommand(t *testing.T) {
 }
 
 func TestHandleRetriesOkUntilPersistedCommandAppears(t *testing.T) {
-	handler := handlerWithPersistTiming(10*time.Millisecond, 250*time.Millisecond)
 	socket, reports, done := fakeHerdR(t, fakeHerdROptions{staleFirst: true, reportsExpected: 2, paneGetsExpected: 1})
-	if err := handler.handleForRoot("claude", "", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}); err != nil {
+	if err := Handle("claude", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFakeHerdR(t, done)
@@ -224,12 +219,11 @@ func TestHandleRetriesOkUntilPersistedCommandAppears(t *testing.T) {
 }
 
 func TestHandleAwaitsFiveSecondDebouncedPersistenceWithoutNewSequence(t *testing.T) {
-	if wait := newHookHandler().persistWait; wait < 5*time.Second {
-		t.Fatalf("default persistWait = %s, want >= 5s for HerdR debounced persistence", wait)
+	if persistWait := newHookHandler().persistWait; persistWait < 5*time.Second {
+		t.Fatalf("default persistWait = %s, want >= 5s for HerdR debounced persistence", persistWait)
 	}
-	handler := handlerWithPersistTiming(10*time.Millisecond, 500*time.Millisecond)
 	socket, reports, done := fakeHerdR(t, fakeHerdROptions{persistDelay: 120 * time.Millisecond, paneGetsExpected: 1})
-	if err := handler.handleForRoot("claude", "", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}); err != nil {
+	if err := HandleForRoot("claude", "", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFakeHerdR(t, done)
@@ -239,13 +233,12 @@ func TestHandleAwaitsFiveSecondDebouncedPersistenceWithoutNewSequence(t *testing
 }
 
 func TestMuseRetriesAfterStaleSharedSourceReportWithNewSequence(t *testing.T) {
-	handler := handlerWithPersistTiming(10*time.Millisecond, 250*time.Millisecond)
 	// This models a report accepted at the RPC boundary but not applied to the
 	// persisted resume state (including a stale shared-source sequence). It
 	// intentionally does not claim anything about the ordering of Muse's
 	// separate native lifecycle events.
 	socket, reports, done := fakeHerdR(t, fakeHerdROptions{staleFirst: true, reportsExpected: 2, paneGetsExpected: 1})
-	err := handler.handleForRoot("muse", "", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"})
+	err := Handle("muse", bytes.NewBufferString(`{"hook_event_name":"SessionStart","session_id":"id"}`), &bytes.Buffer{}, &bytes.Buffer{}, []string{EnvEnabled + "=1", EnvSocketPath + "=" + socket, EnvPaneID + "=w1:p1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +251,6 @@ func TestMuseRetriesAfterStaleSharedSourceReportWithNewSequence(t *testing.T) {
 }
 
 func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *testing.T) {
-	handler := handlerWithPersistTiming(10*time.Millisecond, 250*time.Millisecond)
 	// A retained native Muse conversation opened in a new pane emits
 	// UserPromptSubmit, not SessionStart. Exercise the root-bound generated
 	// hook path with a stale shared-source acknowledgement before persistence.
@@ -293,7 +285,7 @@ func TestMuseFirstPromptRootHookStoresRetainedSessionWithDevelopmentCommand(t *t
 		t.Fatal(err)
 	}
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"retained-muse-id","cwd":"` + root + `","model":"fixture-model","permission_mode":"default"}`
-	if err := handler.handleForRoot(providerMuse, root, strings.NewReader(payload), io.Discard, io.Discard, env); err != nil {
+	if err := testHook().handleForRoot(providerMuse, root, strings.NewReader(payload), io.Discard, io.Discard, env); err != nil {
 		t.Fatal(err)
 	}
 	waitFakeHerdR(t, done)
@@ -353,7 +345,6 @@ func TestHandleRetriesExplicitlyUnappliedReport(t *testing.T) {
 }
 
 func TestMuseCurrentLaunchDoesNotTrustIdenticalResumeFromEarlierLaunch(t *testing.T) {
-	handler := handlerWithPersistTiming(10*time.Millisecond, 250*time.Millisecond)
 	// An automatic cold restore can retain the native ID and old command. Its
 	// new captured launch identity must still produce a different exact argv,
 	// then later prompts from that same launch can use the ordinary fast path.
@@ -381,10 +372,10 @@ func TestMuseCurrentLaunchDoesNotTrustIdenticalResumeFromEarlierLaunch(t *testin
 	params := map[string]any{"source": sourceMuseHerdR, "agent": providerMuse, "resume_argv": []any{commandEnv, envRecoveryGeneration + "=" + previousGeneration, "al", providerMuse, resumeVerb, "retained-muse-id"}}
 	writePersistedSession(t, filepath.Dir(path), fakeHerdROptions{workspace: "w1", publicNumber: 1, internalPane: "1"}, params)
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"retained-muse-id"}`
-	if err := handler.handleForRoot(providerMuse, root, strings.NewReader(payload), io.Discard, io.Discard, []string{envRecoveryGeneration + "=spoofed-inbound-value"}); err != nil {
+	if err := testHook().handleForRoot(providerMuse, root, strings.NewReader(payload), io.Discard, io.Discard, []string{envRecoveryGeneration + "=spoofed-inbound-value"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := handler.handleForRoot(providerMuse, root, strings.NewReader(payload), io.Discard, io.Discard, nil); err != nil {
+	if err := testHook().handleForRoot(providerMuse, root, strings.NewReader(payload), io.Discard, io.Discard, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFakeHerdR(t, done)

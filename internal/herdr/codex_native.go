@@ -82,13 +82,6 @@ func codexTitleMatchesHook(title, hookID string) error {
 	return errCodexPaneTitlePending
 }
 
-// codexRunRecords snapshots canonical launch records for live-pane recovery.
-func (h hookHandler) codexRunRecords(root string) (map[string][]string, error) {
-	return h.runRecordPaths(root, func(name string) bool {
-		return strings.HasSuffix(name, launchContextSuffix) && strings.HasPrefix(name, launchContextPrefix)
-	})
-}
-
 func liveCodexLaunchRecords(root string, paths map[string][]string) ([]launchContext, error) {
 	var records []launchContext
 	for _, candidates := range paths {

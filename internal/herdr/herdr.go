@@ -233,7 +233,7 @@ func (h hookHandler) handleCodexRooted(root string, spec providerSpec, in io.Rea
 	if err != nil {
 		return fmt.Errorf("resolve HerdR project root: %w", err)
 	}
-	paths, err := h.codexRunRecords(root)
+	paths, err := h.runRecordPaths(root, isLaunchContextName)
 	if err != nil {
 		return err
 	}
