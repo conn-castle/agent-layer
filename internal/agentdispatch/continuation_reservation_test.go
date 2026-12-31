@@ -33,10 +33,8 @@ func completedConversationForTest(t *testing.T, root string, agent string, provi
 	}
 	session, err := reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
-	mustNoErr(t, os.WriteFile(run.Record.AnswerPath, []byte("initial answer\n"), 0o600))
-	if err := os.WriteFile(run.Record.EventsPath, []byte(`{"type":"complete"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, run.Record.AnswerPath, "initial answer\n", 0o600)
+	writeTestFile(t, run.Record.EventsPath, `{"type":"complete"}`+"\n", 0o600)
 	settleRecord(&run.Record, dispatchStateCompleted, recoveryResumeRequired)
 	run.Record.ProviderSessionID = providerSessionID
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
@@ -80,14 +78,15 @@ func failedConversationForTest(t *testing.T, root, agent, recovery string, exitC
 // recording a dead launcher, as if the calling process were killed.
 func crashDuringWorkerLaunch(t *testing.T, root string, launch func(workerLauncher) error) {
 	t.Helper()
+	const crash = "process died before launching its worker"
 	defer func() {
-		if recover() == nil {
-			t.Fatal("interrupted command did not reach worker launch")
+		if got := recover(); got != crash {
+			t.Fatalf("expected simulated worker launch crash, got %v", got)
 		}
 	}()
 	_ = launch(func(_ string, runID string, _ string) (launchedWorker, error) {
 		mustUpdateRun(t, root, runID, markLauncherDead)
-		panic("process died before launching its worker")
+		panic(crash)
 	})
 }
 
@@ -96,7 +95,6 @@ func reserveContinuationInTest(t *testing.T, root string, handle string) Result 
 	return mustReserve(t, ReserveOptions{Root: root, ContinueHandle: &handle})
 }
 
-// testContinueOpts returns an ordinary continuation of handle.
 func testContinueOpts(root, handle, prompt string, launch workerLauncher) ContinueOptions {
 	return ContinueOptions{
 		Root: root, WorkDir: root, Handle: handle, Prompt: prompt, Env: []string{},
@@ -104,14 +102,12 @@ func testContinueOpts(root, handle, prompt string, launch workerLauncher) Contin
 	}
 }
 
-// testReservedOpts returns the launch of a continuation reservation.
 func testReservedOpts(root, reservation, prompt string, launch workerLauncher) ContinueOptions {
 	opts := testContinueOpts(root, "", prompt, launch)
 	opts.Reservation = &reservation
 	return opts
 }
 
-// testStartOpts returns the launch of a start reservation.
 func testStartOpts(root, reservation, prompt string, launch workerLauncher) StartOptions {
 	return StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Reservation: &reservation, Prompt: prompt, Env: []string{},
@@ -168,7 +164,9 @@ func TestContinuationReservationIdempotentAndConcurrent(t *testing.T) {
 
 	// Only two run directories exist: the initial run and the one pending reservation.
 	entries, err := os.ReadDir(dispatchRunPath(root))
-	mustNoErr(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(entries) != 2 {
 		t.Fatalf("run directory count = %d, want 2", len(entries))
 	}
@@ -411,7 +409,8 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		})
 
 		// Replaying the same reservation never relaunches.
-		requireDispatchExitCode(t, Continue(testReservedOpts(root, reserved.InvocationID, "Retry", refuseWorkerLaunch(t, "replayed interrupted continuation reservation launched a worker"))), ExitReservationAlreadyStarted)
+		retry := testReservedOpts(root, reserved.InvocationID, "Retry", refuseWorkerLaunch(t, "replay launched a worker"))
+		requireDispatchExitCode(t, Continue(retry), ExitReservationAlreadyStarted)
 
 		// Wait reconciles the interrupted invocation to failed and releases the active claim.
 		var waited bytes.Buffer
@@ -446,7 +445,8 @@ func TestContinuationReservationInterruptedMidLaunchResolvesFailedAndStaysContin
 		})
 
 		// Replay never relaunches.
-		requireDispatchExitCode(t, Continue(testReservedOpts(root, reserved.InvocationID, "Retry", refuseWorkerLaunch(t, "replayed interrupted continuation reservation launched a worker"))), ExitReservationAlreadyStarted)
+		retry := testReservedOpts(root, reserved.InvocationID, "Retry", refuseWorkerLaunch(t, "replay launched a worker"))
+		requireDispatchExitCode(t, Continue(retry), ExitReservationAlreadyStarted)
 
 		// Even without calling wait first, reserving a new continuation reconciles the orphan to failed
 		// and lets the conversation continue cleanly.
@@ -496,7 +496,8 @@ func TestContinuationReservationEligibilityCheckedAtReserveAndLaunch(t *testing.
 
 		// Remove the completed answer so the conversation is no longer eligible at launch.
 		mustNoErr(t, os.Remove(firstRun.Record.AnswerPath))
-		requireDispatchExitCode(t, Continue(testReservedOpts(root, reserved.InvocationID, "Should fail eligibility", refuseWorkerLaunch(t, "ineligible continuation launched a worker"))), ExitConfig)
+		opts := testReservedOpts(root, reserved.InvocationID, "Should fail eligibility", refuseWorkerLaunch(t, "ineligible continuation launched a worker"))
+		requireDispatchExitCode(t, Continue(opts), ExitConfig)
 		// Reservation must remain unstarted/reserved because eligibility failed before claim.
 		rec := mustLoadRun(t, root, reserved.InvocationID)
 		if rec.State != dispatchStateReserved || rec.LaunchDigest != "" {
@@ -595,7 +596,9 @@ func TestPendingContinuationReservationProtectedFromRetentionPruning(t *testing.
 	session.LastUsedAt = old
 	mustNoErr(t, persistSession(root, session))
 
-	mustNoErr(t, pruneDispatchEvidence(root, time.Now().UTC(), 24*time.Hour))
+	if err := pruneDispatchEvidence(root, time.Now().UTC(), 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := loadSession(root, session.Name); err != nil {
 		t.Fatalf("retention pruned session with unexpired continuation reservation: %v", err)
 	}
@@ -611,7 +614,9 @@ func TestOptionsAdvertiseContinuationReservationsOnCLIOnly(t *testing.T) {
 		Root: root, Env: []string{"DOCKER_HOST=tcp://docker.example:2375"}, LookPath: alwaysFound,
 		VersionLookup: supportedVersionsLookup,
 	})
-	mustNoErr(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if options.Reservations == nil || !options.Reservations.Start || !options.Reservations.Continue {
 		t.Fatalf("CLI options.Reservations = %#v, want start=true continue=true", options.Reservations)
 	}
@@ -646,16 +651,8 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 		t.Run(tc.agent, func(t *testing.T) {
 			t.Parallel()
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			cfgPath := filepath.Join(root, ".agent-layer", "config.toml")
-			rawCfg, err := os.ReadFile(cfgPath) // #nosec G304 -- test config path.
-			mustNoErr(t, err)
-			enabledCfg := strings.Replace(
-				strings.Replace(string(rawCfg), "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true\nlocal_config_dir = true", 1),
-				"[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true", 1,
-			)
-			if err := os.WriteFile(cfgPath, []byte(enabledCfg), 0o600); err != nil { // #nosec G703 -- test config path.
-				t.Fatal(err)
-			}
+			replaceDispatchConfigText(t, root, "[agents.grok]\nenabled = false", "[agents.grok]\nenabled = true\nlocal_config_dir = true")
+			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
 			providerSessionID := "sess-" + tc.agent + "-1"
 			session, firstRun := completedConversationForTest(t, root, tc.agent, providerSessionID, true)
 			reserved := reserveContinuationInTest(t, root, session.Name)
@@ -687,13 +684,12 @@ func TestContinuationReservationAllFiveHarnessesAndMuseCrashRecovery(t *testing.
 			// Verify Muse recovery baseline accepts an interrupted reserved continuation
 			// reconciled through the real orphan reconciliation path.
 			if tc.agent == AgentMuse {
-				mustUpdateRun(t, root, reserved.InvocationID, func(r *RunRecord) {
+				rec := mustUpdateRun(t, root, reserved.InvocationID, func(r *RunRecord) {
 					r.State = dispatchStatePending
 					r.SupervisorPID = 0
 					r.SupervisorStartIdentity = ""
 					markLauncherDead(r)
 				})
-				rec := mustLoadRun(t, root, reserved.InvocationID)
 				reconciled, err := tryReconcileOrphan(root, rec)
 				mustNoErr(t, err)
 				if reconciled.State != dispatchStateFailed || !reconciled.TerminationConfirmed {
@@ -812,7 +808,9 @@ func TestContinuationReservationIdempotentRetrySurvivesIneligibility(t *testing.
 	// Remove the prior answer file after reserving; a retry of reserve --continue
 	// must still return the existing pending reservation ID instead of stranding
 	// the conversation.
-	mustNoErr(t, os.Remove(firstRun.Record.AnswerPath))
+	if err := os.Remove(firstRun.Record.AnswerPath); err != nil {
+		t.Fatal(err)
+	}
 	retry := reserveContinuationInTest(t, root, session.Name)
 	if retry.InvocationID != reserved.InvocationID {
 		t.Fatalf("retry reserve --continue = %#v, want existing %#v", retry, reserved)
@@ -848,7 +846,9 @@ func TestContinuationReservationMissingRunRecordSelfHeals(t *testing.T) {
 	reserved := reserveContinuationInTest(t, root, session.Name)
 
 	runDir := filepathForRun(root, reserved.InvocationID)
-	mustNoErr(t, os.RemoveAll(runDir))
+	if err := os.RemoveAll(runDir); err != nil {
+		t.Fatal(err)
+	}
 	next := reserveContinuationInTest(t, root, session.Name)
 	if next.InvocationID == reserved.InvocationID || next.State != dispatchStateReserved {
 		t.Fatalf("reserve after deleted pending run dir = %#v", next)
@@ -930,7 +930,9 @@ func TestContinuationSettlementChecksExpiryAfterRunLock(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	mustNoErr(t, <-settled)
+	if err := <-settled; err != nil {
+		t.Fatal(err)
+	}
 	rec, err := loadRunRecord(root, reserved.InvocationID)
 	if err != nil || rec.TerminalReason != terminalReasonReservationExpired {
 		t.Fatalf("waiting for the run lock did not retire the reservation: %#v, %v", rec, err)
@@ -962,7 +964,9 @@ func TestMissingContinuationReservationDoesNotPreventPruning(t *testing.T) {
 	session.LastUsedAt = now.Add(-48 * time.Hour)
 	session.ContinuationReservationID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	mustNoErr(t, persistSession(root, session))
-	mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
+	if err := pruneDispatchEvidence(root, now, 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := loadSession(root, session.Name); !errors.Is(err, errDispatchSessionNotFound) {
 		t.Fatalf("missing reservation prevented pruning: %v", err)
 	}
@@ -980,13 +984,19 @@ func TestUnreadableContinuationReservationPreventsPruningAndSettlement(t *testin
 				session.ContinuationReservationID = "../invalid"
 			} else {
 				path := filepath.Join(filepathForRun(root, reserved.InvocationID), dispatchRunFile)
-				mustNoErr(t, os.Remove(path))
-				mustNoErr(t, os.Symlink("missing-dispatch.json", path))
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("missing-dispatch.json", path); err != nil {
+					t.Fatal(err)
+				}
 			}
 			now := time.Now().UTC()
 			session.LastUsedAt = now.Add(-48 * time.Hour)
 			mustNoErr(t, persistSession(root, session))
-			mustNoErr(t, pruneDispatchEvidence(root, now, 24*time.Hour))
+			if err := pruneDispatchEvidence(root, now, 24*time.Hour); err != nil {
+				t.Fatal(err)
+			}
 			retained, active, unreadable, err := defaultDispatchNamePool().occupancy(root)
 			if err != nil || retained != 0 || active != 0 || unreadable != 1 {
 				t.Fatalf("corrupt reservation occupancy = %d retained, %d active, %d unreadable, %v; want 0, 0, 1, nil", retained, active, unreadable, err)
@@ -1019,7 +1029,9 @@ func TestContinuationReservationRetirementSurvivesPruningBeforeSlotCleanup(t *te
 			reserved := reserveContinuationInTest(t, root, session.Name)
 			retiredAt := time.Now().UTC().Add(time.Hour)
 			session, err := loadSession(root, session.Name)
-			mustNoErr(t, err)
+			if err != nil {
+				t.Fatal(err)
+			}
 			session.LastUsedAt = retiredAt.Add(-48 * time.Hour)
 			mustNoErr(t, persistSession(root, session))
 			dir := filepathForRun(root, reserved.InvocationID)
@@ -1039,12 +1051,16 @@ func TestContinuationReservationRetirementSurvivesPruningBeforeSlotCleanup(t *te
 			if err != nil || !record.TerminationConfirmed {
 				t.Fatalf("retire reservation: %#v, %v", record, err)
 			}
-			mustNoErr(t, pruneDispatchEvidence(root, retiredAt, 24*time.Hour))
+			if err := pruneDispatchEvidence(root, retiredAt, 24*time.Hour); err != nil {
+				t.Fatal(err)
+			}
 			stale, err := loadSession(root, session.Name)
 			if err != nil || stale.ContinuationReservationID != reserved.InvocationID {
 				t.Fatalf("pruned conversation with outstanding retirement: %#v, %v", stale, err)
 			}
-			mustNoErr(t, releaseIfConfirmed(root, record))
+			if err := releaseIfConfirmed(root, record); err != nil {
+				t.Fatal(err)
+			}
 			released, err := loadSession(root, session.Name)
 			if err != nil || released.ContinuationReservationID != "" || !released.LastUsedAt.Equal(*record.TerminationConfirmedAt) {
 				t.Fatalf("release did not use recorded retirement time: %#v, %v", released, err)

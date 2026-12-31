@@ -69,10 +69,10 @@ func TestCancelSettlesReservationExpiry(t *testing.T) {
 			if session.ActiveRunID != "" {
 				t.Fatalf("cancel retained active claim %q", session.ActiveRunID)
 			}
-			requireDispatchExitCode(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Work", Reservation: &reservation.Handle, Env: []string{}, launchWorker: refuseWorkerLaunch(t, "cancelled reservation launched a worker")}), wantCode)
-			requireDispatchExitCode(t, Continue(ContinueOptions{Root: root, Handle: reservation.Handle, Prompt: "More", Env: []string{}, LookPath: alwaysFound}), wantCode)
-			handle := reservation.Handle
-			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &handle}), wantCode)
+			launch := refuseWorkerLaunch(t, "cancelled reservation launched a worker")
+			requireDispatchExitCode(t, Start(testStartOpts(root, reservation.Handle, "Work", launch)), wantCode)
+			requireDispatchExitCode(t, Continue(testContinueOpts(root, reservation.Handle, "More", launch)), wantCode)
+			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &reservation.Handle}), wantCode)
 		})
 	}
 }

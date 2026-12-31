@@ -248,10 +248,14 @@ func mustLoadRun(t *testing.T, root, runID string) RunRecord {
 }
 
 // mustUpdateRun applies one evidence change to a run, bypassing its lifecycle.
-func mustUpdateRun(t *testing.T, root, runID string, change func(*RunRecord)) {
+func mustUpdateRun(t *testing.T, root, runID string, change func(*RunRecord)) RunRecord {
 	t.Helper()
-	_, err := updateRunEvidence(filepathForRun(root, runID), func(r *RunRecord) error { change(r); return nil })
+	updated, err := updateRunEvidence(filepathForRun(root, runID), func(r *RunRecord) error {
+		change(r)
+		return nil
+	})
 	mustNoErr(t, err)
+	return updated
 }
 
 // settleRecord ends an invocation with confirmed termination before launch.

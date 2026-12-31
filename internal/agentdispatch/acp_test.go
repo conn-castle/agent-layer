@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -275,6 +276,7 @@ type acpFakeServer struct {
 	afterSession func()         // runs once session/new is answered
 	prompt       func(id json.RawMessage)
 
+	t                    *testing.T
 	methods              []string // every request received, in order
 	requests             *json.Decoder
 	stdout, clientStdout *os.File
@@ -282,7 +284,9 @@ type acpFakeServer struct {
 
 func (s *acpFakeServer) send(frame map[string]any) {
 	frame["jsonrpc"] = "2.0"
-	_ = json.NewEncoder(s.stdout).Encode(frame)
+	if err := json.NewEncoder(s.stdout).Encode(frame); err != nil {
+		s.t.Errorf("write ACP frame: %v", err)
+	}
 }
 
 func (s *acpFakeServer) respond(id json.RawMessage, result map[string]any) {
@@ -304,17 +308,17 @@ func (s *acpFakeServer) chunk(text string) {
 // request sends the client a request and returns its reply.
 func (s *acpFakeServer) request(id any, method string, params map[string]any) (reply acpJSONRPCMessage) {
 	s.send(map[string]any{"id": id, "method": method, "params": params})
-	_ = s.requests.Decode(&reply)
+	if err := s.requests.Decode(&reply); err != nil {
+		s.t.Errorf("read %s reply: %v", method, err)
+	}
 	return reply
 }
 
-// askPermission offers option ID and kind pairs and returns the client's result.
-func (s *acpFakeServer) askPermission(id any, tool map[string]any, options ...[2]string) string {
-	var offered []map[string]any
-	for _, option := range options {
-		offered = append(offered, map[string]any{"optionId": option[0], "kind": option[1]})
-	}
-	return string(s.request(id, acpMethodRequestPerm, map[string]any{"sessionId": runtimeSessionID, "toolCall": tool, "options": offered}).Result)
+func (s *acpFakeServer) askPermission(id any, tool map[string]any, options []map[string]string) string {
+	reply := s.request(id, acpMethodRequestPerm, map[string]any{
+		"sessionId": runtimeSessionID, "toolCall": tool, "options": options,
+	})
+	return string(reply.Result)
 }
 
 func (s *acpFakeServer) serve() {
@@ -338,6 +342,9 @@ func (s *acpFakeServer) serve() {
 			}
 		case acpMethodSessionPrompt:
 			s.prompt(msg.ID)
+		default:
+			s.t.Errorf("unexpected ACP request %q", msg.Method)
+			return
 		}
 	}
 }
@@ -349,7 +356,8 @@ func (s *acpFakeServer) dispatch(t *testing.T, run *dispatchRun, command provide
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW, err := os.Pipe()
 	mustNoErr(t, err)
-	s.requests, s.stdout, s.clientStdout = json.NewDecoder(stdinR), stdoutW, stdoutR
+	s.t, s.requests = t, json.NewDecoder(stdinR)
+	s.stdout, s.clientStdout = stdoutW, stdoutR
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -405,7 +413,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 			server.update(map[string]any{"sessionUpdate": "tool_call"})
 			permOutcome = server.askPermission(99,
 				map[string]any{"kind": "other", "title": "wf__run", "rawInput": map[string]any{"variant": "UseTool", "tool_name": "wf__run"}},
-				[2]string{"allow-once", "allow_once"}, [2]string{"reject-once", "reject_once"})
+				[]map[string]string{{"optionId": "allow-once", "kind": "allow_once"}, {"optionId": "reject-once", "kind": "reject_once"}})
 			server.chunk("hello from grok acp")
 			server.respond(id, map[string]any{
 				"stopReason": "end_turn",
@@ -450,12 +458,8 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		writeTestHandshake(t, rtDir, "broken", map[string]any{
 			"server": "broken", "ready": false, "failed": true, "error": "server exited before completing startup handshake",
 		})
-		promptCalled := false
 		server := &acpFakeServer{}
-		server.prompt = func(id json.RawMessage) {
-			promptCalled = true
-			server.endTurn(id)
-		}
+		server.prompt = server.endTurn
 		_, err = server.dispatch(t, run, providerCommand{
 			Provider: AgentAntigravity, SessionMCPServers: []string{"broken"},
 			ACP: &acpLaunchConfig{ApprovalsMode: config.ApprovalModeYOLO, SessionMCPServers: []string{"broken"}},
@@ -463,7 +467,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		if err == nil || !strings.Contains(err.Error(), "broken") {
 			t.Fatalf("expected fail-closed handshake error for broken server, got %v", err)
 		}
-		if promptCalled {
+		if slices.Contains(server.methods, acpMethodSessionPrompt) {
 			t.Fatal("session/prompt was called despite failed session MCP handshake")
 		}
 	})
@@ -475,7 +479,7 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 		server.prompt = func(id json.RawMessage) {
 			permReply = server.askPermission("p1",
 				map[string]any{"kind": "execute", "name": "run_command", "args": map[string]any{"CommandLine": "rm -rf /"}},
-				[2]string{"allow", "allow_once"}, [2]string{"deny", "reject_once"})
+				[]map[string]string{{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}})
 			server.chunk("denied")
 			server.endTurn(id)
 		}
@@ -620,7 +624,7 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 				"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "mcp_wf_ping", "kind": "other",
 				"content": []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": "calling"}}},
 			})
-			permReply = server.askPermission(55, map[string]any{"toolCallId": "tc-1"}, [2]string{"once", "allow_once"})
+			permReply = server.askPermission(55, map[string]any{"toolCallId": "tc-1"}, []map[string]string{{"optionId": "once", "kind": "allow_once"}})
 			server.chunk("merged ok")
 			server.endTurn(id)
 		}
@@ -639,7 +643,8 @@ func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 		run, command := attached(t)
 		server := &acpFakeServer{}
 		server.prompt = func(id json.RawMessage) {
-			server.askPermission(56, map[string]any{"kind": "other", "name": "mcp_wf_ping"}, [2]string{"always", "allow_always"})
+			server.askPermission(56, map[string]any{"kind": "other", "name": "mcp_wf_ping"},
+				[]map[string]string{{"optionId": "always", "kind": "allow_always"}})
 			server.chunk("completed anyway")
 			server.endTurn(id)
 		}

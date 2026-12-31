@@ -459,22 +459,17 @@ func TestCompletedEmptyAnswerPathIsRetrievalFailure(t *testing.T) {
 // holdLockInBackground returns once lock is held and releases it at cleanup.
 func holdLockInBackground(t *testing.T, lock func(hold func() error) error) {
 	t.Helper()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan struct{})
+	// Report acquisition (or its error) first, then the result after release.
+	status := make(chan error)
 	go func() {
-		defer close(done)
-		_ = lock(func() error {
-			close(started)
-			<-release
+		status <- lock(func() error {
+			status <- nil
+			<-t.Context().Done()
 			return nil
 		})
 	}()
-	t.Cleanup(func() {
-		close(release)
-		<-done
-	})
-	<-started
+	mustNoErr(t, <-status)
+	t.Cleanup(func() { mustNoErr(t, <-status) })
 }
 
 func TestWaitRespectsTimeoutWhileRunLockHeld(t *testing.T) {

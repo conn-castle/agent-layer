@@ -36,7 +36,7 @@ func markInvocationTerminalConfirmed(t *testing.T, root string, runID string, ha
 			t.Fatalf("write answer for %s: %v", runID, err)
 		}
 	}
-	updated, err := updateRunEvidence(dir, func(r *RunRecord) error {
+	updated := mustUpdateRun(t, root, runID, func(r *RunRecord) {
 		recovery := recoveryRetrySafe
 		if providerSessionID != "" {
 			recovery = recoveryResumeRequired
@@ -47,11 +47,7 @@ func markInvocationTerminalConfirmed(t *testing.T, root string, runID string, ha
 			r.TerminalReason = "synthetic " + state
 			r.TerminalExitCode = ExitTargetFailure
 		}
-		return nil
 	})
-	if err != nil {
-		t.Fatalf("update run %s: %v", runID, err)
-	}
 	if providerSessionID != "" {
 		if _, err := persistOwnedSession(root, handle, runID, func(s *Session) {
 			s.ProviderSessionID = providerSessionID
@@ -106,9 +102,13 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 			t.Fatalf("uncapped session.MaxDepth = %d, want 0", session.MaxDepth)
 		}
 		path, err := sessionPath(root, res.Handle)
-		mustNoErr(t, err)
+		if err != nil {
+			t.Fatal(err)
+		}
 		raw, err := os.ReadFile(path) // #nosec G304 -- test-owned fixture session.
-		mustNoErr(t, err)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if strings.Contains(string(raw), "max_depth") {
 			t.Fatalf("uncapped session.json unexpectedly persisted max_depth: %s", raw)
 		}
@@ -117,7 +117,9 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 			t.Fatalf("uncapped workerRequest depth/maxDepth = %d/%d, want 1/0", req.Depth, req.MaxDepth)
 		}
 		project, err := loadWorkerProject(root)
-		mustNoErr(t, err)
+		if err != nil {
+			t.Fatal(err)
+		}
 		runRecord := mustLoadRun(t, root, res.InvocationID)
 		childEnv := dispatchEnvironment([]string{"KEEP=1"}, project, &dispatchRun{Record: runRecord, Dir: filepathForRun(root, res.InvocationID)}, req.Depth, req.MaxDepth)
 		if value, ok := clients.GetEnv(childEnv, clients.EnvDispatchMaxDepth); ok {
@@ -196,10 +198,17 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 		logPath := filepath.Join(t.TempDir(), "codex.log")
 		writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"codex ok"}\n'`)
 		project, err := loadWorkerProject(root)
-		mustNoErr(t, err)
-		run := newSkillTestRun(t, root, AgentCodex, dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+		if err != nil {
+			t.Fatal(err)
+		}
 		session, err := reserveSession(root, run, testDispatchSessionRetention)
-		mustNoErr(t, err)
+		if err != nil {
+			t.Fatal(err)
+		}
 		session.MaxDepth = 1
 		mustNoErr(t, persistSession(root, session))
 		target, ok := lookupTarget(AgentCodex)
@@ -281,11 +290,10 @@ func TestMaxDepthRejectsMalformedInheritedEnv(t *testing.T) {
 				"continue": Continue(ContinueOptions{Root: root, Handle: "tiny-round-relay", Prompt: "Review", Env: env}),
 				"cancel":   Cancel(CancelRequest{Root: root, Handle: "tiny-round-relay", Env: env}),
 			} {
-				t.Run(name, func(t *testing.T) {
-					if exitErr := requireDispatchExitError(t, err, ExitNested); !strings.Contains(exitErr.Error(), clients.EnvDispatchMaxDepth) {
-						t.Fatalf("error %q did not name %s", exitErr.Error(), clients.EnvDispatchMaxDepth)
-					}
-				})
+				exitErr := requireDispatchExitError(t, err, ExitNested)
+				if !strings.Contains(exitErr.Error(), clients.EnvDispatchMaxDepth) {
+					t.Fatalf("%s error %q did not name %s", name, exitErr.Error(), clients.EnvDispatchMaxDepth)
+				}
 			}
 		})
 	}
@@ -547,8 +555,11 @@ func TestClaimChecksTightenedSessionCapUnderLock(t *testing.T) {
 	markInvocationTerminalConfirmed(t, root, startRes.InvocationID, startRes.Handle, dispatchStateCompleted, "provider-session-lock-cap")
 
 	// Ordinary claimConversationWithMaxDepth rejects a depth-2 caller against session.MaxDepth=2 without mutating active claim.
-	candidateRun := newSkillTestRun(t, root, AgentCodex, dispatchModeResume)
-	_, err := claimConversationWithMaxDepth(root, startRes.Handle, candidateRun.Record.ID, startRes.InvocationID, 2, 0)
+	candidateRun, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeResume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = claimConversationWithMaxDepth(root, startRes.Handle, candidateRun.Record.ID, startRes.InvocationID, 2, 0)
 	requireDispatchExitCode(t, err, ExitNested)
 	session := mustLoadSession(t, root, startRes.Handle)
 	if session.ActiveRunID != "" || session.RunID != startRes.InvocationID {

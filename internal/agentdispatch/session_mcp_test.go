@@ -103,32 +103,28 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 
 			build := func(agent string, env []string) (*dispatchRun, providerCommand) {
 				t.Helper()
-				target, _ := lookupTarget(agent)
 				run := newSkillTestRun(t, root, agent, dispatchMode)
-				cmd, err := buildProviderCommandForSession(target, project, root, env, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, run, io.Discard)
-				if err != nil {
-					t.Fatalf("%s %s/%s: %v", agent, mode, dispatchMode, err)
-				}
-				return run, cmd
+				return run, buildSkillCmd(t, agent, project, root, env, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, run)
 			}
 			// Session servers must be sorted -c overrides whose value contains every want.
 			checkOverrides := func(agent, prefix string, args []string, wants ...string) {
 				t.Helper()
-				find := func(server string) int {
-					return slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, prefix+server+"=") })
-				}
-				alpha, beta := find("alpha-srv"), find("beta-srv")
-				if alpha < 1 || beta < 1 || args[alpha-1] != "-c" || args[beta-1] != "-c" {
-					t.Errorf("%s %s/%s missing session MCP -c flags in %v", agent, mode, dispatchMode, args)
-					return
-				}
-				if alpha > beta {
-					t.Errorf("%s %s/%s session MCP args not sorted deterministically: %v", agent, mode, dispatchMode, args)
-				}
-				for _, want := range wants {
-					if !strings.Contains(args[alpha], want) {
-						t.Errorf("%s %s/%s missing %s in %s", agent, mode, dispatchMode, want, args[alpha])
+				alpha, beta := -1, -1
+				for i := 0; i+1 < len(args); i++ {
+					if args[i] != "-c" {
+						continue
 					}
+					arg := args[i+1]
+					if strings.HasPrefix(arg, prefix+"alpha-srv=") {
+						alpha = i
+						requireAll(t, agent+" "+mode+"/"+dispatchMode, func(want string) bool { return strings.Contains(arg, want) }, arg, wants...)
+					}
+					if strings.HasPrefix(arg, prefix+"beta-srv=") {
+						beta = i
+					}
+				}
+				if alpha < 0 || beta <= alpha {
+					t.Errorf("%s %s/%s missing or unsorted session MCP -c flags in %v", agent, mode, dispatchMode, args)
 				}
 			}
 
@@ -299,16 +295,9 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}
 
 	// 3. Starting the reservation with a valid supported agent persists SessionMCPServers.
-	var startOut bytes.Buffer
-	err = Start(StartOptions{
-		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "First turn",
-		Reservation: &reservation.Handle, MCPConfigs: []string{mcpCfg},
-		Stdout: &startOut, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: captureWorker(t, nil),
-	})
-	if err != nil {
-		t.Fatalf("reserved Start with --mcp-config: %v", err)
-	}
+	start := testStartOpts(root, reservation.Handle, "First turn", captureWorker(t, nil))
+	start.MCPConfigs = []string{mcpCfg}
+	mustStart(t, start)
 	session := mustLoadSession(t, root, reservation.Handle)
 	if err := hydrateSessionMCPServers(root, &session); err != nil {
 		t.Fatal(err)
@@ -320,19 +309,12 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 
 	// 4. Mark invocation failed (with provider session ID + confirmed termination) and Continue:
 	// session servers must remain attached and be re-validated on Continue.
-	failRun := func(runID string) {
-		t.Helper()
-		mustUpdateRun(t, root, runID, func(r *RunRecord) {
-			now := time.Now().UTC()
-			r.State = dispatchStateFailed
-			r.CompletedAt = &now
-			r.TerminalReason = "simulated failure"
-			r.TerminalExitCode = ExitTargetFailure
-			r.ProviderSessionID = runtimeSessionID
-			r.LaunchFenced = true
-			r.TerminationConfirmed = true
-			r.TerminationConfirmedAt = &now
-		})
+	failRun := func(r *RunRecord) {
+		now := time.Now().UTC()
+		r.State, r.CompletedAt = dispatchStateFailed, &now
+		r.TerminalReason, r.TerminalExitCode = "simulated failure", ExitTargetFailure
+		r.ProviderSessionID = runtimeSessionID
+		r.LaunchFenced, r.TerminationConfirmed, r.TerminationConfirmedAt = true, true, &now
 	}
 	session.ProviderSessionID = runtimeSessionID
 	session.State = sessionStateDurable
@@ -341,13 +323,10 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	sessionMCPID := session.SessionMCPID
 	session.SessionMCPID = "" // Saving the mapping again must reuse its published ID.
 	mustNoErr(t, persistSession(root, session))
-	failRun(reservation.InvocationID)
+	mustUpdateRun(t, root, reservation.InvocationID, failRun)
 
-	contRes := mustContinue(t, ContinueOptions{
-		Root: root, WorkDir: root, Handle: reservation.Handle, Prompt: "Retry turn",
-		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: captureWorker(t, nil),
-	})
+	cont := testContinueOpts(root, reservation.Handle, "Retry turn", captureWorker(t, nil))
+	contRes := mustContinue(t, cont)
 	afterContinue := mustLoadSession(t, root, reservation.Handle)
 	if err := hydrateSessionMCPServers(root, &afterContinue); err != nil {
 		t.Fatal(err)
@@ -370,15 +349,10 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 		t.Fatalf("pruneDispatchEvidence failed after missing private spec: %v", err)
 	}
 	// Mark the continued run terminal so Continue reaches hydrateSessionMCPServers and fails closed.
-	failRun(contRes.InvocationID)
-	if err := releaseConversation(root, RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: contRes.InvocationID}, Name: reservation.Handle}); err != nil {
-		t.Fatal(err)
-	}
-	if err := Continue(ContinueOptions{
-		Root: root, WorkDir: root, Handle: reservation.Handle, Prompt: "Should fail closed",
-		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
-		launchWorker: captureWorker(t, nil),
-	}); err == nil {
+	failed := mustUpdateRun(t, root, contRes.InvocationID, failRun)
+	mustNoErr(t, releaseConversation(root, failed))
+	cont.Prompt = "Should fail closed"
+	if err := Continue(cont); err == nil {
 		t.Fatal("Continue succeeded despite missing private session MCP spec")
 	}
 

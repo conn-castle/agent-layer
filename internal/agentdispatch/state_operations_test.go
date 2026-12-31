@@ -619,71 +619,58 @@ func TestConfiguredRetentionPrunesConfirmedTerminalEvidenceEarlierThanThirtyDays
 
 func TestReserveSessionReportsClassifiedExhaustion(t *testing.T) {
 	t.Parallel()
-	now := time.Now().UTC()
-	occupy := func(t *testing.T, root, name, activeRunID string) {
-		mustNoErr(t, persistSession(root, Session{
-			Name: name, Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: now, LastUsedAt: now,
-			RunID: activeRunID, ActiveRunID: activeRunID, ActiveClaimKnown: activeRunID != "",
-		}))
-		if activeRunID == "" {
-			return
-		}
-		runDir := filepath.Join(dispatchRunPath(root), activeRunID)
-		mustNoErr(t, os.MkdirAll(runDir, 0o700))
-		mustNoErr(t, writeJSONAtomic(filepath.Join(runDir, dispatchRunFile), RunRecord{RunEvidence: dispatchcontract.RunEvidence{ID: activeRunID, State: dispatchStateRunning}, RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: ownedprocess.StartIdentity(os.Getpid())}))
-	}
 	unreadable := []string{"0 retained conversations", "0 active executions", "1 unreadable occupants", "1-name pool", "repair unreadable occupants"}
 	for _, tc := range []struct {
-		name  string
-		pool  *dispatchNamePool
-		setup func(t *testing.T, root string)
-		want  []string
-		// Shortening retention only helps when a retained conversation holds a name.
-		suggestsRetention bool
+		name     string
+		want     []string
+		retained bool
 	}{
-		{
-			"active and retained", &dispatchNamePool{sizes: []string{"a", "b"}, shapes: []string{"x"}, electrical: []string{"y"}},
-			func(t *testing.T, root string) {
-				occupy(t, root, "a-x-y", runtimeSessionID)
-				occupy(t, root, "b-x-y", "")
-			},
-			[]string{"1 retained conversations", "1 active executions", "2-name pool", "wait for or reconcile active executions"}, true,
-		},
-		{
-			"active only", singleNamePool(),
-			func(t *testing.T, root string) { occupy(t, root, "x-y-z", runtimeSessionID) },
-			[]string{"0 retained conversations", "1 active executions", "1-name pool", "wait for or reconcile active executions"}, false,
-		},
-		{
-			"unreadable mapping", singleNamePool(),
-			func(t *testing.T, root string) {
-				mustNoErr(t, os.MkdirAll(dispatchStatePath(root), 0o700))
-				mustNoErr(t, os.WriteFile(filepath.Join(dispatchStatePath(root), "x-y-z.json"), []byte("not-json"), 0o600))
-			},
-			unreadable, false,
-		},
-		{
-			"directory at mapping path", singleNamePool(),
-			func(t *testing.T, root string) {
-				mustNoErr(t, os.MkdirAll(filepath.Join(dispatchStatePath(root), "x-y-z.json"), 0o700))
-			},
-			unreadable, false,
-		},
+		{"active and retained", []string{"1 retained conversations", "1 active executions", "2-name pool", "wait for or reconcile active executions"}, true},
+		{"active only", []string{"0 retained conversations", "1 active executions", "1-name pool", "wait for or reconcile active executions"}, false},
+		{"unreadable mapping", unreadable, false},
+		{"directory at mapping path", unreadable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			tc.setup(t, root)
+			pool := singleNamePool()
+			mapping := filepath.Join(dispatchStatePath(root), "x-y-z.json")
+			switch tc.name {
+			case "unreadable mapping":
+				writeTestFile(t, mapping, "not-json", 0o600)
+			case "directory at mapping path":
+				mustNoErr(t, os.MkdirAll(mapping, 0o700))
+			case "active only", "active and retained":
+				now := time.Now().UTC()
+				session := Session{
+					Agent: AgentCodex, State: sessionStateDurable, ProviderSessionID: runtimeSessionID, CreatedAt: now, LastUsedAt: now,
+				}
+				if tc.retained {
+					pool.sizes = append(pool.sizes, "b")
+					session.Name = "b-y-z"
+					mustNoErr(t, persistSession(root, session))
+				}
+				session.Name = "x-y-z"
+				session.RunID, session.ActiveRunID, session.ActiveClaimKnown = runtimeSessionID, runtimeSessionID, true
+				mustNoErr(t, persistSession(root, session))
+				dir := filepathForRun(root, runtimeSessionID)
+				mustNoErr(t, os.MkdirAll(dir, 0o700))
+				mustNoErr(t, writeJSONAtomic(filepath.Join(dir, dispatchRunFile), RunRecord{
+					RunEvidence:   dispatchcontract.RunEvidence{ID: runtimeSessionID, State: dispatchStateRunning},
+					RecoveryState: recoveryAcceptanceUnknown, PID: os.Getpid(), ProcessStartIdentity: ownedprocess.StartIdentity(os.Getpid()),
+				}))
+			}
 			run := newSkillTestRun(t, root, AgentCodex, dispatchModeFresh)
-			_, err := tc.pool.reserveSession(root, run, testDispatchSessionRetention, 0)
+			_, err := pool.reserveSession(root, run, testDispatchSessionRetention, 0)
 			requireDispatchExitCode(t, err, ExitConfig)
 			for _, want := range append([]string{"could not allocate a unique dispatch name"}, tc.want...) {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("exhaustion error %q missing %q", err, want)
 				}
 			}
-			if got := strings.Contains(err.Error(), config.DispatchSessionRetentionDaysFieldKey); got != tc.suggestsRetention {
-				t.Fatalf("exhaustion error suggests shortening retention = %t, want %t: %q", got, tc.suggestsRetention, err)
+			// Shortening retention only helps when a retained conversation holds a name.
+			if got := strings.Contains(err.Error(), config.DispatchSessionRetentionDaysFieldKey); got != tc.retained {
+				t.Fatalf("exhaustion error suggests shortening retention = %t, want %t: %q", got, tc.retained, err)
 			}
 		})
 	}
