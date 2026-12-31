@@ -2,9 +2,10 @@ package vscodesettings
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRenderVSCodeSettingsIgnoresMarkerExamples(t *testing.T) {
@@ -159,26 +160,22 @@ func TestStripUTF8BOM(t *testing.T) {
 
 func TestFindJSONCRootBounds(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, content, wantErr string }{
-		{name: "missing root object", content: "// comment\n", wantErr: "missing root object"},
-		{name: "unterminated root object", content: "{\n  \"a\": 1\n", wantErr: "root object: "},
-		{name: "isolated closing braces", content: "}}}", wantErr: "before root object"},
-		{name: "nested braces", content: "{\n  \"nested\": {\n    \"inner\": {}\n  }\n}\n"},
-		{name: "comments and strings", content: "// leading comment\n{\n  \"value\": \"brace { inside } and escaped \\\"quote\\\" \\\\\",\n  /* block { comment } */\n  \"nested\": {\"inner\": \"x\"}\n}\n"},
+	for _, tc := range []struct{ content, wantErr string }{
+		{"// comment\n", "missing root object"},
+		{"{\n  \"a\": 1\n", "root object: unterminated value"},
+		{"}}}", "before root object"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			start, end, err := findJSONCRootBounds(tc.content, jsoncStrict)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error = %v, want %q", err, tc.wantErr)
-				}
-				return
-			}
-			wantStart, wantEnd := strings.Index(tc.content, "{"), strings.LastIndex(tc.content, "}")
-			if err != nil || start != wantStart || end != wantEnd {
-				t.Fatalf("bounds = %d-%d, err = %v, want %d-%d", start, end, err, wantStart, wantEnd)
-			}
-		})
+		_, _, err := findJSONCRootBounds(tc.content, jsoncStrict)
+		require.ErrorContains(t, err, tc.wantErr, tc.content)
+	}
+	for _, content := range []string{
+		"{\n  \"nested\": {\n    \"inner\": {}\n  }\n}\n",
+		"// leading comment\n{\n  \"value\": \"brace { inside } and escaped \\\"quote\\\" \\\\\",\n  /* block { comment } */\n  \"nested\": {\"inner\": \"x\"}\n}\n",
+	} {
+		start, end, err := findJSONCRootBounds(content, jsoncStrict)
+		require.NoError(t, err)
+		require.Equal(t, strings.IndexByte(content, '{'), start)
+		require.Equal(t, strings.LastIndexByte(content, '}'), end)
 	}
 }
 
@@ -276,38 +273,32 @@ func TestFindVSCodeManagedBlockNotFound(t *testing.T) {
 	}
 }
 
+const (
+	testBlockHeader = "  // >>> agent-layer\n" +
+		"  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n" +
+		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
+		"  //\n"
+	testManagedGit = "  \"chat.tools.terminal.autoApprove\": {\n" +
+		"    \"/^git(\\\\b.*)?$/\": true\n" +
+		"  }"
+)
+
 func TestBuildVSCodeManagedBlock(t *testing.T) {
 	t.Parallel()
+	settings := Settings{ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true}}
 	for _, tc := range []struct {
-		name          string
-		settings      Settings
-		indentUnit    string
-		trailingComma bool
-		wantManaged   []string
+		settings Settings
+		indent   string
+		comma    bool
+		body     string
 	}{
-		{
-			name:          "trailing comma",
-			settings:      Settings{ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true}},
-			indentUnit:    "  ",
-			trailingComma: true,
-			wantManaged:   []string{`  "chat.tools.terminal.autoApprove": {`, `    "/^git(\\b.*)?$/": true`, "  },"},
-		},
-		{name: "empty settings"},
+		{settings, "  ", true, testManagedGit + ",\n"},
+		{Settings{}, "", false, ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			block, err := buildVSCodeManagedBlock(tc.settings, "  ", tc.indentUnit, tc.trailingComma)
-			if err != nil {
-				t.Fatalf("buildVSCodeManagedBlock error: %v", err)
-			}
-			want := []string{"  // >>> agent-layer"}
-			for _, line := range vscodeSettingsManagedHeader {
-				want = append(want, "  "+line)
-			}
-			want = append(append(want, tc.wantManaged...), "  // <<< agent-layer")
-			if !slices.Equal(block, want) {
-				t.Fatalf("block = %q, want %q", block, want)
-			}
-		})
+		block, err := buildVSCodeManagedBlock(tc.settings, "  ", tc.indent, tc.comma)
+		require.NoError(t, err)
+		want := testBlockHeader + tc.body + "  // <<< agent-layer"
+		require.Equal(t, strings.Split(want, "\n"), block)
 	}
 }
 
@@ -321,43 +312,39 @@ func TestInsertVSCodeManagedBlock(t *testing.T) {
 	}{
 		{name: "invalid start line", line: "{", row: -1, want: []string{"{"}},
 		{name: "column past end of line", line: "{", col: 10, want: []string{"{", start, end}},
-		{name: "preserves content after column", line: "{\"editor.tabSize\": 2}", want: []string{"{", start, end, "\"editor.tabSize\": 2}"}},
+		{name: "preserves content after column", line: `{"editor.tabSize": 2}`, want: []string{"{", start, end, `"editor.tabSize": 2}`}},
 		{name: "empty start line", line: "", want: []string{""}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := insertVSCodeManagedBlock([]string{tc.line}, tc.row, tc.col, []string{start, end}); !slices.Equal(got, tc.want) {
-				t.Fatalf("lines = %q, want %q", got, tc.want)
-			}
-		})
+		got := insertVSCodeManagedBlock([]string{tc.line}, tc.row, tc.col, []string{start, end})
+		require.Equal(t, tc.want, got, tc.name)
 	}
 }
 
 func TestMergeEdgeCases(t *testing.T) {
 	t.Parallel()
-	settings := Settings{ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true}}
-	for _, tc := range []struct {
-		name, existing string
-		settings       Settings
-		want, wantErr  string
-	}{
-		{name: "content before root", existing: "garbage { \"editor.tabSize\": 2 }", wantErr: "before root object"},
-		{name: "content after root", existing: "{ \"editor.tabSize\": 2 } garbage", wantErr: "after root object"},
-		{name: "managed block gets comma before user content", existing: "{\n  \"editor.tabSize\": 2\n}\n", settings: settings, want: "},\n  // <<< agent-layer\n  \"editor.tabSize\": 2\n}\n"},
-		{name: "adds trailing newline", existing: "{}", want: "// <<< agent-layer\n}\n"},
-		{name: "existing block without indent", existing: "{\n// >>> agent-layer\n// <<< agent-layer\n}\n", settings: settings, want: "// >>> agent-layer\n"},
+	for _, tc := range []struct{ existing, wantErr string }{
+		{`garbage { "editor.tabSize": 2 }`, "before root object"},
+		{`{ "editor.tabSize": 2 } garbage`, "after root object"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			updated, err := Merge(tc.existing, tc.settings)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error = %v, want %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil || !strings.Contains(updated, tc.want) || !strings.HasSuffix(updated, "\n") {
-				t.Fatalf("Merge = %q, err = %v, want content %q", updated, err, tc.want)
-			}
-		})
+		_, err := Merge(tc.existing, Settings{})
+		require.ErrorContains(t, err, tc.wantErr)
+	}
+
+	settings := Settings{ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true}}
+	const start = "{\n" + testBlockHeader
+	const end = "  // <<< agent-layer\n}\n"
+	for _, tc := range []struct {
+		existing string
+		settings Settings
+		want     string
+	}{
+		{"{\n  \"editor.tabSize\": 2\n}\n", settings, start + testManagedGit + ",\n  // <<< agent-layer\n  \"editor.tabSize\": 2\n}\n"},
+		{"{}", Settings{}, start + end},
+		{"{\n// >>> agent-layer\n// <<< agent-layer\n}\n", settings, start + testManagedGit + "\n" + end},
+	} {
+		updated, err := Merge(tc.existing, tc.settings)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, updated, tc.existing)
 	}
 }
 
@@ -368,19 +355,16 @@ func TestDetectVSCodeIndent(t *testing.T) {
 		start, end    int
 		want          string
 	}{
-		{name: "skips line comment", content: "{\n  // comment\n  \"editor.tabSize\": 2\n}", end: 3, want: "  "},
-		{name: "skips block comment", content: "{\n  /* block comment\n   * continuation\n   */\n  \"key\": \"value\"\n}", end: 5, want: "  "},
+		{name: "skips line comment", content: "{\n\t// comment\n  \"editor.tabSize\": 2\n}", end: 3, want: "  "},
+		{name: "skips block comment", content: "{\n\t/* block comment\n   * continuation\n   */\n  \"key\": \"value\"\n}", end: 5, want: "  "},
 		{name: "clamps out-of-range lines", content: "{\n\t\"editor.tabSize\": 2\n}", start: -5, end: 99, want: "\t"},
 		{name: "comment and continuation only", content: "{\n  // comment\n  * continuation\n}", end: 3},
 		{name: "bare comment markers only", content: "{\n  //\n  /*\n  *\n}", end: 4},
 		{name: "blank lines only", content: "{\n\n\n}", end: 3},
 		{name: "empty file", content: ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := detectVSCodeIndent(strings.Split(tc.content, "\n"), tc.start, tc.end); got != tc.want {
-				t.Fatalf("indent = %q, want %q", got, tc.want)
-			}
-		})
+		got := detectVSCodeIndent(strings.Split(tc.content, "\n"), tc.start, tc.end)
+		require.Equal(t, tc.want, got, tc.name)
 	}
 }
 
@@ -389,13 +373,7 @@ func TestRenderVSCodeSettingsContentMovesUserSettingsOutOfManagedBlock(t *testin
 	settings := Settings{
 		ChatToolsTerminalAutoApprove: map[string]bool{"/^git(\\b.*)?$/": true},
 	}
-	header := "  // >>> agent-layer\n" +
-		"  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n" +
-		"  // and .agent-layer/commands.allow, then re-run `al sync`.\n" +
-		"  //\n"
-	managed := "  \"chat.tools.terminal.autoApprove\": {\n" +
-		"    \"/^git(\\\\b.*)?$/\": true\n" +
-		"  }"
+	header, managed := testBlockHeader, testManagedGit
 
 	tests := []struct {
 		name     string

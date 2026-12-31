@@ -178,11 +178,10 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 	return deps.Handoff(executableName, path, argv, env, false)
 }
 
-// ConfigureEnvironmentForWorkspace applies the Grok environment rules shared by
-// interactive launching, headless Agent Dispatch, and al vscode. Repo-local
-// GROK_HOME is anchored to configRoot (main checkout) when local_config_dir is
-// true, while worktree overrides are redirected and stale repo-local homes are
-// cleared when local_config_dir is false.
+// ConfigureEnvironmentForWorkspace applies Grok environment rules with
+// repo-local GROK_HOME anchored to configRoot (main checkout) when
+// local_config_dir is true, while redirecting worktree overrides and clearing
+// stale repo-local homes when local_config_dir is false.
 // Callers should follow with EnsureSelectedHome so .grok-config is created or
 // tightened to 0700 only when selected.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
@@ -196,8 +195,6 @@ func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []st
 
 // ClearStaleHomeForWorkspace removes inherited GROK_HOME matching either
 // configRoot or workspaceRoot and makes other relative overrides absolute.
-// Bare-name spellings fall back to .grok-config under the project root only when
-// the caller-relative entry is absent.
 func ClearStaleHomeForWorkspace(configRoot, workspaceRoot string, env []string) []string {
 	return clients.ClearStaleHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName)
 }

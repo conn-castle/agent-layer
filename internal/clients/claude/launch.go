@@ -108,11 +108,10 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 	return deps.Handoff(executableName, path, argv, env, cleanupSettings != nil)
 }
 
-// ConfigureEnvironmentForWorkspace applies the Claude environment rules shared
-// by interactive launching and headless Agent Dispatch. Repo-local homes are
-// anchored to configRoot (main checkout) while relative shorthand and stale home
-// guards resolve against workspaceRoot. warning receives a conflict message when
-// a caller supplied a non-repository config directory.
+// ConfigureEnvironmentForWorkspace applies Claude environment rules with
+// repo-local homes anchored to configRoot (main checkout) while resolving
+// relative shorthand and stale home guards against workspaceRoot.
+// Conflicting overrides are reported to warning.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
 	local := cfg.LocalConfigDir != nil && *cfg.LocalConfigDir
 	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName, local, messages.ClientsClaudeConfigDirWarningFmt, warning)

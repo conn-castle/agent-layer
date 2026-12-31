@@ -26,8 +26,7 @@ type LaunchFunc func(project *config.ProjectConfig, runInfo *run.Info, env []str
 type EnabledSelector func(cfg *config.Config) *bool
 
 // RunNoSyncForWorkspaceWithStderr loads config from roots.ConfigRoot anchored
-// to roots.WorkspaceRoot and launches a client without syncing. Warnings are
-// printed to stderr.
+// to roots.WorkspaceRoot and launches a client without syncing.
 func RunNoSyncForWorkspaceWithStderr(roots projectroot.ProjectRoots, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, stderr io.Writer) error {
 	workspaceRoot := roots.WorkspaceRoot
 	if workspaceRoot == "" {
@@ -57,7 +56,7 @@ func RunNoSyncForWorkspaceWithStderr(roots projectroot.ProjectRoots, name string
 // RunForWorkspaceWithStderr loads config from roots.ConfigRoot, ensures
 // roots.WorkspaceRoot is synced (always in main checkouts; initial sync only in
 // linked Git worktrees), creates a run directory in roots.ConfigRoot, and
-// launches a client. Warnings from sync are printed to stderr before launching.
+// launches a client.
 func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoots, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, currentVersion string, stderr io.Writer) error {
 	configRoot := roots.ConfigRoot
 	workspaceRoot := roots.WorkspaceRoot

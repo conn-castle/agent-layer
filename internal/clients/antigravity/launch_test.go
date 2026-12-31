@@ -15,11 +15,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
 
 func TestLaunchAntigravity(t *testing.T) {
 	root := t.TempDir()
-	agyPath := testutil.InstallStub(t, "agy")
+	agyPath := clienttest.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -48,7 +49,7 @@ func TestLaunchAntigravity(t *testing.T) {
 
 func TestLaunchAntigravityYOLO(t *testing.T) {
 	root := t.TempDir()
-	agyPath := testutil.InstallStub(t, "agy")
+	agyPath := clienttest.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -67,9 +68,7 @@ func TestLaunchAntigravityYOLO(t *testing.T) {
 }
 
 func TestLaunchAntigravityExecError(t *testing.T) {
-	testutil.AssertLaunchWrapsExecError(t, "agy", "antigravity", func(exec testutil.ExecFunc) error {
-		return launchWithDeps(&config.ProjectConfig{Root: t.TempDir()}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
-	})
+	clienttest.ExecError(t, launchWithDeps, "agy", "antigravity")
 }
 
 func TestLaunchAntigravityRelativeRootFails(t *testing.T) {
@@ -95,17 +94,14 @@ func TestLaunchAntigravityRelativeRootFails(t *testing.T) {
 // an exec handoff failure that wrongly implies the binary ran.
 func TestLaunchAntigravityMissingBinary(t *testing.T) {
 	root := t.TempDir()
-	testutil.AssertLaunchRequiresBinary(t, func(exec testutil.ExecFunc) error {
-		return launchWithDeps(&config.ProjectConfig{Root: root}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
-	}, "antigravity launcher requires `agy` on PATH", "antigravity.google")
-	// Missing-binary failures must NOT pollute the user's repo with a stray
-	// .agy/ directory. The preflight runs before MkdirAll.
-	require.NoDirExists(t, filepath.Join(root, ".agy"))
+	clienttest.MissingBinary(t, launchWithDeps, root, "antigravity launcher requires `agy` on PATH", "antigravity.google")
+	_, err := os.Lstat(filepath.Join(root, ".agy"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binary := testutil.InstallStub(t, "agy")
+	binary := clienttest.InstallStub(t, "agy")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
@@ -163,7 +159,7 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 
 func TestLaunchAntigravityAPIKeyAuth(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	testutil.InstallStub(t, "agy")
+	clienttest.InstallStub(t, "agy")
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Antigravity.AuthMethod = new("api_key")
 	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_ANTIGRAVITY_API_KEY")

@@ -13,11 +13,12 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
 
 func TestLaunchGrokExecHandoff(t *testing.T) {
 	root := t.TempDir()
-	grokPath := testutil.InstallStub(t, "grok")
+	grokPath := clienttest.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath), "CUSTOM=1"}
 
@@ -55,7 +56,7 @@ func TestLaunchGrokExecHandoff(t *testing.T) {
 
 func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 	root := t.TempDir()
-	grokPath := testutil.InstallStub(t, "grok")
+	grokPath := clienttest.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	cfg := &config.ProjectConfig{
 		Config: config.Config{Agents: config.AgentsConfig{
@@ -73,7 +74,7 @@ func TestLaunchGrokOverridesFlagShapedModel(t *testing.T) {
 
 func TestLaunchGrokYOLO(t *testing.T) {
 	root := t.TempDir()
-	grokPath := testutil.InstallStub(t, "grok")
+	grokPath := clienttest.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(grokPath)}
 
@@ -96,7 +97,7 @@ func TestLaunchGrokYOLO(t *testing.T) {
 
 func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 	root := t.TempDir()
-	grokPath := testutil.InstallStub(t, "grok")
+	grokPath := clienttest.InstallStub(t, "grok")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	disable := true
 
@@ -121,17 +122,16 @@ func TestLaunchGrokSandboxAndMemory(t *testing.T) {
 }
 
 func TestLaunchGrokExecError(t *testing.T) {
-	testutil.AssertLaunchWrapsExecError(t, "grok", "grok", func(exec testutil.ExecFunc) error {
-		return launchWithDeps(&config.ProjectConfig{Root: t.TempDir()}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
-	})
+	clienttest.ExecError(t, launchWithDeps, "grok", "grok")
 }
 
-func TestLaunchGrokMissingBinary(t *testing.T) {
-	root := t.TempDir()
-	testutil.AssertLaunchRequiresBinary(t, func(testutil.ExecFunc) error {
-		return Launch(&config.ProjectConfig{Root: root}, nil, nil, nil)
-	}, "grok launcher requires `grok` on PATH")
-	require.NoDirExists(t, HomeDir(root))
+func TestLaunchGrokLookupError(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Grok.LocalConfigDir = new(true)
+	require.ErrorContains(t, Launch(cfg, nil, nil, nil), "grok launcher requires `grok` on PATH")
+	_, err := os.Lstat(HomeDir(cfg.Root))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestEnsureHomeTightensBroadPermissions(t *testing.T) {
@@ -251,7 +251,7 @@ func TestGrokContractHelpers(t *testing.T) {
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binary := testutil.InstallStub(t, "grok")
+	binary := clienttest.InstallStub(t, "grok")
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{Grok: config.GrokConfig{Model: "default-model", ReasoningEffort: "high"}},
@@ -273,11 +273,9 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 }
 
 func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
-	testutil.AssertLaunchCapturesHome(t, "grok", EnvHome, func(root, runDir string, env []string, exec testutil.ExecFunc) error {
-		cfg := &config.ProjectConfig{Root: root}
-		cfg.Config.Agents.Grok.LocalConfigDir = new(true)
-		return launchWithDeps(cfg, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: exec})
-	})
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Grok.LocalConfigDir = new(true)
+	clienttest.CapturesHome(t, launchWithDeps, cfg, "grok", EnvHome)
 }
 
 func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
@@ -321,7 +319,7 @@ func TestConfigureEnvironmentSubfolderHomeShorthandWarning(t *testing.T) {
 }
 
 func TestLaunchGrokAPIKeyAuth(t *testing.T) {
-	testutil.InstallStub(t, "grok")
+	clienttest.InstallStub(t, "grok")
 	cfg := &config.ProjectConfig{Root: t.TempDir()}
 	cfg.Config.Agents.Grok.AuthMethod = new("api_key")
 	require.ErrorContains(t, launchWithDeps(cfg, nil, nil, nil, clients.HandoffDeps{Exec: testutil.ForbiddenExec(t)}), "AL_GROK_API_KEY")

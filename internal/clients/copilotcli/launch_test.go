@@ -9,6 +9,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
 
 func projectMCPConfigArgs(root string) []string {
@@ -17,7 +18,7 @@ func projectMCPConfigArgs(root string) []string {
 
 func TestLaunchCopilotCLIExecHandoff(t *testing.T) {
 	root := t.TempDir()
-	copilotPath := testutil.InstallStub(t, "copilot")
+	copilotPath := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	env := []string{"PATH=" + filepath.Dir(copilotPath), "CUSTOM=1"}
 
@@ -41,20 +42,16 @@ func TestLaunchCopilotCLIExecHandoff(t *testing.T) {
 }
 
 func TestLaunchCopilotCLIExecError(t *testing.T) {
-	testutil.AssertLaunchWrapsExecError(t, "copilot", "copilot", func(exec testutil.ExecFunc) error {
-		return launchWithDeps(&config.ProjectConfig{Root: t.TempDir()}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
-	})
+	clienttest.ExecError(t, launchWithDeps, "copilot", "copilot")
 }
 
 func TestLaunchCopilotCLIMissingBinary(t *testing.T) {
-	testutil.AssertLaunchRequiresBinary(t, func(exec testutil.ExecFunc) error {
-		return launchWithDeps(&config.ProjectConfig{Root: t.TempDir()}, nil, nil, nil, clients.HandoffDeps{Exec: exec})
-	}, "copilot launcher requires `copilot` on PATH")
+	clienttest.MissingBinary(t, launchWithDeps, t.TempDir(), "copilot launcher requires `copilot` on PATH")
 }
 
 func TestLaunchCopilotCLIYOLO(t *testing.T) {
 	root := t.TempDir()
-	copilotPath := testutil.InstallStub(t, "copilot")
+	copilotPath := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -76,7 +73,7 @@ func TestLaunchCopilotCLIYOLO(t *testing.T) {
 
 func TestLaunchCopilotCLIAllowAllTools(t *testing.T) {
 	root := t.TempDir()
-	copilotPath := testutil.InstallStub(t, "copilot")
+	copilotPath := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 
 	cfg := &config.ProjectConfig{
@@ -109,7 +106,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			binary := testutil.InstallStub(t, "copilot")
+			binary := clienttest.InstallStub(t, "copilot")
 			call, execFn := testutil.ExecRecorder(t, nil)
 			enabled := true
 			claude, muse := tc.claude, tc.muse
@@ -141,7 +138,7 @@ func TestLaunchCopilotExcludesOnlyUnselectedRootServers(t *testing.T) {
 
 func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 	root := t.TempDir()
-	binary := testutil.InstallStub(t, "copilot")
+	binary := clienttest.InstallStub(t, "copilot")
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{
 		Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
 		Agents:    config.AgentsConfig{CopilotCLI: config.AgentConfig{Model: "default-model"}},
@@ -161,7 +158,7 @@ func TestLaunchExplicitOptionsReplaceDefaults(t *testing.T) {
 
 func TestLaunchDeduplicatesGeneratedMCPEntries(t *testing.T) {
 	root := t.TempDir()
-	binary := testutil.InstallStub(t, "copilot")
+	binary := clienttest.InstallStub(t, "copilot")
 	call, execFn := testutil.ExecRecorder(t, nil)
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root, Config: config.Config{

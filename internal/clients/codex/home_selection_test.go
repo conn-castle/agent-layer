@@ -8,16 +8,14 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/run"
 	"github.com/conn-castle/agent-layer/internal/testutil"
+	"github.com/conn-castle/agent-layer/internal/testutil/clienttest"
 )
 
 func TestLaunchCapturesAbsoluteEffectiveHome(t *testing.T) {
-	testutil.AssertLaunchCapturesHome(t, "codex", EnvHome, func(root, runDir string, env []string, exec testutil.ExecFunc) error {
-		cfg := &config.ProjectConfig{Root: root}
-		cfg.Config.Agents.Codex.LocalConfigDir = new(true)
-		return launchWithDeps(cfg, &run.Info{Dir: runDir}, env, nil, clients.HandoffDeps{Exec: exec})
-	})
+	cfg := &config.ProjectConfig{Root: t.TempDir()}
+	cfg.Config.Agents.Codex.LocalConfigDir = new(true)
+	clienttest.CapturesHome(t, launchWithDeps, cfg, "codex", EnvHome)
 }
 
 func TestWarningAndEnsureAgreeForAliasesAndDifferentHomes(t *testing.T) {
@@ -88,7 +86,7 @@ func TestCaseAliasSelectionUsesFilesystemIdentity(t *testing.T) {
 func TestLaunchCreatesPrivateSelectedProjectHome(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
-	testutil.InstallStub(t, "codex")
+	clienttest.InstallStub(t, "codex")
 	_, execFn := testutil.ExecRecorder(t, nil)
 	enabled := true
 	cfg := &config.ProjectConfig{Root: root}

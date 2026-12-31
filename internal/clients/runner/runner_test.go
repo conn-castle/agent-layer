@@ -58,7 +58,7 @@ func TestRunPipeline(t *testing.T) {
 	}
 
 	passArgs := []string{"--debug", "true"}
-	err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 		return cfg.Agents.Antigravity.Enabled
 	}, launch, false, passArgs, "v1.0.0", os.Stderr)
 	if err != nil {
@@ -105,7 +105,7 @@ terminal_title = []
 		t.Fatalf("write config: %v", err)
 	}
 	var stderr bytes.Buffer
-	err = RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "codex", func(cfg *config.Config) *bool {
+	err = RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root}, "codex", func(cfg *config.Config) *bool {
 		return cfg.Agents.Codex.Enabled
 	}, func(*config.ProjectConfig, *run.Info, []string, []string) error { return nil }, false, nil, "v1.0.0", &stderr)
 	if err != nil {
@@ -126,7 +126,7 @@ func TestRunProjectsTheSingleLockedSkillSnapshot(t *testing.T) {
 	}
 	mutated := []byte("---\nname: alpha\ndescription: mutated\n---\nnew bytes")
 	var selectorCalls atomic.Int32
-	err = RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err = RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 		if selectorCalls.Add(1) == 2 {
 			if writeErr := os.WriteFile(source, mutated, 0o600); writeErr != nil {
 				t.Fatalf("mutate source: %v", writeErr)
@@ -158,7 +158,7 @@ func TestRunRespectsCanceledContext(t *testing.T) {
 		cancel()
 
 		launched := false
-		err := RunForWorkspaceWithStderr(ctx, projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+		err := RunForWorkspaceWithStderr(ctx, projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 			return cfg.Agents.Antigravity.Enabled
 		}, func(*config.ProjectConfig, *run.Info, []string, []string) error {
 			launched = true
@@ -180,7 +180,7 @@ func TestRunRespectsCanceledContext(t *testing.T) {
 
 		var calls atomic.Int32
 		launched := false
-		err := RunForWorkspaceWithStderr(ctx, projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+		err := RunForWorkspaceWithStderr(ctx, projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 			if calls.Add(1) == 2 {
 				cancel()
 			}
@@ -206,7 +206,7 @@ func TestRunDisabled(t *testing.T) {
 	minimalRepo().write(t, root)
 
 	disabled := false
-	err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 		return &disabled
 	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
 		return nil
@@ -220,8 +220,7 @@ func TestRunDisabled(t *testing.T) {
 }
 
 func TestRunMissingConfig(t *testing.T) {
-	root := t.TempDir()
-	err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: t.TempDir()}, "antigravity", func(cfg *config.Config) *bool {
 		return cfg.Agents.Antigravity.Enabled
 	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
 		return nil
@@ -267,7 +266,7 @@ func TestRunWithStderrWarnings(t *testing.T) {
 			}
 
 			var stderr bytes.Buffer
-			err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+			err := RunForWorkspaceWithStderr(context.Background(), projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 				return cfg.Agents.Antigravity.Enabled
 			}, func(*config.ProjectConfig, *run.Info, []string, []string) error { return nil }, tc.quietFlag, nil, "v1.0.0", &stderr)
 			if err != nil {
@@ -382,7 +381,7 @@ func TestRunNoSync_Success(t *testing.T) {
 	minimalRepo().write(t, root)
 
 	called := false
-	err := RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err := RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 		return cfg.Agents.Antigravity.Enabled
 	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
 		called = true
@@ -406,7 +405,7 @@ func TestRunNoSync_YOLOWarning(t *testing.T) {
 	repo.write(t, root)
 
 	var stderr bytes.Buffer
-	err := RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err := RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 		return cfg.Agents.Antigravity.Enabled
 	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
 		return nil
@@ -427,7 +426,7 @@ func TestRunNoSync_Disabled(t *testing.T) {
 	root := t.TempDir()
 	minimalRepo().write(t, root)
 	disabled := false
-	err := RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root, WorkspaceRoot: root}, "antigravity", func(cfg *config.Config) *bool {
+	err := RunNoSyncForWorkspaceWithStderr(projectroot.ProjectRoots{ConfigRoot: root}, "antigravity", func(cfg *config.Config) *bool {
 		return &disabled
 	}, func(project *config.ProjectConfig, runInfo *run.Info, env []string, args []string) error {
 		return nil
