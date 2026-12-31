@@ -101,33 +101,27 @@ func InspectInvocation(request InspectRequest) (*InspectResult, error) {
 }
 
 func inspectResultFromRecord(root string, record RunRecord) *InspectResult {
-	state := record.State
-	if state == dispatchStateInterrupted {
-		state = dispatchStateFailed
-	}
-	reason := strings.TrimSpace(record.TerminalReason)
-	if state == dispatchStateCancelled {
+	public := publicResult(root, record)
+	reason := public.Error
+	if public.State == dispatchStateCancelled {
 		reason = strings.TrimSpace(strings.TrimPrefix(reason, terminalReasonCancelledByCaller))
 	}
-	result := InspectResult{
-		Handle:                 record.Name,
-		InvocationID:           record.ID,
-		State:                  state,
+	return &InspectResult{
+		Handle:                 public.Handle,
+		InvocationID:           public.InvocationID,
+		State:                  public.State,
 		Error:                  reason,
-		FailureKind:            record.FailureKind,
-		LastActivityAt:         record.LastActivityAt,
-		LastOutputAt:           record.LastOutputAt,
-		TerminationConfirmed:   record.TerminationConfirmed,
-		TerminationConfirmedAt: record.TerminationConfirmedAt,
-		Usage:                  record.invocationUsage(),
+		FailureKind:            public.FailureKind,
+		LastActivityAt:         public.LastActivityAt,
+		LastOutputAt:           public.LastOutputAt,
+		TerminationConfirmed:   public.TerminationConfirmed,
+		TerminationConfirmedAt: public.TerminationConfirmedAt,
+		ReservationExpiresAt:   public.ReservationExpiresAt,
+		Usage:                  public.Usage,
 
-		PromptDelivery:            record.promptDelivery(),
-		ResumableSessionConfirmed: record.confirmedSessionID(root) != "",
+		PromptDelivery:            public.PromptDelivery,
+		ResumableSessionConfirmed: public.ResumableSessionConfirmed,
 	}
-	if record.State == dispatchStateReserved {
-		result.ReservationExpiresAt = record.ReservationExpiresAt
-	}
-	return &result
 }
 
 // Output returns bounded text for a completed final answer or the captured

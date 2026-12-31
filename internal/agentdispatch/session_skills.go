@@ -330,7 +330,7 @@ func stageAntigravityGeminiDirOverlay(configRoot, runDir string, skillsScope res
 			return "", wrapExitError(ExitConfig, "prepare canonical Antigravity directory", err)
 		}
 	}
-	overlayDir, err := resetOverlayDir(runDir, sessionSkillsAgyDir, "", "Antigravity runtime overlay")
+	overlayDir, err := resetOverlayDir(runDir, sessionSkillsAgyDir, "Antigravity runtime overlay")
 	if err != nil {
 		return "", err
 	}
@@ -452,7 +452,7 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 			return nil, err
 		}
 	}
-	overlayHome, err := resetOverlayDir(runDir, sessionSkillsGrokDir, "", "Grok session skills overlay")
+	overlayHome, err := resetOverlayDir(runDir, sessionSkillsGrokDir, "Grok session skills overlay")
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +629,7 @@ func readCanonicalConfigDoc(path, label string, unmarshal func([]byte, any) erro
 	return doc, nil
 }
 
-func resetOverlayDir(runDir, subDir, extraSubDir, label string) (string, error) {
+func resetOverlayDir(runDir, subDir, label string) (string, error) {
 	rtDir, err := sessionruntime.Root.EnsureDir(runDir)
 	if err != nil {
 		return "", err
@@ -638,7 +638,7 @@ func resetOverlayDir(runDir, subDir, extraSubDir, label string) (string, error) 
 	if err := removeOverlayDir(overlayDir); err != nil {
 		return "", wrapExitError(ExitConfig, "reset "+label, err)
 	}
-	if err := os.MkdirAll(filepath.Join(overlayDir, extraSubDir), 0o700); err != nil {
+	if err := os.MkdirAll(overlayDir, 0o700); err != nil {
 		return "", wrapExitError(ExitConfig, "create "+label, err)
 	}
 	return overlayDir, nil

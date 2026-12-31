@@ -63,11 +63,8 @@ WORKDIR /workspace
 
 // Image identifies a locally built provider image by its immutable ID.
 type Image struct {
-	ImageID         string
-	ProviderVersion string
-	ProviderSHA256  string
-	Arch            string
-	DaemonID        string
+	ImageID  string
+	DaemonID string
 }
 
 // Ensure builds missing layers for the Docker daemon's architecture.
@@ -104,7 +101,7 @@ func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, 
 	// BuildKit treats a local ID in FROM as a registry reference. Use the
 	// base tag there and include its resolved ID in the provider tag.
 	dockerfile := fmt.Sprintf("FROM %s\nCOPY --chmod=0755 %s al /opt/al/bin/\n", baseTag, agent)
-	image := Image{ProviderVersion: artifact.Version, ProviderSHA256: artifact.SHA256, Arch: arch, DaemonID: info.DaemonID}
+	image := Image{DaemonID: info.DaemonID}
 	key := baseID + "\n" + artifact.SHA256 + "\n" + bridgeSHA + "\n" + arch + "\n" + dockerfile
 	tag := fmt.Sprintf("al-isolated-%s:%x", agent, sha256.Sum256([]byte(key)))
 	image.ImageID, err = ensureDockerImage(ctx, docker, tag, func() error {

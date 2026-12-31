@@ -159,7 +159,7 @@ func ensureLeasedImage(ctx context.Context, sys System, imagesDir string, source
 		if statErr != nil && !os.IsNotExist(statErr) {
 			return "", nil, fmt.Errorf(messages.DispatchCheckCachedBinaryFmt, path, statErr)
 		}
-		if err := writeImage(sys, source, dir, path, sum); err != nil {
+		if err := writeImage(sys, source, path, sum); err != nil {
 			return "", nil, err
 		}
 	}
@@ -167,15 +167,32 @@ func ensureLeasedImage(ctx context.Context, sys System, imagesDir string, source
 	return path, lease, nil
 }
 
-// writeImage copies source into place through a synced, verified temporary file
-// and an atomic rename, so readers see either nothing or a complete image.
-func writeImage(sys System, source string, dir string, path string, sum string) error {
+func writeImage(sys System, source, path, sum string) error {
 	in, err := os.Open(source) // #nosec G304,G703 -- own executable or content-addressed path, including isolated helper-process fixtures.
 	if err != nil {
 		return fmt.Errorf(messages.DispatchOpenFileFmt, source, err)
 	}
 	defer func() { _ = in.Close() }()
-	tmp, err := sys.CreateTemp(dir, imageName+".tmp-*")
+	write := func(tmp *os.File) error {
+		if _, err := io.Copy(tmp, in); err != nil {
+			return fmt.Errorf(messages.DispatchReadFailedFmt, source, err)
+		}
+		return nil
+	}
+	verify := func(tmpName string) error {
+		if err := verifyChecksum(tmpName, sum); err != nil {
+			return fmt.Errorf(messages.DispatchImageMismatchFmt+": %w", path, err)
+		}
+		return nil
+	}
+	return writeVerifiedExecutable(sys, path, write, verify)
+}
+
+// writeVerifiedExecutable installs path through a synced temporary file in the
+// same directory, checked by verify before an atomic rename, so readers see
+// either nothing or a complete executable.
+func writeVerifiedExecutable(sys System, path string, write func(tmp *os.File) error, verify func(tmpName string) error) error {
+	tmp, err := sys.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf(messages.DispatchCreateTempFileFmt, err)
 	}
@@ -183,12 +200,12 @@ func writeImage(sys System, source string, dir string, path string, sum string) 
 	committed := false
 	defer func() {
 		if !committed {
-			_ = os.Remove(tmpName) // #nosec G703 -- CreateTemp-generated name within the locked image entry.
+			_ = os.Remove(tmpName) // #nosec G703 -- CreateTemp-generated name within the caller's cache directory.
 		}
 	}()
-	if _, err := io.Copy(tmp, in); err != nil {
+	if err := write(tmp); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf(messages.DispatchReadFailedFmt, source, err)
+		return err
 	}
 	if err := sys.FileSync(tmp); err != nil {
 		_ = tmp.Close()
@@ -197,11 +214,12 @@ func writeImage(sys System, source string, dir string, path string, sum string) 
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf(messages.DispatchCloseTempFileFmt, err)
 	}
+	// Chmod first: a restrictive umask can leave the file unreadable to verify.
 	if err := sys.Chmod(tmpName, 0o755); err != nil {
 		return fmt.Errorf(messages.DispatchChmodCachedBinaryFmt, err)
 	}
-	if err := verifyChecksum(tmpName, sum); err != nil {
-		return fmt.Errorf(messages.DispatchImageMismatchFmt+": %w", path, err)
+	if err := verify(tmpName); err != nil {
+		return err
 	}
 	if err := sys.Rename(tmpName, path); err != nil {
 		return fmt.Errorf(messages.DispatchMoveCachedBinaryFmt, err)

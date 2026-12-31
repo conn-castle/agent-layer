@@ -92,47 +92,21 @@ func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, vers
 			return fmt.Errorf(messages.DispatchCheckCachedBinaryFmt, binPath, err)
 		}
 
-		tmp, err := sys.CreateTemp(filepath.Dir(binPath), asset+".tmp-*")
-		if err != nil {
-			return fmt.Errorf(messages.DispatchCreateTempFileFmt, err)
+		write := func(tmp *os.File) error {
+			_, _ = fmt.Fprintf(progressOut, messages.DispatchDownloadingFmt, version)
+			url := fmt.Sprintf("%s/download/v%s/%s", releaseBaseURL, version, asset)
+			return downloadToFile(ctx, sys, url, tmp, limits)
 		}
-		tmpName := tmp.Name()
-		committed := false
-		defer func() {
-			if !committed {
-				_ = os.Remove(tmpName) // #nosec G703 -- CreateTemp-generated name within the selected cache directory.
+		verify := func(tmpName string) error {
+			expected, err := fetchChecksum(ctx, sys, version, asset, limits)
+			if err != nil {
+				return err
 			}
-		}()
-
-		_, _ = fmt.Fprintf(progressOut, messages.DispatchDownloadingFmt, version)
-		url := fmt.Sprintf("%s/download/v%s/%s", releaseBaseURL, version, asset)
-		if err := downloadToFile(ctx, sys, url, tmp, limits); err != nil {
-			_ = tmp.Close()
+			return verifyChecksum(tmpName, expected)
+		}
+		if err := writeVerifiedExecutable(sys, binPath, write, verify); err != nil {
 			return err
 		}
-		if err := sys.FileSync(tmp); err != nil {
-			_ = tmp.Close()
-			return fmt.Errorf(messages.DispatchSyncTempFileFmt, err)
-		}
-		if err := tmp.Close(); err != nil {
-			return fmt.Errorf(messages.DispatchCloseTempFileFmt, err)
-		}
-
-		expected, err := fetchChecksum(ctx, sys, version, asset, limits)
-		if err != nil {
-			return err
-		}
-		if err := verifyChecksum(tmpName, expected); err != nil {
-			return err
-		}
-		if err := sys.Chmod(tmpName, 0o755); err != nil {
-			return fmt.Errorf(messages.DispatchChmodCachedBinaryFmt, err)
-		}
-
-		if err := sys.Rename(tmpName, binPath); err != nil {
-			return fmt.Errorf(messages.DispatchMoveCachedBinaryFmt, err)
-		}
-		committed = true
 		_, _ = fmt.Fprintf(progressOut, messages.DispatchDownloadedFmt, version)
 		return nil
 	}); err != nil {

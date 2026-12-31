@@ -129,7 +129,7 @@ func (h hookHandler) handleForRoot(provider, root string, in io.Reader, out, err
 	if env[EnvDispatch] != "" {
 		return nil
 	}
-	if root != "" && (provider == providerClaude || provider == providerCodex || provider == providerGrok) && (env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "") {
+	if root != "" && (provider == providerClaude || provider == providerGrok) && (env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "") {
 		return nil
 	}
 	var launch launchContext
@@ -143,23 +143,11 @@ func (h hookHandler) handleForRoot(provider, root string, in io.Reader, out, err
 		if !found {
 			return nil
 		}
-		{
-			socketPath, err := resolveContextSocket(launch)
-			if err != nil {
-				return fmt.Errorf("resolve HerdR launch socket: %w", err)
-			}
-			env[EnvEnabled] = "1"
-			env[EnvSocketPath] = socketPath
-			env[EnvPaneID] = launch.PaneID
+		socketPath, err := resolveContextSocket(launch)
+		if err != nil {
+			return fmt.Errorf("resolve HerdR launch socket: %w", err)
 		}
-		// The launch record is the sole source for a recovery executable. In
-		// particular a release record must not inherit a caller's dev bypass.
-		delete(env, EnvDevBypass)
-		delete(env, EnvDevExecutable)
-		if launch.DevBypass {
-			env[EnvDevBypass] = "1"
-			env[EnvDevExecutable] = launch.DevExecutable
-		}
+		launch.applyEnvironment(env, socketPath)
 	}
 	if env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "" {
 		return nil
@@ -214,6 +202,21 @@ func (h hookHandler) handleForRoot(provider, root string, in io.Reader, out, err
 	return nil
 }
 
+// applyEnvironment points env at the recorded launch. The launch record is the
+// sole source for a recovery executable. In particular a release record must
+// not inherit a caller's dev bypass.
+func (l launchContext) applyEnvironment(env map[string]string, socketPath string) {
+	env[EnvEnabled] = "1"
+	env[EnvSocketPath] = socketPath
+	env[EnvPaneID] = l.PaneID
+	delete(env, EnvDevBypass)
+	delete(env, EnvDevExecutable)
+	if l.DevBypass {
+		env[EnvDevBypass] = "1"
+		env[EnvDevExecutable] = l.DevExecutable
+	}
+}
+
 // handleCodexRooted binds the event ID to the projected title of each live
 // recorded foreground pane. Hook ancestry and inherited pane markers do not
 // identify a conversation when a shared daemon serves multiple TUIs.
@@ -263,12 +266,7 @@ func (h hookHandler) handleCodexRooted(root string, spec providerSpec, in io.Rea
 		}
 		seen[key] = true
 		candidateEnv := maps.Clone(env)
-		candidateEnv[EnvEnabled], candidateEnv[EnvSocketPath], candidateEnv[EnvPaneID] = "1", socketPath, launch.PaneID
-		delete(candidateEnv, EnvDevBypass)
-		delete(candidateEnv, EnvDevExecutable)
-		if launch.DevBypass {
-			candidateEnv[EnvDevBypass], candidateEnv[EnvDevExecutable] = "1", launch.DevExecutable
-		}
+		launch.applyEnvironment(candidateEnv, socketPath)
 		argv, err := resumeArgv(spec, id, candidateEnv)
 		if err == nil {
 			argv = withLaunchHome(argv, launch)

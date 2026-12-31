@@ -20,7 +20,6 @@ const (
 	jsonMessageKey            = "message"
 	jsonNameKey               = "name"
 	jsonReasonKey             = "reason"
-	jsonResponseKey           = "response"
 	jsonResultKey             = "result"
 	jsonStatusKey             = "status"
 	jsonTextKey               = "text"
@@ -575,7 +574,7 @@ func (p *selectiveJSONReader) recordClaudeAuthValue(path []string, depth int, ki
 func (p *selectiveJSONReader) retainedStructuredStringLimit(path []string) (int, bool) {
 	key := path[len(path)-1]
 	switch key {
-	case jsonResultKey, jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResponseKey:
+	case jsonResultKey, jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey:
 		return p.retainedStringBytes, true
 	default:
 		return structuredJSONKeyBytes, false
@@ -761,7 +760,7 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "conversation_id", "conversationId", "is_error", "isApiErrorMessage", "subtype", jsonStatusKey, "stopReason", "stop_reason":
+		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "is_error", "isApiErrorMessage", "subtype", jsonStatusKey:
 			return true
 		}
 	}
@@ -771,7 +770,6 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == "stream" && (path[1] == jsonKindKey || path[1] == "id")) ||
 			(path[0] == jsonPayloadKey && (path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
 			(path[0] == jsonUsageKey && (path[1] == usageInputTokenKey || path[1] == usageOutputTokenKey || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
-			(path[0] == jsonResultKey && (path[1] == "conversation_id" || path[1] == jsonStatusKey || path[1] == jsonResponseKey || path[1] == jsonErrorKey)) ||
 			(path[0] == jsonEventKey && path[1] == jsonTypeKey) ||
 			(path[0] == jsonErrorKey && (path[1] == jsonMessageKey || path[1] == jsonReasonKey)) ||
 			(path[0] == "item" && (path[1] == jsonTypeKey || path[1] == jsonMessageKey || path[1] == jsonTextKey)) ||
@@ -781,9 +779,7 @@ func retainedStructuredPath(path []string) bool {
 		return true
 	}
 	return (len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "run_stream" && (path[2] == jsonKindKey || path[2] == "id")) ||
-		(len(path) == 3 && path[0] == jsonEventKey && path[1] == "delta" && (path[2] == jsonTypeKey || path[2] == jsonTextKey)) ||
-		(len(path) == 3 && path[0] == jsonResultKey && path[1] == jsonUsageKey &&
-			(path[2] == usageInputTokenKey || path[2] == usageOutputTokenKey || path[2] == "thinking_tokens" || path[2] == "cache_read_tokens" || path[2] == "total_tokens"))
+		(len(path) == 3 && path[0] == jsonEventKey && path[1] == "delta" && (path[2] == jsonTypeKey || path[2] == jsonTextKey))
 }
 
 // retainedUsageNumberPath covers Claude per-model and Muse run and model usage
