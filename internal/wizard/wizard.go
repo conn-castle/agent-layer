@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/envfile"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -31,6 +32,25 @@ var (
 	errWizardBack      = ErrBack
 	errWizardCancelled = errors.New("wizard cancelled")
 )
+
+// runner carries the wizard's injected dependencies.
+type runner struct {
+	sys               install.System
+	syncDir           func(dir string) error
+	loadProjectConfig func(root string) (*config.ProjectConfig, error)
+	loadConfigLenient func(path string) (*config.Config, error)
+	discoverModels    func(agent string, req agentoptions.DiscoveryRequest) ([]string, error)
+}
+
+func newRunner() *runner {
+	return &runner{
+		sys:               install.RealSystem{},
+		syncDir:           fsutil.SyncDir,
+		loadProjectConfig: loadWizardProjectConfig,
+		loadConfigLenient: config.LoadConfigLenient,
+		discoverModels:    agentoptions.DiscoverModels,
+	}
+}
 
 // RunWithWriter starts the interactive wizard and writes user-facing output to out.
 // pinVersion is written to .agent-layer/al.version when install is needed.

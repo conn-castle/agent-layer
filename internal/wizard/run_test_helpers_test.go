@@ -11,20 +11,32 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-// writeHookSystem replaces atomic writes on the real filesystem.
+// writeHookSystem intercepts writes before they reach the real filesystem.
 type writeHookSystem struct {
 	install.RealSystem
-	write func(path string, data []byte, perm os.FileMode) error
+	beforeWrite func(path string, data []byte) error
 }
 
 func (s writeHookSystem) WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
-	return s.write(path, data, perm)
+	if err := s.beforeWrite(path, data); err != nil {
+		return err
+	}
+	return s.RealSystem.WriteFileAtomic(path, data, perm)
 }
 
-func runnerWithWrites(write func(path string, data []byte, perm os.FileMode) error) *runner {
+func runnerWithWriteHook(beforeWrite func(path string, data []byte) error) *runner {
 	r := newRunner()
-	r.sys = writeHookSystem{write: write}
+	r.sys = writeHookSystem{beforeWrite: beforeWrite}
 	return r
+}
+
+func failWriteAt(target string) *runner {
+	return runnerWithWriteHook(func(path string, _ []byte) error {
+		if path == target {
+			return os.ErrPermission
+		}
+		return nil
+	})
 }
 
 func setupRepo(t *testing.T, root string) {

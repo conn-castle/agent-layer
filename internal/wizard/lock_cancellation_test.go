@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
@@ -50,11 +49,11 @@ func TestRunProfileCancellationStopsLockWaitAndReplacement(t *testing.T) {
 	t.Run("cancel during backup", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
+		r := runnerWithWriteHook(func(path string, _ []byte) error {
 			if path == backupPath(root, configBackupName) {
 				cancel()
 			}
-			return fsutil.WriteFileAtomic(path, data, perm)
+			return nil
 		})
 		require.ErrorIs(t, runWith(ctx, r), context.Canceled)
 		require.Equal(t, before, testutil.SnapshotEvidence(t, root))

@@ -1,7 +1,6 @@
 package wizard
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -21,9 +20,8 @@ func TestHuhUI_MultiSelectLongTitleRendersOptions(t *testing.T) {
 		messages.WizardClaudeFeatureQuestionToolLabel,
 	}
 	selected := append([]string(nil), options...)
-	ui := NewHuhUI()
-	ui.isTerminal = func() bool { return true }
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui := &HuhUI{isTerminal: func() bool { return true }}
+	ui.run = func(form *huh.Form) error {
 		_, _ = form.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 		view := form.View()
 		for _, option := range options {
@@ -47,18 +45,11 @@ func TestHuhUI_EnsureInteractive_NilChecker(t *testing.T) {
 	assert.Contains(t, err.Error(), "interactive terminal")
 }
 
-func TestHuhUI_RunFormDefaultsContextAndRunner(t *testing.T) {
-	ui := &HuhUI{isTerminal: func() bool { return true }}
-	// An empty form completes without reading the terminal.
-	require.NoError(t, ui.runForm(huh.NewForm()))
-}
-
 func TestHuhUI_NotePreservesLiteralText(t *testing.T) {
 	const body = "AL_CLAUDE_API_KEY [user_config] * ` \\"
-	ui := NewHuhUI()
-	ui.isTerminal = func() bool { return true }
+	ui := &HuhUI{isTerminal: func() bool { return true }}
 	var view string
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui.run = func(form *huh.Form) error {
 		_, _ = form.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 		view = form.View()
 		return nil
@@ -68,9 +59,8 @@ func TestHuhUI_NotePreservesLiteralText(t *testing.T) {
 }
 
 func TestHuhUI_RunFormMapsUserAbortToWizardBack(t *testing.T) {
-	ui := NewHuhUI()
-	ui.isTerminal = func() bool { return true }
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui := &HuhUI{isTerminal: func() bool { return true }}
+	ui.run = func(form *huh.Form) error {
 		assert.NotNil(t, form)
 		return huh.ErrUserAborted
 	}
@@ -81,9 +71,8 @@ func TestHuhUI_RunFormMapsUserAbortToWizardBack(t *testing.T) {
 }
 
 func TestHuhUI_RunFormMapsCtrlCAbortToWizardCancelled(t *testing.T) {
-	ui := NewHuhUI()
-	ui.isTerminal = func() bool { return true }
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui := &HuhUI{isTerminal: func() bool { return true }}
+	ui.run = func(form *huh.Form) error {
 		// Simulate the key filter detecting Ctrl+C before the form aborts.
 		ui.ctrlCAbort = true
 		return huh.ErrUserAborted
@@ -130,10 +119,12 @@ func TestFormFilter_OtherMsgPassesThrough(t *testing.T) {
 }
 
 func TestHuhUI_RunFormResetsCtrlCAbortBetweenForms(t *testing.T) {
-	ui := NewHuhUI()
-	ui.isTerminal = func() bool { return true }
+	ui := &HuhUI{isTerminal: func() bool { return true }}
+	// Exercise the default runner without reading the terminal.
+	require.NoError(t, ui.runForm(huh.NewForm()))
+
 	// First form: Ctrl+C sets the flag.
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui.run = func(form *huh.Form) error {
 		ui.ctrlCAbort = true
 		return huh.ErrUserAborted
 	}
@@ -142,7 +133,7 @@ func TestHuhUI_RunFormResetsCtrlCAbortBetweenForms(t *testing.T) {
 	require.ErrorIs(t, err, errWizardCancelled)
 
 	// Second form: no Ctrl+C. The flag must be reset.
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui.run = func(form *huh.Form) error {
 		return huh.ErrUserAborted
 	}
 	err = ui.Input("Second", &res)
@@ -289,9 +280,8 @@ func TestWizardKeyMap(t *testing.T) {
 
 func TestHuhUI_EnableAgentsShowsEveryAgent(t *testing.T) {
 	require.Contains(t, SupportedAgents(), AgentMuse)
-	ui := NewHuhUI()
-	ui.isTerminal = func() bool { return true }
-	ui.run = func(_ context.Context, form *huh.Form) error {
+	ui := &HuhUI{isTerminal: func() bool { return true }}
+	ui.run = func(form *huh.Form) error {
 		_, _ = form.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 		view := form.View()
 		for _, agent := range SupportedAgents() {

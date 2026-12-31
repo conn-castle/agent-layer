@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
@@ -362,12 +361,7 @@ func TestRunProfile_BackupAndWriteErrors(t *testing.T) {
 		require.NoError(t, os.RemoveAll(backupPath(root, "config.toml.bak")))
 		_, err := newRunner().writeBackup(root, configBackupName, []byte("previous"), 0o600)
 		require.NoError(t, err)
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
-			if path == configPath {
-				return errors.New("boom")
-			}
-			return fsutil.WriteFileAtomic(path, data, perm)
-		})
+		r := failWriteAt(configPath)
 
 		err = r.runProfile(context.Background(), root, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "", profilePath, true, nil)
 		require.ErrorContains(t, err, "failed to write config")

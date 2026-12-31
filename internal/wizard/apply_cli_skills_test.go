@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
@@ -76,12 +77,13 @@ func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
 
 	choices := NewChoices()
 	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{entry}
-	changes, err := newRunner().computeSkillsChangeSet(root, choices)
+	computeSkillsChangeSet := newRunner().computeSkillsChangeSet
+	changes, err := computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Empty(t, changes.catalogSkillsToRemove)
 
 	choices.EnabledCLISkills[entry.ID] = true
-	_, err = newRunner().computeSkillsChangeSet(root, choices)
+	_, err = computeSkillsChangeSet(root, choices)
 	require.ErrorContains(t, err, "already exists and is not catalog-managed")
 	assert.FileExists(t, filepath.Join(skillDir, "SKILL.md"))
 
@@ -89,7 +91,7 @@ func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), template, 0o600))
 	choices.EnabledCLISkills[entry.ID] = false
-	changes, err = newRunner().computeSkillsChangeSet(root, choices)
+	changes, err = computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"skill-sync"}, changes.catalogSkillsToRemove)
 }
@@ -113,17 +115,7 @@ func TestApplySkillsChanges_CatalogAddCopiesEmbeddedFiles(t *testing.T) {
 	changes := skillsChangeSet{catalogSkillsToAdd: []string{"benchmark"}}
 	require.NoError(t, newRunner().applySkillsChanges(root, changes))
 
-	skillPath := filepath.Join(root, ".agent-layer", "skills", "benchmark", "SKILL.md")
-	info, err := os.Stat(skillPath)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	dirInfo, err := os.Stat(filepath.Dir(skillPath))
-	require.NoError(t, err)
-	assert.Zero(t, dirInfo.Mode().Perm()&^0o750)
-	data, err := os.ReadFile(skillPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "\nname: benchmark\n")
-	assert.Contains(t, string(data), "al benchmark")
+	assertTemplateWritten(t, root, ".agent-layer/skills/benchmark/SKILL.md", "skills-catalog/benchmark/SKILL.md", 0o600)
 }
 
 func TestApplySkillsChanges_CatalogRepairCopiesOnlyMissingFiles(t *testing.T) {
@@ -133,13 +125,18 @@ func TestApplySkillsChanges_CatalogRepairCopiesOnlyMissingFiles(t *testing.T) {
 	skillPath := filepath.Join(skillDir, "SKILL.md")
 	require.NoError(t, os.WriteFile(skillPath, []byte("custom skill text"), 0o600))
 
+	r := newRunner()
 	changes := skillsChangeSet{catalogSkillsToRepair: []string{"benchmark"}}
-	require.NoError(t, newRunner().applySkillsChanges(root, changes))
+	require.NoError(t, r.applySkillsChanges(root, changes))
+	missing, err := install.CatalogSkillHasMissingFiles(root, "benchmark", r.sys)
+	require.NoError(t, err)
+	assert.False(t, missing)
+	require.NoError(t, r.applySkillsChanges(root, changes))
 
 	data, err := os.ReadFile(skillPath) // #nosec G304 -- path is constructed from test-controlled inputs.
 	require.NoError(t, err)
 	assert.Equal(t, "custom skill text", string(data))
-	assert.FileExists(t, filepath.Join(skillDir, "references", "results-and-artifacts.md"))
+	assertTemplateWritten(t, root, ".agent-layer/skills/benchmark/references/results-and-artifacts.md", "skills-catalog/benchmark/references/results-and-artifacts.md", 0o600)
 }
 
 func TestApplySkillsChanges_CatalogRemove(t *testing.T) {
@@ -158,9 +155,15 @@ func TestApplySkillsChanges_CatalogRemove(t *testing.T) {
 func TestApplySkillsChanges_AddCatalogErrorIncludesSkill(t *testing.T) {
 	err := newRunner().applySkillsChanges(t.TempDir(), skillsChangeSet{catalogSkillsToAdd: []string{"../bad"}})
 	require.ErrorContains(t, err, "add catalog skill ../bad")
+	require.ErrorContains(t, err, `invalid catalog skill id "../bad"`)
 }
 
 func TestApplySkillsChanges_ErrorBranches(t *testing.T) {
+	root := t.TempDir()
+	require.ErrorIs(t, install.SeedCatalogSkill(root, "missing-skill", install.RealSystem{}), os.ErrNotExist)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills", "benchmark", "SKILL.md"), 0o700))
+	require.ErrorIs(t, install.SeedCatalogSkill(root, "benchmark", install.RealSystem{}), fsutil.ErrNotRegularFile)
+
 	t.Run("add retained catalog skill blocked by parent file", func(t *testing.T) {
 		root := t.TempDir()
 		blocker := filepath.Join(root, ".agent-layer", "skills")
@@ -172,7 +175,6 @@ func TestApplySkillsChanges_ErrorBranches(t *testing.T) {
 		})
 		require.ErrorContains(t, err, "add catalog skill dispatch-agent")
 	})
-
 }
 
 func TestBuildSkillsPreview(t *testing.T) {

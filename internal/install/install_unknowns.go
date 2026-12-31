@@ -431,7 +431,7 @@ func (inst *installer) buildKnownPaths() (map[string]struct{}, error) {
 	// Catalog skills (wizard-managed) materialize at .agent-layer/skills/<id>/ when
 	// selected; treating them as known here keeps them off the unknowns list after
 	// the embedded restructure moved them out of the bundled skills/ tree.
-	if err := addTemplatePaths(skillsCatalogTemplateRoot, filepath.Join(root, ".agent-layer", "skills")); err != nil {
+	if err := addTemplatePaths("skills-catalog", filepath.Join(root, ".agent-layer", "skills")); err != nil {
 		return nil, err
 	}
 	if err := addTemplatePaths(docsAgentLayerDir, filepath.Join(root, ".agent-layer", "templates", "docs")); err != nil {

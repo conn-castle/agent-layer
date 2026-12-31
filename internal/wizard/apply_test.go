@@ -23,6 +23,7 @@ import (
 )
 
 func TestApplyChanges(t *testing.T) {
+	applyChanges := newRunner().applyChanges
 	// Helper to create choices
 	choices := NewChoices()
 	choices.ApprovalMode = "all"
@@ -57,7 +58,7 @@ mode = "none"
 			return &alsync.Result{}, nil
 		}
 
-		err := newRunner().applyChanges(ctx, tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(ctx, tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		require.NoError(t, err)
 		assert.True(t, syncCalled)
 
@@ -81,7 +82,7 @@ mode = "none"
 		require.NoError(t, err)
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err = newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err = applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to backup config")
@@ -95,7 +96,7 @@ mode = "none"
 		require.NoError(t, err)
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err = newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err = applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to backup .env")
@@ -111,7 +112,7 @@ mode = "none"
 			return nil, errors.New("sync exploded")
 		}
 
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "sync exploded")
 
@@ -127,7 +128,7 @@ mode = "none"
 			return nil, context.Canceled
 		}
 
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.ErrorIs(t, err, context.Canceled)
 		assert.ErrorContains(t, err, "run al sync to finish")
 	})
@@ -137,7 +138,7 @@ mode = "none"
 		require.NoError(t, os.Remove(envPath)) // Env file missing
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		require.NoError(t, err)
 
 		// Config backup should exist
@@ -158,7 +159,7 @@ mode = "none"
 		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(envPath), ".agent-layer", "state", "wizard-backups", ".env.bak"), []byte("old-backup"), 0600))
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		require.NoError(t, err)
 
 		// writeBackup always overwrites; it only returns whether the backup was new.
@@ -174,7 +175,7 @@ mode = "none"
 		require.NoError(t, os.WriteFile(envPath, []byte(initialEnv), 0600))
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.Error(t, err)
 	})
 
@@ -192,7 +193,7 @@ mode = "none"
 		require.NoError(t, os.WriteFile(filepath.Join(configPath, "dummy"), []byte(""), 0600))
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.Error(t, err)
 	})
 
@@ -204,7 +205,7 @@ mode = "none"
 		require.NoError(t, os.WriteFile(filepath.Join(envPath, "dummy"), []byte(""), 0600))
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.Error(t, err)
 		// No config backup is written before the env read fails
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(configPath), ".agent-layer", "state", "wizard-backups", "config.toml.bak"))
@@ -217,65 +218,10 @@ mode = "none"
 		t.Cleanup(func() { _ = os.Chmod(envPath, 0600) })
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.Error(t, err)
 		// No config backup is written before the env read fails
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(configPath), ".agent-layer", "state", "wizard-backups", "config.toml.bak"))
-	})
-
-	t.Run("config write error", func(t *testing.T) {
-		tmpDir, configPath, envPath := setup(t)
-
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
-			if path == configPath {
-				return errors.New("write config failed")
-			}
-			return fsutil.WriteFileAtomic(path, data, perm)
-		})
-
-		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := r.applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to write config")
-	})
-
-	t.Run("env write error", func(t *testing.T) {
-		tmpDir, configPath, envPath := setup(t)
-
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
-			if path == envPath {
-				return errors.New("write env failed")
-			}
-			return fsutil.WriteFileAtomic(path, data, perm)
-		})
-
-		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := r.applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to write .env")
-
-		rolledBackConfig, readErr := os.ReadFile(configPath)
-		require.NoError(t, readErr)
-		assert.Equal(t, initialConfig, string(rolledBackConfig))
-	})
-
-	t.Run("env write error and config rollback failure", func(t *testing.T) {
-		tmpDir, configPath, envPath := setup(t)
-
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
-			if path == envPath {
-				return errors.New("write env failed")
-			}
-			if path == configPath && string(data) == initialConfig {
-				return errors.New("rollback failed")
-			}
-			return fsutil.WriteFileAtomic(path, data, perm)
-		})
-
-		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := r.applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "also failed to rollback config")
 	})
 
 	t.Run("env perm error creates no backup", func(t *testing.T) {
@@ -288,7 +234,7 @@ mode = "none"
 		envPath := filepath.Join(envRoot, ".env")
 
 		mockSync := func(_ context.Context, root string) (*alsync.Result, error) { return &alsync.Result{}, nil }
-		err := newRunner().applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
+		err := applyChanges(context.Background(), tmpDir, configPath, envPath, choices, mockSync, io.Discard)
 		assert.Error(t, err)
 		assert.NoFileExists(t, filepath.Join(filepath.Dir(configPath), ".agent-layer", "state", "wizard-backups", "config.toml.bak"))
 	})
@@ -329,10 +275,11 @@ func TestFilePermOr(t *testing.T) {
 }
 
 func TestWriteBackup(t *testing.T) {
+	writeBackup := newRunner().writeBackup
 	t.Run("restore removes a new backup", func(t *testing.T) {
 		tmpDir := t.TempDir()
 
-		restore, err := newRunner().writeBackup(tmpDir, configBackupName, []byte("data"), 0644)
+		restore, err := writeBackup(tmpDir, configBackupName, []byte("data"), 0644)
 		require.NoError(t, err)
 
 		data, _ := os.ReadFile(backupPath(tmpDir, configBackupName))
@@ -347,7 +294,7 @@ func TestWriteBackup(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 		require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
 
-		restore, err := newRunner().writeBackup(tmpDir, configBackupName, []byte("new"), 0644)
+		restore, err := writeBackup(tmpDir, configBackupName, []byte("new"), 0644)
 		require.NoError(t, err)
 
 		data, _ := os.ReadFile(path)
@@ -363,7 +310,7 @@ func TestWriteBackup(t *testing.T) {
 	t.Run("write error", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Dir(backupPath(tmpDir, configBackupName)), 0700))
-		r := runnerWithWrites(func(string, []byte, os.FileMode) error { return errors.New("write failed") })
+		r := runnerWithWriteHook(func(string, []byte) error { return errors.New("write failed") })
 
 		_, err := r.writeBackup(tmpDir, configBackupName, []byte("data"), 0644)
 		assert.ErrorContains(t, err, "write failed")
@@ -377,11 +324,9 @@ func TestWriteBackup(t *testing.T) {
 			if previous != "" {
 				require.NoError(t, os.WriteFile(path, []byte(previous), 0600))
 			}
-			r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
-				if err := fsutil.WriteFileAtomic(path, data, perm); err != nil {
-					return err
-				}
+			r := runnerWithWriteHook(func(path string, data []byte) error {
 				if string(data) == "new" {
+					require.NoError(t, fsutil.WriteFileAtomic(path, data, 0644))
 					return errors.New("sync dir failed")
 				}
 				return nil
@@ -402,7 +347,7 @@ func TestWriteBackup(t *testing.T) {
 		tmpDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".agent-layer"), []byte("x"), 0600))
 
-		_, err := newRunner().writeBackup(tmpDir, configBackupName, []byte("data"), 0644)
+		_, err := writeBackup(tmpDir, configBackupName, []byte("data"), 0644)
 		assert.ErrorContains(t, err, "must be a real directory")
 	})
 }
@@ -427,14 +372,6 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 		}
 		return root, configPath, envPath
 	}
-	failWrites := func(fail func(path string, data []byte) error) *runner {
-		return runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
-			if err := fail(path, data); err != nil {
-				return err
-			}
-			return fsutil.WriteFileAtomic(path, data, perm)
-		})
-	}
 	requireFile := func(t *testing.T, path, want string) {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -444,14 +381,9 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 
 	t.Run("env backup failure", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
-		r := failWrites(func(path string, _ []byte) error {
-			if path == backupPath(root, envBackupName) {
-				return errors.New("env backup failed")
-			}
-			return nil
-		})
+		applyChanges := failWriteAt(backupPath(root, envBackupName)).applyChanges
 
-		err := r.applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
+		err := applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
 		require.ErrorContains(t, err, "failed to backup .env")
 
 		requireFile(t, configPath, initialConfig)
@@ -461,14 +393,9 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 
 	t.Run("config write failure", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
-		r := failWrites(func(path string, _ []byte) error {
-			if path == configPath {
-				return errors.New("write config failed")
-			}
-			return nil
-		})
+		applyChanges := failWriteAt(configPath).applyChanges
 
-		err := r.applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
+		err := applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
 		require.ErrorContains(t, err, "failed to write config")
 
 		requireFile(t, backupPath(root, configBackupName), "previous "+configBackupName)
@@ -477,14 +404,9 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 
 	t.Run("env write failure after config rollback", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
-		r := failWrites(func(path string, _ []byte) error {
-			if path == envPath {
-				return errors.New("write env failed")
-			}
-			return nil
-		})
+		applyChanges := failWriteAt(envPath).applyChanges
 
-		err := r.applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
+		err := applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
 		require.ErrorContains(t, err, "failed to write .env")
 
 		requireFile(t, configPath, initialConfig)
@@ -494,7 +416,7 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 
 	t.Run("failed config rollback keeps its original backup", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
-		r := failWrites(func(path string, data []byte) error {
+		r := runnerWithWriteHook(func(path string, data []byte) error {
 			if path == envPath {
 				return errors.New("write env failed")
 			}
@@ -513,7 +435,7 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 
 	t.Run("backup restore failure is reported", func(t *testing.T) {
 		root, configPath, envPath := setup(t)
-		r := failWrites(func(path string, data []byte) error {
+		r := runnerWithWriteHook(func(path string, data []byte) error {
 			switch {
 			case path == configPath:
 				return errors.New("write config failed")
@@ -531,6 +453,7 @@ func TestApplyChanges_AbortRestoresPreviousBackups(t *testing.T) {
 }
 
 func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
+	applyChanges := newRunner().applyChanges
 	noop := func() *Choices {
 		choices := NewChoices()
 		choices.ApprovalMode = "none"
@@ -570,7 +493,7 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		root, configPath, envPath := setup(t)
 		configBefore, envBefore := stat(t, configPath), stat(t, envPath)
 
-		require.NoError(t, newRunner().applyChanges(context.Background(), root, configPath, envPath, noop(), syncOK, io.Discard))
+		require.NoError(t, applyChanges(context.Background(), root, configPath, envPath, noop(), syncOK, io.Discard))
 
 		assert.True(t, os.SameFile(configBefore, stat(t, configPath)))
 		assert.True(t, os.SameFile(envBefore, stat(t, envPath)))
@@ -584,7 +507,7 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		choices := noop()
 		choices.Secrets["NEW"] = "secret"
 
-		require.NoError(t, newRunner().applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard))
+		require.NoError(t, applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard))
 
 		assert.True(t, os.SameFile(configBefore, stat(t, configPath)))
 		requireBackup(t, root, configBackupName, "previous "+configBackupName)
@@ -600,7 +523,7 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		choices := noop()
 		choices.ApprovalMode = "all"
 
-		require.NoError(t, newRunner().applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard))
+		require.NoError(t, applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard))
 
 		assert.True(t, os.SameFile(envBefore, stat(t, envPath)))
 		requireBackup(t, root, configBackupName, initialConfig)
@@ -612,14 +535,14 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		choices := noop()
 		choices.Secrets["NEW"] = "secret"
 		var configWrites int
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
+		r := runnerWithWriteHook(func(path string, _ []byte) error {
 			switch path {
 			case envPath:
 				return errors.New("write env failed")
 			case configPath:
 				configWrites++
 			}
-			return fsutil.WriteFileAtomic(path, data, perm)
+			return nil
 		})
 
 		err := r.applyChanges(context.Background(), root, configPath, envPath, choices, syncOK, io.Discard)
@@ -633,7 +556,7 @@ func TestApplyChanges_WritesOnlyChangedDocuments(t *testing.T) {
 		root, configPath, envPath := setup(t)
 		require.NoError(t, os.Remove(envPath))
 
-		require.NoError(t, newRunner().applyChanges(context.Background(), root, configPath, envPath, noop(), syncOK, io.Discard))
+		require.NoError(t, applyChanges(context.Background(), root, configPath, envPath, noop(), syncOK, io.Discard))
 
 		assert.FileExists(t, envPath)
 		requireBackup(t, root, envBackupName, "previous "+envBackupName)
@@ -734,13 +657,13 @@ func TestApplyChanges_SourceWritesHoldProjectLock(t *testing.T) {
 		t.Cleanup(func() { _ = probe.Close() })
 		tryLock := func() error { return unix.Flock(int(probe.Fd()), unix.LOCK_EX|unix.LOCK_NB) } //nolint:gosec // Unix file descriptors are small non-negative ints.
 		statuslineSeeded, synced := false, false
-		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
+		r := runnerWithWriteHook(func(path string, _ []byte) error {
 			require.ErrorIs(t, tryLock(), unix.EWOULDBLOCK, "project lock must be held while writing %s", path)
 			if failSkillWrite && strings.Contains(path, "skill-sync") {
 				return errors.New("skill write boom")
 			}
 			statuslineSeeded = statuslineSeeded || filepath.Base(path) == "claude-statusline.sh"
-			return fsutil.WriteFileAtomic(path, data, perm)
+			return nil
 		})
 		err = r.applyChanges(t.Context(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
 			synced = true
