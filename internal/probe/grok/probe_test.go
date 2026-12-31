@@ -100,10 +100,26 @@ func TestPreferredAuthHomeUsesExplicitThenRepoThenUserHome(t *testing.T) {
 	if got := PreferredAuthHome(repo); got != repoHome {
 		t.Fatalf("repo auth home = %q, want %q", got, repoHome)
 	}
+	t.Setenv(clientgrok.EnvHome, " ")
+	if got := PreferredAuthHome(repo); got != repoHome {
+		t.Fatalf("blank GROK_HOME auth home = %q, want %q", got, repoHome)
+	}
 	writeAuth(explicit)
 	t.Setenv(clientgrok.EnvHome, explicit)
 	if got := PreferredAuthHome(repo); got != explicit {
 		t.Fatalf("explicit auth home = %q, want %q", got, explicit)
+	}
+	// Callers join the result, so it must name the directory that holds the login.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Mkdir(filepath.Join(explicit, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(explicit, "child"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(clientgrok.EnvHome, link+"/..")
+	if _, err := os.Stat(filepath.Join(PreferredAuthHome(repo), "auth.json")); err != nil || PreferredAuthHome(repo) == repoHome {
+		t.Fatalf("symlink parent auth home = %q: %v", PreferredAuthHome(repo), err)
 	}
 }
 

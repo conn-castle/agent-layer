@@ -228,6 +228,8 @@ func TestLoadMatchesLoginKeysExactly(t *testing.T) {
 		{agentMuse, `{"providers":{"meta":{"mechanism":"oauth","access_token":"selected"},"META":{"access_token":"other"}}}`, "selected", ""},
 		{agentClaude, `{"claudeAiOauth":{"accessToken":"selected","ACCESSTOKEN":"other"}}`, "", "invalid_credentials"},
 		{agentCodex, `{"tokens":{"access_token":"selected"},"TOKENS":{"access_token":"other"}}`, "", ReasonCredentialScopeMismatch},
+		{agentCodex, `{"tokens":{"access_token":"replaced"},"tokens":{}}`, "", "invalid_credentials"},
+		{agentClaude, `{"claudeAiOauth":{"accessToken":"replaced","accessToken":null}}`, "", reasonMissingCredential},
 	} {
 		writeFixture(t, file, tc.body)
 		auth, fail := Load(t.Context(), Request{Agent: tc.agent, File: file})
@@ -236,22 +238,40 @@ func TestLoadMatchesLoginKeysExactly(t *testing.T) {
 	}
 }
 
-func TestGrokAuthFileKeepsSymlinks(t *testing.T) {
+func TestGrokHomeSelection(t *testing.T) {
 	home, work := t.TempDir(), t.TempDir()
+	stored := filepath.Join(home, ".grok", authFilename)
+	writeFixture(t, stored, `{"https://auth.x.ai::client":{"key":"fixture-token","auth_mode":"oidc"}}`)
 	require.NoError(t, os.Mkdir(filepath.Join(home, "child"), 0o700))
 	link := filepath.Join(work, "link")
 	require.NoError(t, os.Symlink(filepath.Join(home, "child"), link))
-	stored := filepath.Join(home, ".grok", authFilename)
-	writeFixture(t, stored, "{}")
-	require.NoError(t, os.Symlink(stored, filepath.Join(home, "login.json")))
-
+	require.NoError(t, os.Symlink(home, filepath.Join(work, "user")))
+	t.Setenv("HOME", home)
+	host := testCredentialHost(t, nil)
+	load := func(env string) (Credential, Failure) {
+		return host.load(t.Context(), Request{Agent: agentGrok, Project: &config.ProjectConfig{Root: work}, WorkDir: work, Env: []string{env}})
+	}
 	// The kernel resolves link/.. to home, while lexical cleaning would yield work.
-	assert.FileExists(t, GrokAuthFile([]string{"HOME=" + link + "/.."}, ""))
-	entry := GrokAuthFile([]string{"HOME=" + home, "GROK_AUTH_PATH=link/../login.json"}, work)
+	selections := []string{"HOME=user", "HOME=" + link + "/..", "GROK_HOME=" + link + "/../.grok", "HOME= ", "UNRELATED="}
+	for _, env := range selections {
+		auth, fail := load(env)
+		assert.Empty(t, fail.Reason, env)
+		assert.Equal(t, fakeToken, auth.Token(), env)
+	}
+	// Settings must come from the same home as the login.
+	writeFixture(t, filepath.Join(home, ".grok", nativeConfig), "[endpoints]\ndeployment_key = 'fixture'\n")
+	for _, env := range selections {
+		_, fail := load(env)
+		assert.Equal(t, reasonCustomEndpoint, fail.Reason, env)
+	}
+
+	require.NoError(t, os.Symlink(stored, filepath.Join(home, "login.json")))
+	entry := GrokAuthFile([]string{"GROK_AUTH_PATH=link/../login.json"}, work)
 	info, err := os.Lstat(entry)
 	require.NoError(t, err)
 	assert.Equal(t, os.ModeSymlink, info.Mode().Type(), entry)
-	assert.Empty(t, GrokAuthFile(nil, work))
+	t.Setenv("HOME", "")
+	assert.Empty(t, GrokAuthFile([]string{"HOME= "}, work))
 }
 
 type syntheticSecretItem struct {
@@ -693,6 +713,8 @@ func TestSelectIsolatedCredential(t *testing.T) {
 		{name: "codex missing id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1"`)}, reason: invalid},
 		{name: "codex malformed id_token", agent: agentCodex, files: files{codexFile: codexLogin(freshJWT, `,"id_token":"not-a-jwt"`)}, reason: invalid},
 		{name: "codex tokens casing collision", agent: agentCodex, files: files{codexFile: fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":%q,"account_id":"ws-a","id_token":%q},"TOKENS":{"access_token":%q,"account_id":"ws-b","id_token":%q}}`, freshJWT, idToken("ws-a"), freshJWT, idToken("ws-b"))}, reason: ReasonCredentialScopeMismatch},
+		{name: "codex replaced token set", agent: agentCodex, files: files{codexFile: strings.TrimSuffix(codexLogin(freshJWT, `,"id_token":"`+idToken("")+`"`), "}") + `,"tokens":{}}`}, reason: invalid},
+		{name: "antigravity replaced token", agent: agentAntigravity, files: files{agyFile: agyLogin(secret, `,"token":{}`)}, reason: invalid},
 		{name: "codex expiring JWT", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), `,"id_token":"`+idToken("")+`"`)}, reason: ReasonAccessTokenExpired},
 		{name: "codex expiring JWT without id_token", agent: agentCodex, files: files{codexFile: codexLogin(quotaFixtureJWT(boundary), "")}, reason: invalid},
 		{name: "codex opaque token", agent: agentCodex, files: files{codexFile: codexLogin(secret, `,"id_token":"`+idToken("")+`"`)}, reason: invalid},

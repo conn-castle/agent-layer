@@ -38,8 +38,8 @@ func (l grokLogin) mismatched() bool {
 }
 
 // GrokAuthFile returns the login file that the Grok CLI selects under env when
-// started in workDir, or "" when env names no home. The login entry itself stays
-// unresolved so callers can observe a symlink, and symlink/.. pairs are kept.
+// started in workDir, or "" when no home is known. The login entry itself stays
+// unresolved so callers can observe a symlink.
 func GrokAuthFile(env []string, workDir string) string {
 	s := credentialSource{env: env, workDir: workDir}
 	separator := string(os.PathSeparator)
@@ -50,11 +50,12 @@ func GrokAuthFile(env []string, workDir string) string {
 	case override != "":
 		dir, name := filepath.Split(override)
 		return s.absolute("."+separator+dir) + separator + name
-	case s.has(grok.EnvHome, "HOME"):
-		return grok.EffectiveHomeDir(env) + separator + authFilename
-	default:
+	}
+	home := grok.EffectiveHomeDir(env, workDir)
+	if home == "" {
 		return ""
 	}
+	return filepath.Join(home, authFilename)
 }
 
 // grokCredential also returns the selected login record, which has no slot when
@@ -68,7 +69,10 @@ func grokCredential(s credentialSource, strict bool) (Credential, grokLogin, Fai
 		auth, fail := login.credential()
 		return auth, login, fail
 	}
-	home := grok.EffectiveHomeDir(s.env)
+	home := grok.EffectiveHomeDir(s.env, s.workDir)
+	if home == "" {
+		return Credential{}, grokLogin{}, unsupportedAuth(reasonCredentialPath)
+	}
 	settings, fail := grokSettings(home)
 	if fail.Status != "" {
 		return Credential{}, grokLogin{}, fail

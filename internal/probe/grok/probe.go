@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/clients"
@@ -178,7 +179,7 @@ func PreferredAuthHome(repoRoot string) string {
 	if repoRoot != "" {
 		homes = slices.Insert(homes, 0, clientgrok.HomeDir(repoRoot))
 	}
-	if explicit, _ := clients.GetEnv(env, clientgrok.EnvHome); explicit != "" {
+	if explicit, _ := clients.GetEnv(env, clientgrok.EnvHome); strings.TrimSpace(explicit) != "" {
 		homes = slices.Insert(homes, 0, explicit)
 	}
 	for _, home := range homes {

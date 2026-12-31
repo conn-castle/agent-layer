@@ -291,7 +291,7 @@ func discoveryCommand(agent string, req DiscoveryRequest) (*exec.Cmd, string, er
 	case agentGrok:
 		args = []string{"--no-auto-update", modelsCommand}
 		if apiKey != "" {
-			env = grok.ApplyAPIKeyEnv(env, grok.EffectiveHomeDir(env), apiKey)
+			env = grok.ApplyAPIKeyEnv(env, grok.EffectiveHomeDir(env, ""), apiKey)
 		}
 	case agentMuse:
 		args = []string{"serve", "--no-session-log"}
@@ -335,11 +335,14 @@ func inspectGrokLogin(cmd *exec.Cmd) grokLoginState {
 	if auth, _ := clients.GetEnv(env, grok.EnvAuth); auth != "" {
 		return grokLoginState{}
 	}
-	path := providerauth.GrokAuthFile(env, cmd.Dir)
-	if path == "" {
+	// Grok's own fallback is unknown when its environment names no location.
+	if !slices.ContainsFunc([]string{grok.EnvAuthPath, grok.EnvHome, "HOME"}, func(key string) bool {
+		value, _ := clients.GetEnv(env, key)
+		return strings.TrimSpace(value) != ""
+	}) {
 		return grokLoginState{}
 	}
-	return inspectGrokLoginFile(path)
+	return inspectGrokLoginFile(providerauth.GrokAuthFile(env, cmd.Dir))
 }
 
 func inspectGrokLoginFile(path string) grokLoginState {

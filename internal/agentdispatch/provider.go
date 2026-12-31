@@ -374,7 +374,7 @@ func buildProviderCommandForSession(
 	case AgentAntigravity:
 		command.Env = clients.SetUniqueEnv(command.Env, antigravity.EnvAPIKey, apiKey)
 	case AgentGrok:
-		command.Env = grok.ApplyAPIKeyEnv(command.Env, grok.EffectiveHomeDir(command.Env), apiKey)
+		command.Env = grok.ApplyAPIKeyEnv(command.Env, grok.EffectiveHomeDir(command.Env, ""), apiKey)
 	case AgentMuse:
 		command.Env = clients.SetUniqueEnv(command.Env, muse.EnvAPIKey, apiKey)
 	}

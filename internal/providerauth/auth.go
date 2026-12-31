@@ -461,8 +461,8 @@ func rawJSONAbsent(raw json.RawMessage) bool {
 }
 
 // decodeMember decodes the value at an exact key path of a JSON object. Every
-// login record is decoded here, so ordinary and isolated selection read the
-// same fields.
+// login file and keyring record is decoded here, so ordinary and isolated
+// selection read the same fields.
 func decodeMember(raw []byte, out any, keys ...string) Failure {
 	for _, key := range keys {
 		var members map[string]json.RawMessage
@@ -474,7 +474,8 @@ func decodeMember(raw []byte, out any, keys ...string) Failure {
 		}
 	}
 	if t := reflect.TypeOf(out).Elem(); t.Kind() == reflect.Struct {
-		if fail := checkFieldCase(raw, t); fail.Status != "" {
+		var fail Failure
+		if raw, fail = exactObject(raw, t); fail.Status != "" {
 			return fail
 		}
 	}
@@ -484,13 +485,14 @@ func decodeMember(raw []byte, out any, keys ...string) Failure {
 	return Failure{}
 }
 
-// checkFieldCase rejects keys that match a field of t only when case is
-// ignored. encoding/json accepts them, so a noncanonical entry could override
-// or stand in for the selected one.
-func checkFieldCase(raw []byte, t reflect.Type) Failure {
+// exactObject returns the object in raw with only the last value of each key,
+// and rejects keys that match a field of t only when case is ignored. Decoding
+// raw itself would merge repeated objects and accept case variants, so another
+// entry could supply or override part of the selected login.
+func exactObject(raw []byte, t reflect.Type) ([]byte, Failure) {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(raw, &members) != nil || members == nil {
-		return invalidCredentials()
+		return nil, invalidCredentials()
 	}
 	for _, field := range reflect.VisibleFields(t) {
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
@@ -502,18 +504,24 @@ func checkFieldCase(raw []byte, t reflect.Type) Failure {
 			switch {
 			case key == name || !strings.EqualFold(key, name):
 			case nested: // A second token set may belong to another account.
-				return Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
+				return nil, Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
 			default:
-				return invalidCredentials()
+				return nil, invalidCredentials()
 			}
 		}
 		if nested && !rawJSONAbsent(members[name]) {
-			if fail := checkFieldCase(members[name], field.Type); fail.Status != "" {
-				return fail
+			object, fail := exactObject(members[name], field.Type)
+			if fail.Status != "" {
+				return nil, fail
 			}
+			members[name] = object
 		}
 	}
-	return Failure{}
+	object, err := json.Marshal(members)
+	if err != nil {
+		return nil, invalidCredentials()
+	}
+	return object, Failure{}
 }
 
 func decodeJWTClaims(token string, claims any) bool {

@@ -234,7 +234,7 @@ func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
 		// component inside the session directory.
 		file, err = isolatedsession.OpenRegular(command.Isolated.SessionDir, url.PathEscape(isolatedbridge.WorkspaceDir), id, "chat_history.jsonl")
 	} else {
-		home := grok.EffectiveHomeDir(command.Env)
+		home := grok.EffectiveHomeDir(command.Env, "")
 		if home == "" {
 			return 0, fmt.Errorf("invalid Grok home or session ID")
 		}

@@ -84,20 +84,30 @@ func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error 
 	return EnsureHome(root)
 }
 
-// EffectiveHomeDir returns the active Grok home directory for env: an explicit
-// GROK_HOME when set, otherwise $HOME/.grok (or os.UserHomeDir()/.grok).
-func EffectiveHomeDir(env []string) string {
-	if home, ok := clients.GetEnv(env, EnvHome); ok && strings.TrimSpace(home) != "" {
-		return providerhome.ResolveHome(home)
+// EffectiveHomeDir returns the active Grok home for a process started in workDir
+// with env: an explicit GROK_HOME when set, otherwise .grok under HOME or the
+// current user's home. An empty workDir means the current directory. The result
+// is safe to join, because symlink/.. pairs are resolved rather than cleaned.
+func EffectiveHomeDir(env []string, workDir string) string {
+	home, _ := clients.GetEnv(env, EnvHome)
+	if strings.TrimSpace(home) == "" {
+		userHome, _ := clients.GetEnv(env, "HOME")
+		if strings.TrimSpace(userHome) == "" {
+			userHome, _ = os.UserHomeDir()
+		}
+		if strings.TrimSpace(userHome) == "" {
+			return ""
+		}
+		home = userHome + string(os.PathSeparator) + ".grok"
 	}
-	if homeDir, ok := clients.GetEnv(env, "HOME"); ok && strings.TrimSpace(homeDir) != "" {
-		// Join would clean away symlink/.. pairs.
-		return providerhome.ResolveHome(homeDir + string(os.PathSeparator) + ".grok")
+	if filepath.IsAbs(home) {
+		if filepath.Clean(home) == home {
+			return home
+		}
+	} else if workDir != "" {
+		home = workDir + string(os.PathSeparator) + home
 	}
-	if homeDir, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homeDir) != "" {
-		return filepath.Join(homeDir, ".grok")
-	}
-	return ""
+	return providerhome.Canonical(home)
 }
 
 // ApplyAPIKeyEnv configures env for Grok API-key launches, clears inline and
@@ -157,7 +167,7 @@ func launchWithDeps(cfg *config.ProjectConfig, runInfo *run.Info, env []string, 
 		return err
 	}
 	if apiKey != "" {
-		env = ApplyAPIKeyEnv(env, EffectiveHomeDir(env), apiKey)
+		env = ApplyAPIKeyEnv(env, EffectiveHomeDir(env, ""), apiKey)
 	}
 	if runInfo != nil {
 		if err := herdr.CaptureLaunchForWorkspace(cfg.Root, cfg.EffectiveWorkspaceRoot(), runInfo.Dir, env, "grok"); err != nil {
