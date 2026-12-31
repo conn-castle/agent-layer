@@ -92,17 +92,19 @@ func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, vers
 			return fmt.Errorf(messages.DispatchCheckCachedBinaryFmt, binPath, err)
 		}
 
-		if err := writeVerifiedExecutable(sys, binPath, func(tmp *os.File) error {
+		write := func(tmp *os.File) error {
 			_, _ = fmt.Fprintf(progressOut, messages.DispatchDownloadingFmt, version)
 			url := fmt.Sprintf("%s/download/v%s/%s", releaseBaseURL, version, asset)
 			return downloadToFile(ctx, sys, url, tmp, limits)
-		}, func(tmpName string) error {
+		}
+		verify := func(tmpName string) error {
 			expected, err := fetchChecksum(ctx, sys, version, asset, limits)
 			if err != nil {
 				return err
 			}
 			return verifyChecksum(tmpName, expected)
-		}); err != nil {
+		}
+		if err := writeVerifiedExecutable(sys, binPath, write, verify); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(progressOut, messages.DispatchDownloadedFmt, version)
@@ -112,45 +114,6 @@ func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, vers
 	}
 
 	return binPath, nil
-}
-
-// writeVerifiedExecutable installs path through a synced temporary file in the
-// same directory, checked by verify before an atomic rename, so readers see
-// either nothing or a complete executable.
-func writeVerifiedExecutable(sys System, path string, write func(tmp *os.File) error, verify func(tmpName string) error) error {
-	tmp, err := sys.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf(messages.DispatchCreateTempFileFmt, err)
-	}
-	tmpName := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpName) // #nosec G703 -- CreateTemp-generated name within the caller's cache directory.
-		}
-	}()
-	if err := write(tmp); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := sys.FileSync(tmp); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf(messages.DispatchSyncTempFileFmt, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf(messages.DispatchCloseTempFileFmt, err)
-	}
-	if err := verify(tmpName); err != nil {
-		return err
-	}
-	if err := sys.Chmod(tmpName, 0o755); err != nil {
-		return fmt.Errorf(messages.DispatchChmodCachedBinaryFmt, err)
-	}
-	if err := sys.Rename(tmpName, path); err != nil {
-		return fmt.Errorf(messages.DispatchMoveCachedBinaryFmt, err)
-	}
-	committed = true
-	return nil
 }
 
 // validateCachedBinary checks the Stat target, allowing symlinks to usable files.
