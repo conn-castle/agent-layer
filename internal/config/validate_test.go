@@ -664,47 +664,29 @@ func TestValidateWarningsNoiseModeQuiet(t *testing.T) {
 	}
 }
 
-func TestTransportIncompatibleFieldsClearedOnLoadNotValidate(t *testing.T) {
-	const servers = `
-[[mcp.servers]]
-id = "stdio"
-enabled = true
-transport = "stdio"
-command = "tool"
-args = ["--flag"]
-env = { TOKEN = "x" }
-url = "https://leftover.example.com"
-headers = { X-Key = "val" }
-http_transport = "sse"
-auth = "oauth"
-
-[[mcp.servers]]
-id = "http"
-enabled = true
-transport = "http"
-url = "https://example.com"
-headers = { X-Key = "val" }
-http_transport = "sse"
-auth = "oauth"
-command = "leftover"
-args = ["--flag"]
-env = { TOKEN = "x" }
-`
-	data := []byte(baseConfigTOML + servers)
-	enabled := true
+func TestMCPTransportNormalization(t *testing.T) {
+	const fields = `command = "tool", args = ["--flag"], env = { TOKEN = "x" }, ` +
+		`url = "https://example.com", headers = { X = "val" }, http_transport = "sse", auth = "oauth"`
+	data := []byte(baseConfigTOML + `
+[mcp]
+servers = [
+  { id = "stdio", enabled = true, transport = "stdio", ` + fields + ` },
+  { id = "http", enabled = true, transport = "http", ` + fields + ` },
+]`)
 	cfg, err := ParseConfig(data, "config.toml")
 	require.NoError(t, err)
 	require.Equal(t, []MCPServer{
-		{ID: "stdio", Enabled: &enabled, Transport: "stdio", Command: "tool", Args: []string{"--flag"}, Env: map[string]string{"TOKEN": "x"}},
-		{ID: "http", Enabled: &enabled, Transport: "http", URL: "https://example.com", Headers: map[string]string{"X-Key": "val"}, HTTPTransport: "sse", Auth: "oauth"},
+		{ID: "stdio", Enabled: new(true), Transport: "stdio", Command: "tool", Args: []string{"--flag"}, Env: map[string]string{"TOKEN": "x"}},
+		{ID: "http", Enabled: new(true), Transport: "http", URL: "https://example.com", Headers: map[string]string{"X": "val"}, HTTPTransport: "sse", Auth: "oauth"},
 	}, cfg.MCP.Servers)
 
-	// Lenient parsing keeps the fields as written, and Validate must too.
+	// Validation alone must preserve even the fields unused by each transport.
 	raw, err := ParseConfigLenient(data, "config.toml")
 	require.NoError(t, err)
+	require.Equal(t, "tool", raw.MCP.Servers[1].Command)
+	require.Equal(t, "https://example.com", raw.MCP.Servers[0].URL)
 	want, err := ParseConfigLenient(data, "config.toml")
 	require.NoError(t, err)
-	require.Equal(t, "leftover", raw.MCP.Servers[1].Command)
 	require.NoError(t, raw.Validate("config.toml"))
 	require.Equal(t, want, raw)
 }

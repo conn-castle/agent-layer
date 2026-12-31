@@ -46,8 +46,8 @@ func TestInspectEntry(t *testing.T) {
 }
 
 func TestInspectWarnings(t *testing.T) {
-	main := testutil.InitGitRepo(t, filepath.Join(t.TempDir(), "main"))
-	linked := testutil.AddWorktree(t, main, filepath.Join(t.TempDir(), "linked"), "linked")
+	main := testutil.InitGitRepo(t, t.TempDir())
+	linked := testutil.AddWorktree(t, main, t.TempDir(), "linked")
 	check := func(ignore string, want ...string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(linked, ".gitignore"), []byte(ignore), 0o600))

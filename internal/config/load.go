@@ -130,21 +130,15 @@ func DecodeConfig(data []byte, strict bool) (*Config, error) {
 	return &cfg, nil
 }
 
-// normalizeMCPServers silently clears the fields each server's transport does
-// not use. Servers with an unknown transport are left for Validate to reject.
+// normalizeMCPServers clears fields unused by the selected transport.
 func normalizeMCPServers(servers []MCPServer) {
 	for i := range servers {
-		server := &servers[i]
-		switch server.Transport {
+		s := &servers[i]
+		switch s.Transport {
 		case TransportHTTP:
-			server.Command = ""
-			server.Args = nil
-			server.Env = nil
+			s.Command, s.Args, s.Env = "", nil, nil
 		case TransportStdio:
-			server.HTTPTransport = ""
-			server.URL = ""
-			server.Headers = nil
-			server.Auth = ""
+			s.HTTPTransport, s.URL, s.Headers, s.Auth = "", "", nil, ""
 		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 func TestParseTargets(t *testing.T) {
@@ -24,29 +26,26 @@ func TestParseTargets(t *testing.T) {
 }
 
 func TestCodexScanner(t *testing.T) {
-	scanner := NewCodexScanner(strings.NewReader(strings.Join([]string{
-		`{"type":"turn_context","payload":{"model":"first"}}`,
-		// Rollout lines can exceed bufio.Scanner's default 64 KiB limit.
-		`{"type":"event_msg","payload":{"type":"agent_message","model":"ignored","info":{},"text":"` + strings.Repeat("x", 128*1024) + `"}}`,
-		`{"type":"event_msg","payload":{"type":"token_count","info":null}}`,
-		`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7}}}}`,
-		`{"type":"turn_context","payload":{"model":"second"}}`,
-		`{"type":"turn_con`,
-	}, "\n")))
-	for i, want := range []struct {
-		model   string
-		counted bool
-	}{{"first", false}, {"first", false}, {"first", false}, {"first", true}, {"second", false}} {
-		require.True(t, scanner.Scan(), i)
+	// Rollout lines can exceed bufio.Scanner's default 64 KiB limit.
+	scanner := NewCodexScanner(strings.NewReader(`{"type":"turn_context","payload":{"model":"first"}}
+{"type":"event_msg","payload":{"type":"agent_message","model":"ignored","info":{},"text":"` + strings.Repeat("x", 128*1024) + `"}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":7}}}}
+{"type":"turn_context","payload":{"model":"second"}}
+{"type":"turn_con`))
+	check := func(model string, count *pricing.CodexTokenCount) {
+		t.Helper()
+		require.True(t, scanner.Scan())
 		event, err := scanner.Event()
-		require.NoError(t, err, i)
-		require.Equal(t, want.model, scanner.Model, i)
-		count := event.TokenCount()
-		require.Equal(t, want.counted, count != nil, i)
-		if want.counted {
-			require.Equal(t, 7, *count.Last.InputTokens)
-		}
+		require.NoError(t, err)
+		require.Equal(t, model, scanner.Model)
+		require.Equal(t, count, event.TokenCount())
 	}
+	for range 3 {
+		check("first", nil)
+	}
+	check("first", &pricing.CodexTokenCount{Last: &pricing.CodexTokens{InputTokens: new(7)}})
+	check("second", nil)
 	require.True(t, scanner.Scan())
 	_, err := scanner.Event()
 	require.Error(t, err)
