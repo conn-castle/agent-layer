@@ -2,6 +2,11 @@ package sync
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 )
@@ -18,6 +23,36 @@ func RunWithProject(sys system, root string, project *config.ProjectConfig) (*Re
 	return result, err
 }
 
+// Single-root forms of the workspace writers, for tests without a linked worktree.
+
+func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string]any, error) {
+	return buildClaudeSettingsForWorkspace(root, root, project)
+}
+
+func writeClaudeStatusline(sys system, root string, project *config.ProjectConfig) error {
+	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
+}
+
+func writeInstructionShims(sys system, root string, instructions []config.InstructionFile) error {
+	return writeInstructionShimsForWorkspace(sys, root, root, instructions)
+}
+
+func buildInstructionShim(instructions []config.InstructionFile) string {
+	return buildInstructionShimWithHeader(instructionHeader, instructions)
+}
+
+func writeMuseApprovals(sys system, root string, project *config.ProjectConfig) error {
+	return writeMuseApprovalsForWorkspace(sys, root, root, project)
+}
+
+func updateGitignore(sys system, root string) error {
+	block, err := readGitignoreBlock(sys, root)
+	if err != nil {
+		return err
+	}
+	return updateGitignoreForWorkspace(sys, root, block)
+}
+
 func writeGrokTrustedFolders(sys system, root string) error {
 	return Policy{}.writeGrokTrustedFoldersForWorkspace(sys, root, root)
 }
@@ -31,3 +66,23 @@ var (
 	writeMCPConfig               = Policy{}.writeMCPConfig
 	writeVSCodeMCPConfig         = Policy{}.writeVSCodeMCPConfig
 )
+
+// mcpProject returns a project whose servers are all enabled.
+func mcpProject(env map[string]string, servers ...config.MCPServer) *config.ProjectConfig {
+	for i := range servers {
+		servers[i].Enabled = new(true)
+	}
+	return &config.ProjectConfig{Config: config.Config{MCP: config.MCPConfig{Servers: servers}}, Env: env}
+}
+
+func seedSettings(t *testing.T, root, dir, content string) string {
+	t.Helper()
+	path := filepath.Join(root, dir, "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func chimeProject(enabled bool) *config.ProjectConfig {
+	return &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
+}

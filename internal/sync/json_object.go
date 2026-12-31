@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
 // decodeJSONObject decodes exactly one JSON object, keeping numbers verbatim so
@@ -85,10 +87,27 @@ func readCleanupFile(sys system, root, path string) ([]byte, error) {
 	return data, err
 }
 
+// marshalJSONFile keeps encoding separate so callers can reject invalid
+// settings before creating directories or changing file permissions.
+func marshalJSONFile(value any) ([]byte, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func writeGeneratedJSON(sys system, path string, data []byte, mode os.FileMode) error {
+	if err := sys.WriteFileAtomic(path, data, mode); err != nil {
+		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
+	}
+	return nil
+}
+
 func writeJSONObjectFile(sys system, path string, object map[string]any, mode os.FileMode) error {
-	data, err := json.MarshalIndent(object, "", "  ")
+	data, err := marshalJSONFile(object)
 	if err != nil {
 		return err
 	}
-	return sys.WriteFileAtomic(path, append(data, '\n'), mode)
+	return sys.WriteFileAtomic(path, data, mode)
 }

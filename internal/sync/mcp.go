@@ -2,7 +2,6 @@ package sync
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -34,6 +33,7 @@ type mcpServer struct {
 	Env                map[string]string `json:"env,omitempty"`
 	URL                string            `json:"url,omitempty"`
 	Headers            map[string]string `json:"headers,omitempty"`
+	Tools              []string          `json:"tools,omitempty"`
 	Enabled            *bool             `json:"enabled,omitempty"`
 	ToolTimeoutSeconds int               `json:"tool_timeout_sec,omitempty"`
 }
@@ -45,11 +45,10 @@ func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectC
 		return err
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := marshalJSONFile(cfg)
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalMCPConfigFailedFmt, err)
 	}
-	data = append(data, '\n')
 
 	path := filepath.Join(root, projection.ProjectMCPPath)
 	mode := os.FileMode(0o644)
@@ -61,11 +60,38 @@ func (p Policy) writeMCPConfig(sys system, root string, project *config.ProjectC
 			return err
 		}
 	}
-	if err := sys.WriteFileAtomic(path, data, mode); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
+	return writeGeneratedJSON(sys, path, data, mode)
+}
 
-	return nil
+// buildMCPServers renders environment placeholders in the client's own syntax,
+// which the client resolves at launch.
+func (p Policy) buildMCPServers(project *config.ProjectConfig, client, placeholderSyntax string, tools []string) (map[string]mcpServer, error) {
+	resolved, err := projection.EffectiveMCPServersForRoots(
+		project.Config, project.PlaceholderEnv(), client, project.Root,
+		projection.ClientPlaceholderResolver(placeholderSyntax), p.dispatchLauncherOptions(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	servers := make(map[string]mcpServer, len(resolved))
+	for _, server := range resolved {
+		entry := newMCPServer(server)
+		entry.Tools = tools
+		servers[server.ID] = entry
+	}
+	return servers, nil
+}
+
+// Resolution populates command and args only for stdio servers.
+func newMCPServer(server projection.ResolvedMCPServer) mcpServer {
+	return mcpServer{
+		Type:    server.Transport,
+		Command: server.Command,
+		Args:    server.Args,
+		Env:     server.Env,
+		URL:     server.URL,
+		Headers: server.Headers,
+	}
 }
 
 func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLauncherOptions) (*mcpConfig, error) {
@@ -117,15 +143,7 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 	}
 
 	for _, server := range resolved {
-		entry := mcpServer{
-			Type:    server.Transport,
-			Command: server.Command,
-			Args:    server.Args,
-			// Muse keys below are added to Env; keep the projection's map intact.
-			Env:     maps.Clone(server.Env),
-			URL:     server.URL,
-			Headers: server.Headers,
-		}
+		entry := newMCPServer(server)
 		if museEnabled {
 			enabled := museIDs[server.ID]
 			entry.Enabled = &enabled
@@ -139,6 +157,8 @@ func buildMCPConfig(project *config.ProjectConfig, options projection.DispatchLa
 			}
 		}
 		if museEnabled && museIDs[server.ID] && server.Transport == config.TransportStdio {
+			// Keep the projection's environment intact when adding Muse keys.
+			entry.Env = maps.Clone(server.Env)
 			// Muse filters these selectors from MCP subprocess inheritance. Native
 			// runtime expansion preserves launch-time values, including unset fallback.
 			if entry.Env == nil {

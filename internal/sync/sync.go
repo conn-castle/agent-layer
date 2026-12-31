@@ -579,15 +579,6 @@ func runStepsContext(ctx context.Context, steps []func() error) error {
 	return nil
 }
 
-// updateGitignore reads the gitignore block and ensures .gitignore is updated.
-func updateGitignore(sys system, root string) error {
-	block, err := readGitignoreBlock(sys, root)
-	if err != nil {
-		return err
-	}
-	return updateGitignoreForWorkspace(sys, root, block)
-}
-
 func readGitignoreBlock(sys system, configRoot string) (string, error) {
 	blockPath := filepath.Join(configRoot, ".agent-layer", "gitignore.block")
 	blockBytes, err := sys.ReadFile(blockPath)

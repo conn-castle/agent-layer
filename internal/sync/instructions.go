@@ -35,7 +35,7 @@ const ClaudeInstructionsPath = claudeDirectory + "/CLAUDE.md"
 // ClaudeInstructionsTarget is the relative link to the canonical project instructions.
 const ClaudeInstructionsTarget = "../AGENTS.md"
 
-// writeInstructionShims generates instruction shims for supported clients.
+// writeInstructionShimsForWorkspace generates instruction shims for supported clients.
 // agy (Antigravity), Codex, Copilot, Grok, and other shared-tier clients
 // read AGENTS.md (per the agentskills.io standard) or their client-specific
 // shim. Claude Code reads `.claude/CLAUDE.md` (an equivalent project location
@@ -43,10 +43,6 @@ const ClaudeInstructionsTarget = "../AGENTS.md"
 // was retired in 0.10.2 and agy reads AGENTS.md. The v0.10.2 migration's
 // `f-delete-orphan-gemini-md` op removes any leftover GEMINI.md from
 // pre-0.10.2 repos.
-func writeInstructionShims(sys system, root string, instructions []config.InstructionFile) error {
-	return writeInstructionShimsForWorkspace(sys, root, root, instructions)
-}
-
 func writeInstructionShimsForWorkspace(sys system, configRoot, workspaceRoot string, instructions []config.InstructionFile) error {
 	header := instructionHeaderForWorkspace(configRoot, workspaceRoot)
 	if _, err := inspectClaudeInstructionDestination(sys, workspaceRoot); err != nil {
@@ -194,10 +190,6 @@ func instructionHeaderForWorkspace(configRoot, workspaceRoot string) string {
 		return linkedInstructionHeader(configRoot)
 	}
 	return instructionHeader
-}
-
-func buildInstructionShim(instructions []config.InstructionFile) string {
-	return buildInstructionShimWithHeader(instructionHeader, instructions)
 }
 
 func buildInstructionShimWithHeader(header string, instructions []config.InstructionFile) string {

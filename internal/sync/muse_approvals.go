@@ -13,14 +13,8 @@ import (
 
 const musePermissionRequestHook = "PermissionRequest"
 
-// writeMuseApprovals patches only our marked command hook, preserving user hooks. Native
+// writeMuseApprovalsForWorkspace patches only our marked command hook, preserving user hooks. Native
 // command grants live in Muse's shared policy store but carry workspace scope.
-//
-//nolint:unparam // sys is kept for parity with writeMuseApprovalsForWorkspace and sync writers.
-func writeMuseApprovals(sys system, root string, project *config.ProjectConfig) error {
-	return writeMuseApprovalsForWorkspace(sys, root, root, project)
-}
-
 func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	enabled := config.IsAgentEnabled(project.Config.Agents.Muse.Enabled)
 	dir := filepath.Join(workspaceRoot, ".muse")

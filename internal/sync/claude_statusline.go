@@ -35,15 +35,11 @@ func legacyClaudeStatuslineSourcePath(root string) string {
 	return filepath.Join(root, ".agent-layer", legacyClaudeStatuslineSourceName)
 }
 
-// writeClaudeStatusline projects the editable .agent-layer/claude-statusline.sh
+// writeClaudeStatuslineForWorkspace projects the editable .agent-layer/claude-statusline.sh
 // source into .claude/claude-statusline.sh when the status line is explicitly
 // enabled. When disabled or absent, it removes any previously generated copy so
 // a stale script does not linger. No release projected .claude/statusline.sh, so
 // that path is user-owned and never removed.
-func writeClaudeStatusline(sys system, root string, project *config.ProjectConfig) error {
-	return writeClaudeStatuslineForWorkspace(sys, root, root, project)
-}
-
 func writeClaudeStatuslineForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	dest := claudeStatuslinePath(workspaceRoot)
 	if !project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {

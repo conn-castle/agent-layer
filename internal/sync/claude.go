@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -15,11 +14,7 @@ import (
 
 const claudeDirectory = ".claude"
 
-// writeClaudeSettings generates .claude/settings.json.
-func writeClaudeSettings(sys system, root string, project *config.ProjectConfig) error {
-	return writeClaudeSettingsForWorkspace(sys, root, root, project)
-}
-
+// writeClaudeSettingsForWorkspace generates .claude/settings.json.
 func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	settings, err := buildClaudeSettingsForWorkspace(configRoot, workspaceRoot, project)
 	if err != nil {
@@ -31,22 +26,13 @@ func writeClaudeSettingsForWorkspace(sys system, configRoot, workspaceRoot strin
 		return fmt.Errorf(messages.SyncCreateDirFailedFmt, claudeDir, err)
 	}
 
-	data, err := json.MarshalIndent(settings, "", "  ")
+	data, err := marshalJSONFile(settings)
 	if err != nil {
 		return fmt.Errorf(messages.SyncMarshalClaudeSettingsFailedFmt, err)
 	}
-	data = append(data, '\n')
 
 	path := filepath.Join(workspaceRoot, projection.ClaudeSettingsPath)
-	if err := sys.WriteFileAtomic(path, data, 0o644); err != nil {
-		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-	}
-
-	return nil
-}
-
-func buildClaudeSettings(root string, project *config.ProjectConfig) (map[string]any, error) {
-	return buildClaudeSettingsForWorkspace(root, root, project)
+	return writeGeneratedJSON(sys, path, data, 0o644)
 }
 
 func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *config.ProjectConfig) (map[string]any, error) {
@@ -69,7 +55,7 @@ func buildClaudeSettingsForWorkspace(configRoot, workspaceRoot string, project *
 
 	// Wire the status line before merging agent_specific so an explicit
 	// agent_specific.statusLine override wins. The referenced script is produced
-	// by writeClaudeStatusline before settings are written in the same sync.
+	// by writeClaudeStatuslineForWorkspace before settings are written in the same sync.
 	if project.Config.StatuslineEnabled(project.Config.Agents.Claude.Statusline) {
 		settings["statusLine"] = map[string]any{
 			chimeHandlerTypeKey:    chimeHandlerCommandType,

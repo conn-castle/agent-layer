@@ -1,81 +1,54 @@
 package sync
 
 import (
-	"errors"
-	"os"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/vscodesettings"
 )
 
+func vscodeProject(mode, command string) *config.ProjectConfig {
+	project := &config.ProjectConfig{CommandsAllow: []string{command}}
+	project.Config.Approvals.Mode = mode
+	project.Config.Agents.VSCode.Enabled = new(true)
+	return project
+}
+
+func writeVSCodeSettingsForTest(t *testing.T, root string, project *config.ProjectConfig) string {
+	t.Helper()
+	require.NoError(t, writeVSCodeSettings(RealSystem{}, root, project))
+	return readTestFile(t, filepath.Join(root, ".vscode", "settings.json"))
+}
+
 func TestBuildVSCodeSettings(t *testing.T) {
 	t.Parallel()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	settings := buildVSCodeSettings(project)
-	if len(settings.ChatToolsTerminalAutoApprove) != 1 {
-		t.Fatalf("expected 1 auto-approve entry")
-	}
-	if settings.ChatAgentSkillsLocations[".agents/skills"] != true {
-		t.Fatalf("expected shared project skills to be enabled")
-	}
-	if settings.ChatAgentSkillsLocations[".github/skills"] != false {
-		t.Fatalf("expected duplicate GitHub project skills to be disabled")
-	}
-	if settings.ChatAgentSkillsLocations[".claude/skills"] != false {
-		t.Fatalf("expected duplicate Claude project skills to be disabled")
-	}
-	if settings.ChatAgentSkillsLocations["~/.copilot/skills"] != true ||
-		settings.ChatAgentSkillsLocations["~/.claude/skills"] != true ||
-		settings.ChatAgentSkillsLocations["~/.agents/skills"] != true {
-		t.Fatalf("expected personal skill locations to remain enabled")
-	}
+	settings := buildVSCodeSettings(vscodeProject(config.ApprovalModeCommands, "scripts/dev.sh"))
+	require.Contains(t, settings.ChatToolsTerminalAutoApprove, `/^scripts\/dev\.sh([ \t].*)?$/`)
 }
 
-func TestBuildVSCodeSettingsOmitsSkillLocationsWhenVSCodeDisabled(t *testing.T) {
+func TestBuildVSCodeSettingsClaudeVSCodeOnly(t *testing.T) {
 	t.Parallel()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents: config.AgentsConfig{
-				VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
-			},
-		},
-	}
-
-	settings := buildVSCodeSettings(project)
-	if len(settings.ChatAgentSkillsLocations) != 0 {
-		t.Fatalf("did not expect Copilot skill locations when agents.vscode is disabled")
-	}
-}
-
-func TestBuildVSCodeSettingsEscapesSlash(t *testing.T) {
-	t.Parallel()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"scripts/dev.sh"},
-	}
-
-	settings := buildVSCodeSettings(project)
-
-	expected := "/^scripts\\/dev\\.sh([ \\t].*)?$/"
-	if _, ok := settings.ChatToolsTerminalAutoApprove[expected]; !ok {
-		t.Fatalf("expected escaped pattern %q", expected)
+	for mode, wantSkip := range map[string]*bool{
+		config.ApprovalModeYOLO:     new(true),
+		config.ApprovalModeAll:      nil,
+		config.ApprovalModeCommands: nil,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			project := &config.ProjectConfig{}
+			project.Config.Approvals.Mode = mode
+			project.Config.Agents.VSCode.Enabled = new(false)
+			project.Config.Agents.ClaudeVSCode.Enabled = new(true)
+			settings := buildVSCodeSettings(project)
+			require.Equal(t, wantSkip, settings.ClaudeCodeAllowDangerouslySkipPerms)
+			require.Empty(t, settings.ChatAgentSkillsLocations)
+		})
 	}
 }
 
@@ -121,378 +94,106 @@ func TestFormatVSCodeAutoApprovePatternMatchesCommandPrefix(t *testing.T) {
 func TestWriteVSCodeSettings(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeVSCodeSettings error: %v", err)
-	}
-	settingsPath := filepath.Join(root, ".vscode", "settings.json")
-	data, err := os.ReadFile(settingsPath) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	got := string(data)
-	for _, key := range []string{
-		`"chat.agentSkillsLocations"`,
-		`".agents/skills": true`,
-		`".github/skills": false`,
-		`".claude/skills": false`,
-		`"~/.agents/skills": true`,
-		`"~/.claude/skills": true`,
-		`"~/.copilot/skills": true`,
-	} {
-		if !strings.Contains(got, key) {
-			t.Fatalf("expected %s in settings.json, got:\n%s", key, got)
-		}
-	}
-}
-
-func TestWriteVSCodeSettingsAgentSkillsLocationsIdempotent(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("first writeVSCodeSettings error: %v", err)
-	}
-	first, err := os.ReadFile(filepath.Join(root, ".vscode", "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read first: %v", err)
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("second writeVSCodeSettings error: %v", err)
-	}
-	second, err := os.ReadFile(filepath.Join(root, ".vscode", "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read second: %v", err)
-	}
-	if string(first) != string(second) {
-		t.Fatalf("expected idempotent re-sync output; first vs second differ:\nfirst:\n%s\nsecond:\n%s", first, second)
-	}
-}
-
-func TestBuildVSCodeSettingsYOLO(t *testing.T) {
-	t.Parallel()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
+	project := vscodeProject(config.ApprovalModeCommands, "git status")
 	settings := buildVSCodeSettings(project)
-	if len(settings.ChatToolsTerminalAutoApprove) != 1 {
-		t.Fatalf("expected 1 terminal auto-approve entry for yolo mode")
+	require.Len(t, settings.ChatToolsTerminalAutoApprove, 1)
+	// Enable the shared project location and keep personal skill locations.
+	want := map[string]bool{
+		".agents/skills": true, ".github/skills": false, ".claude/skills": false,
+		"~/.copilot/skills": true, "~/.claude/skills": true, "~/.agents/skills": true,
 	}
-
-	root := t.TempDir()
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeVSCodeSettings error: %v", err)
+	require.Equal(t, want, settings.ChatAgentSkillsLocations)
+	first := writeVSCodeSettingsForTest(t, root, project)
+	require.Contains(t, first, `"chat.agentSkillsLocations"`)
+	for location, enabled := range want {
+		require.Contains(t, first, fmt.Sprintf("%q: %t", location, enabled))
 	}
-	updatedBytes, err := os.ReadFile(filepath.Join(root, ".vscode", "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	if strings.Contains(string(updatedBytes), "chat.tools.global.autoApprove") {
-		t.Fatalf("expected yolo mode not to emit deprecated chat.tools.global.autoApprove setting")
-	}
+	require.Equal(t, first, writeVSCodeSettingsForTest(t, root, project), "re-sync must be idempotent")
 }
 
-func TestBuildVSCodeSettingsClaudeVSCodeYOLO(t *testing.T) {
+func TestVSCodeSettingsYOLO(t *testing.T) {
 	t.Parallel()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeYOLO},
-			Agents: config.AgentsConfig{
-				VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
-			},
-		},
-	}
-
-	settings := buildVSCodeSettings(project)
-	if settings.ClaudeCodeAllowDangerouslySkipPerms == nil || !*settings.ClaudeCodeAllowDangerouslySkipPerms {
-		t.Fatal("expected ClaudeCodeAllowDangerouslySkipPerms=true when claude_vscode enabled + yolo")
-	}
+	project := vscodeProject(config.ApprovalModeYOLO, "git status")
+	require.Len(t, buildVSCodeSettings(project).ChatToolsTerminalAutoApprove, 1)
+	require.NotContains(t, writeVSCodeSettingsForTest(t, t.TempDir(), project), "chat.tools.global.autoApprove", "deprecated setting")
 }
 
-func TestBuildVSCodeSettingsClaudeVSCodeNonYOLO(t *testing.T) {
+func TestWriteVSCodeSettingsMergesExistingContent(t *testing.T) {
 	t.Parallel()
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll},
-			Agents: config.AgentsConfig{
-				VSCode:       config.EnableOnlyConfig{Enabled: testutil.BoolPtr(false)},
-				ClaudeVSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)},
-			},
-		},
-	}
-
-	settings := buildVSCodeSettings(project)
-	if settings.ClaudeCodeAllowDangerouslySkipPerms != nil {
-		t.Fatal("expected ClaudeCodeAllowDangerouslySkipPerms to be nil when mode is not yolo")
-	}
-}
-
-func TestWriteVSCodeSettingsPreservesExistingContent(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	existing := "{\n  // user setting\n  \"editor.formatOnSave\": true\n}\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(existing), 0o600); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeVSCodeSettings error: %v", err)
-	}
-
-	updatedBytes, err := os.ReadFile(filepath.Join(vscodeDir, "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	updated := string(updatedBytes)
-
-	if !strings.Contains(updated, "// >>> agent-layer") {
-		t.Fatalf("expected managed block start")
-	}
-	if !strings.Contains(updated, "Managed by Agent Layer") {
-		t.Fatalf("expected managed block header")
-	}
-	if !strings.Contains(updated, "\"chat.tools.terminal.autoApprove\"") {
-		t.Fatalf("expected managed settings content")
-	}
-	if !strings.Contains(updated, "},\n  // <<< agent-layer") {
-		t.Fatalf("expected managed block to include trailing comma")
-	}
-	if !strings.Contains(updated, "\"editor.formatOnSave\": true") {
-		t.Fatalf("expected user setting to be preserved")
-	}
-	if !strings.Contains(updated, "// user setting") {
-		t.Fatalf("expected user comment to be preserved")
-	}
-}
-
-func TestWriteVSCodeSettingsReplacesManagedBlock(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	existing := "{\n  // >>> agent-layer\n  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n  // and .agent-layer/commands.allow, then re-run `al sync`.\n  //\n  \"chat.tools.terminal.autoApprove\": {\n    \"/^old(\\\\b.*)?$/\": true\n  },\n  // <<< agent-layer\n  \"editor.tabSize\": 2\n}\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(existing), 0o600); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeVSCodeSettings error: %v", err)
-	}
-
-	updatedBytes, err := os.ReadFile(filepath.Join(vscodeDir, "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	updated := string(updatedBytes)
-
-	if strings.Contains(updated, "/^old(\\\\b.*)?$/") {
-		t.Fatalf("expected old managed entry to be replaced")
-	}
-	if !strings.Contains(updated, "/^git status([ \\\\t].*)?$/") {
-		t.Fatalf("expected new managed entry to be present")
-	}
-	if !strings.Contains(updated, "},\n  // <<< agent-layer") {
-		t.Fatalf("expected managed block to include trailing comma")
-	}
-	if !strings.Contains(updated, "\"editor.tabSize\": 2") {
-		t.Fatalf("expected user setting to be preserved")
-	}
-}
-
-func TestWriteVSCodeSettingsNoTrailingCommaWhenManagedBlockIsLast(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	existing := "{\n  // >>> agent-layer\n  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml\n  // and .agent-layer/commands.allow, then re-run `al sync`.\n  //\n  \"chat.tools.terminal.autoApprove\": {\n    \"/^old(\\\\b.*)?$/\": true\n  },\n  // <<< agent-layer\n}\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(existing), 0o600); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeVSCodeSettings error: %v", err)
-	}
-
-	updatedBytes, err := os.ReadFile(filepath.Join(vscodeDir, "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	updated := string(updatedBytes)
-
-	if strings.Contains(updated, "},\n  // <<< agent-layer") {
-		t.Fatalf("expected managed block to omit trailing comma")
-	}
-	if !strings.Contains(updated, "}\n  // <<< agent-layer") {
-		t.Fatalf("expected managed block to end without trailing comma")
-	}
-}
-
-func TestWriteVSCodeSettingsInsertsManagedBlockWithExistingFields(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	existing := "{\n  \"files.eol\": \"\\\\n\",\n  \"editor.tabSize\": 2\n}\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(existing), 0o600); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands},
-			Agents:    config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}},
-		},
-		CommandsAllow: []string{"git status"},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
-		t.Fatalf("writeVSCodeSettings error: %v", err)
-	}
-
-	updatedBytes, err := os.ReadFile(filepath.Join(vscodeDir, "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
-	if err != nil {
-		t.Fatalf("read settings.json: %v", err)
-	}
-	updated := string(updatedBytes)
-
-	if !strings.Contains(updated, "\"files.eol\": \"\\\\n\"") {
-		t.Fatalf("expected existing setting to be preserved")
-	}
-	if !strings.Contains(updated, "\"editor.tabSize\": 2") {
-		t.Fatalf("expected existing setting to be preserved")
-	}
-	if !strings.Contains(updated, "},\n  // <<< agent-layer") {
-		t.Fatalf("expected managed block to include trailing comma")
-	}
-	if strings.Index(updated, "// >>> agent-layer") > strings.Index(updated, "\"files.eol\":") {
-		t.Fatalf("expected managed block to be inserted before existing fields")
-	}
-}
-
-func TestWriteVSCodeSettingsInvalidJSONC(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name     string
-		existing string
+	const oldBlock = `  // >>> agent-layer
+  // Managed by Agent Layer. To customize, edit .agent-layer/config.toml
+  // and .agent-layer/commands.allow, then re-run ` + "`al sync`" + `.
+  //
+  "chat.tools.terminal.autoApprove": {
+    "/^old(\\b.*)?$/": true
+  },
+  // <<< agent-layer
+`
+	const newEntry = `"/^git status([ \\t].*)?$/"`
+	const endWithComma, endWithoutComma = "},\n  // <<< agent-layer", "}\n  // <<< agent-layer"
+	for _, tc := range []struct {
+		name, existing string
+		want           []string
+		absent         string
 	}{
 		{
-			name:     "unterminated root",
-			existing: "{\n  \"editor.tabSize\": 2,\n",
+			name:     "preserves user content",
+			existing: "{\n  // user setting\n  \"editor.formatOnSave\": true\n}\n",
+			want: []string{
+				"// >>> agent-layer", "Managed by Agent Layer", `"chat.tools.terminal.autoApprove"`, endWithComma,
+				`"editor.formatOnSave": true`, "// user setting",
+			},
 		},
 		{
-			name:     "missing nested property value",
-			existing: "{\n  // >>> agent-layer\n  \"a\": {\"b\": }\n  // <<< agent-layer\n}\n",
+			name:     "replaces managed block",
+			existing: "{\n" + oldBlock + "  \"editor.tabSize\": 2\n}\n",
+			want:     []string{newEntry, endWithComma, `"editor.tabSize": 2`},
+			absent:   "/^old(",
 		},
 		{
-			name:     "missing value inside nested array",
-			existing: "{\n  // >>> agent-layer\n  \"a\": [{\"b\": }]\n  // <<< agent-layer\n}\n",
+			name:     "omits trailing comma when managed block is last",
+			existing: "{\n" + oldBlock + "}\n",
+			want:     []string{endWithoutComma},
+			absent:   endWithComma,
+		},
+		{
+			name:     "inserts managed block before existing fields",
+			existing: "{\n  \"files.eol\": \"\\\\n\",\n  \"editor.tabSize\": 2\n}\n",
+			want:     []string{endWithComma + "\n  \"files.eol\": \"\\\\n\",\n  \"editor.tabSize\": 2"},
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			vscodeDir := filepath.Join(root, ".vscode")
-			if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
-				t.Fatalf("mkdir: %v", err)
+			seedSettings(t, root, ".vscode", tc.existing)
+			updated := writeVSCodeSettingsForTest(t, root, vscodeProject(config.ApprovalModeCommands, "git status"))
+			for _, want := range tc.want {
+				require.Contains(t, updated, want)
 			}
-			path := filepath.Join(vscodeDir, "settings.json")
-			if err := os.WriteFile(path, []byte(tt.existing), 0o600); err != nil {
-				t.Fatalf("write settings.json: %v", err)
-			}
-
-			project := &config.ProjectConfig{
-				Config: config.Config{
-					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
-				},
-			}
-			if err := writeVSCodeSettings(RealSystem{}, root, project); !errors.Is(err, vscodesettings.ErrInvalidSettings) {
-				t.Fatalf("expected invalid settings error, got %v", err)
-			}
-			unchanged, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
-			if err != nil {
-				t.Fatalf("read settings.json: %v", err)
-			}
-			if string(unchanged) != tt.existing {
-				t.Fatalf("invalid settings file was rewritten:\n%s", unchanged)
+			if tc.absent != "" {
+				require.NotContains(t, updated, tc.absent)
 			}
 		})
 	}
 }
 
-func TestWriteVSCodeSettingsInvalidJSONCExtraTokensBeforeRoot(t *testing.T) {
+func TestWriteVSCodeSettingsInvalidJSONC(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	vscodeDir := filepath.Join(root, ".vscode")
-	if err := os.MkdirAll(vscodeDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	existing := "}\n{\n  \"editor.tabSize\": 2\n}\n"
-	if err := os.WriteFile(filepath.Join(vscodeDir, "settings.json"), []byte(existing), 0o600); err != nil {
-		t.Fatalf("write settings.json: %v", err)
-	}
-
-	project := &config.ProjectConfig{
-		Config: config.Config{
-			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
-		},
-	}
-
-	if err := writeVSCodeSettings(RealSystem{}, root, project); err == nil {
-		t.Fatalf("expected error")
+	for name, existing := range map[string]string{
+		"unterminated root":                 "{\n  \"editor.tabSize\": 2,\n",
+		"missing nested property value":     "{\n  // >>> agent-layer\n  \"a\": {\"b\": }\n  // <<< agent-layer\n}\n",
+		"missing value inside nested array": "{\n  // >>> agent-layer\n  \"a\": [{\"b\": }]\n  // <<< agent-layer\n}\n",
+		"unmatched brace before root":       "}\n{\n  \"editor.tabSize\": 2\n}\n",
+		"unmatched brace after root":        "{\n  \"editor.tabSize\": 2\n}\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			path := seedSettings(t, root, ".vscode", existing)
+			project := &config.ProjectConfig{}
+			project.Config.Approvals.Mode = config.ApprovalModeNone
+			require.ErrorIs(t, writeVSCodeSettings(RealSystem{}, root, project), vscodesettings.ErrInvalidSettings)
+			require.Equal(t, existing, readTestFile(t, path))
+		})
 	}
 }

@@ -89,45 +89,28 @@ func TestAntigravityReceivesTheBuiltInDispatchServer(t *testing.T) {
 	}
 }
 
-// TestCopilotReceivesTheBuiltInDispatchServer proves a shared-skill consumer
-// cannot be left with Agent Dispatch instructions but no matching MCP tools.
-func TestCopilotReceivesTheBuiltInDispatchServer(t *testing.T) {
+func TestCopilotAndVSCodeReceiveTheBuiltInDispatchServer(t *testing.T) {
 	t.Parallel()
-	project := builtInProject(t)
-	cfg, err := buildCopilotMCPConfig(project, projection.DispatchLauncherOptions{})
-	if err != nil {
-		t.Fatalf("build copilot mcp config: %v", err)
+	for _, tc := range []struct {
+		path, key string
+		write     func(system, string, *config.ProjectConfig) error
+		tools     []string
+	}{
+		{".copilot/mcp-config.json", "mcpServers", writeCopilotMCPConfig, []string{"*"}},
+		{".vscode/mcp.json", "servers", writeVSCodeMCPConfig, nil},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			project := builtInProject(t)
+			require.NoError(t, tc.write(RealSystem{}, project.Root, project))
+			var cfg map[string]map[string]mcpServer
+			data := readTestFile(t, filepath.Join(project.Root, tc.path))
+			require.NoError(t, json.Unmarshal([]byte(data), &cfg))
+			server := cfg[tc.key][projection.BuiltInDispatchServerID]
+			require.Equal(t, config.TransportStdio, server.Type)
+			wantBuiltInDispatchInvocation(t, server.Command, server.Args, project.Root)
+			require.Equal(t, tc.tools, server.Tools)
+		})
 	}
-	server, ok := cfg.Servers[projection.BuiltInDispatchServerID]
-	if !ok {
-		t.Fatalf("copilot mcp config is missing %q: %#v", projection.BuiltInDispatchServerID, cfg.Servers)
-	}
-	if server.Type != config.TransportStdio {
-		t.Fatalf("built-in copilot server = %#v", server)
-	}
-	wantBuiltInDispatchInvocation(t, server.Command, server.Args, project.Root)
-	if len(server.Tools) != 1 || server.Tools[0] != "*" {
-		t.Fatalf("built-in copilot server tools = %v, want [\"*\"]", server.Tools)
-	}
-}
-
-// TestVSCodeReceivesTheBuiltInDispatchServer proves the editor's shared-skill
-// projection and MCP configuration expose one coherent Agent Dispatch surface.
-func TestVSCodeReceivesTheBuiltInDispatchServer(t *testing.T) {
-	t.Parallel()
-	project := builtInProject(t)
-	cfg, err := buildVSCodeMCPConfig(project, projection.DispatchLauncherOptions{})
-	if err != nil {
-		t.Fatalf("build vscode mcp config: %v", err)
-	}
-	server, ok := cfg.Servers[projection.BuiltInDispatchServerID]
-	if !ok {
-		t.Fatalf("vscode mcp config is missing %q: %#v", projection.BuiltInDispatchServerID, cfg.Servers)
-	}
-	if server.Type != config.TransportStdio {
-		t.Fatalf("built-in vscode server = %#v", server)
-	}
-	wantBuiltInDispatchInvocation(t, server.Command, server.Args, project.Root)
 }
 
 // TestCodexReceivesTheBuiltInDispatchServerWithItsHardTimeout proves Codex's
