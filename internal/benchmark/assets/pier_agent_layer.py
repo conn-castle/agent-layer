@@ -1406,22 +1406,19 @@ class _AgentLayerTreatment:
 
     async def _resolve_python3(self, environment, *, root: bool = False) -> str:
         """Resolve and cache the agent's Python 3, or the trusted root one."""
-        if root:
-            cache, execute, probe, label = (
-                "_resolved_root_python3", self.exec_as_root, _ROOT_PYTHON3_PROBE_COMMAND, "trusted root container",
-            )
-        else:
-            cache, execute, probe, label = (
-                "_resolved_python3", self.exec_as_agent, _PYTHON3_PROBE_COMMAND, "container",
-            )
+        cache = "_resolved_root_python3" if root else "_resolved_python3"
         resolved = getattr(self, cache, None)
         if resolved is not None:
             return resolved
         if not getattr(self, "_remote_workspace_spec", "") and not getattr(self, "_export_model_patch", False):
             return "python3"
-        result = await execute(environment, command=probe)
+        if root:
+            result = await self.exec_as_root(environment, command=_ROOT_PYTHON3_PROBE_COMMAND)
+        else:
+            result = await self.exec_as_agent(environment, command=_PYTHON3_PROBE_COMMAND)
         if result.return_code != 0:
             detail = (result.stderr or result.stdout or "no output").strip()
+            label = "trusted root container" if root else "container"
             raise RuntimeError(f"Unable to resolve {label} Python 3: {detail}")
         python3 = _validate_resolved_python3(result.stdout or "")
         setattr(self, cache, python3)
@@ -1911,6 +1908,26 @@ for session_id in sorted(ids):
                     f"{shlex.quote(digest_path)}"
                 ),
             )
+
+    async def run(self, instruction, environment, context):
+        if self._treatment_mode == "custom-runner":
+            await self._run_custom_runner(instruction, environment)
+            return
+        effective = await self._prepare(instruction, environment)
+        if self._preflight_only:
+            await self._collect_evidence(environment)
+            return
+        try:
+            result = await super().run(effective, environment, context)
+            self._provider_completed = True
+            return result
+        finally:
+            await self._finish_run(environment)
+
+    def populate_context_post_run(self, context) -> None:
+        if self._treatment_mode != "custom-runner":
+            super().populate_context_post_run(context)
+        self._record_provider_checkpoint(context)
 
     async def _finish_run(self, environment):
         try:
@@ -2556,21 +2573,26 @@ class _AgentLayerStreamAgent(_AgentLayerTreatment, BaseInstalledAgent):
         effective = await self._prepare(instruction, environment)
         try:
             effective = self.render_instruction(effective)
+            provider = self.name()
+            if provider == "antigravity" and len(effective.encode("utf-8")) > ANTIGRAVITY_PROMPT_BYTE_CAP:
+                raise RuntimeError(
+                    f"Antigravity benchmark prompt exceeds {ANTIGRAVITY_PROMPT_BYTE_CAP} byte limit"
+                )
             provider_env = await self._stage_provider_credentials(environment)
             if self._preflight_only:
                 # Transport native output only. The host validates it with
                 # Agent Layer's shared Go model parser before paid execution.
                 await self._preflight_provider_models(environment, provider_env)
-                await self._preflight_retained_stream_validator(environment, self.name())
+                await self._preflight_retained_stream_validator(environment, provider)
                 return
             env = self.build_process_env(provider_env)
             provider_command, session_id = await self._prepare_provider_command(effective, environment)
             stream_path = str(EnvironmentPaths.agent_dir / self.OUTPUT_NAME)
-            diagnostics_path = str(EnvironmentPaths.agent_dir / f"{self.name()}.stderr")
+            diagnostics_path = str(EnvironmentPaths.agent_dir / f"{provider}.stderr")
             python3 = await self._resolve_python3(environment)
             command = self._bounded_provider_capture(provider_command, stream_path, diagnostics_path, python3=python3)
             await self._run_command(environment, command, env)
-            await self._validate_retained_stream(environment, stream_path, self.name(), session_id)
+            await self._validate_retained_stream(environment, stream_path, provider, session_id)
             self._provider_completed = True
         finally:
             # The credential is private process setup state, never run evidence.
@@ -2589,15 +2611,6 @@ class AgentLayerAntigravity(_AgentLayerStreamAgent):
     @staticmethod
     def name() -> str:
         return "antigravity"
-
-    def render_instruction(self, instruction: str) -> str:
-        """Reject an oversized prompt before any credential is staged."""
-        rendered = super().render_instruction(instruction)
-        if len(rendered.encode("utf-8")) > ANTIGRAVITY_PROMPT_BYTE_CAP:
-            raise RuntimeError(
-                f"Antigravity benchmark prompt exceeds {ANTIGRAVITY_PROMPT_BYTE_CAP} byte limit"
-            )
-        return rendered
 
     async def _prepare_provider_command(self, instruction: str, environment) -> tuple[str, str]:
         # Pier owns the hard execution deadline. The long client deadline
@@ -2626,13 +2639,10 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
     async def _prepare_provider_command(self, instruction: str, environment) -> tuple[str, str]:
         session = str(uuid.uuid4())
         prompt_path = "/tmp/agent-layer-grok-prompt.txt"
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:
-            stream.write(instruction)
-            local_prompt = stream.name
-        try:
-            await environment.upload_file(Path(local_prompt), prompt_path)
-        finally:
-            Path(local_prompt).unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as prompt:
+            prompt.write(instruction)
+            prompt.flush()
+            await environment.upload_file(Path(prompt.name), prompt_path)
         return (
             f"grok --no-auto-update --disable-web-search --prompt-file {prompt_path} --output-format streaming-json "
             f"--session-id {session} --model {shlex.quote(self.model_name or '')} "
@@ -2641,31 +2651,7 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
         ), session
 
 
-class _AgentLayerNativeAgent(_AgentLayerTreatment):
-    """Shared treatment lifecycle around the agents Pier runs natively."""
-
-    async def run(self, instruction, environment, context):
-        if self._treatment_mode == "custom-runner":
-            await self._run_custom_runner(instruction, environment)
-            return
-        effective = await self._prepare(instruction, environment)
-        if self._preflight_only:
-            await self._collect_evidence(environment)
-            return
-        try:
-            result = await super().run(effective, environment, context)
-            self._provider_completed = True
-            return result
-        finally:
-            await self._finish_run(environment)
-
-    def populate_context_post_run(self, context) -> None:
-        if self._treatment_mode != "custom-runner":
-            super().populate_context_post_run(context)
-        self._record_provider_checkpoint(context)
-
-
-class AgentLayerCodex(_AgentLayerNativeAgent, Codex):
+class AgentLayerCodex(_AgentLayerTreatment, Codex):
     """Pier Codex adapter with one immutable Agent Layer treatment."""
 
     def build_cli_flags(self) -> str:
@@ -2704,7 +2690,7 @@ class AgentLayerCodex(_AgentLayerNativeAgent, Codex):
         return session_dirs[0]
 
 
-class AgentLayerClaudeCode(_AgentLayerNativeAgent, ClaudeCode):
+class AgentLayerClaudeCode(_AgentLayerTreatment, ClaudeCode):
     """Pier Claude Code adapter with one immutable Agent Layer treatment."""
 
     def build_cli_flags(self) -> str:

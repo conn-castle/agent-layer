@@ -127,10 +127,8 @@ type matrixArm struct {
 	IgnoreProviderClientInManifest bool
 }
 
-// studyArmManifest is the immutable manifest written by the public study
-// runner. It also reads predecessor matrix-arm manifests, which use
-// matrixManifestSchema, omit adapter_sha256, and may omit
-// agent_timeout_multiplier.
+// studyArmManifest also reads legacy matrix arms, which omit the adapter
+// hash and may omit the timeout multiplier.
 type studyArmManifest struct {
 	SchemaVersion          string            `json:"schema_version"`
 	SelectionID            string            `json:"selection_id"`
@@ -241,13 +239,28 @@ func validMatrixSelectionSchemaVersion(version int) bool {
 }
 
 func validateMatrixSelection(selection matrixSelection) error {
-	validateHeader := validateDeepSWESelectionHeader
 	if selection.isSWERebench() {
-		validateHeader = validateSWERebenchSelectionHeader
+		return validateSWERebenchMatrixSelection(selection)
 	}
-	if err := validateHeader(selection); err != nil {
-		return err
+	if selection.Schema != matrixSelectionSchema ||
+		!validMatrixSelectionSchemaVersion(selection.SchemaVersion) ||
+		selection.Dataset != "" || selection.Selector.CostSource != "" ||
+		selection.Snapshot.URL != DeepSWETrialsSourceURL || len(selection.Snapshot.SHA256) != 64 ||
+		selection.Selector.BudgetUSD <= 0 || selection.Selector.IterationsPerTask < 1 ||
+		selection.Selector.IterationsPerTask > 4 || selection.EstimatedPublishedSpendUSD <= 0 ||
+		selection.EstimatedPublishedSpendUSD-selection.Selector.BudgetUSD > 1e-9 || len(selection.Tasks) == 0 {
+		return fmt.Errorf("unsupported or invalid DeepSWE benchmark selection")
 	}
+	// Schema v1 is accepted solely for immutable historical selections. The
+	// manual-exclusion extension was introduced with v2, so treating it as v1
+	// would create a new, non-historical selection under the old contract.
+	if selection.SchemaVersion == matrixSelectionSchemaVersionV1 && len(selection.ManualExclusions) > 0 {
+		return fmt.Errorf("benchmark selection schema v1 does not support manual exclusions")
+	}
+	return validateSelectionTasks(selection)
+}
+
+func validateSelectionTasks(selection matrixSelection) error {
 	model, err := parseCanonicalSelector(selection)
 	if err != nil {
 		return err
@@ -294,27 +307,9 @@ func validateMatrixSelection(selection matrixSelection) error {
 	return nil
 }
 
-func validateDeepSWESelectionHeader(selection matrixSelection) error {
-	if selection.Schema != matrixSelectionSchema ||
-		!validMatrixSelectionSchemaVersion(selection.SchemaVersion) ||
-		selection.Dataset != "" || selection.Selector.CostSource != "" ||
-		selection.Snapshot.URL != DeepSWETrialsSourceURL || len(selection.Snapshot.SHA256) != 64 ||
-		selection.Selector.BudgetUSD <= 0 || selection.Selector.IterationsPerTask < 1 ||
-		selection.Selector.IterationsPerTask > 4 || selection.EstimatedPublishedSpendUSD <= 0 ||
-		selection.EstimatedPublishedSpendUSD-selection.Selector.BudgetUSD > 1e-9 || len(selection.Tasks) == 0 {
-		return fmt.Errorf("unsupported or invalid DeepSWE benchmark selection")
-	}
-	// Schema v1 is accepted solely for immutable historical selections. The
-	// manual-exclusion extension was introduced with v2, so treating it as v1
-	// would create a new, non-historical selection under the old contract.
-	if selection.SchemaVersion == matrixSelectionSchemaVersionV1 && len(selection.ManualExclusions) > 0 {
-		return fmt.Errorf("benchmark selection schema v1 does not support manual exclusions")
-	}
-	return nil
-}
-
-func validateSWERebenchSelectionHeader(selection matrixSelection) error {
-	if selection.SchemaVersion != sweRebenchSelectionSchemaVersion ||
+func validateSWERebenchMatrixSelection(selection matrixSelection) error {
+	if selection.Schema != sweRebenchSelectionSchema ||
+		selection.SchemaVersion != sweRebenchSelectionSchemaVersion ||
 		selection.Dataset != SWERebenchV2Dataset ||
 		selection.Snapshot.URL != SWERebenchV2TrajectoriesSourceURL ||
 		!validLowerHex64(selection.Snapshot.SHA256) ||
@@ -326,28 +321,25 @@ func validateSWERebenchSelectionHeader(selection matrixSelection) error {
 		len(selection.Tasks) == 0 {
 		return fmt.Errorf("unsupported or invalid SWE-rebench benchmark selection")
 	}
-	return nil
+	return validateSelectionTasks(selection)
 }
 
-// parseCanonicalSelector resolves the selection's selector model and requires
-// its exact canonical spelling. Only DeepSWE selections may name historical
-// identifiers, so only their errors list them.
 func parseCanonicalSelector(selection matrixSelection) (Model, error) {
 	selector := selection.Selector
+	model, effort, err := ParseModelSelection(modelNameForPublished(selector.Model) + ":" + selector.Reasoning)
+	if err == nil && model.PublishedIdentifier == selector.Model && effort == selector.Reasoning {
+		return model, nil
+	}
 	var invalidHint, spellingHint string
 	if !selection.isSWERebench() {
 		identifiers := strings.Join(historicalPublishedModelIdentifiers(), ", ")
 		invalidHint = fmt.Sprintf(" (historical identifiers: %s; new identities use provider/model)", identifiers)
 		spellingHint = fmt.Sprintf(" (historical identifiers: %s)", identifiers)
 	}
-	model, effort, err := ParseModelSelection(modelNameForPublished(selector.Model) + ":" + selector.Reasoning)
 	if err != nil {
 		return Model{}, fmt.Errorf("benchmark selection selector model %q with reasoning %q is invalid%s: %w", selector.Model, selector.Reasoning, invalidHint, err)
 	}
-	if model.PublishedIdentifier != selector.Model || effort != selector.Reasoning {
-		return Model{}, fmt.Errorf("benchmark selection selector model %q with reasoning %q must use exact canonical spelling%s", selector.Model, selector.Reasoning, spellingHint)
-	}
-	return model, nil
+	return Model{}, fmt.Errorf("benchmark selection selector model %q with reasoning %q must use exact canonical spelling%s", selector.Model, selector.Reasoning, spellingHint)
 }
 
 func validatePublishedTaskVariance(evidence *matrixPublishedTaskVariance, selection matrixSelection, model Model) error {

@@ -2131,89 +2131,75 @@ func studyResourceContract() map[string]any {
 // sibling study compositions first, then compatible public matrix history;
 // private campaign state is never traversed.
 func reuseMatchingEvidence(repoRoot, source, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
-	stateRoot := benchmarkStateRoot(repoRoot, source)
-	if err := reuseMatchingArmEvidence(filepath.Join(stateRoot, "studies"), false, selectionID, tasks, checksums, environments, destination); err != nil {
+	root := benchmarkStateRoot(repoRoot, source)
+	expected := expectedStudyArmManifest(selectionID, tasks, checksums, destination)
+	if err := reuseMatchingArmEvidence(filepath.Join(root, "studies"), expected, tasks, environments, destination); err != nil || isSWERebenchSource(source) {
 		return err
 	}
-	if isSWERebenchSource(source) {
-		return nil
-	}
-	return reuseMatchingArmEvidence(filepath.Join(stateRoot, "matrices", selectionID, "arms"), true, selectionID, tasks, checksums, environments, destination)
+	expected.SchemaVersion = matrixManifestSchema
+	return reuseMatchingArmEvidence(filepath.Join(root, "matrices", selectionID, "arms"), expected, tasks, environments, destination)
 }
 
-// reuseMatchingArmEvidence promotes compatible cells found under root. Each
-// root entry is a study holding the destination arm by ID or, for legacy
-// matrix history, is itself a candidate arm.
-func reuseMatchingArmEvidence(root string, legacy bool, selectionID string, tasks []benchmarkPlanTask, checksums, environments map[string]string, destination *matrixArm) error {
+func reuseMatchingArmEvidence(root string, expected studyArmManifest, tasks []benchmarkPlanTask, environments map[string]string, destination *matrixArm) error {
+	kind, suffix := "compatible study", filepath.Join("arms", destination.ID)
+	if expected.SchemaVersion == matrixManifestSchema {
+		kind, suffix = "historical matrix", ""
+	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		kind := "compatible study"
-		if legacy {
-			kind = "historical matrix"
-		}
 		return fmt.Errorf("inspect %s evidence: %w", kind, err)
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		sourceDir := filepath.Join(root, entry.Name())
-		if !legacy {
-			sourceDir = filepath.Join(sourceDir, "arms", destination.ID)
-		}
+		sourceDir := filepath.Join(root, entry.Name(), suffix)
 		if sourceDir == destination.StateDir {
 			continue
 		}
-		manifest, found, err := reusableArmManifest(sourceDir, legacy)
+		match, err := reusableArmManifest(sourceDir, expected, destination.Bundle != nil)
 		if err != nil {
 			return err
 		}
-		if !found || !compatibleArmManifest(manifest, legacy, selectionID, tasks, checksums, destination, sourceDir) {
+		if !match {
 			continue
 		}
 		source := *destination
 		source.StateDir = sourceDir
-		if err := reuseArmCells(source, destination, tasks, checksums, environments); err != nil {
+		if err := reuseArmCells(source, destination, tasks, expected.TaskChecksums, environments); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func reusableArmManifest(root string, legacy bool) (studyArmManifest, bool, error) {
+func reusableArmManifest(root string, expected studyArmManifest, hasBundle bool) (bool, error) {
+	legacy := expected.SchemaVersion == matrixManifestSchema
 	var manifest studyArmManifest
 	if err := readStudyJSON(filepath.Join(root, "manifest.json"), &manifest); errors.Is(err, os.ErrNotExist) {
-		return manifest, false, nil
+		return false, nil
 	} else if err != nil {
-		kind := "arm"
 		if legacy {
-			kind = "legacy matrix arm"
+			return false, fmt.Errorf("read reusable legacy matrix arm manifest %s: %w", root, err)
 		}
-		return manifest, false, fmt.Errorf("read reusable %s manifest %s: %w", kind, root, err)
+		return false, fmt.Errorf("read reusable arm manifest %s: %w", root, err)
 	}
-	return manifest, true, nil
-}
-
-func compatibleArmManifest(manifest studyArmManifest, legacy bool, selectionID string, tasks []benchmarkPlanTask, checksums map[string]string, destination *matrixArm, sourceDir string) bool {
-	schema, multiplier := studyArmManifestSchema, manifest.AgentTimeoutMultiplier
-	adapterMatches := manifest.AdapterSHA256 == destination.AdapterSHA256
+	adapterMatches := manifest.AdapterSHA256 == expected.AdapterSHA256
 	if legacy {
-		// Predecessor manifests never recorded the adapter hash, and older
-		// treatment arms kept their multiplier only in the treatment pin.
-		schema = matrixManifestSchema
-		adapterMatches = destination.Bundle != nil || destination.AdapterSHA256 == ""
-		if multiplier == 0 && manifest.Mode == ArmTreatment {
-			multiplier = historicalTreatmentMultiplier(sourceDir, manifest.TreatmentHash)
+		// Matrix arms predate adapter hashes and may keep the multiplier only in the treatment pin.
+		adapterMatches = hasBundle || expected.AdapterSHA256 == ""
+		if manifest.AgentTimeoutMultiplier == 0 && manifest.Mode == ArmTreatment {
+			manifest.AgentTimeoutMultiplier = historicalTreatmentMultiplier(root, manifest.TreatmentHash)
 		}
 	}
-	return manifest.SchemaVersion == schema && manifest.SelectionID == selectionID &&
-		manifest.Mode == destination.Mode && manifest.Model == destination.Loaded.Model.PublishedIdentifier &&
-		manifest.Reasoning == destination.Loaded.Effort && maps.Equal(manifest.TaskChecksums, checksums) &&
-		maps.Equal(manifest.Repetitions, repetitionsForTasks(tasks)) && multiplier == destination.AgentTimeoutMultiplier &&
-		manifest.TreatmentHash == bundleManifestHash(destination.Bundle) && adapterMatches
+	return manifest.SchemaVersion == expected.SchemaVersion && manifest.SelectionID == expected.SelectionID &&
+		manifest.Mode == expected.Mode && manifest.Model == expected.Model && manifest.Reasoning == expected.Reasoning &&
+		maps.Equal(manifest.TaskChecksums, expected.TaskChecksums) && maps.Equal(manifest.Repetitions, expected.Repetitions) &&
+		manifest.AgentTimeoutMultiplier == expected.AgentTimeoutMultiplier && manifest.TreatmentHash == expected.TreatmentHash &&
+		adapterMatches, nil
 }
 
 func historicalTreatmentMultiplier(sourceDir, treatmentHash string) float64 {
