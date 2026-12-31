@@ -915,12 +915,8 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		t.Error("claimed a process after shutdown")
 		return mcpprocs.Process{}, nil
 	}
-	for list, want := range map[string]bool{
-		"": true,
-		`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999,"process_start_identity":"dead"}]}`: true,
-		`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999}]}`:                                 false,
-		`{"processes":[`: false,
-	} {
+	check := func(list string, want bool) {
+		t.Helper()
 		runDir := t.TempDir()
 		rtDir := activeSessionMCPDir(t, runDir)
 		if list != "" {
@@ -928,22 +924,49 @@ func TestTerminationRequiresReadableSessionMCPProcessList(t *testing.T) {
 		}
 		confirmed, _, _ := observeTerminationInDir(runDir, stopped)
 		require.Equal(t, want, confirmed, "process list %q", list)
+		// Even an unreadable list must be fenced before returning.
 		require.ErrorIs(t, mcpprocs.Register(rtDir, late), mcpprocs.ErrClosed)
 	}
+	check("", true)
+	check(`{"processes":[],"future":1}`, true)
+	check(`{"processes":[`, false)
+	check(`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999,"process_start_identity":"dead"}]}`, true)
+	check(`{"processes":[{"server":"wf","pid":99999999,"process_group_id":99999999}]}`, false)
 
-	// A waiting wrapper must also be refused if cleanup removes the fence
-	// and another wrapper recreates the directory before the lock is released.
 	runDir := t.TempDir()
 	rtDir := activeSessionMCPDir(t, runDir)
-	waiter := make(chan error, 1)
+	process := mcpprocs.Process{Server: "wf", PID: 42, ProcessGroupID: 42, ProcessStartIdentity: "start"}
+	closed := make(chan error, 1)
+	var procs []mcpprocs.Process
 	mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
 		confirmed, _, _ := observeTerminationInDir(runDir, stopped)
 		require.False(t, confirmed, "termination confirmed during registration")
+		go func() {
+			var err error
+			procs, err = mcpprocs.Close(rtDir)
+			closed <- err
+		}()
+		select {
+		case err := <-closed:
+			t.Fatalf("Close did not wait for registration: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return process, nil
+	}))
+	mustNoErr(t, <-closed)
+	require.Equal(t, []mcpprocs.Process{process}, procs)
+
+	// A waiting wrapper must also be refused if cleanup removes the fence
+	// and another wrapper recreates the directory before the lock is released.
+	runDir = t.TempDir()
+	rtDir = activeSessionMCPDir(t, runDir)
+	waiter := make(chan error, 1)
+	mustNoErr(t, mcpprocs.Register(rtDir, func() (mcpprocs.Process, error) {
 		go func() { waiter <- mcpprocs.Register(rtDir, late) }()
 		time.Sleep(50 * time.Millisecond)
 		mustNoErr(t, removeSessionMCPRuntimeDir(runDir))
 		_, err := ensureSessionMCPRuntimeDir(runDir)
-		return mcpprocs.Process{Server: "wf", PID: 42, ProcessGroupID: 42, ProcessStartIdentity: "start"}, err
+		return process, err
 	}))
 	require.Error(t, <-waiter)
 }

@@ -93,6 +93,14 @@ func runMain(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 		}
 		return
 	}
+	if len(args) == 3 && args[1] == musepolicy.AllowMCPCommand { // #nosec G602 -- exact length checked before indexing.
+		err := isolatedbridge.CheckExecutable()
+		if err == nil {
+			err = musepolicy.AllowMCPServers(strings.Split(args[2], ","), os.Stdin, stdout)
+		}
+		handleRunError(err, stderr, exit, false)
+		return
+	}
 	if len(args) == 2 && args[1] == update.RefreshCommand { // #nosec G602 -- exact length checked before indexing.
 		update.RefreshCache(ctx)
 		return
@@ -171,7 +179,7 @@ func shouldBypassDispatch(args []string) bool {
 	}
 	command := firstCommandArg(args[1:])
 	// Inspect must never download or cache a pinned binary.
-	if command == inspectCommandName || command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp" || command == musepolicy.AllowMCPCommand {
+	if command == inspectCommandName || command == commandInit || command == commandUpdate || command == commandUpgrade || command == "__dispatch-worker" || command == "__dispatch-session-mcp" {
 		return true
 	}
 	if hasUserConfigFlag(args) && (command == commandSkills || command == instructionsCommandName) {

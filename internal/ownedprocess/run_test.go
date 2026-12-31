@@ -91,7 +91,9 @@ func TestRunOwnsDescendants(t *testing.T) {
 	for _, mode := range []string{"deadline", "exited", "closed", "nonzero"} {
 		t.Run(mode, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "child")
-			script := `trap '' TERM; /bin/sleep 30 & printf '%s\n' "$!" > "$1.tmp"; mv "$1.tmp" "$1"; echo retained; printf 'ready\n' >&3; `
+			script := `trap '' TERM; /bin/sleep 30 & printf '%s\n' "$!" > "$1.tmp"; mv "$1.tmp" "$1"
+				for i in 1 2 3 4; do echo retained; echo err >&2; done
+				printf 'ready\n' >&3; `
 			switch mode {
 			case "exited":
 				script += "exit 0"
@@ -173,8 +175,8 @@ func TestRunOwnsDescendants(t *testing.T) {
 			if parseErr != nil || pid <= 0 || (psErr != nil && (!errors.As(psErr, &exit) || exit.ExitCode() != 1)) || (psErr == nil && !strings.HasPrefix(strings.TrimSpace(string(state)), "Z")) {
 				t.Fatalf("child stop unproven: pid=%q parse=%v state=%q ps=%v", data, parseErr, state, psErr)
 			}
-			if mode != "closed" && !strings.Contains(output.String(), "retained") {
-				t.Fatal("output lost")
+			if mode != "closed" && output.String() != strings.Repeat("retained\nerr\n", 4) {
+				t.Fatalf("combined output lost or reordered: %q", output.String())
 			}
 			if pid, err := syscall.Wait4(sentinel.Process.Pid, nil, syscall.WNOHANG, nil); err != nil || pid != 0 {
 				t.Fatalf("unrelated sentinel: %v", err)
@@ -231,18 +233,6 @@ func TestStartPreservesCallerOwnedOutput(t *testing.T) {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil || pid <= 0 || !sessionFixtureStopped(pid) {
 		t.Fatalf("child stop unproven: pid=%q err=%v", data, err)
-	}
-}
-
-func TestRunKeepsCombinedOutputOrder(t *testing.T) {
-	var output bytes.Buffer
-	cmd := exec.Command("/bin/sh", "-c", "for i in 1 2 3 4 5 6 7 8 9; do echo out; echo err >&2; done")
-	cmd.Stdout, cmd.Stderr = &output, &output
-	if err := Run(t.Context(), cmd); err != nil {
-		t.Fatal(err)
-	}
-	if want := strings.Repeat("out\nerr\n", 9); output.String() != want {
-		t.Fatalf("combined output = %q, want %q", output.String(), want)
 	}
 }
 

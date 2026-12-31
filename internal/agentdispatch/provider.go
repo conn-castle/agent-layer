@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -220,7 +219,7 @@ func providerVersionWithContext(parent context.Context, path string, agent strin
 	//nolint:noctx // ownedprocess.Run owns cancellation while retaining the leader until cleanup.
 	cmd := exec.Command(path, "--version")
 	cmd.Env = config.WithoutAPIKeyEnvVars(os.Environ())
-	var output bytes.Buffer
+	var output strings.Builder
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := ownedprocess.Run(ctx, cmd); err != nil {
 		return "", fmt.Errorf("read %s version: %w", agent, err)

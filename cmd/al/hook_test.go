@@ -82,22 +82,6 @@ func TestHookHerdRRequiresProjectRoot(t *testing.T) {
 	}
 }
 
-func TestIsolatedMuseHookApprovesOnlyNamedServers(t *testing.T) {
-	for tool, allowed := range map[string]bool{"mcp__demo__read": true, "mcp__second__read": true, "mcp__other__read": false} {
-		cmd := newRootCmd()
-		cmd.SetArgs([]string{"__dispatch-muse-mcp-allow", "demo,second"})
-		cmd.SetIn(strings.NewReader(`{"hook_event_name":"PermissionRequest","tool_name":"` + tool + `"}`))
-		var stdout bytes.Buffer
-		cmd.SetOut(&stdout)
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("Execute: %v", err)
-		}
-		if got := strings.Contains(stdout.String(), `"allow"`); got != allowed {
-			t.Fatalf("%s: response %s, want allowed=%t", tool, stdout.String(), allowed)
-		}
-	}
-}
-
 // soundRunnerFunc adapts a test function to chime.SoundRunner.
 type soundRunnerFunc func() error
 

@@ -1,89 +1,70 @@
-package isolateddocker_test
+package isolateddocker
 
 import (
-	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 )
 
-// fakeDocker installs a docker script that logs its arguments and runs in the
-// returned directory.
-func fakeDocker(t *testing.T, script string) string {
+func fakeDocker(t *testing.T, script string) {
 	t.Helper()
 	dir := t.TempDir()
-	body := fmt.Sprintf("#!/bin/sh\ncd %q\necho \"$*\" >> calls\n%s\n", dir, script)
-	// A concurrent fork can inherit the writable descriptor and fail exec with ETXTBSY.
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(body), 0o700)) // #nosec G306 -- test-owned executable fixture.
+	t.Chdir(dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DOCKER_HOST", "")
-	return dir
+	require.NoError(t, os.WriteFile("docker", []byte("#!/bin/sh\necho \"$*\" >> calls\n"+script+"\n"), 0o700)) // #nosec G306 -- test-owned executable.
 }
 
-func TestRemoteDaemonIsRejectedWithoutRunningDocker(t *testing.T) {
-	dir := fakeDocker(t, "")
-	for host, local := range map[string]bool{
-		"": true, "unix:///var/run/docker.sock": true, "tcp://10.0.0.1:2376": false, "SSH://user@host": false,
-	} {
+func TestLocalDaemonRequired(t *testing.T) {
+	fakeDocker(t, "exit 0")
+	for _, host := range []string{"tcp://10.0.0.1:2376", "SSH://user@host"} {
 		t.Setenv("DOCKER_HOST", host)
-		for _, docker := range []isolateddocker.CLI{{}, {Env: []string{"DOCKER_HOST=" + host}}} {
-			_, err := docker.Run(t.Context(), nil, "version")
-			if local {
-				require.NoError(t, err, host)
-				require.NoError(t, os.Remove(filepath.Join(dir, "calls")))
-				continue
-			}
-			require.ErrorContains(t, err, "local Docker daemon", host)
-			require.NoFileExists(t, filepath.Join(dir, "calls"), host)
-		}
+		_, err := CLI{}.Run(t.Context(), nil, "version")
+		require.ErrorContains(t, err, "local Docker daemon")
+		t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+		_, err = CLI{Env: []string{"DOCKER_HOST=" + host}}.Run(t.Context(), nil, "version")
+		require.ErrorContains(t, err, "local Docker daemon")
 	}
+	require.NoFileExists(t, "calls")
+	require.NoError(t, CLI{}.CheckLocal())
+	require.NoError(t, CLI{Env: []string{}}.CheckLocal())
 }
 
-func TestInfoAcceptsOnlySupportedDaemons(t *testing.T) {
-	dir := fakeDocker(t, "cat info")
-	for _, tc := range []struct{ out, arch, wantErr string }{
-		{"x86_64\nid-1\nname=seccomp,profile=builtin ", "amd64", ""},
-		{"aarch64\nid-1\n", "arm64", ""},
-		{"riscv64\nid-1\n", "", "architecture"},
-		{"x86_64\n\n", "", "empty daemon ID"},
-		{"x86_64\nid-1\nname=seccomp name=rootless ", "", "name=rootless"},
-		{"x86_64\nid-1\nname=userns,mode=x ", "", "name=userns"},
-	} {
-		if strings.HasPrefix(tc.wantErr, "name=") && runtime.GOOS != "linux" {
-			continue // Only Linux daemons are checked for remapped UIDs.
-		}
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "info"), []byte(tc.out), 0o600))
-		info, err := isolateddocker.CLI{}.Info(t.Context())
-		if tc.wantErr != "" {
-			require.ErrorContains(t, err, tc.wantErr)
-			continue
-		}
+func TestInfo(t *testing.T) {
+	fakeDocker(t, `printf '%s\n' "$REPLY"`)
+	for reply, arch := range map[string]string{"x86_64\nid-1\nname=seccomp": "amd64", "aarch64\nid-1": "arm64"} {
+		t.Setenv("REPLY", reply)
+		info, err := CLI{}.Info(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, isolateddocker.Info{Arch: tc.arch, DaemonID: "id-1"}, info)
+		require.Equal(t, Info{Arch: arch, DaemonID: "id-1"}, info)
+	}
+	unsupported := map[string]string{"riscv64\nid-1": "architecture", "x86_64\n": "empty daemon ID"}
+	if runtime.GOOS == "linux" {
+		unsupported["x86_64\nid-1\nname=seccomp name=rootless"] = "name=rootless"
+		unsupported["x86_64\nid-1\nname=userns,mode=x"] = "name=userns"
+	}
+	for reply, problem := range unsupported {
+		t.Setenv("REPLY", reply)
+		_, err := CLI{}.Info(t.Context())
+		require.ErrorContains(t, err, problem)
 	}
 }
 
 func TestCreateRequiresOneContainerID(t *testing.T) {
-	fakeDocker(t, `shift; printf '%s\n' "$*"`)
-	id, err := isolateddocker.CLI{}.Create([]string{"create", "abc"})
+	fakeDocker(t, `printf '%s\n' "$REPLY"`)
+	t.Setenv("REPLY", "abc")
+	id, err := CLI{}.Create([]string{"create"})
 	require.NoError(t, err)
 	require.Equal(t, "abc", id)
-	for _, args := range [][]string{{"create"}, {"create", "warning", "abc"}} {
-		_, err := isolateddocker.CLI{}.Create(args)
+	for _, reply := range []string{"", "warning\nabc"} {
+		t.Setenv("REPLY", reply)
+		_, err := CLI{}.Create([]string{"create"})
 		require.ErrorContains(t, err, "unexpected container ID")
 	}
 }
 
-// Removal is proven only by an empty listing from the daemon that ran the container.
 func TestRemoveAndVerify(t *testing.T) {
 	for _, tc := range []struct{ name, daemon, rm, wantErr string }{
 		{"removed", "id-1", ": > containers", ""},
@@ -95,20 +76,26 @@ func TestRemoveAndVerify(t *testing.T) {
 		{"unrecorded daemon", "", "", "cannot identify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := fakeDocker(t, "case \"$1\" in info) echo id-1 ;; ps) cat containers ;; rm) "+tc.rm+"\n;; esac")
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "containers"), []byte("c1\nc2\n"), 0o600))
-			err := isolateddocker.RunContainers{DaemonID: tc.daemon, RunID: "run-1"}.RemoveAndVerify()
-			calls, _ := os.ReadFile(filepath.Join(dir, "calls")) // #nosec G304 -- test fixture path.
-			if tc.rm == "" {
-				require.NotContains(t, string(calls), "rm ")
-			} else {
-				require.Contains(t, string(calls), "--filter label=al.run_id=run-1\nrm -f c1 c2\n")
-			}
+			fakeDocker(t, `case "$1" in
+				info) echo id-1 ;;
+				ps) cat containers ;;
+				rm) : > removed; `+tc.rm+`
+				;;
+			esac`)
+			require.NoError(t, os.WriteFile("containers", []byte("c1\nc2\n"), 0o600))
+			err := RunContainers{DaemonID: tc.daemon, RunID: "run-1"}.RemoveAndVerify()
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.wantErr)
 			}
+			if tc.rm == "" {
+				require.NoFileExists(t, "removed")
+				return
+			}
+			calls, err := os.ReadFile("calls")
+			require.NoError(t, err)
+			require.Contains(t, string(calls), "--filter label=al.run_id=run-1\nrm -f c1 c2\n")
 		})
 	}
 }

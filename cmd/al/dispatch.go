@@ -14,7 +14,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/musepolicy"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
@@ -454,19 +453,6 @@ func newDispatchSessionMCPCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("spec")
 	_ = cmd.MarkFlagRequired("digest")
 	return cmd
-}
-
-// newDispatchMuseMCPAllowCmd answers Muse's PermissionRequest hook inside an
-// isolated container.
-func newDispatchMuseMCPAllowCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:    musepolicy.AllowMCPCommand + " <servers>",
-		Hidden: true,
-		Args:   cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return musepolicy.AllowMCPServers(strings.Split(args[0], ","), cmd.InOrStdin(), cmd.OutOrStdout())
-		},
-	}
 }
 
 func dispatchCommandError(cmd *cobra.Command, err error) error {

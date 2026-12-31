@@ -8,20 +8,21 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
 
-func isolatedBridgeExecutable() (string, error) {
+// CheckExecutable restricts container entrypoints to the image's al binary.
+func CheckExecutable() error {
+	// On Linux /proc/self/exe already resolves symlinks.
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return err
 	}
-	if resolved, evalErr := filepath.EvalSymlinks(exe); evalErr == nil && resolved != "" {
-		return resolved, nil
+	if exe != BinaryPath {
+		return fmt.Errorf("isolated commands may only run from %s", BinaryPath)
 	}
-	return exe, nil
+	return nil
 }
 
 // Run executes the hidden container bridge entrypoint on Linux.
@@ -30,9 +31,8 @@ func Run(ctx context.Context, args []string, stderr io.Writer) int {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	exe, err := isolatedBridgeExecutable()
-	if err != nil || filepath.Clean(exe) != BinaryPath {
-		_, _ = fmt.Fprintf(stderr, "%s may only run from %s\n", Command, BinaryPath)
+	if err := CheckExecutable(); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 	if len(args) == 2 && args[0] == mcpSocketFlag && args[1] != "" {
