@@ -93,7 +93,7 @@ func hasMuseManagedMCP(data []byte) bool {
 	}
 	var marker any
 	raw, present := document[projection.MuseManagedMCPKey]
-	return present && json.Unmarshal(raw, &marker) == nil && len(projection.ManagedNames(marker)) > 0
+	return present && json.Unmarshal(raw, &marker) == nil && len(projection.MuseManagedMCPNames(marker)) > 0
 }
 
 // isJSONObject reports whether trimmed data starts with '{'.

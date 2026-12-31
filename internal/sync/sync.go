@@ -396,7 +396,8 @@ func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspace
 	}
 	if claudeEnabled && config.IsAgentEnabled(agents.Claude.DisableSyncedPlugins) {
 		// Reject a linked .claude before earlier steps can write through it.
-		if err := preflightOutputParent(sys, workspaceRoot, projection.ClaudeLocalSettingsPath); err != nil {
+		path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
+		if err := requireRealParents(sys, workspaceRoot, path, messages.SyncClaudeLocalSettingsDirConflictFmt); err != nil {
 			return nil, err
 		}
 		projectFiles(func() error { return disableClaudeSyncedPlugins(sys, workspaceRoot) }, projection.ClaudeLocalSettingsPath)

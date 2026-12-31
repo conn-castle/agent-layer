@@ -43,8 +43,8 @@ const claudeManagedSettingsKey = "agentLayerManagedSettings"
 
 var claudeSyncedPluginKeys = []string{"syncClaudeAiPlugins", "syncClaudeAiSkills"}
 
-// Claude ignores these keys in shared settings.json. Track only changes we
-// make in settings.local.json so cleanup preserves the user's own opt-outs.
+// Claude ignores these keys in shared settings.json. Record the value each
+// change replaces in settings.local.json (null if absent) so cleanup restores it.
 func disableClaudeSyncedPlugins(sys system, workspaceRoot string) error {
 	path := filepath.Join(workspaceRoot, projection.ClaudeLocalSettingsPath)
 	if err := requireRealParents(sys, workspaceRoot, path, messages.SyncClaudeLocalSettingsDirConflictFmt); err != nil {
@@ -54,22 +54,26 @@ func disableClaudeSyncedPlugins(sys system, workspaceRoot string) error {
 	if err != nil {
 		return err
 	}
-	managed := projection.ManagedNames(settings[claudeManagedSettingsKey])
+	previous, _ := settings[claudeManagedSettingsKey].(map[string]any)
+	if previous == nil {
+		previous = make(map[string]any)
+	}
 	changed := false
 	for _, key := range claudeSyncedPluginKeys {
 		if settings[key] == false {
 			continue
 		}
+		previous[key] = settings[key]
 		settings[key] = false
 		changed = true
-		if !slices.Contains(managed, key) {
-			managed = append(managed, key)
-		}
 	}
 	if !changed {
 		return nil
 	}
-	settings[claudeManagedSettingsKey] = managed
+	settings[claudeManagedSettingsKey] = previous
+	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf(messages.SyncCreateDirFailedFmt, filepath.Dir(path), err)
+	}
 	return writeJSONObjectFile(sys, path, settings, userSettingsFileMode(sys, path))
 }
 
@@ -84,13 +88,19 @@ func cleanClaudeSyncedPlugins(sys system, workspaceRoot string) error {
 	if err != nil {
 		return fmt.Errorf("decode Claude local settings %s: %w", path, err)
 	}
-	managed := projection.ManagedNames(settings[claudeManagedSettingsKey])
-	if len(managed) == 0 {
+	previous, ok := settings[claudeManagedSettingsKey].(map[string]any)
+	if !ok {
 		return nil
 	}
 	for _, key := range claudeSyncedPluginKeys {
-		if slices.Contains(managed, key) && settings[key] == false {
+		value, managed := previous[key]
+		if !managed || settings[key] != false {
+			continue
+		}
+		if value == nil {
 			delete(settings, key)
+		} else {
+			settings[key] = value
 		}
 	}
 	delete(settings, claudeManagedSettingsKey)

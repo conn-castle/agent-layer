@@ -132,10 +132,10 @@ func HasMuseApprovalHook(data []byte) bool {
 	return false
 }
 
-// ManagedNames returns the exact names from a decoded ownership marker. Legacy
-// Muse sync copied project keys verbatim, including whitespace.
+// MuseManagedMCPNames returns the exact server names from a decoded legacy
+// marker. Legacy sync copied project keys verbatim, including whitespace.
 // A single invalid entry invalidates the entire ownership record.
-func ManagedNames(marker any) []string {
+func MuseManagedMCPNames(marker any) []string {
 	entries, ok := marker.([]any)
 	if !ok || len(entries) == 0 {
 		return nil

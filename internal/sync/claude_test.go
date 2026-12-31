@@ -248,7 +248,7 @@ func TestSyncClaudeSyncedPlugins(t *testing.T) {
 		require.NoError(t, err)
 	}
 	const off = `"syncClaudeAiPlugins":false,"syncClaudeAiSkills":false`
-	const owned = `{` + off + `,"agentLayerManagedSettings":["syncClaudeAiPlugins","syncClaudeAiSkills"]}`
+	const owned = `{` + off + `,"agentLayerManagedSettings":{"syncClaudeAiPlugins":null,"syncClaudeAiSkills":null}}`
 	syncWith(nil)
 	require.NoFileExists(t, path)
 	syncWith(new(true))
@@ -258,7 +258,8 @@ func TestSyncClaudeSyncedPlugins(t *testing.T) {
 
 	const user = `"permissions":{"allow":["Bash(ls:*)"]},"syncClaudeAiSkills":false`
 	for _, tc := range []struct{ before, disabled string }{
-		{`{` + user + `}`, `{` + user + `,"syncClaudeAiPlugins":false,"agentLayerManagedSettings":["syncClaudeAiPlugins"]}`},
+		{`{` + user + `}`, `{` + user + `,"syncClaudeAiPlugins":false,"agentLayerManagedSettings":{"syncClaudeAiPlugins":null}}`},
+		{`{"syncClaudeAiPlugins":true}`, `{` + off + `,"agentLayerManagedSettings":{"syncClaudeAiPlugins":true,"syncClaudeAiSkills":null}}`},
 		{`{` + off + `}`, `{` + off + `}`},
 	} {
 		require.NoError(t, os.WriteFile(path, []byte(tc.before), 0o600))
@@ -280,7 +281,7 @@ func TestSyncClaudeSyncedPlugins(t *testing.T) {
 func TestClaudeSyncedPluginsUnsafeSettings(t *testing.T) {
 	linked, project := loadSyncFixtureProject(t)
 	blocked, malformed, outside := t.TempDir(), t.TempDir(), t.TempDir()
-	const owned = `{"syncClaudeAiPlugins":false,"agentLayerManagedSettings":["syncClaudeAiPlugins"]}`
+	const owned = `{"syncClaudeAiPlugins":false,"agentLayerManagedSettings":{"syncClaudeAiPlugins":null}}`
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "settings.local.json"), []byte(owned), 0o600))
 	require.NoError(t, os.Symlink(outside, filepath.Join(linked, ".claude")))
 	require.NoError(t, os.WriteFile(filepath.Join(blocked, ".claude"), nil, 0o600))
@@ -293,7 +294,7 @@ func TestClaudeSyncedPluginsUnsafeSettings(t *testing.T) {
 	}
 	project.Config.Agents.Claude.DisableSyncedPlugins = new(true)
 	_, err := RunWithProject(RealSystem{}, linked, project)
-	require.ErrorContains(t, err, filepath.Join(linked, ".claude"))
+	require.ErrorContains(t, err, "disable_synced_plugins requires "+filepath.Join(linked, ".claude"))
 	require.Equal(t, before, testutil.SnapshotEvidence(t, outside, blocked, malformed))
 }
 
