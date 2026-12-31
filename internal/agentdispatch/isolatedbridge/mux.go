@@ -238,9 +238,13 @@ func Serve(ctx context.Context, cfg Config, transport io.ReadWriteCloser, stderr
 	pid := cmd.Process.Pid
 	group := ownedprocess.Group{PID: pid, PGID: pid, Start: ownedprocess.StartIdentity(pid)}
 	if group.Start == "" {
-		// The watchdog could never stop an unidentified group.
-		_, _ = fmt.Fprintln(stderr, "identify isolated provider process: no start identity")
-		_ = cmd.Process.Kill()
+		// The watchdog could never stop an unidentified group. Its unreaped
+		// leader still reserves the group ID, so stop the group before Wait.
+		stopErr := ownedprocess.TerminateGroup(cmd.Process)
+		_ = cmd.Wait()
+		child.drain(session.CloseChan(), ownedprocess.Group{})
+		_, _ = fmt.Fprintf(stderr, "identify isolated provider process: %v\n", errors.Join(errors.New("no start identity"), stopErr))
+		return 1
 	}
 	childDone := make(chan struct{})
 	watchdogDone := make(chan struct{})

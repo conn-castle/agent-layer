@@ -121,12 +121,23 @@ func GroupDead(pgid int) bool {
 	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
 }
 
+// validate rejects a record that could never have identified an owned group.
+func (g Group) validate() error {
+	if g.PID <= 0 || g.PGID <= 0 || g.Start == "" {
+		return errors.New("provider process group has incomplete ownership identity")
+	}
+	if g.PID != g.PGID {
+		return fmt.Errorf("%w: pid %d, recorded group %d", ErrGroupIdentityMismatch, g.PID, g.PGID)
+	}
+	return nil
+}
+
 // Verify succeeds only while the leader is present with the recorded start
 // identity and group. A verified group stays safe to signal after its leader
 // exits, because descendants reserve the group ID until they also exit.
 func (g Group) Verify() error {
-	if g.PID <= 0 || g.PGID <= 0 || g.Start == "" {
-		return errors.New("provider process group has incomplete ownership identity")
+	if err := g.validate(); err != nil {
+		return err
 	}
 	current := StartIdentity(g.PID)
 	if current == "" {
@@ -139,7 +150,7 @@ func (g Group) Verify() error {
 	if err != nil {
 		return fmt.Errorf("read provider process group: %w", err)
 	}
-	if pgid != g.PGID || pgid != g.PID {
+	if pgid != g.PGID {
 		return fmt.Errorf("%w: pid %d, recorded group %d, live group %d", ErrGroupIdentityMismatch, g.PID, g.PGID, pgid)
 	}
 	return nil
@@ -164,8 +175,12 @@ func (g Group) Reused() bool {
 // A live leader must match the recorded start identity. After that leader
 // becomes a zombie or is reaped, descendants keep the process-group ID
 // reserved until they exit, so a still-live group is safe to signal. A live
-// replacement leader with a different start identity must not be signaled.
+// replacement leader with a different start identity must not be signaled, nor
+// may a group whose recorded identity is incomplete.
 func (g Group) CheckSignal() error {
+	if err := g.validate(); err != nil {
+		return err
+	}
 	if g.Reused() {
 		return ErrGroupIdentityMismatch
 	}
@@ -174,7 +189,7 @@ func (g Group) CheckSignal() error {
 	}
 	current := StartIdentity(g.PID)
 	switch {
-	case current == g.Start && current != "":
+	case current == g.Start:
 		if pidZombie(g.PID) {
 			return nil
 		}
@@ -231,6 +246,9 @@ func (g Group) Terminate(grace time.Duration) error {
 }
 
 func (g Group) terminate(grace, killProof time.Duration) error {
+	if err := g.validate(); err != nil {
+		return err
+	}
 	var signalErr error
 	if err := g.Signal(syscall.SIGTERM); err != nil {
 		if errors.Is(err, ErrGroupIdentityMismatch) {

@@ -116,6 +116,14 @@ func TestGroupNeverSignalsReusedPID(t *testing.T) {
 	if !recorded.Reused() || group.Reused() {
 		t.Errorf("reused = %t for another identity and %t for its own", recorded.Reused(), group.Reused())
 	}
+	// A record that never identified this group must not signal it either.
+	for _, bad := range []Group{{}, {PGID: group.PGID, Start: group.Start}, {PID: group.PID, PGID: group.PGID}, {PID: math.MaxInt32, PGID: group.PGID, Start: group.Start}} {
+		for name, err := range map[string]error{"verify": bad.Verify(), "signal": bad.Signal(syscall.SIGKILL), "terminate": bad.Terminate(0)} {
+			if err == nil || !strings.Contains(err.Error(), "ownership identity") {
+				t.Errorf("%s %+v = %v, want an identity error", name, bad, err)
+			}
+		}
+	}
 	for start, want := range map[string]Ownership{group.Start: OwnershipOwned, recorded.Start: OwnershipDead, "": OwnershipUnknown} {
 		if got, err := ObserveOwnership(group.PID, start); got != want || err != nil {
 			t.Errorf("ownership of %q = %q, %v, want %q", start, got, err, want)

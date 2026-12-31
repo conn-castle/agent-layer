@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
@@ -76,7 +77,12 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 	stdin, stdout, wait, err := startMuseHost(ctx, cmd)
 	if err != nil {
 		cancel()
-		return nil, errors.Join(fmt.Errorf("start Muse approval observer: %w", err), release())
+		action := "start Muse approval observer"
+		var pipeErr *museHostPipeError
+		if errors.As(err, &pipeErr) {
+			action = "open Muse approval observer " + pipeErr.pipe
+		}
+		return nil, errors.Join(fmt.Errorf("%s: %w", action, err), release())
 	}
 	observer := &museApprovalObserver{cancel: func() { cancel(); _ = stdin.Close(); _ = stdout.Close() }, done: make(chan struct{}), ready: make(chan error, 1)}
 	go func() {
@@ -99,18 +105,7 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		waitErr := wait()
 		_ = stdin.Close()
 		_ = stdout.Close()
-		releaseErr := release()
-		switch {
-		case stopped:
-			// The caller stopped a working observer. Its helper container is
-			// also removed by run label, which is where a failure is reported.
-			protocolErr, releaseErr = nil, nil
-		case protocolErr == nil && waitErr != nil:
-			protocolErr = fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr)
-		case protocolErr == nil:
-			protocolErr = errors.New("muse approval observer exited before dispatch completed")
-		}
-		observer.finish(errors.Join(protocolErr, releaseErr))
+		observer.finish(museObserverResult(stopped, protocolErr, waitErr, release()))
 	}()
 	select {
 	case err := <-observer.ready:
@@ -126,10 +121,32 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 		// leave the goroutine blocked in Decode and wait() hung in turn.
 		_ = stdin.Close()
 		_ = stdout.Close()
-		_ = observer.wait()
-		return nil, fmt.Errorf("muse approval observer did not complete initialization within %s", museObserverReadyTimeout)
+		stopErr := observer.wait()
+		return nil, errors.Join(fmt.Errorf("muse approval observer did not complete initialization within %s", museObserverReadyTimeout), stopErr)
 	}
 	return observer, nil
+}
+
+// museObserverResult is what an ended observer reports. A host that could not be
+// proven stopped is always a finding.
+func museObserverResult(stopped bool, protocolErr, waitErr, releaseErr error) error {
+	var cleanupErr *ownedprocess.CleanupError
+	unproven := errors.As(waitErr, &cleanupErr)
+	switch {
+	case stopped && unproven:
+		return cleanupErr
+	case stopped:
+		// The caller stopped a working observer. Its helper container is
+		// also removed by run label, which is where a failure is reported.
+		return nil
+	case protocolErr == nil && waitErr != nil:
+		protocolErr = fmt.Errorf("muse approval observer exited before dispatch completed: %w", waitErr)
+	case protocolErr == nil:
+		protocolErr = errors.New("muse approval observer exited before dispatch completed")
+	case unproven:
+		protocolErr = errors.Join(protocolErr, cleanupErr)
+	}
+	return errors.Join(protocolErr, releaseErr)
 }
 
 func (observer *museApprovalObserver) finish(err error) {

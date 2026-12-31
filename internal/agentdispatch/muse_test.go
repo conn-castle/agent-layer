@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -393,6 +394,20 @@ func TestMuseObserverReadinessTimeout(t *testing.T) {
 	}
 	if elapsed > 10*time.Second {
 		t.Fatalf("readiness timeout took %s", elapsed)
+	}
+}
+
+func TestMuseObserverStopReportsOnlyFailedCleanup(t *testing.T) {
+	killed := errors.Join(context.Canceled, errors.New("signal: killed"))
+	unproven := &ownedprocess.CleanupError{Err: errors.New("group still running")}
+	if err := museObserverResult(true, io.EOF, killed, errors.New("remove container")); err != nil {
+		t.Fatalf("expected stop = %v", err)
+	}
+	if err := museObserverResult(true, nil, errors.Join(killed, unproven), nil); err != unproven {
+		t.Fatalf("unproven stop = %v, want only %v", err, unproven)
+	}
+	if err := museObserverResult(false, io.EOF, errors.Join(killed, unproven), nil); !errors.Is(err, io.EOF) || !errors.Is(err, unproven) {
+		t.Fatalf("unproven stop after a failure = %v", err)
 	}
 }
 

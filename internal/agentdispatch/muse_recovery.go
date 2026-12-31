@@ -167,6 +167,15 @@ func newMuseServeCommand(command providerCommand, root string) (*exec.Cmd, func(
 	return cmd, func() error { return nil }, nil
 }
 
+// museHostPipeError names the host pipe that could not be opened.
+type museHostPipeError struct {
+	pipe string
+	err  error
+}
+
+func (e *museHostPipeError) Error() string { return e.err.Error() }
+func (e *museHostPipeError) Unwrap() error { return e.err }
+
 // startMuseHost starts a `muse serve` host whose process group stops when ctx
 // ends or the host exits. The caller closes both pipes. They are not exec's own
 // pipes, which are closed once the host exits: a read must then see its
@@ -174,13 +183,13 @@ func newMuseServeCommand(command providerCommand, root string) (*exec.Cmd, func(
 func startMuseHost(ctx context.Context, cmd *exec.Cmd) (stdin, stdout *os.File, wait func() error, err error) {
 	hostIn, stdin, err := os.Pipe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, &museHostPipeError{"stdin", err}
 	}
 	defer func() { _ = hostIn.Close() }()
 	stdout, hostOut, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, &museHostPipeError{"stdout", err}
 	}
 	defer func() { _ = hostOut.Close() }()
 	cmd.Stdin, cmd.Stdout = hostIn, hostOut
