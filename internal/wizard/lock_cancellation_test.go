@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	alsync "github.com/conn-castle/agent-layer/internal/sync"
@@ -28,12 +29,13 @@ func TestRunProfileCancellationStopsLockWaitAndReplacement(t *testing.T) {
 	profile := strings.ReplaceAll(basicAgentConfig(), `mode = "none"`, `mode = "all"`)
 	require.NoError(t, os.WriteFile(profilePath, []byte(profile), 0o600))
 	var syncCalled atomic.Bool
-	run := func(ctx context.Context) error {
-		return RunProfile(ctx, root, func(context.Context, string) (*alsync.Result, error) {
+	runWith := func(ctx context.Context, r *runner) error {
+		return r.runProfile(ctx, root, func(context.Context, string) (*alsync.Result, error) {
 			syncCalled.Store(true)
 			return &alsync.Result{}, nil
 		}, "", profilePath, true, io.Discard)
 	}
+	run := func(ctx context.Context) error { return runWith(ctx, newRunner()) }
 	testutil.AssertCanceledLockWaitPreservesProject(t, root, run)
 
 	userDir := filepath.Join(t.TempDir(), "agent-layer")
@@ -42,21 +44,19 @@ func TestRunProfileCancellationStopsLockWaitAndReplacement(t *testing.T) {
 	t.Setenv(config.EnvBenchmarkWorkspace, "")
 	t.Setenv(config.EnvBenchmarkDispatchTargets, "")
 	require.NoError(t, config.InitUserConfig(userDir))
-	_, err := writeBackup(root, configBackupName, []byte("previous"), 0o600)
+	_, err := newRunner().writeBackup(root, configBackupName, []byte("previous"), 0o600)
 	require.NoError(t, err)
 	before := testutil.SnapshotEvidence(t, root)
 	t.Run("cancel during backup", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		write := writeFileAtomic
-		t.Cleanup(func() { writeFileAtomic = write })
-		writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
 			if path == backupPath(root, configBackupName) {
 				cancel()
 			}
-			return write(path, data, perm)
-		}
-		require.ErrorIs(t, run(ctx), context.Canceled)
+			return fsutil.WriteFileAtomic(path, data, perm)
+		})
+		require.ErrorIs(t, runWith(ctx, r), context.Canceled)
 		require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 	})
 
@@ -124,7 +124,7 @@ func TestApplyChangesCancellationStopsProjectLockWait(t *testing.T) {
 	choices.Secrets["AL_EXAMPLE"] = "after"
 	var syncCalled atomic.Bool
 	testutil.AssertCanceledLockWaitPreservesProject(t, root, func(ctx context.Context) error {
-		return applyChanges(ctx, root, configPath, envPath, choices, func(context.Context, string) (*alsync.Result, error) {
+		return newRunner().applyChanges(ctx, root, configPath, envPath, choices, func(context.Context, string) (*alsync.Result, error) {
 			syncCalled.Store(true)
 			return &alsync.Result{}, nil
 		}, io.Discard)

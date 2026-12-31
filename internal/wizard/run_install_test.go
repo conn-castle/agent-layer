@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -144,18 +145,17 @@ func TestRun_ConfigLoadFailureAfterInstall(t *testing.T) {
 		},
 	}
 
-	// Stub loadProjectConfigFunc to return a validation error after install succeeds
+	// Stub loadProjectConfig to return a validation error after install succeeds
 	// (simulates a config with missing required fields from a newer version).
 	// Must wrap ErrConfigValidation so the narrowed lenient fallback triggers.
-	orig := loadProjectConfigFunc
-	loadProjectConfigFunc = func(root string) (*config.ProjectConfig, error) {
+	r := newRunner()
+	r.loadProjectConfig = func(root string) (*config.ProjectConfig, error) {
 		return nil, fmt.Errorf("%w: injected config load error", config.ErrConfigValidation)
 	}
-	t.Cleanup(func() { loadProjectConfigFunc = orig })
 
 	// With lenient fallback, the wizard should proceed through the flow
 	// (lenient loading reads the installed config without validation).
-	err := Run(root, ui, func(_ context.Context, r string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "")
+	err := r.runWithWriter(context.Background(), root, ui, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "", io.Discard, false)
 	assert.NoError(t, err)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,9 +26,8 @@ func TestRun_HappyPath(t *testing.T) {
 	configDir := filepath.Join(root, ".agent-layer")
 
 	t.Setenv("AL_NO_NETWORK", "")
-	original := discoverModelsFunc
-	t.Cleanup(func() { discoverModelsFunc = original })
-	discoverModelsFunc = func(agent string, req agentoptions.DiscoveryRequest) ([]string, error) {
+	r := newRunner()
+	r.discoverModels = func(agent string, req agentoptions.DiscoveryRequest) ([]string, error) {
 		if agent == AgentCopilotCLI {
 			return nil, errors.New("missing CLI")
 		}
@@ -80,7 +80,7 @@ func TestRun_HappyPath(t *testing.T) {
 		return &alsync.Result{}, nil
 	}
 
-	err := Run(root, ui, mockSync, "")
+	err := r.runWithWriter(context.Background(), root, ui, mockSync, "", io.Discard, false)
 	require.NoError(t, err)
 	assert.True(t, syncCalled)
 

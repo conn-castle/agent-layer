@@ -41,18 +41,23 @@ type Script interface {
 type HuhUI struct {
 	ctx        context.Context
 	isTerminal func() bool
+	run        func(ctx context.Context, form *huh.Form) error
 	ctrlCAbort bool // set by key filter during form.Run(); reset before each form
 }
 
 // Script returns nil because terminal prompts are interactive.
 func (*HuhUI) Script() Script { return nil }
 
-var runFormFunc = func(form *huh.Form) error { return form.Run() }
-
 // NewHuhUI creates a new HuhUI using the default terminal check.
 // The default implementation uses terminal.IsInteractive().
 func NewHuhUI() *HuhUI {
-	return &HuhUI{isTerminal: terminal.IsInteractive}
+	return &HuhUI{
+		ctx:        context.Background(),
+		isTerminal: terminal.IsInteractive,
+		run: func(ctx context.Context, form *huh.Form) error {
+			return form.RunWithContext(ctx)
+		},
+	}
 }
 
 // NewHuhUIWithContext creates a terminal UI that stops when ctx is canceled.
@@ -182,19 +187,12 @@ func (ui *HuhUI) runForm(form *huh.Form) error {
 		tea.WithFilter(ui.formFilter()),
 	)
 
-	if ui.ctx != nil {
-		if err := ui.ctx.Err(); err != nil {
-			return err
-		}
+	if err := ui.ctx.Err(); err != nil {
+		return err
 	}
-	var err error
-	if ui.ctx == nil {
-		err = runFormFunc(form)
-	} else {
-		err = form.RunWithContext(ui.ctx)
-	}
-	if ui.ctx != nil && ui.ctx.Err() != nil {
-		return ui.ctx.Err()
+	err := ui.run(ui.ctx, form)
+	if ctxErr := ui.ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	if errors.Is(err, huh.ErrUserAborted) {
 		if ui.ctrlCAbort {

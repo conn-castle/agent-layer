@@ -8,12 +8,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
 func TestComputeSkillsChangeSet_CatalogAddAndRemove(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, copySkillDirToDisk(root, cliSkillsCatalogTemplateRoot+"/dispatch-agent", "dispatch-agent"))
+	require.NoError(t, install.SeedCatalogSkill(root, "dispatch-agent", install.RealSystem{}))
 	catalog, err := templates.LoadCLISkillCatalog()
 	require.NoError(t, err)
 	choices := NewChoices()
@@ -21,7 +22,7 @@ func TestComputeSkillsChangeSet_CatalogAddAndRemove(t *testing.T) {
 	choices.EnabledCLISkills["dispatch-agent"] = false // existing → remove
 	choices.EnabledCLISkills["skill-sync"] = true      // missing → add
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := newRunner().computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"skill-sync"}, cs.catalogSkillsToAdd)
 	assert.Equal(t, []string{"dispatch-agent"}, cs.catalogSkillsToRemove)
@@ -38,7 +39,7 @@ func TestComputeSkillsChangeSet_CatalogRepairMissingFiles(t *testing.T) {
 	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", OwnershipMarker: "<!-- catalog -->"}}
 	choices.EnabledCLISkills["benchmark"] = true
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := newRunner().computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Empty(t, cs.catalogSkillsToAdd)
 	assert.Equal(t, []string{"benchmark"}, cs.catalogSkillsToRepair)
@@ -55,7 +56,7 @@ func TestComputeSkillsChangeSet_CatalogRemoveIgnoresMalformedMissingFiles(t *tes
 	choices := NewChoices()
 	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "benchmark", OwnershipMarker: "<!-- catalog -->"}}
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := newRunner().computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Empty(t, cs.catalogSkillsToAdd)
 	assert.Empty(t, cs.catalogSkillsToRepair)
@@ -75,12 +76,12 @@ func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
 
 	choices := NewChoices()
 	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{entry}
-	changes, err := computeSkillsChangeSet(root, choices)
+	changes, err := newRunner().computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Empty(t, changes.catalogSkillsToRemove)
 
 	choices.EnabledCLISkills[entry.ID] = true
-	_, err = computeSkillsChangeSet(root, choices)
+	_, err = newRunner().computeSkillsChangeSet(root, choices)
 	require.ErrorContains(t, err, "already exists and is not catalog-managed")
 	assert.FileExists(t, filepath.Join(skillDir, "SKILL.md"))
 
@@ -88,7 +89,7 @@ func TestComputeSkillsChangeSet_PreservesUserOwnedCatalogPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(skillDir, "SKILL.md"), template, 0o600))
 	choices.EnabledCLISkills[entry.ID] = false
-	changes, err = computeSkillsChangeSet(root, choices)
+	changes, err = newRunner().computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"skill-sync"}, changes.catalogSkillsToRemove)
 }
@@ -100,7 +101,7 @@ func TestComputeSkillsChangeSet_NoChanges(t *testing.T) {
 	choices.CLISkillsCatalog = []templates.CLISkillCatalogEntry{{ID: "dispatch-agent", Name: "Dispatch"}}
 	choices.EnabledCLISkills["dispatch-agent"] = false
 
-	cs, err := computeSkillsChangeSet(root, choices)
+	cs, err := newRunner().computeSkillsChangeSet(root, choices)
 	require.NoError(t, err)
 	assert.Empty(t, buildSkillsPreview(cs))
 }
@@ -110,12 +111,15 @@ func TestApplySkillsChanges_CatalogAddCopiesEmbeddedFiles(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".agent-layer", "skills"), 0o750))
 
 	changes := skillsChangeSet{catalogSkillsToAdd: []string{"benchmark"}}
-	require.NoError(t, applySkillsChanges(root, changes))
+	require.NoError(t, newRunner().applySkillsChanges(root, changes))
 
 	skillPath := filepath.Join(root, ".agent-layer", "skills", "benchmark", "SKILL.md")
 	info, err := os.Stat(skillPath)
 	require.NoError(t, err)
-	assert.Greater(t, info.Size(), int64(0), "SKILL.md should have content from embedded catalog")
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	dirInfo, err := os.Stat(filepath.Dir(skillPath))
+	require.NoError(t, err)
+	assert.Zero(t, dirInfo.Mode().Perm()&^0o750)
 	data, err := os.ReadFile(skillPath) // #nosec G304 -- path is constructed from test-controlled inputs.
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "\nname: benchmark\n")
@@ -130,33 +134,12 @@ func TestApplySkillsChanges_CatalogRepairCopiesOnlyMissingFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(skillPath, []byte("custom skill text"), 0o600))
 
 	changes := skillsChangeSet{catalogSkillsToRepair: []string{"benchmark"}}
-	require.NoError(t, applySkillsChanges(root, changes))
+	require.NoError(t, newRunner().applySkillsChanges(root, changes))
 
 	data, err := os.ReadFile(skillPath) // #nosec G304 -- path is constructed from test-controlled inputs.
 	require.NoError(t, err)
 	assert.Equal(t, "custom skill text", string(data))
 	assert.FileExists(t, filepath.Join(skillDir, "references", "results-and-artifacts.md"))
-}
-
-func TestCopySkillDirToDiskErrorBranches(t *testing.T) {
-	root := t.TempDir()
-
-	err := copySkillDirToDisk(root, cliSkillsCatalogTemplateRoot+"/../bad", "../bad")
-	require.ErrorContains(t, err, `invalid catalog skill id "../bad"`)
-
-	err = copySkillDirToDisk(root, cliSkillsCatalogTemplateRoot+"/missing-skill", "missing-skill")
-	require.Error(t, err)
-
-	rootFile := filepath.Join(t.TempDir(), "not-a-directory")
-	require.NoError(t, os.WriteFile(rootFile, []byte("x"), 0o600))
-	err = copySkillDirToDisk(rootFile, cliSkillsCatalogTemplateRoot+"/dispatch-agent", "dispatch-agent")
-	require.Error(t, err)
-
-	blockedRoot := t.TempDir()
-	blockedSkillFile := filepath.Join(blockedRoot, ".agent-layer", "skills", "dispatch-agent", "SKILL.md")
-	require.NoError(t, os.MkdirAll(blockedSkillFile, 0o750))
-	err = copySkillDirToDisk(blockedRoot, cliSkillsCatalogTemplateRoot+"/dispatch-agent", "dispatch-agent")
-	require.Error(t, err)
 }
 
 func TestApplySkillsChanges_CatalogRemove(t *testing.T) {
@@ -166,14 +149,14 @@ func TestApplySkillsChanges_CatalogRemove(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("x"), 0o600))
 
 	changes := skillsChangeSet{catalogSkillsToRemove: []string{"dispatch-agent"}}
-	require.NoError(t, applySkillsChanges(root, changes))
+	require.NoError(t, newRunner().applySkillsChanges(root, changes))
 
 	_, err := os.Stat(dir)
 	assert.True(t, os.IsNotExist(err))
 }
 
 func TestApplySkillsChanges_AddCatalogErrorIncludesSkill(t *testing.T) {
-	err := applySkillsChanges(t.TempDir(), skillsChangeSet{catalogSkillsToAdd: []string{"../bad"}})
+	err := newRunner().applySkillsChanges(t.TempDir(), skillsChangeSet{catalogSkillsToAdd: []string{"../bad"}})
 	require.ErrorContains(t, err, "add catalog skill ../bad")
 }
 
@@ -184,70 +167,12 @@ func TestApplySkillsChanges_ErrorBranches(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(blocker), 0o750))
 		require.NoError(t, os.WriteFile(blocker, []byte("file blocks catalog install"), 0o600))
 
-		err := applySkillsChanges(root, skillsChangeSet{
+		err := newRunner().applySkillsChanges(root, skillsChangeSet{
 			catalogSkillsToAdd: []string{"dispatch-agent"},
 		})
 		require.ErrorContains(t, err, "add catalog skill dispatch-agent")
 	})
 
-}
-
-func TestCopyTemplateDirMissingSkipsExistingFiles(t *testing.T) {
-	dest := t.TempDir()
-	existing := filepath.Join(dest, "SKILL.md")
-	require.NoError(t, os.WriteFile(existing, []byte("custom rules"), 0o600))
-
-	require.NoError(t, copyTemplateDirMissing("skills-catalog/benchmark", dest))
-
-	data, err := os.ReadFile(existing) // #nosec G304 -- path is constructed from test-controlled inputs.
-	require.NoError(t, err)
-	assert.Equal(t, "custom rules", string(data))
-	assert.FileExists(t, filepath.Join(dest, "references", "results-and-artifacts.md"))
-}
-
-func TestCopyTemplateDirMissingMissingTemplateErrors(t *testing.T) {
-	err := copyTemplateDirMissing("missing-template-dir", t.TempDir())
-	require.Error(t, err)
-}
-
-func TestCopyTemplateDirMissingDestinationParentError(t *testing.T) {
-	dest := filepath.Join(t.TempDir(), "not-a-directory")
-	require.NoError(t, os.WriteFile(dest, []byte("x"), 0o600))
-
-	err := copyTemplateDirMissing("skills-catalog/benchmark", dest)
-	require.Error(t, err)
-}
-
-func TestCopyTemplateDirMissingErrorsWhenTemplateFilePathIsDirectory(t *testing.T) {
-	dest := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dest, "SKILL.md"), 0o750))
-
-	err := copyTemplateDirMissing("skills-catalog/benchmark", dest)
-	require.ErrorContains(t, err, "exists but is not a regular file")
-}
-
-func TestTemplateDirHasMissingFiles(t *testing.T) {
-	dest := t.TempDir()
-
-	missing, err := templateDirHasMissingFiles("skills-catalog/benchmark", dest)
-	require.NoError(t, err)
-	assert.True(t, missing)
-
-	require.NoError(t, copyTemplateDirMissing("skills-catalog/benchmark", dest))
-	missing, err = templateDirHasMissingFiles("skills-catalog/benchmark", dest)
-	require.NoError(t, err)
-	assert.False(t, missing)
-
-	_, err = templateDirHasMissingFiles("missing-template-dir", dest)
-	require.Error(t, err)
-}
-
-func TestTemplateDirHasMissingFilesErrorsWhenTemplateFilePathIsDirectory(t *testing.T) {
-	dest := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dest, "SKILL.md"), 0o750))
-
-	_, err := templateDirHasMissingFiles("skills-catalog/benchmark", dest)
-	require.ErrorContains(t, err, "exists but is not a regular file")
 }
 
 func TestBuildSkillsPreview(t *testing.T) {

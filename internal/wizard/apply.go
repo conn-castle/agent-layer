@@ -23,39 +23,37 @@ import (
 // SyncFunc synchronizes the project after wizard or profile changes.
 type SyncFunc func(ctx context.Context, root string) (*sync.Result, error)
 
-var writeFileAtomic = fsutil.WriteFileAtomic
-
 // applyChanges writes config/env, catalog skill, and statusline source updates
 // under one recovered project lock, then releases the lock before running sync.
 // root/configPath/envPath identify files; c holds wizard selections; runSync is the sync function to call; returns an error on failure.
-func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync SyncFunc, out io.Writer) error {
+func (r *runner) applyChanges(ctx context.Context, root, configPath, envPath string, c *Choices, runSync SyncFunc, out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
 	}
 
-	if err := skillmigration.WithCheckedRecovery(ctx, root, func() error { return install.CheckWizardSource(root, install.RealSystem{}) }, func() error {
-		if err := writeConfigEnv(root, configPath, envPath, c); err != nil {
+	if err := skillmigration.WithCheckedRecovery(ctx, root, func() error { return install.CheckWizardSource(root, r.sys) }, func() error {
+		if err := r.writeConfigEnv(root, configPath, envPath, c); err != nil {
 			return err
 		}
 
 		// Embedded skills.
 		// Run before sync so sync sees the final on-disk layout.
-		skillsChangeSet, err := computeSkillsChangeSet(root, c)
+		skillsChangeSet, err := r.computeSkillsChangeSet(root, c)
 		if err != nil {
 			return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
 		}
-		if err := applySkillsChanges(root, skillsChangeSet); err != nil {
+		if err := r.applySkillsChanges(root, skillsChangeSet); err != nil {
 			return fmt.Errorf(messages.WizardApplySkillsFailedFmt+"; config/env writes were applied; statusline source updates and sync were not run", err)
 		}
-		cfg, err := config.LoadConfigLenient(configPath)
+		cfg, err := r.loadConfigLenient(configPath)
 		if err != nil {
 			return err
 		}
-		statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, cfg)
+		statuslineSourceChangeSet, err := r.computeStatuslineSourceChangeSet(root, cfg)
 		if err != nil {
 			return err
 		}
-		return applyStatuslineSourceChanges(root, statuslineSourceChangeSet)
+		return r.applyStatuslineSourceChanges(root, statuslineSourceChangeSet)
 	}); err != nil {
 		return err
 	}
@@ -81,7 +79,7 @@ func applyChanges(ctx context.Context, root, configPath, envPath string, c *Choi
 	return nil
 }
 
-func writeConfigEnv(root, configPath, envPath string, c *Choices) error {
+func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) error {
 	// Config
 	rawConfig, err := os.ReadFile(configPath) // #nosec G304 -- configPath is the caller-resolved .agent-layer/config.toml path used by wizard apply.
 	if err != nil {
@@ -125,14 +123,14 @@ func writeConfigEnv(root, configPath, envPath string, c *Choices) error {
 		return err
 	}
 	if configChanged {
-		restore, err := backupDocument(root, configBackupName, configPath, rawConfig, configPerm)
+		restore, err := r.backupDocument(root, configBackupName, configPath, rawConfig, configPerm)
 		if err != nil {
 			return fmt.Errorf(messages.WizardBackupConfigFailedFmt, err)
 		}
 		restores = append(restores, restore)
 	}
 	if envExists && envChanged {
-		restore, err := backupDocument(root, envBackupName, envPath, rawEnv, envPerm)
+		restore, err := r.backupDocument(root, envBackupName, envPath, rawEnv, envPerm)
 		if err != nil {
 			return abort(fmt.Errorf(messages.WizardBackupEnvFailedFmt, err))
 		}
@@ -140,16 +138,16 @@ func writeConfigEnv(root, configPath, envPath string, c *Choices) error {
 	}
 	// Patch
 	if configChanged {
-		if err := writeFileAtomic(configPath, []byte(newConfig), configPerm); err != nil {
+		if err := r.sys.WriteFileAtomic(configPath, []byte(newConfig), configPerm); err != nil {
 			return abort(fmt.Errorf(messages.WizardWriteConfigFailedFmt, err))
 		}
 	}
 	if envChanged {
-		if err := writeFileAtomic(envPath, []byte(newEnv), envPerm); err != nil {
+		if err := r.sys.WriteFileAtomic(envPath, []byte(newEnv), envPerm); err != nil {
 			if !configChanged {
 				return abort(fmt.Errorf(messages.WizardWriteEnvFailedFmt, err))
 			}
-			if rollbackErr := writeFileAtomic(configPath, rawConfig, configPerm); rollbackErr != nil {
+			if rollbackErr := r.sys.WriteFileAtomic(configPath, rawConfig, configPerm); rollbackErr != nil {
 				return abort(fmt.Errorf(messages.WizardWriteEnvRollbackConfigFailedFmt, err, rollbackErr))
 			}
 			return abort(fmt.Errorf(messages.WizardWriteEnvFailedFmt, err))
@@ -175,7 +173,7 @@ func filePermOr(path string, fallback os.FileMode) (os.FileMode, error) {
 // writeBackup replaces the named wizard backup and returns a function that
 // restores its previous state: the earlier regular file, or no backup.
 // root is the repo root; name is the backup file name; data is the source content; perm is the file mode to apply.
-func writeBackup(root, name string, data []byte, perm os.FileMode) (func() error, error) {
+func (r *runner) writeBackup(root, name string, data []byte, perm os.FileMode) (func() error, error) {
 	if err := validateBackupStorage(root); err != nil {
 		return nil, err
 	}
@@ -198,7 +196,7 @@ func writeBackup(root, name string, data []byte, perm os.FileMode) (func() error
 		if err != nil {
 			return nil, fmt.Errorf("read wizard backup %s: %w", path, err)
 		}
-		restore = func() error { return writeFileAtomic(path, previous, info.Mode().Perm()) }
+		restore = func() error { return r.sys.WriteFileAtomic(path, previous, info.Mode().Perm()) }
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -209,7 +207,7 @@ func writeBackup(root, name string, data []byte, perm os.FileMode) (func() error
 		return nil
 	}
 	// A write can fail after its rename replaced the backup, so restore it.
-	if err := writeFileAtomic(path, data, perm); err != nil {
+	if err := r.sys.WriteFileAtomic(path, data, perm); err != nil {
 		return nil, errors.Join(err, restoreBackup())
 	}
 	return restoreBackup, nil
@@ -218,8 +216,8 @@ func writeBackup(root, name string, data []byte, perm os.FileMode) (func() error
 // backupDocument backs up documentPath's original bytes and returns a function
 // that restores the previous backup only while the document still holds those
 // bytes; a document that may have changed keeps the backup of its original.
-func backupDocument(root, name, documentPath string, original []byte, perm os.FileMode) (func() error, error) {
-	restore, err := writeBackup(root, name, original, perm)
+func (r *runner) backupDocument(root, name, documentPath string, original []byte, perm os.FileMode) (func() error, error) {
+	restore, err := r.writeBackup(root, name, original, perm)
 	if err != nil {
 		return nil, err
 	}

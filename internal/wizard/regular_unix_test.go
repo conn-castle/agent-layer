@@ -74,7 +74,7 @@ func TestWizardInputReadersRefuseFIFO(t *testing.T) {
 						choices.EnabledCLISkills["skill-sync"] = true
 					}
 					read = func() error {
-						return applyChanges(context.Background(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
+						return newRunner().applyChanges(context.Background(), root, configPath, filepath.Join(root, ".agent-layer", ".env"), choices, func(context.Context, string) (*alsync.Result, error) {
 							return nil, errors.New("sync must not run after FIFO rejection")
 						}, io.Discard)
 					}

@@ -26,18 +26,18 @@ func TestStatuslineSourceChanges_CreateSelectedVisibleSources(t *testing.T) {
 		Codex:  config.CodexConfig{Enabled: testutil.BoolPtr(true)},
 	})
 
-	changes, err := computeStatuslineSourceChangeSet(root, cfg)
+	changes, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 	require.NoError(t, err)
 	require.Len(t, changes.sourcesToCreate, 2)
 	assert.Contains(t, buildStatuslineSourcePreview(changes), ".agent-layer/claude-statusline.sh")
 	assert.Contains(t, buildStatuslineSourcePreview(changes), ".agent-layer/codex-statusline.toml")
 
-	require.NoError(t, applyStatuslineSourceChanges(root, changes))
+	require.NoError(t, newRunner().applyStatuslineSourceChanges(root, changes))
 
 	assertStatuslineTemplateWritten(t, root, ".agent-layer/claude-statusline.sh", "claude-statusline.sh", 0o755)
 	assertStatuslineTemplateWritten(t, root, ".agent-layer/codex-statusline.toml", "codex-statusline.toml", 0o644)
 
-	afterApply, err := computeStatuslineSourceChangeSet(root, cfg)
+	afterApply, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 	require.NoError(t, err)
 	assert.Empty(t, afterApply.sourcesToCreate, "existing user-owned sources must not be overwritten")
 }
@@ -47,7 +47,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		root := t.TempDir()
 		cfg := statuslineOnConfig(config.AgentsConfig{})
 
-		changes, err := computeStatuslineSourceChangeSet(root, cfg)
+		changes, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
 		assert.Empty(t, changes.sourcesToCreate)
 	})
@@ -55,7 +55,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 	t.Run("excludes Codex statusline for VS Code-only", func(t *testing.T) {
 		cfg := statuslineOnConfig(config.AgentsConfig{VSCode: config.EnableOnlyConfig{Enabled: testutil.BoolPtr(true)}})
 
-		changes, err := computeStatuslineSourceChangeSet(t.TempDir(), cfg)
+		changes, err := newRunner().computeStatuslineSourceChangeSet(t.TempDir(), cfg)
 		require.NoError(t, err)
 		assert.Empty(t, changes.sourcesToCreate)
 	})
@@ -64,7 +64,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		root := t.TempDir()
 		cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
-		changes, err := computeStatuslineSourceChangeSet(root, cfg)
+		changes, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
 		require.Len(t, changes.sourcesToCreate, 1)
 		assert.Equal(t, ".agent-layer/claude-statusline.sh", changes.sourcesToCreate[0].RelPath)
@@ -77,7 +77,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		require.NoError(t, os.WriteFile(sourcePath, []byte("# custom\n"), 0o600))
 		cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
-		changes, err := computeStatuslineSourceChangeSet(root, cfg)
+		changes, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 		require.NoError(t, err)
 		assert.Empty(t, changes.sourcesToCreate)
 		data, err := os.ReadFile(sourcePath)
@@ -91,7 +91,7 @@ func TestComputeStatuslineSourceChangeSet_VisibilityExistingAndErrors(t *testing
 		require.NoError(t, os.MkdirAll(sourcePath, 0o750))
 		cfg := statuslineOnConfig(config.AgentsConfig{Codex: config.CodexConfig{Enabled: testutil.BoolPtr(true)}})
 
-		_, err := computeStatuslineSourceChangeSet(root, cfg)
+		_, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 		require.ErrorContains(t, err, ".agent-layer/codex-statusline.toml is a directory")
 	})
 }
@@ -120,7 +120,7 @@ func TestComputeStatuslineSourceChangeSet_PropagatesNonNotExistStatError(t *test
 
 	cfg := statuslineOnConfig(config.AgentsConfig{Claude: config.ClaudeConfig{Enabled: testutil.BoolPtr(true)}})
 
-	_, err := computeStatuslineSourceChangeSet(root, cfg)
+	_, err := newRunner().computeStatuslineSourceChangeSet(root, cfg)
 	require.Error(t, err)
 	assert.False(t, os.IsNotExist(err), "ENOTDIR stat error must not be reported as not-exist")
 }
@@ -147,7 +147,7 @@ func TestApplyStatuslineSourceChanges_SeedsLegacyContentNotTemplate(t *testing.T
 	const legacyContent = "#!/bin/sh\n# user's customized legacy statusline\n"
 	require.NoError(t, os.WriteFile(legacyPath, []byte(legacyContent), 0o600))
 
-	require.NoError(t, applyStatuslineSourceChanges(root, statuslineSourceChangeSet{
+	require.NoError(t, newRunner().applyStatuslineSourceChanges(root, statuslineSourceChangeSet{
 		sourcesToCreate: []install.StatuslineSourceTemplate{claude},
 	}))
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
@@ -320,7 +321,7 @@ func TestRunProfile_NoConfigChangesApplyKeepsConfigAndBackup(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 	profilePath := filepath.Join(root, "profile.toml")
 	require.NoError(t, os.WriteFile(profilePath, []byte(config), 0o600))
-	_, err := writeBackup(root, configBackupName, []byte("previous"), 0o600)
+	_, err := newRunner().writeBackup(root, configBackupName, []byte("previous"), 0o600)
 	require.NoError(t, err)
 	before, err := os.Stat(configPath)
 	require.NoError(t, err)
@@ -359,18 +360,16 @@ func TestRunProfile_BackupAndWriteErrors(t *testing.T) {
 
 	t.Run("write config failure restores previous backup", func(t *testing.T) {
 		require.NoError(t, os.RemoveAll(backupPath(root, "config.toml.bak")))
-		_, err := writeBackup(root, configBackupName, []byte("previous"), 0o600)
+		_, err := newRunner().writeBackup(root, configBackupName, []byte("previous"), 0o600)
 		require.NoError(t, err)
-		origWrite := writeFileAtomic
-		t.Cleanup(func() { writeFileAtomic = origWrite })
-		writeFileAtomic = func(path string, data []byte, perm os.FileMode) error {
+		r := runnerWithWrites(func(path string, data []byte, perm os.FileMode) error {
 			if path == configPath {
 				return errors.New("boom")
 			}
-			return origWrite(path, data, perm)
-		}
+			return fsutil.WriteFileAtomic(path, data, perm)
+		})
 
-		err = RunProfile(context.Background(), root, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "", profilePath, true, nil)
+		err = r.runProfile(context.Background(), root, func(context.Context, string) (*alsync.Result, error) { return &alsync.Result{}, nil }, "", profilePath, true, nil)
 		require.ErrorContains(t, err, "failed to write config")
 		backup, err := os.ReadFile(backupPath(root, configBackupName))
 		require.NoError(t, err)

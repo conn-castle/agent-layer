@@ -28,26 +28,24 @@ import (
 var ErrBack = errors.New("wizard back requested")
 
 var (
-	loadProjectConfigFunc = loadWizardProjectConfig
-	loadConfigLenientFunc = config.LoadConfigLenient
-	errWizardBack         = ErrBack
-	errWizardCancelled    = errors.New("wizard cancelled")
+	errWizardBack      = ErrBack
+	errWizardCancelled = errors.New("wizard cancelled")
 )
 
 // RunWithWriter starts the interactive wizard and writes user-facing output to out.
 // pinVersion is written to .agent-layer/al.version when install is needed.
 func RunWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer) error {
-	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, false)
+	return newRunner().runWithWriter(ctx, root, ui, runSync, pinVersion, out, false)
 }
 
 // RunAfterFreshInitWithWriter runs the wizard immediately after `al init`
 // created the bare operational layout, using fresh agent and statusline defaults.
 func RunAfterFreshInitWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer) error {
-	return runWithWriter(ctx, root, ui, runSync, pinVersion, out, true)
+	return newRunner().runWithWriter(ctx, root, ui, runSync, pinVersion, out, true)
 }
 
-func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer, freshInitDefaults bool) (err error) {
-	if err := install.CheckWizardSource(root, install.RealSystem{}); err != nil {
+func (r *runner) runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pinVersion string, out io.Writer, freshInitDefaults bool) (err error) {
+	if err := install.CheckWizardSource(root, r.sys); err != nil {
 		return err
 	}
 	if out == nil {
@@ -70,7 +68,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 	configPath := filepath.Join(root, ".agent-layer", "config.toml")
 	envPath := filepath.Join(root, ".agent-layer", ".env")
 
-	proceed, freshInstall, err := ensureWizardConfig(ctx, root, configPath, ui, pinVersion, out)
+	proceed, freshInstall, err := r.ensureWizardConfig(ctx, root, configPath, ui, pinVersion, out)
 	if err != nil {
 		if errors.Is(err, errWizardBack) || errors.Is(err, errWizardCancelled) {
 			_, _ = fmt.Fprintln(out, messages.WizardExitWithoutChanges)
@@ -91,7 +89,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 			cfg = &config.ProjectConfig{Config: *defaults, Root: root}
 		}
 	} else {
-		cfg, err = loadProjectConfigFunc(root)
+		cfg, err = r.loadProjectConfig(root)
 	}
 	if err != nil {
 		if !errors.Is(err, config.ErrConfigValidation) {
@@ -110,7 +108,7 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 		// Config has validation errors (e.g., missing required fields from a
 		// newer version). Fall back to lenient loading so the wizard can still
 		// run and help the user fix the config.
-		lenientCfg, lenientErr := loadConfigLenientFunc(configPath)
+		lenientCfg, lenientErr := r.loadConfigLenient(configPath)
 		if lenientErr != nil {
 			// TOML syntax error or file unreadable — can't recover.
 			return fmt.Errorf(messages.WizardLoadConfigFailedFmt, lenientErr)
@@ -132,9 +130,9 @@ func runWithWriter(ctx context.Context, root string, ui UI, runSync SyncFunc, pi
 		applyFreshSetupDefaults(choices)
 	}
 
-	err = runPrompts(ctx, cfg, ui, choices, out)
+	err = r.runPrompts(ctx, cfg, ui, choices, out)
 	if err == nil {
-		err = confirmAndApply(ctx, root, configPath, envPath, ui, choices, runSync, out, freshInstall, pinVersion)
+		err = r.confirmAndApply(ctx, root, configPath, envPath, ui, choices, runSync, out, freshInstall, pinVersion)
 	}
 	if errors.Is(err, errWizardCancelled) || errors.Is(err, errWizardBack) {
 		if !freshInstall {
@@ -150,7 +148,7 @@ func applyFreshSetupDefaults(choices *Choices) {
 	choices.Statusline = true
 }
 
-func ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pinVersion string, out io.Writer) (bool, bool, error) {
+func (r *runner) ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pinVersion string, out io.Writer) (bool, bool, error) {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		agentLayerPath := filepath.Join(root, ".agent-layer")
 		if info, agentLayerErr := os.Stat(agentLayerPath); agentLayerErr == nil {
@@ -172,7 +170,7 @@ func ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pin
 		}
 
 		if ui.Script() == nil {
-			if err := installWizardConfig(ctx, root, pinVersion, out); err != nil {
+			if err := r.installWizardConfig(ctx, root, pinVersion, out); err != nil {
 				return false, false, err
 			}
 		}
@@ -184,8 +182,8 @@ func ensureWizardConfig(ctx context.Context, root, configPath string, ui UI, pin
 	return true, false, nil
 }
 
-func installWizardConfig(ctx context.Context, root, pinVersion string, out io.Writer) error {
-	if err := install.Run(root, install.Options{Context: ctx, PinVersion: pinVersion, System: install.RealSystem{}}); err != nil {
+func (r *runner) installWizardConfig(ctx context.Context, root, pinVersion string, out io.Writer) error {
+	if err := install.Run(root, install.Options{Context: ctx, PinVersion: pinVersion, System: r.sys}); err != nil {
 		return fmt.Errorf(messages.WizardInstallFailedFmt, err)
 	}
 	_, _ = fmt.Fprintln(out, messages.WizardInstallComplete)
@@ -429,7 +427,7 @@ const (
 )
 
 // runPrompts drives the step-by-step prompt loop.
-func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices, out io.Writer) error {
+func (r *runner) runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choices *Choices, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	// Claude returns its catalog or times out before its credential-safe
 	// shutdown, which is joined here, before sync or exit.
@@ -470,7 +468,7 @@ func runPrompts(ctx context.Context, project *config.ProjectConfig, ui UI, choic
 			err = promptEnabledAgents(ui, choices)
 		case wizardFlowStepModels:
 			if ui.Script() == nil && !alenv.NoNetwork() && strings.TrimSpace(project.Env[alenv.EnvNoNetwork]) == "" {
-				prefetchModels(ctx, project, choices, &cleanup, out)
+				r.prefetchModels(ctx, project, choices, &cleanup, out)
 			}
 			err = promptModels(ui, choices)
 		case wizardFlowStepStatusline:
@@ -884,7 +882,7 @@ func appendPreviewSection(preview, section string) string {
 	return preview + "\n\n" + section
 }
 
-func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui UI, choices *Choices, runSync SyncFunc, out io.Writer, freshInstall bool, pinVersion string) error {
+func (r *runner) confirmAndApply(ctx context.Context, root, configPath, envPath string, ui UI, choices *Choices, runSync SyncFunc, out io.Writer, freshInstall bool, pinVersion string) error {
 	confirmApply := true
 	script := ui.Script()
 	if script != nil {
@@ -896,7 +894,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 			return err
 		}
 		if freshInstall {
-			if err := installWizardConfig(ctx, root, pinVersion, out); err != nil {
+			if err := r.installWizardConfig(ctx, root, pinVersion, out); err != nil {
 				return err
 			}
 		}
@@ -919,14 +917,14 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 	if err != nil {
 		return err
 	}
-	skillsChangeSet, err := computeSkillsChangeSet(root, choices)
+	skillsChangeSet, err := r.computeSkillsChangeSet(root, choices)
 	if err != nil {
 		return err
 	}
 	if skillsPreview := buildSkillsPreview(skillsChangeSet); skillsPreview != "" {
 		rewritePreview = appendPreviewSection(rewritePreview, skillsPreview)
 	}
-	statuslineSourceChangeSet, err := computeStatuslineSourceChangeSet(root, proposed)
+	statuslineSourceChangeSet, err := r.computeStatuslineSourceChangeSet(root, proposed)
 	if err != nil {
 		return err
 	}
@@ -948,7 +946,7 @@ func confirmAndApply(ctx context.Context, root, configPath, envPath string, ui U
 		return nil
 	}
 
-	if err := applyChanges(ctx, root, configPath, envPath, choices, runSync, out); err != nil {
+	if err := r.applyChanges(ctx, root, configPath, envPath, choices, runSync, out); err != nil {
 		return err
 	}
 

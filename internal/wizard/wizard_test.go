@@ -112,19 +112,17 @@ func TestRunWithWriter_LenientFallbackOnBrokenConfig(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	// Stub loadProjectConfigFunc to fail with a validation error (simulating a config
+	// Stub loadProjectConfig to fail with a validation error (simulating a config
 	// with missing required fields). Must wrap ErrConfigValidation so the narrowed
 	// lenient fallback triggers.
-	origLoad := loadProjectConfigFunc
-	loadProjectConfigFunc = func(root string) (*config.ProjectConfig, error) {
+	r := newRunner()
+	r.loadProjectConfig = func(root string) (*config.ProjectConfig, error) {
 		return nil, fmt.Errorf("%w: agents.claude_vscode.enabled is required", config.ErrConfigValidation)
 	}
-	t.Cleanup(func() { loadProjectConfigFunc = origLoad })
 
-	// Stub loadConfigLenientFunc to succeed with a partial config.
-	origLenient := loadConfigLenientFunc
+	// Stub loadConfigLenient to succeed with a partial config.
 	trueVal := true
-	loadConfigLenientFunc = func(path string) (*config.Config, error) {
+	r.loadConfigLenient = func(path string) (*config.Config, error) {
 		return &config.Config{
 			Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll},
 			Agents: config.AgentsConfig{
@@ -135,7 +133,6 @@ func TestRunWithWriter_LenientFallbackOnBrokenConfig(t *testing.T) {
 			},
 		}, nil
 	}
-	t.Cleanup(func() { loadConfigLenientFunc = origLenient })
 
 	var out bytes.Buffer
 	stubErr := errors.New("stub UI error")
@@ -143,7 +140,7 @@ func TestRunWithWriter_LenientFallbackOnBrokenConfig(t *testing.T) {
 	// The wizard should proceed past config loading (lenient fallback).
 	// It will fail later in the prompt flow (errUI returns an error), but the key
 	// assertion is that it reaches initializeChoices, not that it completes.
-	err := RunWithWriter(context.Background(), root, &errUI{err: stubErr}, nil, "0.8.1", &out)
+	err := r.runWithWriter(context.Background(), root, &errUI{err: stubErr}, nil, "0.8.1", &out, false)
 
 	// We expect an error from the stub UI, not from config loading.
 	if err == nil {
@@ -172,12 +169,11 @@ func TestRunWithWriter_RedirectsWhenConfigNeedsUpgrade(t *testing.T) {
 
 	// Stub the loader to fail with a needs-upgrade validation error, matching
 	// what ParseConfig produces for a legacy [agents.gemini] table.
-	origLoad := loadProjectConfigFunc
-	loadProjectConfigFunc = func(string) (*config.ProjectConfig, error) {
+	r := newRunner()
+	r.loadProjectConfig = func(string) (*config.ProjectConfig, error) {
 		return nil, fmt.Errorf("%w: %w: test: agents.gemini is no longer supported; run 'al upgrade' to migrate",
 			config.ErrConfigValidation, config.ErrConfigNeedsUpgrade)
 	}
-	t.Cleanup(func() { loadProjectConfigFunc = origLoad })
 
 	// runSync must never be called: a needs-upgrade config has to redirect before
 	// reaching the apply/sync dead-end that motivated this fix.
@@ -190,7 +186,7 @@ func TestRunWithWriter_RedirectsWhenConfigNeedsUpgrade(t *testing.T) {
 	var out bytes.Buffer
 	// errUI errors on any prompt, so reaching the wizard flow would surface a
 	// non-nil error — proving the redirect short-circuits before the flow.
-	err := RunWithWriter(context.Background(), root, &errUI{err: errors.New("stub UI error")}, runSync, "0.0.0", &out)
+	err := r.runWithWriter(context.Background(), root, &errUI{err: errors.New("stub UI error")}, runSync, "0.0.0", &out, false)
 
 	require.ErrorIs(t, err, install.ErrUnfinishedTransition)
 	if syncCalled {
@@ -245,18 +241,17 @@ func TestRunWithWriter_NonValidationErrorPropagates(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	// Stub loadProjectConfigFunc to fail with a non-validation error (e.g., missing
+	// Stub loadProjectConfig to fail with a non-validation error (e.g., missing
 	// env file). The wizard should propagate this immediately without attempting
 	// lenient fallback.
-	origLoad := loadProjectConfigFunc
-	loadProjectConfigFunc = func(root string) (*config.ProjectConfig, error) {
+	r := newRunner()
+	r.loadProjectConfig = func(root string) (*config.ProjectConfig, error) {
 		return nil, errors.New("missing env file")
 	}
-	t.Cleanup(func() { loadProjectConfigFunc = origLoad })
 
 	var out bytes.Buffer
 
-	err := RunWithWriter(context.Background(), root, nil, nil, "0.8.1", &out)
+	err := r.runWithWriter(context.Background(), root, nil, nil, "0.8.1", &out, false)
 
 	if err == nil {
 		t.Fatal("expected error")
@@ -276,23 +271,20 @@ func TestRunWithWriter_ValidationErrorLenientAlsoFails(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 
-	// Stub loadProjectConfigFunc to fail with a validation error.
-	origLoad := loadProjectConfigFunc
-	loadProjectConfigFunc = func(root string) (*config.ProjectConfig, error) {
+	// Stub loadProjectConfig to fail with a validation error.
+	r := newRunner()
+	r.loadProjectConfig = func(root string) (*config.ProjectConfig, error) {
 		return nil, fmt.Errorf("%w: missing required fields", config.ErrConfigValidation)
 	}
-	t.Cleanup(func() { loadProjectConfigFunc = origLoad })
 
-	// Stub loadConfigLenientFunc to also fail (TOML syntax error).
-	origLenient := loadConfigLenientFunc
-	loadConfigLenientFunc = func(path string) (*config.Config, error) {
+	// Stub loadConfigLenient to also fail (TOML syntax error).
+	r.loadConfigLenient = func(path string) (*config.Config, error) {
 		return nil, errors.New("toml syntax error")
 	}
-	t.Cleanup(func() { loadConfigLenientFunc = origLenient })
 
 	var out bytes.Buffer
 
-	err := RunWithWriter(context.Background(), root, nil, nil, "0.8.1", &out)
+	err := r.runWithWriter(context.Background(), root, nil, nil, "0.8.1", &out, false)
 
 	if err == nil {
 		t.Fatal("expected error")

@@ -17,6 +17,10 @@ import (
 // templateGitignoreBlock is the template name for the gitignore managed block.
 const templateGitignoreBlock = "gitignore.block"
 
+// skillsCatalogTemplateRoot is the embedded directory holding one <id>/ tree
+// per catalog skill, mirroring .agent-layer/skills/<id>/.
+const skillsCatalogTemplateRoot = "skills-catalog"
+
 // templateDiscovery caches embedded directory entries for one operation.
 // Recheck the project layout on each query because migrations can change it.
 type templateDiscovery struct {
@@ -212,14 +216,14 @@ func (d *templateDiscovery) anyExistingTemplateDirFile(dir templateDir) (bool, e
 
 func (d *templateDiscovery) catalogSkillTemplateDirs() ([]templateDir, error) {
 	ids := make(map[string]struct{})
-	if err := templates.Walk("skills-catalog", func(path string, entry fs.DirEntry, err error) error {
+	if err := templates.Walk(skillsCatalogTemplateRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
 			return nil
 		}
-		rel := strings.TrimPrefix(path, "skills-catalog/")
+		rel := strings.TrimPrefix(path, skillsCatalogTemplateRoot+"/")
 		if rel == path {
 			return fmt.Errorf(messages.InstallUnexpectedTemplatePathFmt, path)
 		}
@@ -236,13 +240,16 @@ func (d *templateDiscovery) catalogSkillTemplateDirs() ([]templateDir, error) {
 	sortedIDs := slices.Sorted(maps.Keys(ids))
 	out := make([]templateDir, 0, len(sortedIDs))
 	for _, id := range sortedIDs {
-		destRoot := filepath.Join(d.root, ".agent-layer", "skills", id)
-		out = append(out, templateDir{
-			templateRoot: "skills-catalog/" + id,
-			destRoot:     destRoot,
-		})
+		out = append(out, d.catalogSkillTemplateDir(id))
 	}
 	return out, nil
+}
+
+func (d *templateDiscovery) catalogSkillTemplateDir(id string) templateDir {
+	return templateDir{
+		templateRoot: skillsCatalogTemplateRoot + "/" + id,
+		destRoot:     filepath.Join(d.root, ".agent-layer", "skills", id),
+	}
 }
 
 // installedCatalogSkillTemplateDirs filters retained catalog trees to installed skills.
@@ -614,14 +621,23 @@ func (inst *installer) writeTemplateFile(path string, templatePath string, perm 
 			return fmt.Errorf(messages.InstallFailedReadTemplateFmt, templatePath, err)
 		}
 	}
-	if err := inst.sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := inst.writeFileWithParents(path, data, perm, 0o755); err != nil {
+		return err
+	}
+	// Replacement may preserve size and mtime, so discard the pre-write match.
+	delete(inst.templateMatchCache, inst.matchCacheKey(path, templatePath))
+	return nil
+}
+
+// writeFileWithParents atomically writes path, creating missing parent
+// directories with dirPerm.
+func (inst *installer) writeFileWithParents(path string, data []byte, perm, dirPerm fs.FileMode) error {
+	if err := inst.sys.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
 		return fmt.Errorf(messages.InstallFailedCreateDirForFmt, path, err)
 	}
 	if err := inst.sys.WriteFileAtomic(path, data, perm); err != nil {
 		return fmt.Errorf(messages.InstallFailedWriteFmt, path, err)
 	}
-	// Replacement may preserve size and mtime, so discard the pre-write match.
-	delete(inst.templateMatchCache, inst.matchCacheKey(path, templatePath))
 	return nil
 }
 

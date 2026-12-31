@@ -70,8 +70,6 @@ func ApprovalModeFieldOptions() []config.FieldOption {
 	return f.Options
 }
 
-var discoverModelsFunc = agentoptions.DiscoverModels
-
 // modelLookup is one agent's live model discovery, shared across visits to the
 // model step. Closing done publishes the result to the picker.
 type modelLookup struct {
@@ -82,7 +80,7 @@ type modelLookup struct {
 }
 
 // prefetchModels starts a lookup for each selected agent that has none yet.
-func prefetchModels(ctx context.Context, project *config.ProjectConfig, choices *Choices, cleanup *agentoptions.DiscoveryCleanup, out io.Writer) {
+func (r *runner) prefetchModels(ctx context.Context, project *config.ProjectConfig, choices *Choices, cleanup *agentoptions.DiscoveryCleanup, out io.Writer) {
 	if choices.modelLookups == nil {
 		choices.modelLookups = make(map[string]*modelLookup)
 	}
@@ -94,7 +92,7 @@ func prefetchModels(ctx context.Context, project *config.ProjectConfig, choices 
 		choices.modelLookups[agent] = lookup
 		go func() {
 			defer close(lookup.done)
-			lookup.options, lookup.err = discoverModelsFunc(agent, agentoptions.DiscoveryRequest{
+			lookup.options, lookup.err = r.discoverModels(agent, agentoptions.DiscoveryRequest{
 				Context: ctx, Project: project, ConfigValues: true, Cleanup: cleanup,
 			})
 		}()
