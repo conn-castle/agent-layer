@@ -37,7 +37,7 @@ func TestSharedRecoveryRefusesUnsafeRootsAndPreservesEvidence(t *testing.T) {
 				}
 				roots := []string{root, external}
 				before := testutil.SnapshotEvidence(t, roots...)
-				err := skilljournal.Recover(recoveryTargets(paths))
+				err := skilljournal.Recover(paths.SkillTargets())
 				require.Error(t, err)
 				require.Equal(t, before, testutil.SnapshotEvidence(t, roots...), "refusal changed live data, raw evidence, modes, or linked content")
 			})

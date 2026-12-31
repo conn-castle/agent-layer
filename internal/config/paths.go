@@ -58,28 +58,23 @@ func pathsUnder(root, base string) Paths {
 	}
 }
 
-// ImportTargets returns the live paths that skill and instruction import
-// transactions publish to and recover.
-func (p Paths) ImportTargets() (skills, instructions skilljournal.Targets) {
-	skills = skilljournal.Targets{
-		ImportedSkillsDir: p.ImportedSkillsDir,
-		LocalSkillsDir:    p.SkillsDir,
-		ConfigPath:        p.ConfigPath,
-		SkillsLockPath:    p.SkillsLockPath,
+// SkillTargets returns the live paths for a skill import transaction.
+func (p Paths) SkillTargets() skilljournal.Targets {
+	return skilljournal.Targets{
+		ImportedSkillsDir: p.ImportedSkillsDir, LocalSkillsDir: p.SkillsDir,
+		ConfigPath: p.ConfigPath, SkillsLockPath: p.SkillsLockPath,
 	}
-	instructions = skilljournal.Targets{
-		ImportedSkillsDir: p.ImportedInstructionsDir,
-		LocalSkillsDir:    p.InstructionsDir,
-		ConfigPath:        p.ConfigPath,
-		SkillsLockPath:    p.InstructionsLockPath,
-		ExactFiles:        true,
-	}
-	return skills, instructions
 }
 
-// PendingImportStaging returns the staging directory of an unfinished skill or
-// instruction import, or "" when there is none, without mutating disk state.
+// InstructionTargets returns the live paths for an exact-file instruction import.
+func (p Paths) InstructionTargets() skilljournal.Targets {
+	return skilljournal.Targets{
+		ImportedSkillsDir: p.ImportedInstructionsDir, LocalSkillsDir: p.InstructionsDir,
+		ConfigPath: p.ConfigPath, SkillsLockPath: p.InstructionsLockPath, ExactFiles: true,
+	}
+}
+
+// PendingImportStaging reports unfinished imports without mutating disk state.
 func (p Paths) PendingImportStaging() (string, error) {
-	skills, instructions := p.ImportTargets()
-	return skilljournal.PendingStaging(p.BaseDir, skills, instructions)
+	return skilljournal.PendingStaging(p.BaseDir, p.SkillTargets(), p.InstructionTargets())
 }

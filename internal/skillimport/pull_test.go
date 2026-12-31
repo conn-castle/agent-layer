@@ -1100,17 +1100,9 @@ func TestRetireUnconfiguredIgnoresRepositorySpelling(t *testing.T) {
 				local: map[string]localSkill{},
 			}
 			txn := newTransaction(pathSetFor(st), st.lock)
-			txn.SetLockEntry(skilllock.Entry{
-				Name:         "alpha",
-				Repository:   tt.entryRepository,
-				Selector:     "skills/alpha",
-				SelectedPath: "skills/alpha",
-				ResolvedRef:  "main",
-				RefKind:      gitref.RefKindBranch,
-				Tracking:     skilllock.TrackingTracked,
-				Commit:       strings.Repeat("a", 40),
-				TreeHash:     "sha256:" + strings.Repeat("b", 64),
-			})
+			entry := lockEntry("alpha")
+			entry.Repository = tt.entryRepository
+			txn.SetLockEntry(entry)
 
 			report := &Report{}
 			retireUnconfigured(st, txn, report)

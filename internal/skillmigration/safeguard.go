@@ -112,11 +112,11 @@ func CheckVersionLocked(root, target string) error {
 // CheckVersion checks capability before locking and recovering unsafe handoffs.
 func CheckVersion(ctx context.Context, root, target string) error {
 	// A capable target must receive its own recovery evidence, including schemas
-	// this reader does not yet understand. Install/rollback still use WithRecoveredContext.
+	// this reader does not yet understand.
 	if capable, err := isCapableTarget(target); err != nil || capable {
 		return err
 	}
-	return WithRecoveredContext(ctx, root, func() error { return CheckVersionLocked(root, target) })
+	return WithCheckedRecovery(ctx, root, nil, func() error { return CheckVersionLocked(root, target) })
 }
 
 // LocalSlot is the trusted path a converted import must not recreate.

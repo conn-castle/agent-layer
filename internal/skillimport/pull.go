@@ -460,9 +460,8 @@ func describeConflicts(conflicts []skilltree.Conflict) string {
 
 // pathSetFor selects the same paths for observation and journaled writes.
 func pathSetFor(st *state) pathSet {
-	skills, instructions := st.paths.ImportTargets()
 	if st.instructions {
-		return instructions
+		return st.paths.InstructionTargets()
 	}
-	return skills
+	return st.paths.SkillTargets()
 }

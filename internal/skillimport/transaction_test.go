@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/gitref"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
@@ -16,7 +15,7 @@ import (
 
 // newTestTransaction returns a transaction bound to a project's real paths.
 func newTestTransaction(proj *project, lock *skilllock.File) *transaction {
-	return newTransaction(pathSetFor(&state{paths: proj.paths}), lock)
+	return newTransaction(proj.paths.SkillTargets(), lock)
 }
 
 // lockEntry returns a valid lock entry for a skill name so fixtures exercise
@@ -246,7 +245,7 @@ func TestTransactionSurfacesARollbackFailure(t *testing.T) {
 
 	// Recovery is exactly what those backups are for: it restores the
 	// configuration the failed rollback could not.
-	if recoverErr := skillmigration.RecoverBoth(config.DefaultPaths(proj.root)); recoverErr != nil {
+	if recoverErr := skillmigration.RecoverBoth(proj.paths); recoverErr != nil {
 		t.Fatalf("RecoverBoth: %v", recoverErr)
 	}
 	if got := proj.ConfigContent(); got != original {

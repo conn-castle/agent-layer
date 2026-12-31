@@ -4,24 +4,16 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projectlock"
-	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 )
 
 // RecoverBoth recovers interrupted skill and instruction imports before any
 // source consumer. Callers must already hold the lock guarding paths.
 func RecoverBoth(paths config.Paths) error {
-	skills, instructions := paths.ImportTargets()
-	return skilljournal.RecoverAll(paths.BaseDir, skills, instructions)
-}
-
-// WithRecoveredContext recovers under the project lock unless ctx is canceled.
-func WithRecoveredContext(ctx context.Context, root string, fn func() error) error {
-	return WithCheckedRecovery(ctx, root, nil, fn)
+	return skilljournal.RecoverAll(paths.BaseDir, paths.SkillTargets(), paths.InstructionTargets())
 }
 
 // WithCheckedRecovery checks before lock creation and again under the lock
@@ -35,7 +27,8 @@ func WithCheckedRecovery(ctx context.Context, root string, check func() error, f
 			return err
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(root, projectpaths.AgentLayerDir)); errors.Is(err, os.ErrNotExist) {
+	paths := config.DefaultPaths(root)
+	if _, err := os.Lstat(paths.BaseDir); errors.Is(err, os.ErrNotExist) {
 		return fn()
 	} else if err != nil {
 		return err
@@ -46,7 +39,7 @@ func WithCheckedRecovery(ctx context.Context, root string, check func() error, f
 				return err
 			}
 		}
-		if err := RecoverBoth(config.DefaultPaths(root)); err != nil {
+		if err := RecoverBoth(paths); err != nil {
 			return err
 		}
 		return fn()
