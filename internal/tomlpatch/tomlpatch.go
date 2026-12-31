@@ -36,29 +36,6 @@ func FormatString(value string) (string, error) {
 	return strings.TrimPrefix(line, prefix), nil
 }
 
-// Block is a contiguous TOML table or array-of-table block.
-type Block struct {
-	Name  string
-	Lines []string
-	// SubTables holds the table and array-of-table headers that TOML nests
-	// under this array-of-tables element, in source order, each with its own
-	// header line and body. Only top-level array elements carry sub-tables, and
-	// the list is flat: every descendant attaches to the owning element.
-	SubTables []*Block
-}
-
-// Document is a lightweight line-based TOML split into preamble, table blocks,
-// and array-of-table blocks. Sections, Arrays, and Order exclude headers nested
-// under an array-of-tables element; those appear only in the owning element's
-// SubTables. All three use canonical dotted paths, while each block retains
-// its source spelling.
-type Document struct {
-	Preamble []string
-	Sections map[string]*Block
-	Arrays   map[string][]*Block
-	Order    []string
-}
-
 // StringState tracks parser position relative to TOML string literals.
 type StringState int
 
@@ -224,24 +201,6 @@ func ExtractBlockKeyValue(lines []string, key string) string {
 	return value
 }
 
-// RemoveKeyFromBlock removes all uncommented lines for key from block,
-// including multiline continuation lines and dotted sub-key assignments.
-func RemoveKeyFromBlock(block *Block, key string) {
-	path, ok := ParseKeyPath(key)
-	if !ok {
-		return
-	}
-	var ranges []LineRange
-	for info := range Assignments(block.Lines) {
-		if PathHasPrefix(info.KeyPath, path) {
-			ranges = append(ranges, info.LineRange)
-		}
-	}
-	editor := Editor{Lines: block.Lines}
-	editor.RemoveRanges(ranges)
-	block.Lines = editor.Lines
-}
-
 // MultilineValueEndIndex returns the index of the last line of a value that
 // starts at startIdx.
 func MultilineValueEndIndex(lines []string, startIdx int) int {
@@ -342,52 +301,38 @@ func ParseKeyValueWithState(line string, key string, state StringState) (string,
 	return key, strings.TrimSpace(value), true
 }
 
-// SetKeyValue updates or inserts key = value in a section block.
-func SetKeyValue(block *Block, templateBlock *Block, key string, value string, afterKey string) {
-	var base KeyLine
-	if templateBlock != nil {
-		if templateLine, ok := FindKeyLine(templateBlock.Lines, key); ok {
-			base = templateLine
-		}
-	}
-	if base.Raw == "" {
-		if existingLine, ok := FindKeyLine(block.Lines, key); ok {
-			base = existingLine
-		}
-	}
-	newLine := BuildKeyLine(base, key, value, false)
-	ReplaceOrInsertLine(block, key, newLine, afterKey)
-}
-
-// SetCommentedKeyLine ensures key is present as a commented line when possible.
-func SetCommentedKeyLine(block *Block, templateBlock *Block, key string, afterKey string) {
-	if templateBlock != nil {
-		if templateLine, ok := FindKeyLine(templateBlock.Lines, key); ok {
-			commentedLine := EnsureCommented(templateLine.Raw)
-			ReplaceOrInsertLine(block, key, commentedLine, afterKey)
-			return
-		}
-	}
-	if existingLine, ok := FindKeyLine(block.Lines, key); ok {
-		commentedLine := EnsureCommented(existingLine.Raw)
-		ReplaceOrInsertLine(block, key, commentedLine, afterKey)
-	}
-}
-
-// FindKeyLine searches lines for a key/value assignment.
+// FindKeyLine returns the first active or commented line for key in one section.
 func FindKeyLine(lines []string, key string) (KeyLine, bool) {
-	result := KeyLine{}
-	found := false
-	WalkLinesOutsideMultiline(lines, func(_ int, line string, state StringState) LineWalkResult {
-		parsed, ok := ParseKeyLineWithState(line, key, state)
-		if ok {
-			result = parsed
-			found = true
+	if matches := findKeyMatches(lines, 0, key); len(matches) > 0 {
+		return matches[0].KeyLine, true
+	}
+	return KeyLine{}, false
+}
+
+// keyMatch is a line for a key along with the lines its value spans.
+type keyMatch struct {
+	KeyLine
+	LineRange
+}
+
+// findKeyMatches scans one section, returning document ranges in source order.
+func findKeyMatches(lines []string, start int, key string) []keyMatch {
+	var matches []keyMatch
+	lines = lines[start:]
+	WalkLinesOutsideMultiline(lines, func(i int, line string, state StringState) LineWalkResult {
+		if _, _, header := ParseHeader(line); i > 0 && header {
 			return LineWalkResult{Stop: true}
 		}
-		return LineWalkResult{}
+		end := i
+		if _, ok := AssignmentKeyPath(line, state); ok {
+			end = MultilineValueEndIndex(lines, i)
+		}
+		if parsed, ok := ParseKeyLineWithState(line, key, state); ok {
+			matches = append(matches, keyMatch{parsed, LineRange{start + i, start + end}})
+		}
+		return LineWalkResult{AdvanceTo: end}
 	})
-	return result, found
+	return matches
 }
 
 // ParseKeyLineWithState parses a key/value assignment line with explicit state.
@@ -450,63 +395,6 @@ func EnsureCommented(line string) string {
 	indentLen := len(line) - len(strings.TrimLeft(line, " \t"))
 	indent := line[:indentLen]
 	return indent + "# " + strings.TrimLeft(line[indentLen:], " \t")
-}
-
-// ReplaceOrInsertLine replaces an existing key line or inserts a new line.
-func ReplaceOrInsertLine(block *Block, key string, newLine string, afterKey string) {
-	var matches []int
-	uncommentedIndex := -1
-	WalkLinesOutsideMultiline(block.Lines, func(i int, line string, state StringState) LineWalkResult {
-		parsed, ok := ParseKeyLineWithState(line, key, state)
-		if !ok {
-			return LineWalkResult{}
-		}
-		matches = append(matches, i)
-		if !parsed.Commented && uncommentedIndex == -1 {
-			uncommentedIndex = i
-		}
-		return LineWalkResult{}
-	})
-	if len(matches) > 0 {
-		replaceAt := matches[0]
-		if uncommentedIndex >= 0 {
-			replaceAt = uncommentedIndex
-		}
-		block.Lines[replaceAt] = newLine
-		for i := len(matches) - 1; i >= 0; i-- {
-			if matches[i] == replaceAt {
-				continue
-			}
-			block.Lines = append(block.Lines[:matches[i]], block.Lines[matches[i]+1:]...)
-		}
-		return
-	}
-	insertAt := FindInsertIndex(block.Lines, afterKey)
-	block.Lines = append(block.Lines[:insertAt], append([]string{newLine}, block.Lines[insertAt:]...)...)
-}
-
-// FindInsertIndex returns the line index to insert a new key line after afterKey.
-func FindInsertIndex(lines []string, afterKey string) int {
-	if len(lines) == 0 {
-		return 0
-	}
-	if afterKey != "" {
-		insertAt := -1
-		WalkLinesOutsideMultiline(lines, func(i int, line string, state StringState) LineWalkResult {
-			if parsed, ok := ParseKeyLineWithState(line, afterKey, state); ok {
-				if !parsed.Commented {
-					i = MultilineValueEndIndex(lines, i)
-				}
-				insertAt = i + 1
-				return LineWalkResult{Stop: true}
-			}
-			return LineWalkResult{}
-		})
-		if insertAt >= 0 {
-			return insertAt
-		}
-	}
-	return 1
 }
 
 // FormatValue renders scalars, arrays and inline tables as TOML literals.
@@ -606,91 +494,6 @@ func formatArray[T any](values []T) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-// ParseDocument splits TOML content into a line-aware document.
-// A header nested under an array-of-tables path (for example
-// [mcp.servers.env] after [[mcp.servers]]) belongs to the most recent element
-// of that array, as in TOML, even when unrelated tables appear in between, so
-// it is attached to that element's SubTables.
-func ParseDocument(content string) Document {
-	lines := strings.Split(content, "\n")
-	sections := make(map[string]*Block)
-	arrays := make(map[string][]*Block)
-	latestArrayElements := make(map[string]*Block)
-	var order []string
-	var preamble []string
-	var current *Block
-
-	state := StateNone
-	arrayDepth := 0
-	for _, line := range lines {
-		// A nested array such as ["user_config"] can look like a header.
-		// Check the context at the start of the line, before counting brackets.
-		inValue := StateInMultiline(state) || arrayDepth > 0
-		_, delta, next := scanLine(line, state, '#', '[', ']')
-		arrayDepth += delta
-		state = next
-
-		if name, isArray, ok := ParseHeader(line); !inValue && ok {
-			current = &Block{Name: name, Lines: []string{line}}
-			key, path := documentKey(name)
-			if parent := owningArrayElement(latestArrayElements, path); parent != nil {
-				parent.SubTables = append(parent.SubTables, current)
-			} else if isArray {
-				arrays[key] = append(arrays[key], current)
-				if path != nil {
-					latestArrayElements[keyPathID(path)] = current
-				}
-			} else if _, exists := sections[key]; !exists {
-				sections[key] = current
-				order = append(order, key)
-			}
-		} else if current == nil {
-			preamble = append(preamble, line)
-		} else {
-			current.Lines = append(current.Lines, line)
-		}
-	}
-
-	return Document{
-		Preamble: preamble,
-		Sections: sections,
-		Arrays:   arrays,
-		Order:    order,
-	}
-}
-
-// documentKey normalizes equivalent headers without merging literal dots
-// with path separators. Keep unparsed headers under their original spelling.
-func documentKey(name string) (string, []string) {
-	path, ok := ParseKeyPath(name)
-	if !ok {
-		return name, nil
-	}
-	return FormatDottedKeyPath(path), path
-}
-
-// owningArrayElement returns the latest top-level array element whose path is
-// the longest proper prefix of path, or nil when path is not nested under one.
-func owningArrayElement(latestArrayElements map[string]*Block, path []string) *Block {
-	for n := len(path) - 1; n > 0; n-- {
-		if element, ok := latestArrayElements[keyPathID(path[:n])]; ok {
-			return element
-		}
-	}
-	return nil
-}
-
-// keyPathID encodes key path segments into an unambiguous map key.
-func keyPathID(path []string) string {
-	var id strings.Builder
-	for _, segment := range path {
-		id.WriteString(strconv.Itoa(len(segment)))
-		id.WriteByte(':')
-		id.WriteString(segment)
-	}
-	return id.String()
-}
-
 // ParseHeader detects a TOML table header and extracts its name.
 func ParseHeader(line string) (string, bool, bool) {
 	trimmed := strings.TrimSpace(line)
@@ -710,16 +513,6 @@ func ParseHeader(line string) (string, bool, bool) {
 		return name, false, name != ""
 	}
 	return "", false, false
-}
-
-// CloneLines returns a copy of lines.
-func CloneLines(lines []string) []string {
-	if len(lines) == 0 {
-		return nil
-	}
-	out := make([]string, len(lines))
-	copy(out, lines)
-	return out
 }
 
 // AppendBlock appends a block to output with one blank line separator.
@@ -906,50 +699,6 @@ func splitAssignment(line string) (string, string, bool) {
 		return line, "", false
 	}
 	return line[:i], line[i+1:], true
-}
-
-// EnsureSection returns the named section block, creating and recording an
-// empty section in document order when absent.
-func (d *Document) EnsureSection(name string) *Block {
-	if d.Sections == nil {
-		d.Sections = make(map[string]*Block)
-	}
-	key, _ := documentKey(name)
-	if block, exists := d.Sections[key]; exists {
-		return block
-	}
-	block := &Block{Name: name, Lines: []string{"[" + name + "]"}}
-	d.Sections[key] = block
-	d.Order = append(d.Order, key)
-	return block
-}
-
-// Clone returns a deep copy of b, including its lines and nested sub-tables.
-func (b *Block) Clone() *Block {
-	if b == nil {
-		return nil
-	}
-	clone := &Block{Name: b.Name, Lines: CloneLines(b.Lines), SubTables: slices.Clone(b.SubTables)}
-	for i, sub := range b.SubTables {
-		clone.SubTables[i] = sub.Clone()
-	}
-	return clone
-}
-
-// RenderedLines returns b's lines followed by each nested sub-table's lines,
-// keeping an array element and its nested tables together as one unit.
-func (b *Block) RenderedLines() []string {
-	if b == nil {
-		return nil
-	}
-	if len(b.SubTables) == 0 {
-		return b.Lines
-	}
-	lines := CloneLines(b.Lines)
-	for _, subTable := range b.SubTables {
-		lines = append(lines, subTable.Lines...)
-	}
-	return lines
 }
 
 // HasActiveKey reports whether the block contains an uncommented assignment for key.

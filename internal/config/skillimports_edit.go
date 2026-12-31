@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -12,13 +13,6 @@ import (
 
 // skillImportsTableName is the array-of-tables name that holds import blocks.
 const skillImportsTableName = "skills.imports"
-
-// skillImportBlockSpan locates one array table. Import scans also decode policy.
-type skillImportBlockSpan struct {
-	start  int // index of the array-table header line
-	end    int // exclusive index of the first line after the block
-	parsed SkillImport
-}
 
 // SetSkillImportSelectors returns config TOML content whose `[[skills.imports]]`
 // block matching identity declares exactly selectors, preserving every
@@ -40,26 +34,23 @@ func setImportSelectors(content string, identity SkillImportBlockIdentity, selec
 	if instruction != nil {
 		table = "instructions.imports"
 	}
-	lines := strings.Split(content, "\n")
-	spans, err := findImportBlocks(lines, table)
+	editor := tomlpatch.NewEditor(content)
+	match, err := findImportTable(editor, table, identity)
 	if err != nil {
 		return "", err
 	}
-	for _, span := range spans {
-		if span.parsed.Identity() != identity {
-			continue
-		}
+	if match != nil {
 		if len(selectors) == 0 {
-			return strings.Join(removeSkillImportBlockLines(lines, span), "\n"), nil
+			editor.RemoveTable(*match)
+			return strings.Join(editor.Lines, "\n"), nil
 		}
 		if instruction != nil {
 			return "", fmt.Errorf("instruction %s is already configured", identity.FileSelector)
 		}
-		replaced, err := replaceSelectorsInBlock(lines, span, selectors)
-		if err != nil {
+		if err := setTableSelectors(editor, *match, selectors); err != nil {
 			return "", err
 		}
-		return strings.Join(replaced, "\n"), nil
+		return strings.Join(editor.Lines, "\n"), nil
 	}
 	var cfg Config
 	if err := toml.Unmarshal([]byte(content), &cfg); err != nil {
@@ -90,7 +81,12 @@ func setImportSelectors(content string, identity SkillImportBlockIdentity, selec
 		block[0] = "[[" + table + "]]"
 		block = append(block, fmt.Sprintf("order = %d", *instruction.Order))
 	}
-	return appendImportBlock(content, block), nil
+	editor.AppendBlock(block)
+	// Keep the document's final-newline convention.
+	if strings.HasSuffix(content, "\n") {
+		return editor.String(), nil
+	}
+	return strings.Join(editor.Lines, "\n"), nil
 }
 
 // ImportBlocks returns the selected imports for read-only use. Instruction
@@ -107,116 +103,52 @@ func (cfg *Config) ImportBlocks(instructions bool) []SkillImport {
 	return imports
 }
 
-// findTableBlocks locates visible array tables, ignoring headers inside strings.
-// Every table header closes the preceding block, including quoted headers.
-func findTableBlocks(lines []string, table string) []skillImportBlockSpan {
-	var spans []skillImportBlockSpan
-	tomlpatch.WalkLinesOutsideMultiline(lines, func(i int, line string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
-		if name, isArray, ok := tomlpatch.ParseHeader(line); ok {
-			if len(spans) > 0 && spans[len(spans)-1].end == len(lines) {
-				spans[len(spans)-1].end = i
-			}
-			if isArray && name == table {
-				spans = append(spans, skillImportBlockSpan{start: i, end: len(lines)})
-			}
-		}
-		return tomlpatch.LineWalkResult{}
+// findArrayTables returns the array tables whose header spells name exactly.
+func findArrayTables(editor *tomlpatch.Editor, name string) []tomlpatch.Table {
+	return slices.DeleteFunc(editor.Tables(), func(table tomlpatch.Table) bool {
+		return !table.IsArray || table.Name != name
 	})
-	return spans
 }
 
-// findImportBlocks decodes each visible import with the configuration schema.
-func findImportBlocks(lines []string, table string) ([]skillImportBlockSpan, error) {
-	spans := findTableBlocks(lines, table)
-	for i, span := range spans {
+// findImportTable validates every visible import and returns the first match.
+func findImportTable(editor *tomlpatch.Editor, name string, identity SkillImportBlockIdentity) (*tomlpatch.Table, error) {
+	var match *tomlpatch.Table
+	for _, table := range findArrayTables(editor, name) {
 		var cfg Config
-		if err := toml.Unmarshal([]byte(strings.Join(lines[span.start:span.end], "\n")), &cfg); err != nil {
+		if err := toml.Unmarshal([]byte(strings.Join(editor.TableLines(table), "\n")), &cfg); err != nil {
 			return nil, fmt.Errorf(messages.ConfigSkillImportBlockUnparsableFmt, err)
 		}
-		imports := cfg.ImportBlocks(table != skillImportsTableName)
-		if len(imports) != 1 {
-			return nil, fmt.Errorf("expected one %s block, found %d", table, len(imports))
+		parsed := cfg.ImportBlocks(name != skillImportsTableName)
+		if len(parsed) != 1 {
+			return nil, fmt.Errorf("expected one %s block, found %d", name, len(parsed))
 		}
-		spans[i].parsed = imports[0]
-	}
-	return spans, nil
-}
-
-// removeSkillImportBlockLines drops a block and the blank separator lines that
-// immediately precede it, so removing a block never leaves a growing run of
-// blank lines behind. Comments documenting the next table stay, with the
-// separator in front of them (see nextTableComments).
-func removeSkillImportBlockLines(lines []string, span skillImportBlockSpan) []string {
-	end := span.end
-	if span.end < len(lines) {
-		end = nextTableComments(lines, span)
-	}
-	start := span.start
-	for end == span.end && start > 0 && strings.TrimSpace(lines[start-1]) == "" {
-		start--
-	}
-	if start == 0 {
-		// Keep the document from starting with the blank lines that trailed the
-		// removed block.
-		start = span.start
-	}
-	out := make([]string, 0, len(lines))
-	out = append(out, lines[:start]...)
-	out = append(out, lines[end:]...)
-	// Splitting on "\n" represents a document's final newline as a trailing
-	// empty element. Removing the block that ends the document consumes it, so
-	// it is restored to keep the rewritten file's final newline.
-	if span.end == len(lines) && lines[len(lines)-1] == "" {
-		out = append(out, "")
-	}
-	if len(out) == 0 {
-		return []string{""}
-	}
-	return out
-}
-
-// replaceSelectorsInBlock rewrites the block's `selectors` assignment in place.
-func replaceSelectorsInBlock(lines []string, span skillImportBlockSpan, selectors []string) ([]string, error) {
-	keyStart, keyEnd, indent, err := findSelectorsAssignment(lines, span)
-	if err != nil {
-		return nil, err
-	}
-	rendered, err := renderSelectorsAssignment(indent, selectors)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(lines)+len(rendered))
-	out = append(out, lines[:keyStart]...)
-	out = append(out, rendered...)
-	out = append(out, lines[keyEnd:]...)
-	return out, nil
-}
-
-// findSelectorsAssignment returns the half-open line range covering the block's
-// `selectors = [...]` assignment along with its indentation.
-func findSelectorsAssignment(lines []string, span skillImportBlockSpan) (start int, end int, indent string, err error) {
-	block := lines[span.start:span.end]
-	found := -1
-	tomlpatch.WalkLinesOutsideMultiline(block, func(i int, line string, state tomlpatch.StringState) tomlpatch.LineWalkResult {
-		if _, _, ok := tomlpatch.ParseKeyValueWithState(line, "selectors", state); ok {
-			found = i
-			return tomlpatch.LineWalkResult{Stop: true}
+		if match == nil && parsed[0].Identity() == identity {
+			match = &table
 		}
-		return tomlpatch.LineWalkResult{}
-	})
-	if found < 0 {
-		return 0, 0, "", fmt.Errorf(messages.ConfigSkillImportSelectorsAssignmentMissing)
 	}
-	line := block[found]
-	indent = line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-	// findImportBlocks decoded this block, so selectors is a closed array.
-	return span.start + found, span.start + tomlpatch.MultilineValueEndIndex(block, found) + 1, indent, nil
+	return match, nil
 }
 
-// renderSelectorsAssignment renders a deterministic multi-line selectors array.
-func renderSelectorsAssignment(indent string, selectors []string) ([]string, error) {
+// setTableSelectors rewrites the table's `selectors` assignment in place.
+func setTableSelectors(editor *tomlpatch.Editor, table tomlpatch.Table, selectors []string) error {
+	assignment, ok := editor.TableAssignment(table, "selectors")
+	if !ok {
+		return fmt.Errorf(messages.ConfigSkillImportSelectorsAssignmentMissing)
+	}
+	line := editor.Lines[assignment.Start]
+	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	rendered, err := renderSelectors(indent, selectors)
+	if err != nil {
+		return err
+	}
+	editor.RewriteAssignment(assignment, strings.Join(rendered, "\n"))
+	return nil
+}
+
+// renderSelectors renders a deterministic multi-line selectors array.
+func renderSelectors(indent string, selectors []string) ([]string, error) {
 	out := make([]string, 0, len(selectors)+2)
-	out = append(out, indent+"selectors = [")
+	out = append(out, "[")
 	for _, selector := range selectors {
 		literal, err := tomlpatch.FormatString(selector)
 		if err != nil {
@@ -226,20 +158,6 @@ func renderSelectorsAssignment(indent string, selectors []string) ([]string, err
 	}
 	out = append(out, indent+"]")
 	return out, nil
-}
-
-// appendImportBlock keeps the document's final-newline convention.
-func appendImportBlock(content string, block []string) string {
-	hadFinalNewline := strings.HasSuffix(content, "\n")
-	trimmed := strings.TrimRight(content, "\n")
-	suffix := ""
-	if hadFinalNewline {
-		suffix = "\n"
-	}
-	if trimmed == "" {
-		return strings.Join(block, "\n") + suffix
-	}
-	return trimmed + "\n\n" + strings.Join(block, "\n") + suffix
 }
 
 // renderSkillImportBlock renders a new `[[skills.imports]]` block, omitting
@@ -253,10 +171,11 @@ func renderSkillImportBlock(identity SkillImportBlockIdentity, selectors []strin
 		"[[" + skillImportsTableName + "]]",
 		"repository = " + repository,
 	}
-	renderedSelectors, err := renderSelectorsAssignment("", selectors)
+	renderedSelectors, err := renderSelectors("", selectors)
 	if err != nil {
 		return nil, err
 	}
+	renderedSelectors[0] = "selectors = " + renderedSelectors[0]
 	lines = append(lines, renderedSelectors...)
 	appendOptional := func(key string, value string) error {
 		// Identity values are already normalized; a Unicode-whitespace ref or

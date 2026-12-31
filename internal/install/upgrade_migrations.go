@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -541,11 +542,13 @@ func (inst *installer) executeDeleteMigration(relPath string, requireGeneratedWa
 	return true, nil
 }
 
+const configMigrationLayoutFmt = "the layout of %s cannot hold the migrated key; edit it manually, then rerun 'al upgrade': %w"
+
 func (inst *installer) executeConfigRenameKeyMigration(fromKey string, toKey string) (bool, error) {
 	if strings.TrimSpace(fromKey) == strings.TrimSpace(toKey) {
 		return false, nil
 	}
-	return inst.mutateMigrationConfig(func(cfg map[string]any) (bool, error) {
+	return inst.mutateMigrationConfig(func(cfg map[string]any, editor *tomlpatch.Editor) (bool, error) {
 		fromParts, err := splitMigrationKeyPath(fromKey)
 		if err != nil {
 			return false, err
@@ -567,6 +570,7 @@ func (inst *installer) executeConfigRenameKeyMigration(fromKey string, toKey str
 		}
 		if toExists {
 			if reflect.DeepEqual(fromValue, toValue) {
+				editor.DeleteKey(fromParts)
 				return deleteNestedConfigValue(cfg, fromParts)
 			}
 			return false, fmt.Errorf("config key rename conflict: destination key %s already exists", toKey)
@@ -577,23 +581,27 @@ func (inst *installer) executeConfigRenameKeyMigration(fromKey string, toKey str
 		if _, removeErr := deleteNestedConfigValue(cfg, fromParts); removeErr != nil {
 			return false, removeErr
 		}
+		if err := editor.RenameKey(fromParts, toParts); err != nil {
+			return false, fmt.Errorf(configMigrationLayoutFmt, upgradeMigrationConfigPath, err)
+		}
 		return true, nil
 	})
 }
 
 func (inst *installer) executeConfigDeleteKeyMigration(key string) (bool, error) {
-	return inst.mutateMigrationConfig(func(cfg map[string]any) (bool, error) {
+	return inst.mutateMigrationConfig(func(cfg map[string]any, editor *tomlpatch.Editor) (bool, error) {
 		parts, err := splitMigrationKeyPath(key)
 		if err != nil {
 			return false, err
 		}
+		editor.DeleteKey(parts)
 		return deleteNestedConfigValue(cfg, parts)
 	})
 }
 
 func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOperation) (bool, error) {
 	keyPath := op.Key
-	return inst.editMigrationConfig(func(data []byte, cfg map[string]any) ([]byte, error) {
+	return inst.editMigrationConfig(func(editor *tomlpatch.Editor, cfg map[string]any) ([]byte, error) {
 		parts, err := splitMigrationKeyPath(keyPath)
 		if err != nil {
 			return nil, err
@@ -615,20 +623,10 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 		if promptErr != nil {
 			return nil, fmt.Errorf("prompt for config key %s: %w", keyPath, promptErr)
 		}
-		source := string(data)
-		crlf := strings.Contains(source, "\r\n") && strings.Count(source, "\n") == strings.Count(source, "\r\n")
-		if crlf {
-			source = strings.ReplaceAll(source, "\r\n", "\n")
-		}
-		editor := tomlpatch.NewEditor(source)
 		if err := editor.InsertPathValue(parts, value); err != nil {
 			return nil, fmt.Errorf("insert config default %s: %w", keyPath, err)
 		}
-		result := editor.String()
-		if crlf {
-			result = strings.ReplaceAll(result, "\n", "\r\n")
-		}
-		output := []byte(result)
+		output := []byte(editor.String())
 		var patched map[string]any
 		if err := tomlv2.Unmarshal(output, &patched); err != nil {
 			return nil, fmt.Errorf("validate config default %s: %w", keyPath, err)
@@ -640,28 +638,38 @@ func (inst *installer) executeConfigSetDefaultMigration(op upgradeMigrationOpera
 	})
 }
 
-// mutateMigrationConfig re-encodes the mutated map for rename and delete
-// migrations, which drops user comments and key ordering.
-func (inst *installer) mutateMigrationConfig(mutate func(cfg map[string]any) (bool, error)) (bool, error) {
-	return inst.editMigrationConfig(func(_ []byte, cfg map[string]any) ([]byte, error) {
-		changed, err := mutate(cfg)
+// mutateMigrationConfig checks a rename or deletion against the same operation
+// on the decoded config before publishing the source edit.
+func (inst *installer) mutateMigrationConfig(mutate func(map[string]any, *tomlpatch.Editor) (bool, error)) (bool, error) {
+	return inst.editMigrationConfig(func(editor *tomlpatch.Editor, cfg map[string]any) ([]byte, error) {
+		changed, err := mutate(cfg, editor)
 		if err != nil || !changed {
 			return nil, err
 		}
-		encoded, err := tomlv2.Marshal(cfg)
+		output := []byte(editor.String())
+		var patched map[string]any
+		if err := tomlv2.Unmarshal(output, &patched); err != nil {
+			return nil, fmt.Errorf(configMigrationLayoutFmt, upgradeMigrationConfigPath, err)
+		}
+		// Compare encodings because an unchanged nan is not equal to itself.
+		want, err := tomlv2.Marshal(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("encode expected config migration output: %w", err)
+		}
+		got, err := tomlv2.Marshal(patched)
 		if err != nil {
 			return nil, fmt.Errorf("encode config migration output: %w", err)
 		}
-		if len(encoded) == 0 || encoded[len(encoded)-1] != '\n' {
-			encoded = append(encoded, '\n')
+		if !bytes.Equal(got, want) {
+			return nil, fmt.Errorf("config migration would change unrelated values; edit %s manually, then rerun 'al upgrade'", upgradeMigrationConfigPath)
 		}
-		return encoded, nil
+		return output, nil
 	})
 }
 
 // editMigrationConfig skips missing files and writes atomically only when edit
 // returns replacement bytes.
-func (inst *installer) editMigrationConfig(edit func([]byte, map[string]any) ([]byte, error)) (bool, error) {
+func (inst *installer) editMigrationConfig(edit func(*tomlpatch.Editor, map[string]any) ([]byte, error)) (bool, error) {
 	cfgPath := filepath.Join(inst.root, filepath.FromSlash(upgradeMigrationConfigPath))
 	data, err := inst.sys.ReadFile(cfgPath)
 	if err != nil {
@@ -670,16 +678,25 @@ func (inst *installer) editMigrationConfig(edit func([]byte, map[string]any) ([]
 		}
 		return false, fmt.Errorf(messages.InstallFailedReadFmt, cfgPath, err)
 	}
+	// Edit and decode the same LF text so multiline strings compare equal.
+	source := string(data)
+	crlf := strings.Contains(source, "\r\n") && strings.Count(source, "\n") == strings.Count(source, "\r\n")
+	if crlf {
+		source = strings.ReplaceAll(source, "\r\n", "\n")
+	}
 	var cfg map[string]any
-	if unmarshalErr := tomlv2.Unmarshal(data, &cfg); unmarshalErr != nil {
+	if unmarshalErr := tomlv2.Unmarshal([]byte(source), &cfg); unmarshalErr != nil {
 		return false, fmt.Errorf("decode config %s for migration: %w", cfgPath, unmarshalErr)
 	}
 	if cfg == nil {
 		cfg = make(map[string]any)
 	}
-	encoded, err := edit(data, cfg)
+	encoded, err := edit(tomlpatch.NewEditor(source), cfg)
 	if err != nil || encoded == nil {
 		return false, err
+	}
+	if crlf {
+		encoded = []byte(strings.ReplaceAll(string(encoded), "\n", "\r\n"))
 	}
 	info, err := inst.sys.Stat(cfgPath)
 	if err != nil {

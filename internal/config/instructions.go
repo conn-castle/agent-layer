@@ -239,10 +239,10 @@ func AddInstructionImport(content string, block SkillImport, order *int) (string
 // exactly name and returns its order. A missing block returns content unchanged
 // and a nil order; a matching entry without its own header is rejected.
 func RemoveLocalInstruction(content, name string) (string, *int, error) {
-	lines := strings.Split(content, "\n")
-	for _, span := range findTableBlocks(lines, "instructions.local") {
+	editor := tomlpatch.NewEditor(content)
+	for _, table := range findArrayTables(editor, "instructions.local") {
 		var cfg Config
-		if err := toml.Unmarshal([]byte(strings.Join(lines[span.start:span.end], "\n")), &cfg); err != nil {
+		if err := toml.Unmarshal([]byte(strings.Join(editor.TableLines(table), "\n")), &cfg); err != nil {
 			return "", nil, err
 		}
 		if len(cfg.Instructions.Local) != 1 {
@@ -250,13 +250,8 @@ func RemoveLocalInstruction(content, name string) (string, *int, error) {
 		}
 		local := cfg.Instructions.Local[0]
 		if len(local.Selectors) == 1 && local.Selectors[0] == name {
-			if span.end < len(lines) {
-				// The span runs to the next header. Comments documenting that
-				// table stay; the separator before the removed header is kept.
-				end := nextTableComments(lines, span)
-				return strings.Join(append(lines[:span.start:span.start], lines[end:]...), "\n"), local.Order, nil
-			}
-			return strings.Join(removeSkillImportBlockLines(lines, span), "\n"), local.Order, nil
+			editor.RemoveTable(table)
+			return strings.Join(editor.Lines, "\n"), local.Order, nil
 		}
 	}
 	var cfg Config
@@ -269,33 +264,6 @@ func RemoveLocalInstruction(content, name string) (string, *int, error) {
 		}
 	}
 	return content, nil, nil
-}
-
-// nextTableComments returns where the comments documenting the table after
-// span begin, or span.end when there are none. Only whole-line comments and
-// blank lines that start outside TOML strings count, so a multiline value is
-// never split. A comment group directly after the block's last line belongs to
-// the removed block; a group separated from it by a blank line documents the
-// next table.
-func nextTableComments(lines []string, span skillImportBlockSpan) int {
-	outside := map[int]bool{}
-	tomlpatch.WalkLinesOutsideMultiline(lines[span.start:span.end], func(i int, _ string, _ tomlpatch.StringState) tomlpatch.LineWalkResult {
-		outside[span.start+i] = true
-		return tomlpatch.LineWalkResult{}
-	})
-	blank := func(i int) bool { return strings.TrimSpace(lines[i]) == "" }
-	comment := func(i int) bool { return strings.HasPrefix(strings.TrimSpace(lines[i]), "#") }
-	end := span.end
-	for end > span.start+1 && outside[end-1] && (blank(end-1) || comment(end-1)) {
-		end--
-	}
-	for end < span.end && !blank(end) {
-		end++
-	}
-	for end < span.end && blank(end) {
-		end++
-	}
-	return end
 }
 
 // MigrateInstructionOrderFS is an offline, read-only preview of legacy ordering.
@@ -338,16 +306,17 @@ func MigrateInstructionOrder(raw string, names []string) (string, error) {
 }
 
 func migrateInstructionOrder(raw string, names []string, cfg InstructionsConfig) (string, error) {
-	if len(cfg.Local)+len(cfg.Imports) == 0 {
+	if len(cfg.Local)+len(cfg.Imports) == 0 && len(names) > 0 {
 		sort.Strings(names)
+		editor := tomlpatch.NewEditor(raw)
 		for i, name := range names {
-			order := 10 * i
 			literal, err := tomlpatch.FormatString(name)
 			if err != nil {
 				return "", err
 			}
-			raw = strings.TrimRight(raw, "\n") + fmt.Sprintf("\n\n[[instructions.local]]\nselectors = [%s]\norder = %d\n", literal, order)
+			editor.AppendBlock([]string{"[[instructions.local]]", "selectors = [" + literal + "]", fmt.Sprintf("order = %d", 10*i)})
 		}
+		raw = editor.String()
 	}
 	parsed, err := ParseConfigLenient([]byte(raw), "config.toml")
 	if err != nil {
