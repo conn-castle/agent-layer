@@ -47,6 +47,12 @@ func TestHuhUI_EnsureInteractive_NilChecker(t *testing.T) {
 	assert.Contains(t, err.Error(), "interactive terminal")
 }
 
+func TestHuhUI_RunFormDefaultsContextAndRunner(t *testing.T) {
+	ui := &HuhUI{isTerminal: func() bool { return true }}
+	// An empty form completes without reading the terminal.
+	require.NoError(t, ui.runForm(huh.NewForm()))
+}
+
 func TestHuhUI_NotePreservesLiteralText(t *testing.T) {
 	const body = "AL_CLAUDE_API_KEY [user_config] * ` \\"
 	ui := NewHuhUI()
