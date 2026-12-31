@@ -2639,10 +2639,13 @@ class AgentLayerGrok(_AgentLayerStreamAgent):
     async def _prepare_provider_command(self, instruction: str, environment) -> tuple[str, str]:
         session = str(uuid.uuid4())
         prompt_path = "/tmp/agent-layer-grok-prompt.txt"
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as prompt:
-            prompt.write(instruction)
-            prompt.flush()
-            await environment.upload_file(Path(prompt.name), prompt_path)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:
+            stream.write(instruction)
+            local_prompt = stream.name
+        try:
+            await environment.upload_file(Path(local_prompt), prompt_path)
+        finally:
+            Path(local_prompt).unlink(missing_ok=True)
         return (
             f"grok --no-auto-update --disable-web-search --prompt-file {prompt_path} --output-format streaming-json "
             f"--session-id {session} --model {shlex.quote(self.model_name or '')} "
