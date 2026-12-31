@@ -29,10 +29,8 @@ const (
 // sessionMCPExecutable resolves a child-executable path to the running `al`
 // binary for the session MCP wrapper. Unlike executableimage.Self (which
 // returns /proc/self/exe on Linux), this path must be executable by external
-// provider processes (Codex, Claude, Muse, Grok, Antigravity). Tests may override it.
-var sessionMCPExecutable = defaultSessionMCPExecutable
-
-func defaultSessionMCPExecutable() (string, error) {
+// provider processes (Codex, Claude, Muse, Grok, Antigravity).
+func sessionMCPExecutable() (string, error) {
 	path, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -103,8 +101,8 @@ func sessionMCPDurableStoreDir(root string) (string, error) {
 }
 
 // sessionMCPRuntimeRootFunc resolves the per-user private runtime root.
-// Production always uses canonical /tmp independent of TMPDIR; tests may
-// override it to keep test suites hermetic.
+// Production always uses canonical /tmp independent of TMPDIR. Only TestMain
+// replaces it, once before any test runs, to keep the suite hermetic.
 var sessionMCPRuntimeRootFunc = defaultSessionMCPRuntimeRoot
 
 // sessionMCPRuntimeRoot returns the per-user private runtime root under
@@ -226,15 +224,20 @@ type retainedSessionMCPError struct{ error }
 
 func (e retainedSessionMCPError) Unwrap() error { return e.error }
 
-var writePrivateSessionSpec = fsutil.WriteFileAtomic
+// sessionSpecWriter durably writes a private session MCP definition. Nil means
+// fsutil.WriteFileAtomic.
+type sessionSpecWriter func(path string, data []byte, perm os.FileMode) error
 
-func writePrivateSessionMCPServers(path string, servers []SessionMCPServer) (string, error) {
+func writePrivateSessionMCPServers(path string, servers []SessionMCPServer, write sessionSpecWriter) (string, error) {
+	if write == nil {
+		write = fsutil.WriteFileAtomic
+	}
 	data, err := json.Marshal(normalizeSessionMCPServers(servers))
 	if err != nil {
 		return "", wrapExitError(ExitConfig, "encode private session MCP servers", err)
 	}
 	data = append(data, '\n')
-	if err := writePrivateSessionSpec(path, data, 0o600); err != nil {
+	if err := write(path, data, 0o600); err != nil {
 		return "", wrapExitError(ExitConfig, "write private session MCP servers", err)
 	}
 	return sha256Hex(data), nil

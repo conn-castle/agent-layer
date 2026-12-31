@@ -1330,7 +1330,7 @@ func TestUnreadableContinuationReservationPreventsPruningAndSettlement(t *testin
 			if err := pruneDispatchEvidence(root, now, 24*time.Hour); err != nil {
 				t.Fatal(err)
 			}
-			retained, active, unreadable, err := classifyDispatchPoolOccupancy(root)
+			retained, active, unreadable, err := defaultDispatchNamePool().occupancy(root)
 			if err != nil || retained != 0 || active != 0 || unreadable != 1 {
 				t.Fatalf("corrupt reservation occupancy = %d retained, %d active, %d unreadable, %v; want 0, 0, 1, nil", retained, active, unreadable, err)
 			}

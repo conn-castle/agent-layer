@@ -326,11 +326,9 @@ func TestExecuteProviderMuseBaselineRefusalKeepsExitCode(t *testing.T) {
 // The resumed-root check runs inside the provider's stdout handler, so a hung
 // host costs one bounded attempt and never a retry.
 func TestMuseResumedRootCheckMakesOneAttempt(t *testing.T) {
-	previous := museResumedRootTimeout
-	museResumedRootTimeout = museHangTimeout
-	t.Cleanup(func() { museResumedRootTimeout = previous })
+	t.Parallel()
 	path, attempts := writeMuseBaselineHost(t, museHostHangs, museHostAnswers)
-	_, err := verifyMuseResumedRoot(testMuseCommand(path), filepath.Dir(path), testMuseStderr(path), &museRecoveryBaseline{SessionID: runtimeSessionID, ViewCursor: "cursor-0"}, "turn-1")
+	_, err := verifyMuseResumedRoot(testMuseCommand(path), filepath.Dir(path), testMuseStderr(path), &museRecoveryBaseline{SessionID: runtimeSessionID, ViewCursor: "cursor-0"}, "turn-1", museHangTimeout)
 	if err == nil || err.Error() != "muse serve did not answer initialize within 500ms"+stderrSuffix(path, "host warming up") || attempts() != 1 {
 		t.Fatalf("error = %v, attempts = %d", err, attempts())
 	}

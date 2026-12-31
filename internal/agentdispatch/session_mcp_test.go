@@ -212,10 +212,8 @@ func TestValidateSessionMCPServersCollisionsAndPolicyConflicts(t *testing.T) {
 }
 
 func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T) {
-	origExec := sessionMCPExecutable
-	sessionMCPExecutable = func() (string, error) { return "/opt/al-test", nil }
-	t.Cleanup(func() { sessionMCPExecutable = origExec })
-
+	executable, err := sessionMCPExecutable()
+	mustNoErr(t, err)
 	servers := []SessionMCPServer{
 		{Name: "beta-srv", Command: "/bin/beta", Args: []string{"--id", "2"}, Env: map[string]string{"PATH": "/b/bin"}},
 		{Name: "alpha-srv", Command: "/bin/alpha", Args: []string{"--id", "1"}, Env: map[string]string{"TOK": "secret"}},
@@ -383,7 +381,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 					t.Errorf("%s %s/%s ACP MCPServers not sorted: %#v", acpAgent, mode, dispatchMode, acpCmd.ACP.MCPServers)
 				}
 				for _, spec := range acpCmd.ACP.MCPServers {
-					if spec.Command != "/opt/al-test" || !slices.Contains(spec.Args, "--verify-handshake") || len(spec.Env) != 0 {
+					if spec.Command != executable || !slices.Contains(spec.Args, "--verify-handshake") || len(spec.Env) != 0 {
 						t.Errorf("%s %s/%s invalid ACP MCP spec %#v", acpAgent, mode, dispatchMode, spec)
 					}
 				}
@@ -679,8 +677,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 
 			var before Session
 			var privateDir string
-			t.Cleanup(func() { writePrivateSessionSpec = fsutil.WriteFileAtomic })
-			writePrivateSessionSpec = func(path string, data []byte, perm os.FileMode) error {
+			opts.writeSpec = func(path string, data []byte, perm os.FileMode) error {
 				before, privateDir = mapping(), filepath.Dir(path)
 				require.NoError(t, fsutil.WriteFileAtomic(path, data, perm))
 				if tc.cancel {
@@ -765,36 +762,26 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
 	t.Cleanup(func() { _ = removeSessionMCPArtifacts(runDir) })
 
-	origExec := sessionMCPExec
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		sessionMCPExec = origExec
-		_ = os.Chdir(origWD)
-	})
-
+	t.Chdir(runDir) // Restore the original directory after the wrapper changes it.
 	var gotPath string
 	var gotArgv []string
 	var gotEnv []string
 	var gotWD string
-	sessionMCPExec = func(argv0 string, argv []string, envv []string) error {
+	recordExec := func(argv0 string, argv []string, envv []string) error {
 		gotPath = argv0
 		gotArgv = slices.Clone(argv)
 		gotEnv = slices.Clone(envv)
-		gotWD, _ = os.Getwd()
-		return nil
+		var err error
+		gotWD, err = os.Getwd()
+		return err
 	}
 
 	// Wrong digest must fail closed without execing.
-	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, "0000000000000000000000000000000000000000000000000000000000000000", false); err == nil {
+	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, strings.Repeat("0", 64), false, recordExec); err == nil || gotPath != "" {
 		t.Fatal("mismatched digest should have failed closed")
 	}
 
-	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, staged.Digest, false); err != nil {
-		t.Fatalf("RunSessionMCPServerWithOptions: %v", err)
-	}
+	mustNoErr(t, runSessionMCPServer(runDir, "wf", staged.SpecPath, staged.Digest, false, recordExec))
 	if gotPath != toolPath {
 		t.Errorf("resolved binary = %q, want %q", gotPath, toolPath)
 	}
@@ -827,10 +814,9 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 	}
 
 	// Once fenced closed, wrapper must refuse to exec.
-	called := false
-	sessionMCPExec = func(string, []string, []string) error { called = true; return nil }
-	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, staged.Digest, false); err == nil || called {
-		t.Fatalf("fenced wrapper should have refused without execing (err=%v, called=%t)", err, called)
+	gotPath = ""
+	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, staged.Digest, false, recordExec); err == nil || gotPath != "" {
+		t.Fatalf("fenced wrapper should have refused without execing (err=%v, path=%q)", err, gotPath)
 	}
 }
 
@@ -1343,10 +1329,6 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	if !sessionMCPTestPathWithinDir(t, storeDir, home) {
 		t.Fatalf("durable store dir %q was not isolated inside test home %q", storeDir, home)
 	}
-
-	origExec := sessionMCPExecutable
-	sessionMCPExecutable = func() (string, error) { return "/opt/al-test", nil }
-	t.Cleanup(func() { sessionMCPExecutable = origExec })
 
 	project := loadApprovalsTestProject(t, root)
 	codexTarget, _ := lookupTarget(AgentCodex)

@@ -48,8 +48,8 @@ const museBaselineAttempts = 2
 
 // museResumedRootTimeout bounds the single in-stream resumed-root check. That
 // check runs inside the provider's stdout event handler, so it keeps the short
-// version-check bound and never retries. A var so tests can shrink it.
-var museResumedRootTimeout = providerVersionTimeout
+// version-check bound and never retries.
+const museResumedRootTimeout = providerVersionTimeout
 
 // museBaselineStderrTail is how much of the host's stderr is scanned for the
 // last line; museBaselineStderrLineLimit bounds the line kept in errors.
@@ -497,8 +497,8 @@ func resolveMuseRecoveryBaseline(root, previousID string, baseline *museRecovery
 // A resumed exec can submit a new turn yet omit command/root announcements on
 // stdout. Require its earlier task linkage AND an independent, advanced session
 // view naming that exact root terminal, never just an equal session ID.
-func verifyMuseResumedRoot(command providerCommand, root, stderrPath string, baseline *museRecoveryBaseline, id string) (*museRecoveryBaseline, error) {
-	observed, err := readMuseRecoveryBaseline(command, root, museBaselineRead{attempts: 1, timeout: museResumedRootTimeout, stderrPath: stderrPath})
+func verifyMuseResumedRoot(command providerCommand, root, stderrPath string, baseline *museRecoveryBaseline, id string, timeout time.Duration) (*museRecoveryBaseline, error) {
+	observed, err := readMuseRecoveryBaseline(command, root, museBaselineRead{attempts: 1, timeout: timeout, stderrPath: stderrPath})
 	if err != nil {
 		return nil, err
 	}

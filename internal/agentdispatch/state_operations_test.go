@@ -96,10 +96,8 @@ func TestRunEvidencePersistsTerminalMetadataOnlyChange(t *testing.T) {
 }
 
 func TestReservationDoesNotOverwriteCollidingName(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"x"}, []string{"y"}, []string{"z"}
 
 	stateDir := dispatchStatePath(root)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -114,7 +112,7 @@ func TestReservationDoesNotOverwriteCollidingName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	if _, err := reserveSession(root, run, testDispatchSessionRetention); err == nil {
+	if _, err := singleNamePool().reserveSession(root, run, testDispatchSessionRetention, 0); err == nil {
 		t.Fatal("reserveSession overwrote an existing mapping")
 	} else {
 		requireDispatchExitCode(t, err, ExitConfig)
@@ -138,10 +136,8 @@ func TestReservationDoesNotOverwriteCollidingName(t *testing.T) {
 }
 
 func TestReserveSessionRemovesMappingIfRunRecordWriteFails(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"x"}, []string{"y"}, []string{"z"}
 
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
 	if err != nil {
@@ -150,7 +146,7 @@ func TestReserveSessionRemovesMappingIfRunRecordWriteFails(t *testing.T) {
 	previousName := run.Record.Name
 	staleRevision := run.Record.Revision
 	run.Record.Revision--
-	_, err = reserveSession(root, run, testDispatchSessionRetention)
+	_, err = singleNamePool().reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err == nil {
 		t.Fatal("reserveSession succeeded after a run-record write failure")
 	}
@@ -164,7 +160,7 @@ func TestReserveSessionRemovesMappingIfRunRecordWriteFails(t *testing.T) {
 	}
 
 	run.Record.Revision = staleRevision
-	session, err := reserveSession(root, run, testDispatchSessionRetention)
+	session, err := singleNamePool().reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err != nil {
 		t.Fatalf("reserveSession after rollback: %v", err)
 	}
@@ -299,12 +295,13 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 	now := time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-testDispatchSessionRetention - time.Hour)
 	var names []string
-	for _, shape := range nameShapes {
-		for _, electrical := range nameElectrical {
+	pool := defaultDispatchNamePool()
+	for _, shape := range pool.shapes {
+		for _, electrical := range pool.electrical {
 			if len(names) == 60 {
 				break
 			}
-			name := nameSizes[0] + "-" + shape + "-" + electrical
+			name := pool.sizes[0] + "-" + shape + "-" + electrical
 			names = append(names, name)
 			mustNoErr(t, persistSession(root, Session{Name: name, Agent: AgentCodex, State: sessionStateDurable, ProviderSessionID: runtimeSessionID, CreatedAt: old, LastUsedAt: old}))
 		}
@@ -477,7 +474,7 @@ func TestDanglingDispatchMappingRemainsCorruptAndOccupied(t *testing.T) {
 			requireDispatchExitCode(t, err, ExitConfig)
 		})
 	}
-	retained, active, unreadable, err := classifyDispatchPoolOccupancy(root)
+	retained, active, unreadable, err := defaultDispatchNamePool().occupancy(root)
 	if err != nil || retained != 0 || active != 0 || unreadable != 1 {
 		t.Fatalf("dangling mapping occupancy = %d retained, %d active, %d unreadable, %v; want 0, 0, 1, nil", retained, active, unreadable, err)
 	}
@@ -512,6 +509,8 @@ func TestDispatchNameVocabularyStaysValidAndLargeEnough(t *testing.T) {
 			seen[word] = true
 		}
 	}
+	pool := defaultDispatchNamePool()
+	nameSizes, nameShapes, nameElectrical := pool.sizes, pool.shapes, pool.electrical
 	assertList(t, "nameSizes", nameSizes)
 	assertList(t, "nameShapes", nameShapes)
 	assertList(t, "nameElectrical", nameElectrical)
@@ -543,15 +542,13 @@ func TestDispatchNameVocabularyStaysValidAndLargeEnough(t *testing.T) {
 	if capacity < 50000 {
 		t.Fatalf("name pool capacity %d is below 50000", capacity)
 	}
-	name, err := randomDispatchName()
-	if err != nil {
-		t.Fatalf("randomDispatchName: %v", err)
-	}
+	name, err := pool.random()
+	mustNoErr(t, err)
 	if !validDispatchName(name) {
-		t.Fatalf("randomDispatchName returned invalid name %q", name)
+		t.Fatalf("pool.random returned invalid name %q", name)
 	}
 	if strings.Count(name, "-") != 2 {
-		t.Fatalf("randomDispatchName %q does not have exactly two hyphens", name)
+		t.Fatalf("pool.random %q does not have exactly two hyphens", name)
 	}
 }
 
@@ -621,10 +618,9 @@ func TestConfiguredRetentionPrunesConfirmedTerminalEvidenceEarlierThanThirtyDays
 }
 
 func TestReserveSessionReportsClassifiedExhaustionForActiveAndRetainedOccupants(t *testing.T) {
+	t.Parallel()
+	names := &dispatchNamePool{sizes: []string{"a", "b"}, shapes: []string{"x"}, electrical: []string{"y"}}
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"a", "b"}, []string{"x"}, []string{"y"}
 
 	now := time.Now().UTC()
 	activeRunID := runtimeSessionID
@@ -644,7 +640,7 @@ func TestReserveSessionReportsClassifiedExhaustionForActiveAndRetainedOccupants(
 	if err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	_, err = reserveSession(root, run, testDispatchSessionRetention)
+	_, err = names.reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err == nil {
 		t.Fatal("reserveSession allocated a name from a full in-pool set")
 	}
@@ -665,10 +661,9 @@ func TestReserveSessionReportsClassifiedExhaustionForActiveAndRetainedOccupants(
 }
 
 func TestReserveSessionActiveOnlyExhaustionDoesNotRecommendShorteningRetention(t *testing.T) {
+	t.Parallel()
+	names := &dispatchNamePool{sizes: []string{"a"}, shapes: []string{"x"}, electrical: []string{"y"}}
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"a"}, []string{"x"}, []string{"y"}
 
 	now := time.Now().UTC()
 	activeRunID := runtimeSessionID
@@ -685,7 +680,7 @@ func TestReserveSessionActiveOnlyExhaustionDoesNotRecommendShorteningRetention(t
 	if err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	_, err = reserveSession(root, run, testDispatchSessionRetention)
+	_, err = names.reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err == nil {
 		t.Fatal("reserveSession allocated a name from a full active pool")
 	}
@@ -708,10 +703,8 @@ func TestReserveSessionActiveOnlyExhaustionDoesNotRecommendShorteningRetention(t
 }
 
 func TestReserveSessionIgnoresOutOfPoolMappingsWhenAllocating(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"x"}, []string{"y"}, []string{"z"}
 
 	stateDir := dispatchStatePath(root)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -725,7 +718,7 @@ func TestReserveSessionIgnoresOutOfPoolMappingsWhenAllocating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	session, err := reserveSession(root, run, testDispatchSessionRetention)
+	session, err := singleNamePool().reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err != nil {
 		t.Fatalf("reserveSession treated an out-of-pool mapping as occupying the pool: %v", err)
 	}
@@ -735,10 +728,8 @@ func TestReserveSessionIgnoresOutOfPoolMappingsWhenAllocating(t *testing.T) {
 }
 
 func TestReserveSessionCountsUnreadableOccupantsWithoutFailingClosed(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"x"}, []string{"y"}, []string{"z"}
 
 	stateDir := dispatchStatePath(root)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -751,7 +742,7 @@ func TestReserveSessionCountsUnreadableOccupantsWithoutFailingClosed(t *testing.
 	if err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	_, err = reserveSession(root, run, testDispatchSessionRetention)
+	_, err = singleNamePool().reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err == nil {
 		t.Fatal("reserveSession overwrote an unreadable mapping")
 	}
@@ -775,10 +766,8 @@ func TestReserveSessionCountsUnreadableOccupantsWithoutFailingClosed(t *testing.
 }
 
 func TestReserveSessionCountsDirectoryOccupantsAsUnreadable(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"x"}, []string{"y"}, []string{"z"}
 
 	stateDir := dispatchStatePath(root)
 	if err := os.MkdirAll(filepath.Join(stateDir, "x-y-z.json"), 0o700); err != nil {
@@ -788,7 +777,7 @@ func TestReserveSessionCountsDirectoryOccupantsAsUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	_, err = reserveSession(root, run, testDispatchSessionRetention)
+	_, err = singleNamePool().reserveSession(root, run, testDispatchSessionRetention, 0)
 	if err == nil {
 		t.Fatal("reserveSession allocated a name blocked by a .json directory")
 	}

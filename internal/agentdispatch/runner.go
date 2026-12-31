@@ -546,7 +546,7 @@ func executeProviderWithTermination(
 		return executionResult{}, err
 	}
 
-	approvalObserver, observerErr := startMuseApprovalObserver(command, root)
+	approvalObserver, observerErr := startMuseApprovalObserver(command, root, museObserverReadyTimeout)
 	if observerErr != nil {
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
@@ -681,7 +681,7 @@ func prepareMuseRecoveryBaseline(command *providerCommand, run *dispatchRun, roo
 	}
 	baseline := command.MuseBaseline
 	baseline.verifyRoot = func(id string) (*museRecoveryBaseline, error) {
-		return verifyMuseResumedRoot(*command, root, filepath.Join(run.Dir, museBaselineStderrFile), baseline, id)
+		return verifyMuseResumedRoot(*command, root, filepath.Join(run.Dir, museBaselineStderrFile), baseline, id, museResumedRootTimeout)
 	}
 	run.Record.MuseRecovery = command.MuseBaseline
 	return nil

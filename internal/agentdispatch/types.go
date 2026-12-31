@@ -245,6 +245,8 @@ type StartOptions struct {
 	LookPath      func(string) (string, error)
 	VersionLookup func(path string, agent string) (string, error)
 	launchWorker  workerLauncher
+	namePool      *dispatchNamePool
+	writeSpec     sessionSpecWriter
 	// beforeProvider holds an optional credential barrier through publication.
 	beforeProvider func(context.Context, string) (func(), error)
 }

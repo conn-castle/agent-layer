@@ -228,6 +228,18 @@ func mustOutput(t *testing.T, req OutputRequest) outputResult {
 	return mustDispatch[outputResult](t, func(w io.Writer) error { req.Stdout = w; return Output(req) })
 }
 
+func reserveSession(root string, run *dispatchRun, retention time.Duration) (Session, error) {
+	return defaultDispatchNamePool().reserveSession(root, run, retention, 0)
+}
+
+func singleNamePool() *dispatchNamePool {
+	return &dispatchNamePool{sizes: []string{"x"}, shapes: []string{"y"}, electrical: []string{"z"}}
+}
+
+func persistSession(root string, session Session) error {
+	return persistSessionWithWriter(root, session, nil)
+}
+
 func mustLoadRun(t *testing.T, root, runID string) RunRecord {
 	t.Helper()
 	record, err := loadRunRecord(root, runID)

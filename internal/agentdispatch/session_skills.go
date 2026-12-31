@@ -46,7 +46,7 @@ const (
 // codexMaxInlineSkillsConfigBytes bounds a single Codex `-c skills.config=[...]`
 // argv element to half of Linux's 128 KiB MAX_ARG_STRLEN so oversized catalogs
 // fail loudly with ExitConfig before execve can fail with E2BIG.
-var codexMaxInlineSkillsConfigBytes = 64 * 1024
+const codexMaxInlineSkillsConfigBytes = 64 * 1024
 
 var (
 	grokCanonicalProtectedFiles = []string{grokHooksPathsFile, grokConfigFileName, "trusted_folders.toml", "managed_config.toml", "requirements.toml", "sandbox.toml"}

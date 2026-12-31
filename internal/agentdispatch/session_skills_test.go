@@ -467,9 +467,10 @@ func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
 	// Exceeding the inline safety limit fails loudly with ExitConfig and never writes to $CODEX_HOME.
 	codexHome := filepath.Join(root, ".codex")
 	mustNoErr(t, os.MkdirAll(codexHome, 0o700))
-	prevLimit := codexMaxInlineSkillsConfigBytes
-	codexMaxInlineSkillsConfigBytes = 1024
-	t.Cleanup(func() { codexMaxInlineSkillsConfigBytes = prevLimit })
+	// Long skill paths push both Codex and Muse past 64 KiB.
+	for i := range 256 {
+		writeSkillFixture(t, filepath.Join(deep, ".agents", "skills"), fmt.Sprintf("extra-%0230d", i))
+	}
 
 	codexTarget, _ := lookupTarget(AgentCodex)
 	for _, mode := range []string{dispatchModeFresh, dispatchModeResume} {

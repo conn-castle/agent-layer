@@ -30,9 +30,6 @@ const (
 	sessionMCPEnvStripPrefix = "AL_SESSION_MCP_"
 )
 
-// sessionMCPExec is a narrow seam around syscall.Exec for unit testing.
-var sessionMCPExec = syscall.Exec
-
 type sessionMCPHandshakeStatus struct {
 	Server               string `json:"server"`
 	Nonce                string `json:"nonce,omitempty"`
@@ -51,6 +48,10 @@ type sessionMCPHandshakeStatus struct {
 // restoring caller environment and working directory, and executing or relaying
 // the target stdio MCP server.
 func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath string, digest string, verifyHandshake bool) error {
+	return runSessionMCPServer(runDir, serverName, specPath, digest, verifyHandshake, syscall.Exec)
+}
+
+func runSessionMCPServer(runDir string, serverName string, specPath string, digest string, verifyHandshake bool, execServer func(argv0 string, argv []string, envv []string) error) error {
 	if strings.TrimSpace(runDir) == "" || strings.TrimSpace(serverName) == "" || strings.TrimSpace(specPath) == "" || strings.TrimSpace(digest) == "" {
 		return exitError(ExitUsage, "session MCP wrapper requires --run-dir, --server, --spec, and --digest")
 	}
@@ -120,7 +121,7 @@ func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath s
 		return runSessionMCPServerWithHandshake(rtDir, serverName, spec.Nonce, resolvedBinary, target.Args, spec.WorkDir, execEnv)
 	}
 	argv := append([]string{target.Command}, target.Args...)
-	if err := sessionMCPExec(resolvedBinary, argv, execEnv); err != nil {
+	if err := execServer(resolvedBinary, argv, execEnv); err != nil {
 		return wrapExitError(ExitTargetFailure, fmt.Sprintf("exec session MCP server %q (%q)", serverName, resolvedBinary), err)
 	}
 	return nil
