@@ -31,22 +31,11 @@ func claudeManagedSettingsPath() string {
 }
 
 func claudeCredential(ctx context.Context, s credentialSource) (Credential, Failure) {
-	var auth Credential
-	var raw []byte
-	var fail Failure
-	if s.file != "" {
-		raw, fail = credentialFile(s.file)
-	} else {
-		auth, raw, fail = claudeStoredCredential(ctx, s)
-	}
+	auth, raw, fail := claudeStoredCredential(ctx, s)
 	if fail.Status != "" || auth.token != "" {
 		return auth, fail
 	}
-	login, fail := parseClaudeLogin(raw)
-	if fail.Status != "" {
-		return Credential{}, fail
-	}
-	parsed, fail := login.credential()
+	parsed, fail := parseClaudeCredential(raw)
 	parsed.native = auth.native
 	return parsed, fail
 }
@@ -54,6 +43,10 @@ func claudeCredential(ctx context.Context, s credentialSource) (Credential, Fail
 // claudeStoredCredential returns the selected Claude login record unparsed with
 // its renewal settings, or the token CLAUDE_CODE_OAUTH_TOKEN supplies in its place.
 func claudeStoredCredential(ctx context.Context, s credentialSource) (Credential, []byte, Failure) {
+	if s.file != "" {
+		raw, fail := credentialFile(s.file)
+		return Credential{}, raw, fail
+	}
 	home := s.home(claudeConfigEnv, ".claude")
 	if home == "" {
 		return Credential{}, nil, unsupportedAuth(reasonCredentialPath)
@@ -260,21 +253,25 @@ func parseClaudeLogin(raw []byte) (claudeLogin, Failure) {
 	return login, fail
 }
 
-func (l claudeLogin) credential() (Credential, Failure) {
-	if l.LoginEnded != "" {
+func parseClaudeCredential(raw []byte) (Credential, Failure) {
+	oauth, fail := parseClaudeLogin(raw)
+	if fail.Status != "" {
+		return Credential{}, fail
+	}
+	if oauth.LoginEnded != "" {
 		// Claude records why a login can no longer be renewed (e.g. "time_limit").
 		// Keep the renewal limit, which outlives the cleared tokens, for reporting.
-		ended := Credential{refreshable: true, refreshExpires: jsontime.UnixMillis(l.RefreshExpires)}
+		ended := Credential{refreshable: true, refreshExpires: jsontime.UnixMillis(oauth.RefreshExpires)}
 		return ended, Failure{Status: StatusLoginExpired, Reason: ReasonExpiredCredentials, Reauth: ptr(true)}
 	}
-	if l.Access == "" {
+	if oauth.Access == "" {
 		return Credential{}, missingCredentials()
 	}
 	return Credential{
-		token: l.Access, Account: l.Account, expires: jsontime.OptionalTime(l.Expires), refreshable: l.Refresh != "",
-		refreshExpires: jsontime.UnixMillis(l.RefreshExpires),
-		Identity:       localIdentity(agentClaude, ClaudePrincipal(l.Organization, l.Account), l.Tier),
-		NoQuotaScope:   len(l.Scopes) > 0 && !slices.Contains(l.Scopes, "user:profile"),
+		token: oauth.Access, Account: oauth.Account, expires: jsontime.OptionalTime(oauth.Expires), refreshable: oauth.Refresh != "",
+		refreshExpires: jsontime.UnixMillis(oauth.RefreshExpires),
+		Identity:       localIdentity(agentClaude, ClaudePrincipal(oauth.Organization, oauth.Account), oauth.Tier),
+		NoQuotaScope:   len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:profile"),
 	}, Failure{}
 }
 

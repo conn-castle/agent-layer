@@ -226,22 +226,22 @@ func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFresh
 		// CLAUDE_CODE_OAUTH_TOKEN replaces the stored subscription login.
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	login, fail := parseClaudeLogin(raw)
+	oauth, fail := parseClaudeLogin(raw)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if login.Access == "" {
+	if oauth.Access == "" {
 		return IsolatedCredential{}, missingCredentials()
 	}
-	if len(login.Scopes) > 0 && !slices.Contains(login.Scopes, "user:inference") {
+	if len(oauth.Scopes) > 0 && !slices.Contains(oauth.Scopes, "user:inference") {
 		return IsolatedCredential{}, unsupportedAuth(ReasonOAuthScopeUnavailable)
 	}
-	exp, fail := check.expiry(login.Expires, login.Access)
+	exp, fail := check.expiry(oauth.Expires, oauth.Access)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	login.Expires = strconv.AppendInt(nil, exp.UnixMilli(), 10)
-	return isolatedJSON(path.Join(".claude", claudeCredentials), map[string]any{"claudeAiOauth": login.claudeAccess})
+	oauth.Expires = strconv.AppendInt(nil, exp.UnixMilli(), 10)
+	return isolatedJSON(path.Join(".claude", claudeCredentials), map[string]any{"claudeAiOauth": oauth.claudeAccess})
 }
 
 func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
@@ -304,7 +304,7 @@ func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if login.slot == "" {
+	if login == nil {
 		// An inline GROK_AUTH session replaces the stored subscription login.
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
 	}
@@ -312,7 +312,7 @@ func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{login.slot: struct {
+	return isolatedJSON(path.Join(".grok", authFilename), map[string]any{grokIssuer + "::" + login.Client: struct {
 		Key       string          `json:"key"`
 		Mode      string          `json:"auth_mode"`
 		Issuer    string          `json:"oidc_issuer"`
@@ -323,7 +323,7 @@ func isolatedGrok(s credentialSource, check isolatedFreshness) (IsolatedCredenti
 		CreateTime string `json:"create_time"`
 		UserID     string `json:"user_id"`
 	}{
-		Key: login.Key, Mode: login.Mode, Issuer: grokIssuer, ClientID: login.client,
+		Key: login.Key, Mode: login.Mode, Issuer: grokIssuer, ClientID: login.Client,
 		ExpiresAt:  formatExpiry(login.Expires, exp),
 		CreateTime: "1970-01-01T00:00:00Z", UserID: "00000000-0000-0000-0000-000000000000",
 	}})
@@ -344,81 +344,61 @@ func isolatedMuse(ctx context.Context, s credentialSource, check isolatedFreshne
 	if !rawJSONAbsent(settings.EndpointTransport) {
 		return IsolatedCredential{}, unsupportedAuth(reasonCustomEndpoint)
 	}
-	raw, fail := credentialFile(file)
+	meta, fail := readMuseLogin(file, true)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	var version int
-	if fail := decodeMember(raw, &version, "schema_version"); fail.Status != "" && fail.Reason != reasonMissingCredential {
+	if fail := meta.checkSubscription(); fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}
-	if version != 0 && version != 1 {
-		return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
-	}
-	login, fail := parseMuseLogin(raw)
-	if fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if fail := login.checkSubscription(); fail.Status != "" {
-		return IsolatedCredential{}, fail
-	}
-	if login.Storage == credentialStoreKeychain && allowKeychain {
-		if fail := login.readKeychain(ctx, s.host.museKeyring); fail.Status != "" {
+	if meta.Storage == credentialStoreKeychain && allowKeychain {
+		raw, fail := s.host.museKeyring(ctx, "ai.meta.dev.credentials", "meta")
+		if fail.Status != "" {
 			return IsolatedCredential{}, fail
 		}
-	} else if login.Storage != "" && login.Storage != credentialStoreFile {
+		// Apple's security tool prints passwords containing control bytes as hex.
+		if len(raw) > 0 && raw[0] != '{' {
+			if decoded, err := hex.DecodeString(string(raw)); err == nil {
+				raw = decoded
+			}
+		}
+		// Decode separately so missing secrets never inherit values from disk.
+		var secret struct {
+			Version int    `json:"secret_schema_version"`
+			Key     string `json:"api_key"`
+			Access  string `json:"access_token"`
+			Refresh string `json:"refresh_token"`
+		}
+		if fail := decodeMember(raw, &secret); fail.Status != "" {
+			return IsolatedCredential{}, fail
+		}
+		if secret.Version != 0 && secret.Version != 1 {
+			return IsolatedCredential{}, unsupportedAuth(reasonCustomAuth)
+		}
+		if strings.TrimSpace(secret.Access) == "" && strings.TrimSpace(secret.Key) != "" {
+			return IsolatedCredential{}, nonSubscription(ReasonAPIKey)
+		}
+		meta.Access, meta.Key, meta.Refresh = secret.Access, secret.Key, secret.Refresh
+	} else if meta.Storage != "" && meta.Storage != credentialStoreFile {
 		return IsolatedCredential{}, unsupportedAuth(keyringUnavailable)
 	}
-	if strings.TrimSpace(login.Access) == "" {
+	if strings.TrimSpace(meta.Access) == "" {
 		return IsolatedCredential{}, invalidCredentials()
 	}
 	// Native file-backed Muse OAuth logins without refresh_token store an opaque
 	// bearer token with no local expires_at and cannot rotate a host refresh
 	// token. Keychain and refreshable logins, and files carrying an expiry,
 	// require freshness.
-	access := login.museAccess
-	if login.Storage == credentialStoreKeychain || !rawJSONAbsent(access.Expires) || jwtExpiry(access.Access) != nil || strings.TrimSpace(login.Refresh) != "" {
-		exp, fail := check.expiry(access.Expires, access.Access)
+	stored := meta.Expires
+	meta.Expires = nil
+	if meta.Storage == credentialStoreKeychain || !rawJSONAbsent(stored) || jwtExpiry(meta.Access) != nil || strings.TrimSpace(meta.Refresh) != "" {
+		exp, fail := check.expiry(stored, meta.Access)
 		if fail.Status != "" {
 			return IsolatedCredential{}, fail
 		}
-		access.Expires = formatExpiry(access.Expires, exp)
-	} else {
-		access.Expires = nil
+		meta.Expires = formatExpiry(stored, exp)
 	}
 	return isolatedJSON(path.Join(".config", agentMuse, authFilename), map[string]any{
-		"schema_version": 1, "providers": map[string]any{"meta": access},
+		"schema_version": 1, "providers": map[string]any{"meta": meta.museAccess},
 	})
-}
-
-// readKeychain replaces the tokens on disk with those in Muse's Keychain item.
-func (l *museLogin) readKeychain(ctx context.Context, read keyringReader) Failure {
-	raw, fail := read(ctx, "ai.meta.dev.credentials", "meta")
-	if fail.Status != "" {
-		return fail
-	}
-	// Apple's security tool prints passwords containing control bytes as hex.
-	if len(raw) > 0 && raw[0] != '{' {
-		if decoded, err := hex.DecodeString(string(raw)); err == nil {
-			raw = decoded
-		}
-	}
-	// Decode separately so missing secrets never inherit values from disk.
-	var secret struct {
-		Version int    `json:"secret_schema_version"`
-		Key     string `json:"api_key"`
-		Access  string `json:"access_token"`
-		Refresh string `json:"refresh_token"`
-	}
-	if fail := decodeMember(raw, &secret); fail.Status != "" {
-		return fail
-	}
-	if secret.Version != 0 && secret.Version != 1 {
-		return unsupportedAuth(reasonCustomAuth)
-	}
-	if strings.TrimSpace(secret.Access) == "" && strings.TrimSpace(secret.Key) != "" {
-		return nonSubscription(ReasonAPIKey)
-	}
-	l.Access, l.Key, l.Refresh = secret.Access, secret.Key, secret.Refresh
-	return Failure{}
 }

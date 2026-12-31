@@ -460,68 +460,50 @@ func rawJSONAbsent(raw json.RawMessage) bool {
 	return trimmed == "" || trimmed == "null"
 }
 
-// decodeMember decodes the value at an exact key path of a JSON object. Every
-// login file and keyring record is decoded here, so ordinary and isolated
-// selection read the same fields.
+// decodeMember reads a tagged login struct at an exact key path. Select the
+// last value of each key before decoding fields, so repeated objects cannot
+// merge tokens and a case variant cannot supply or override a credential.
 func decodeMember(raw []byte, out any, keys ...string) Failure {
-	for _, key := range keys {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(raw, &members) != nil || members == nil {
-			return invalidCredentials()
-		}
-		if raw = members[key]; rawJSONAbsent(raw) {
-			return missingCredentials()
-		}
-	}
-	if t := reflect.TypeOf(out).Elem(); t.Kind() == reflect.Struct {
-		var fail Failure
-		if raw, fail = exactObject(raw, t); fail.Status != "" {
-			return fail
-		}
-	}
-	if json.Unmarshal(raw, out) != nil {
-		return invalidCredentials()
-	}
-	return Failure{}
-}
-
-// exactObject returns the object in raw with only the last value of each key,
-// and rejects keys that match a field of t only when case is ignored. Decoding
-// raw itself would merge repeated objects and accept case variants, so another
-// entry could supply or override part of the selected login.
-func exactObject(raw []byte, t reflect.Type) ([]byte, Failure) {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(raw, &members) != nil || members == nil {
-		return nil, invalidCredentials()
+		return invalidCredentials()
 	}
-	for _, field := range reflect.VisibleFields(t) {
+	if len(keys) > 0 {
+		child := members[keys[0]]
+		if rawJSONAbsent(child) {
+			return missingCredentials()
+		}
+		return decodeMember(child, out, keys[1:]...)
+	}
+	v := reflect.ValueOf(out).Elem()
+	for _, field := range reflect.VisibleFields(v.Type()) {
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if name == "" {
-			continue // An embedded struct, whose own fields are also visited.
+			continue // Embedded fields are visited individually.
 		}
 		nested := field.Type.Kind() == reflect.Struct
 		for key := range members {
-			switch {
-			case key == name || !strings.EqualFold(key, name):
-			case nested: // A second token set may belong to another account.
-				return nil, Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
-			default:
-				return nil, invalidCredentials()
+			if key != name && strings.EqualFold(key, name) {
+				if nested { // A second token set may belong to another account.
+					return Failure{Status: StatusCredentialsUnavailable, Reason: ReasonCredentialScopeMismatch}
+				}
+				return invalidCredentials()
 			}
 		}
-		if nested && !rawJSONAbsent(members[name]) {
-			object, fail := exactObject(members[name], field.Type)
-			if fail.Status != "" {
-				return nil, fail
+		value, ok := members[name]
+		if !ok {
+			continue
+		}
+		dst := v.FieldByIndex(field.Index).Addr().Interface()
+		if nested {
+			if fail := decodeMember(value, dst); fail.Status != "" {
+				return fail
 			}
-			members[name] = object
+		} else if json.Unmarshal(value, dst) != nil {
+			return invalidCredentials()
 		}
 	}
-	object, err := json.Marshal(members)
-	if err != nil {
-		return nil, invalidCredentials()
-	}
-	return object, Failure{}
+	return Failure{}
 }
 
 func decodeJWTClaims(token string, claims any) bool {
@@ -631,7 +613,7 @@ type codexTokens struct {
 }
 
 // codexCredential also returns the selected login record.
-func codexCredential(ctx context.Context, s credentialSource) (Credential, codexLogin, Failure) {
+func codexCredential(ctx context.Context, s credentialSource) (Credential, *codexLogin, Failure) {
 	if s.file != "" {
 		var raw []byte
 		var fail Failure
@@ -641,28 +623,28 @@ func codexCredential(ctx context.Context, s credentialSource) (Credential, codex
 			raw, fail = credentialFile(s.file)
 		}
 		if fail.Status != "" {
-			return Credential{}, codexLogin{}, fail
+			return Credential{}, nil, fail
 		}
 		return parseCodexCredential(raw)
 	}
 	settings, fail := codexLaunchSettings(s)
 	if fail.Status != "" {
-		return Credential{}, codexLogin{}, fail
+		return Credential{}, nil, fail
 	}
 	raw, fail := codexStoredCredential(ctx, settings, s.host.codexKeyring)
 	if fail.Status != "" {
-		return Credential{}, codexLogin{}, fail
+		return Credential{}, nil, fail
 	}
 	auth, login, fail := parseCodexCredential(raw)
 	if fail.Status != "" {
 		if settings.forceChatGPT && fail.Status == StatusNonSubscription {
-			return Credential{}, codexLogin{}, Failure{Status: StatusCredentialsUnavailable, Reason: "codex_chatgpt_login_required", Reauth: ptr(true)}
+			return Credential{}, nil, Failure{Status: StatusCredentialsUnavailable, Reason: "codex_chatgpt_login_required", Reauth: ptr(true)}
 		}
-		return Credential{}, codexLogin{}, fail
+		return Credential{}, nil, fail
 	}
 	if settings.workspaces != nil && (!slices.Contains(settings.workspaces, auth.workspaceClaim) ||
 		auth.Account != "" && auth.Account != auth.workspaceClaim) {
-		return Credential{}, codexLogin{}, Failure{Status: StatusCredentialsUnavailable, Reason: "credential_workspace_mismatch", Reauth: ptr(true)}
+		return Credential{}, nil, Failure{Status: StatusCredentialsUnavailable, Reason: "credential_workspace_mismatch", Reauth: ptr(true)}
 	}
 	lockDir := settings.home
 	if settings.store == "keyring" || settings.store == credentialStoreAuto {
@@ -672,32 +654,31 @@ func codexCredential(ctx context.Context, s credentialSource) (Credential, codex
 	return auth, login, Failure{}
 }
 
-func parseCodexCredential(raw []byte) (Credential, codexLogin, Failure) {
-	var login codexLogin
-	if fail := decodeMember(raw, &login); fail.Status != "" {
-		return Credential{}, codexLogin{}, fail
+func parseCodexCredential(raw []byte) (Credential, *codexLogin, Failure) {
+	var data codexLogin
+	if fail := decodeMember(raw, &data); fail.Status != "" {
+		return Credential{}, nil, fail
 	}
-	switch login.Mode {
+	switch data.Mode {
 	case "apikey", ReasonAPIKey:
-		return Credential{}, codexLogin{}, nonSubscription(ReasonAPIKey)
+		return Credential{}, nil, nonSubscription(ReasonAPIKey)
 	case "":
-		if login.APIKey != "" {
-			return Credential{}, codexLogin{}, nonSubscription(ReasonAPIKey)
+		if data.APIKey != "" {
+			return Credential{}, nil, nonSubscription(ReasonAPIKey)
 		}
 	case codexChatGPT, "chatgptAuthTokens", "chatgpt_auth_tokens":
 	default:
-		return Credential{}, codexLogin{}, unsupportedAuth(reasonCustomAuth)
+		return Credential{}, nil, unsupportedAuth(reasonCustomAuth)
 	}
-	tokens := login.Tokens
-	if tokens.Access == "" {
-		return Credential{}, codexLogin{}, invalidCredentials()
+	if data.Tokens.Access == "" {
+		return Credential{}, nil, invalidCredentials()
 	}
 	return Credential{
-		token: tokens.Access, Account: tokens.Account, workspaceClaim: codexJWTAccount(tokens.IDToken),
-		expires: jwtExpiry(tokens.Access), refreshable: tokens.Refresh != "" &&
-			(login.Mode == "" || login.Mode == codexChatGPT),
-		Identity: localIdentity(agentCodex, tokens.Account, ""),
-	}, login, Failure{}
+		token: data.Tokens.Access, Account: data.Tokens.Account, workspaceClaim: codexJWTAccount(data.Tokens.IDToken),
+		expires: jwtExpiry(data.Tokens.Access), refreshable: data.Tokens.Refresh != "" &&
+			(data.Mode == "" || data.Mode == codexChatGPT),
+		Identity: localIdentity(agentCodex, data.Tokens.Account, ""),
+	}, &data, Failure{}
 }
 
 func codexJWTAccount(token string) string {
@@ -717,23 +698,18 @@ type codexSettings struct {
 	vault        bool
 }
 
-// CheckFreshLogin reports whether the provider at binary is signed out under
-// the final dispatch environment. It runs the provider's own status command
-// only when the selected login file is missing. Inconclusive checks return an
-// empty Failure, which leaves the decision to the provider. Provider output is
-// never exposed.
+// CheckFreshLogin checks provider status only for a missing login file.
+// Inconclusive checks defer to the provider. Never expose command output.
 func CheckFreshLogin(agent, binary string, project *config.ProjectConfig, workDir string, env []string) Failure {
 	if !systemCredentialHost().loginFileMissing(agent, project, workDir, env) {
 		return Failure{}
 	}
-	var args []string
-	switch agent {
-	case agentCodex:
-		args = []string{"login", "status"}
-	case agentClaude:
-		args = []string{"auth", "status", "--json"}
-	default: // Muse has no status command.
+	if agent == agentMuse {
 		return missingCredentials()
+	}
+	args := []string{"login", "status"}
+	if agent == agentClaude {
+		args = []string{"auth", "status", "--json"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

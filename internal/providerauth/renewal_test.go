@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -557,27 +556,25 @@ func TestQuotaGrokExternalAuthRenewalEnsuresPrivateHome(t *testing.T) {
 	}
 	external := filepath.Join(testutil.PhysicalPath(t, t.TempDir()), "external-auth.json")
 	req, attempts := renewalTestRequest(t, agentGrok, agentGrok, "unused-store.json", grokLogin("stale", old), grokLogin(fakeToken, fresh))
-	writeFixture(t, external, grokLogin("stale", old))
 	req.Project.Env["AL_TEST_QUOTA_STORE"] = external
-	require.NoError(t, os.Symlink(external, filepath.Join(req.WorkDir, "login.json")))
+	link := filepath.Join(req.WorkDir, "login.json")
+	require.NoError(t, os.Symlink(external, link))
 	grokHome := filepath.Join(req.Project.Root, ".grok-config")
-	_, err := os.Stat(grokHome)
-	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoDirExists(t, grokHome)
 
 	// Every route to one store waits for that store's lock and renews the store itself.
 	store := nativeCredential{lockDir: filepath.Dir(external)}
-	for _, route := range []string{external, "login.json", filepath.Join(req.WorkDir, "login.json")} {
-		routed := req
-		routed.Env = append(slices.Clone(req.Env), "GROK_AUTH_PATH="+route)
+	for _, route := range []string{external, "login.json", link} {
+		req.Project.Env["GROK_AUTH_PATH"] = route
 		writeFixture(t, external, grokLogin("stale", old))
 		release, err := store.lock(t.Context())
 		require.NoError(t, err)
 		blocked, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-		_, fail := host.loadAndRenew(blocked, routed)
+		_, fail := host.loadAndRenew(blocked, req)
 		cancel()
 		release()
 		assert.Equal(t, ReasonTimeout, fail.Reason, "%s must wait for the store's lock", route)
-		auth, fail := host.loadAndRenew(t.Context(), routed)
+		auth, fail := host.loadAndRenew(t.Context(), req)
 		require.Empty(t, fail.Status, route)
 		assert.Equal(t, fakeToken, auth.Token(), route)
 	}

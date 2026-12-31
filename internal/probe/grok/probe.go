@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -173,19 +172,18 @@ func probeWithOutputLimit(ctx context.Context, tmpRoot string, authHome string, 
 // home state. Explicit GROK_HOME wins, followed by this repo's managed home and
 // the default user home.
 func PreferredAuthHome(repoRoot string) string {
-	// The probe imports a home's own login, not one that GROK_AUTH_PATH selects.
-	env := clients.UnsetEnv(os.Environ(), clientgrok.EnvAuthPath)
-	homes := []string{""} // No override selects the default user home.
+	// Probe each home's own login, independent of GROK_AUTH_PATH.
+	var homes []string
+	if explicit := os.Getenv(clientgrok.EnvHome); strings.TrimSpace(explicit) != "" {
+		homes = append(homes, explicit)
+	}
 	if repoRoot != "" {
-		homes = slices.Insert(homes, 0, clientgrok.HomeDir(repoRoot))
+		homes = append(homes, clientgrok.HomeDir(repoRoot))
 	}
-	if explicit, _ := clients.GetEnv(env, clientgrok.EnvHome); strings.TrimSpace(explicit) != "" {
-		homes = slices.Insert(homes, 0, explicit)
-	}
-	for _, home := range homes {
-		path := providerauth.GrokAuthFile(clients.SetUniqueEnv(env, clientgrok.EnvHome, home), "")
+	for _, candidate := range append(homes, "") { // Empty selects the user home.
+		home, path := providerauth.GrokAuthPaths([]string{clientgrok.EnvHome + "=" + candidate}, "")
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() { // #nosec G703 -- fixed auth.json child of the selected Grok home, not an arbitrary path.
-			return filepath.Dir(path)
+			return home
 		}
 	}
 	return ""

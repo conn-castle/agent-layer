@@ -100,11 +100,10 @@ func EffectiveHomeDir(env []string, workDir string) string {
 		}
 		home = userHome + string(os.PathSeparator) + ".grok"
 	}
-	if filepath.IsAbs(home) {
-		if filepath.Clean(home) == home {
-			return home
-		}
-	} else if workDir != "" {
+	if filepath.IsAbs(home) && filepath.Clean(home) == home {
+		return home
+	}
+	if workDir != "" && !filepath.IsAbs(home) {
 		home = workDir + string(os.PathSeparator) + home
 	}
 	return providerhome.Canonical(home)

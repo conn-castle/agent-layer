@@ -27,108 +27,83 @@ type grokSession struct {
 	Client    string          `json:"oidc_client_id"`
 }
 
-// grokLogin is a stored session and the first-party slot that holds it.
-type grokLogin struct {
-	grokSession
-	slot, client string
-}
-
-// mismatched reports whether the session's metadata contradicts its slot.
-func (l grokLogin) mismatched() bool {
-	return l.Client != "" && l.Client != l.client || customEndpoint(l.Issuer, grokIssuer)
-}
-
-// GrokAuthFile returns the login file that the Grok CLI selects under env when
-// started in workDir, or "" when no home is known. The login entry itself stays
-// unresolved so callers can observe a symlink.
-func GrokAuthFile(env []string, workDir string) string {
+// GrokAuthPaths returns the settings home and login entry selected by Grok.
+// Leave the final entry unresolved so discovery can observe symlinks.
+func GrokAuthPaths(env []string, workDir string) (home, file string) {
+	home = grok.EffectiveHomeDir(env, workDir)
 	s := credentialSource{env: env, workDir: workDir}
-	separator := string(os.PathSeparator)
-	override := s.value(grok.EnvAuthPath)
+	file = s.value(grok.EnvAuthPath)
 	switch {
-	case filepath.IsAbs(override):
-		return override
-	case override != "":
-		dir, name := filepath.Split(override)
-		return s.absolute("."+separator+dir) + separator + name
+	case file == "" && home != "":
+		file = filepath.Join(home, authFilename)
+	case file != "" && !filepath.IsAbs(file):
+		dir, name := filepath.Split(file)
+		file = s.absolute(textFrom(dir, ".")) + string(os.PathSeparator) + name
 	}
-	home := grok.EffectiveHomeDir(env, workDir)
-	if home == "" {
-		return ""
-	}
-	return filepath.Join(home, authFilename)
+	return home, file
 }
 
-// grokCredential also returns the selected login record, which has no slot when
-// GROK_AUTH supplies the session inline. strict applies to grokFileLogin.
-func grokCredential(s credentialSource, strict bool) (Credential, grokLogin, Failure) {
+// grokCredential also returns the stored session, nil for inline GROK_AUTH.
+func grokCredential(s credentialSource, strict bool) (Credential, *grokSession, Failure) {
 	if s.file != "" {
-		login, fail := grokFileLogin(s.file, "", strict)
-		if fail.Status != "" {
-			return Credential{}, grokLogin{}, fail
-		}
-		auth, fail := login.credential()
-		return auth, login, fail
+		return grokFileCredential(s.file, "", strict)
 	}
-	home := grok.EffectiveHomeDir(s.env, s.workDir)
+	home, path := GrokAuthPaths(s.env, s.workDir)
 	if home == "" {
-		return Credential{}, grokLogin{}, unsupportedAuth(reasonCredentialPath)
+		return Credential{}, nil, unsupportedAuth(reasonCredentialPath)
 	}
 	settings, fail := grokSettings(home)
 	if fail.Status != "" {
-		return Credential{}, grokLogin{}, fail
+		return Credential{}, nil, fail
 	}
 	options := table(settings, "grok_com_config")
 	endpoints := table(settings, "endpoints")
 	authConfig := table(settings, "auth")
 	if s.has("GROK_DEPLOYMENT_KEY") || setting(endpoints, "deployment_key") != "" ||
 		customEndpoint(textFrom(s.value("GROK_CLI_CHAT_PROXY_BASE_URL"), setting(endpoints, "cli_chat_proxy_base_url")), GrokBase) {
-		return Credential{}, grokLogin{}, unsupportedAuth(reasonCustomEndpoint)
+		return Credential{}, nil, unsupportedAuth(reasonCustomEndpoint)
 	}
 	if textFrom(s.value("GROK_MODELS_BASE_URL"), setting(endpoints, "models_base_url")) != "" ||
 		customEndpoint(textFrom(s.value("GROK_XAI_API_BASE_URL"), setting(endpoints, "xai_api_base_url")), "https://api.x.ai/v1") {
-		return Credential{}, grokLogin{}, nonSubscription("custom_model_endpoint")
+		return Credential{}, nil, nonSubscription("custom_model_endpoint")
 	}
 	if textFrom(s.value("GROK_AUTH_PROVIDER_COMMAND"), setting(authConfig, "auth_provider_command"), setting(options, "auth_provider_command")) != "" {
-		return Credential{}, grokLogin{}, unsupportedAuth(reasonCustomAuth)
+		return Credential{}, nil, unsupportedAuth(reasonCustomAuth)
 	}
 	oidc := table(options, "oidc")
 	issuer := textFrom(s.value("GROK_OIDC_ISSUER"), setting(oidc, "issuer"), grokIssuer)
 	if strings.TrimRight(issuer, "/") != grokIssuer {
-		return Credential{}, grokLogin{}, unsupportedAuth("enterprise_oidc")
+		return Credential{}, nil, unsupportedAuth("enterprise_oidc")
 	}
 	modelAuth := grokModelAuth(settings)
 	model := textFrom(s.model, setting(table(settings, "models"), "default"))
 	if mode := modelAuth[model]; mode != "" {
 		if mode == StatusNonSubscription {
-			return Credential{}, grokLogin{}, nonSubscription("model_api_key")
+			return Credential{}, nil, nonSubscription("model_api_key")
 		}
-		return Credential{}, grokLogin{}, unsupportedAuth("model_custom_auth")
+		return Credential{}, nil, unsupportedAuth("model_custom_auth")
 	}
 	client := textFrom(s.value("GROK_OIDC_CLIENT_ID"), setting(oidc, "client_id"))
-	var login grokLogin
-	var native *nativeCredential
-	if inline := s.value(grok.EnvAuth); inline != "" {
-		if json.Unmarshal([]byte(inline), &login.grokSession) != nil || client != "" && login.Client != client {
-			return Credential{}, grokLogin{}, unsupportedAuth(reasonCustomAuth)
-		}
-	} else {
-		// Follow a symlinked entry to the real store, so that every route to one
-		// login shares its renewal lock and the client replaces the store itself.
-		store := providerhome.ResolvePath(GrokAuthFile(s.env, s.workDir))
-		login, fail = grokFileLogin(store, client, strict)
-		native = s.native(filepath.Dir(store), grok.EnvAuthPath, store)
-	}
 	var auth Credential
-	if fail.Status == "" {
-		auth, fail = login.credential()
+	var stored *grokSession
+	if inline := s.value(grok.EnvAuth); inline != "" {
+		var data grokSession
+		if json.Unmarshal([]byte(inline), &data) != nil || client != "" && data.Client != client {
+			return Credential{}, nil, unsupportedAuth(reasonCustomAuth)
+		}
+		auth, fail = parseGrokSession(data)
+	} else {
+		// Renew the real store under its directory lock even through a symlink.
+		path = providerhome.ResolvePath(path)
+		auth, stored, fail = grokFileCredential(path, client, strict)
+		auth.native = s.native(filepath.Dir(path), grok.EnvAuthPath, path)
 	}
 	// The installed CLI uses an active session ahead of an API-key fallback.
 	if fail.Reason == reasonMissingCredential && s.has(grok.EnvAPIKey, grok.EnvCodeAPIKey) {
-		return Credential{}, grokLogin{}, nonSubscription(ReasonAPIKey)
+		return Credential{}, nil, nonSubscription(ReasonAPIKey)
 	}
-	auth.native, auth.ModelAuth = native, modelAuth
-	return auth, login, fail
+	auth.ModelAuth = modelAuth
+	return auth, stored, fail
 }
 
 func grokSettings(home string) (map[string]any, Failure) {
@@ -159,63 +134,70 @@ func grokModelAuth(settings map[string]any) map[string]string {
 	return modes
 }
 
-// grokFileLogin selects the first-party login for client, or the only one when
-// client is empty. Ordinary selection then skips mismatched slots; strict
-// selection counts them, so a second slot is always ambiguous.
-func grokFileLogin(path, client string, strict bool) (grokLogin, Failure) {
+func grokFileCredential(path, client string, strict bool) (Credential, *grokSession, Failure) {
 	raw, fail := credentialFile(path)
 	if fail.Status != "" {
-		return grokLogin{}, fail
+		return Credential{}, nil, fail
 	}
 	var entries map[string]json.RawMessage
 	if json.Unmarshal(raw, &entries) != nil || entries == nil {
-		return grokLogin{}, invalidCredentials()
+		return Credential{}, nil, invalidCredentials()
 	}
-	var found []grokLogin
+	var chosen grokSession
+	var matches int
+	var mismatched bool
 	for slot, entry := range entries {
 		issuer, id, ok := strings.Cut(slot, "::")
 		if !ok || issuer != grokIssuer || id == "" || client != "" && id != client {
 			continue
 		}
-		login := grokLogin{slot: slot, client: id}
-		if fail := decodeMember(entry, &login.grokSession); fail.Status != "" {
-			return grokLogin{}, fail
+		var session grokSession
+		if fail := decodeMember(entry, &session); fail.Status != "" {
+			return Credential{}, nil, fail
 		}
-		if strict || client != "" || !login.mismatched() {
-			found = append(found, login)
+		// Isolation counts even mismatched slots when checking ambiguity.
+		if session.Client != "" && session.Client != id || customEndpoint(session.Issuer, grokIssuer) {
+			if !strict && client == "" {
+				continue
+			}
+			mismatched = true
 		}
+		matches++
+		session.Client = id
+		chosen = session
 	}
 	switch {
-	case len(found) > 1:
-		return grokLogin{}, unsupportedAuth(reasonAmbiguousSlot)
-	case len(found) == 1 && found[0].mismatched():
-		return grokLogin{}, invalidCredentials()
-	case len(found) == 1:
-		return found[0], Failure{}
-	case client == "" && len(entries) > 0:
-		return grokLogin{}, unsupportedAuth(reasonCustomAuth)
-	default:
-		return grokLogin{}, missingCredentials()
+	case matches > 1:
+		return Credential{}, nil, unsupportedAuth(reasonAmbiguousSlot)
+	case matches == 0:
+		if client == "" && len(entries) > 0 {
+			return Credential{}, nil, unsupportedAuth(reasonCustomAuth)
+		}
+		return Credential{}, nil, missingCredentials()
+	case mismatched:
+		return Credential{}, nil, invalidCredentials()
 	}
+	auth, fail := parseGrokSession(chosen)
+	return auth, &chosen, fail
 }
 
-func (l grokSession) credential() (Credential, Failure) {
-	switch l.Mode {
+func parseGrokSession(data grokSession) (Credential, Failure) {
+	switch data.Mode {
 	case ReasonAPIKey, "apikey":
 		return Credential{}, nonSubscription(ReasonAPIKey)
 	case "oidc":
-		if customEndpoint(l.Issuer, grokIssuer) {
+		if customEndpoint(data.Issuer, grokIssuer) {
 			return Credential{}, unsupportedAuth("enterprise_oidc")
 		}
 	default:
 		return Credential{}, unsupportedAuth(reasonCustomAuth)
 	}
-	if l.Key == "" {
+	if data.Key == "" {
 		return Credential{}, invalidCredentials()
 	}
 	return Credential{
-		token: l.Key, expires: jsontime.OptionalTime(l.Expires), refreshable: l.Refresh != "",
-		Identity: localIdentity(agentGrok, GrokPrincipal(l.User, l.Principal, l.Team), ""),
+		token: data.Key, expires: jsontime.OptionalTime(data.Expires), refreshable: data.Refresh != "",
+		Identity: localIdentity(agentGrok, GrokPrincipal(data.User, data.Principal, data.Team), ""),
 	}, Failure{}
 }
 

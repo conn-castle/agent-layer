@@ -342,7 +342,8 @@ func inspectGrokLogin(cmd *exec.Cmd) grokLoginState {
 	}) {
 		return grokLoginState{}
 	}
-	return inspectGrokLoginFile(providerauth.GrokAuthFile(env, cmd.Dir))
+	_, path := providerauth.GrokAuthPaths(env, cmd.Dir)
+	return inspectGrokLoginFile(path)
 }
 
 func inspectGrokLoginFile(path string) grokLoginState {

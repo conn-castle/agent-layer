@@ -211,13 +211,11 @@ func TestMuseKeychainRunNative(t *testing.T) {
 
 	_, _, err = Credential{}.RunNative(t.Context(), agentMuse)
 	require.Error(t, err)
-	root := t.TempDir()
-	shell := Credential{native: &nativeCredential{dir: root, lockDir: root}}
-	raw, exitCode, err = shell.RunNative(t.Context(), "/bin/sh", "-c", "printf partial; exit 3")
+	raw, exitCode, err = auth.RunNative(t.Context(), "/bin/sh", "-c", "printf partial; exit 3")
 	require.NoError(t, err)
 	assert.Equal(t, 3, exitCode)
 	assert.Equal(t, "partial", string(raw))
-	raw, _, err = shell.RunNative(t.Context(), "/bin/sh", "-c", "printf partial; kill -TERM $$")
+	raw, _, err = auth.RunNative(t.Context(), "/bin/sh", "-c", "printf partial; kill -TERM $$")
 	require.Error(t, err)
 	assert.Empty(t, raw)
 }
@@ -239,39 +237,35 @@ func TestLoadMatchesLoginKeysExactly(t *testing.T) {
 }
 
 func TestGrokHomeSelection(t *testing.T) {
-	home, work := t.TempDir(), t.TempDir()
+	work := t.TempDir()
+	home, link := filepath.Join(work, "user"), filepath.Join(work, "link")
+	t.Setenv("HOME", home)
 	stored := filepath.Join(home, ".grok", authFilename)
 	writeFixture(t, stored, `{"https://auth.x.ai::client":{"key":"fixture-token","auth_mode":"oidc"}}`)
-	require.NoError(t, os.Mkdir(filepath.Join(home, "child"), 0o700))
-	link := filepath.Join(work, "link")
-	require.NoError(t, os.Symlink(filepath.Join(home, "child"), link))
-	require.NoError(t, os.Symlink(home, filepath.Join(work, "user")))
-	t.Setenv("HOME", home)
-	host := testCredentialHost(t, nil)
-	load := func(env string) (Credential, Failure) {
-		return host.load(t.Context(), Request{Agent: agentGrok, Project: &config.ProjectConfig{Root: work}, WorkDir: work, Env: []string{env}})
-	}
 	// The kernel resolves link/.. to home, while lexical cleaning would yield work.
-	selections := []string{"HOME=user", "HOME=" + link + "/..", "GROK_HOME=" + link + "/../.grok", "HOME= ", "UNRELATED="}
-	for _, env := range selections {
-		auth, fail := load(env)
-		assert.Empty(t, fail.Reason, env)
-		assert.Equal(t, fakeToken, auth.Token(), env)
-	}
-	// Settings must come from the same home as the login.
-	writeFixture(t, filepath.Join(home, ".grok", nativeConfig), "[endpoints]\ndeployment_key = 'fixture'\n")
-	for _, env := range selections {
-		_, fail := load(env)
-		assert.Equal(t, reasonCustomEndpoint, fail.Reason, env)
+	require.NoError(t, os.Symlink(filepath.Dir(stored), link))
+	req := Request{Agent: agentGrok, Project: &config.ProjectConfig{Root: work}, WorkDir: work}
+	for _, test := range []struct{ settings, token, reason string }{
+		{"", fakeToken, ""},
+		{"[endpoints]\ndeployment_key = 'fixture'\n", "", reasonCustomEndpoint},
+	} {
+		writeFixture(t, filepath.Join(home, ".grok", nativeConfig), test.settings)
+		for _, env := range []string{"HOME=user", "HOME=" + link + "/..", "GROK_HOME=" + link + "/../.grok", "HOME= ", "UNRELATED="} {
+			req.Env = []string{env}
+			auth, fail := Load(t.Context(), req)
+			assert.Equal(t, test.reason, fail.Reason, env)
+			assert.Equal(t, test.token, auth.Token(), env)
+		}
 	}
 
 	require.NoError(t, os.Symlink(stored, filepath.Join(home, "login.json")))
-	entry := GrokAuthFile([]string{"GROK_AUTH_PATH=link/../login.json"}, work)
+	_, entry := GrokAuthPaths([]string{"GROK_AUTH_PATH=link/../login.json"}, work)
 	info, err := os.Lstat(entry)
 	require.NoError(t, err)
 	assert.Equal(t, os.ModeSymlink, info.Mode().Type(), entry)
 	t.Setenv("HOME", "")
-	assert.Empty(t, GrokAuthFile([]string{"HOME= "}, work))
+	_, entry = GrokAuthPaths([]string{"HOME= "}, work)
+	assert.Empty(t, entry)
 }
 
 type syntheticSecretItem struct {

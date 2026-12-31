@@ -48,18 +48,18 @@ type antigravityLogin struct {
 
 // antigravityCredential also returns the selected login record and the name of
 // the native file it was read from, empty for a keyring login.
-func antigravityCredential(ctx context.Context, s credentialSource) (Credential, antigravityLogin, string, Failure) {
+func antigravityCredential(ctx context.Context, s credentialSource) (Credential, *antigravityLogin, string, Failure) {
 	var useCredits *bool
 	canRenew := true
 	path := s.file
 	if path == "" {
 		if s.has("CLOUD_CODE_PA_ENDPOINT", "CLOUD_CODE_PA_BASE_URL") {
-			return Credential{}, antigravityLogin{}, "", unsupportedAuth(reasonCustomEndpoint)
+			return Credential{}, nil, "", unsupportedAuth(reasonCustomEndpoint)
 		}
 		profile := filepath.Join(s.root, ".agy", agyProfileDirectory)
 		var rawSettings map[string]any
 		if fail := settingsFile(filepath.Join(profile, "settings.json"), &rawSettings); fail.Status != "" {
-			return Credential{}, antigravityLogin{}, "", fail
+			return Credential{}, nil, "", fail
 		}
 		if _, diskFail := decodeAntigravitySettings(rawSettings); diskFail.Status != "" {
 			canRenew = false
@@ -67,7 +67,7 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 		rawSettings = mergeSettings(rawSettings, s.config)
 		settings, fail := decodeAntigravitySettings(rawSettings)
 		if fail.Status != "" {
-			return Credential{}, antigravityLogin{}, "", fail
+			return Credential{}, nil, "", fail
 		}
 		path = filepath.Join(profile, "antigravity-oauth-token-unified")
 		useCredits = settings.UseCredits
@@ -82,33 +82,33 @@ func antigravityCredential(ctx context.Context, s credentialSource) (Credential,
 		name = ""
 		raw, fail = readAntigravityKeyring(ctx, runtime.GOOS, s.host.antigravityKeyring)
 		if ctx.Err() != nil {
-			return Credential{}, antigravityLogin{}, "", contextFailure(ctx)
+			return Credential{}, nil, "", contextFailure(ctx)
 		}
 		// One keyring login serves every HOME of this user.
 		lockDir = existingDirOrFallback(s.host.osUserHome(), s.home("", ""))
 	}
 	if fail.Status != "" {
-		return Credential{}, antigravityLogin{}, "", fail
+		return Credential{}, nil, "", fail
 	}
-	var login antigravityLogin
-	if fail := decodeMember(raw, &login); fail.Status != "" {
-		return Credential{}, antigravityLogin{}, "", fail
+	var data antigravityLogin
+	if fail := decodeMember(raw, &data); fail.Status != "" {
+		return Credential{}, nil, "", fail
 	}
-	if login.Method != agyAuthMethodConsumer {
-		return Credential{}, antigravityLogin{}, "", unsupportedAuth(reasonCustomAuth)
+	if data.Method != agyAuthMethodConsumer {
+		return Credential{}, nil, "", unsupportedAuth(reasonCustomAuth)
 	}
-	if login.Token.Access == "" {
-		return Credential{}, antigravityLogin{}, "", invalidCredentials()
+	if data.Token.Access == "" {
+		return Credential{}, nil, "", invalidCredentials()
 	}
 	var native *nativeCredential
 	if canRenew {
 		native = s.native(lockDir, "", "")
 	}
 	return Credential{
-		token: login.Token.Access, expires: jsontime.OptionalTime(login.Token.Expires), refreshable: login.Token.Refresh != "",
-		Identity: localIdentity(agentAntigravity, login.Email, ""), UseCredits: useCredits,
+		token: data.Token.Access, expires: jsontime.OptionalTime(data.Token.Expires), refreshable: data.Token.Refresh != "",
+		Identity: localIdentity(agentAntigravity, data.Email, ""), UseCredits: useCredits,
 		native: native,
-	}, login, name, Failure{}
+	}, &data, name, Failure{}
 }
 
 type antigravitySettings struct {
@@ -197,25 +197,43 @@ type museLogin struct {
 	Email   string `json:"user_email"`
 }
 
-func parseMuseLogin(raw []byte) (museLogin, Failure) {
-	var login museLogin
-	fail := decodeMember(raw, &login, "providers", "meta")
-	return login, fail
+func readMuseLogin(file string, isolated bool) (museLogin, Failure) {
+	raw, fail := credentialFile(file)
+	if fail.Status != "" {
+		return museLogin{}, fail
+	}
+	var record map[string]json.RawMessage
+	if json.Unmarshal(raw, &record) != nil || record == nil {
+		return museLogin{}, invalidCredentials()
+	}
+	if version := record["schema_version"]; isolated && !rawJSONAbsent(version) {
+		var v int
+		if json.Unmarshal(version, &v) != nil {
+			return museLogin{}, invalidCredentials()
+		}
+		if v != 0 && v != 1 {
+			return museLogin{}, unsupportedAuth(reasonCustomAuth)
+		}
+	}
+	if rawJSONAbsent(record["providers"]) {
+		return museLogin{}, missingCredentials()
+	}
+	var meta museLogin
+	fail = decodeMember(record["providers"], &meta, "meta")
+	return meta, fail
 }
 
-// checkSubscription rejects anything but an OAuth login to Meta's own endpoint.
-func (l museLogin) checkSubscription() Failure {
-	switch {
-	case l.Mechanism == "oauth":
-		if customEndpoint(l.Base, MuseBase) && customEndpoint(l.Base, MuseBase+"/v1") {
-			return unsupportedAuth(reasonCustomEndpoint)
+func (meta museLogin) checkSubscription() Failure {
+	if meta.Mechanism != "oauth" {
+		if meta.Mechanism == ReasonAPIKey || meta.Key != "" {
+			return nonSubscription(ReasonAPIKey)
 		}
-		return Failure{}
-	case l.Mechanism == ReasonAPIKey || l.Key != "":
-		return nonSubscription(ReasonAPIKey)
-	default:
 		return missingCredentials()
 	}
+	if customEndpoint(meta.Base, MuseBase) && customEndpoint(meta.Base, MuseBase+"/v1") {
+		return unsupportedAuth(reasonCustomEndpoint)
+	}
+	return Failure{}
 }
 
 func museCredential(s credentialSource) (Credential, Failure) {
@@ -223,25 +241,21 @@ func museCredential(s credentialSource) (Credential, Failure) {
 	if fail.Status != "" {
 		return Credential{}, fail
 	}
-	raw, fail := credentialFile(path)
+	meta, fail := readMuseLogin(path, false)
 	if fail.Status != "" {
 		return Credential{}, fail
 	}
-	login, fail := parseMuseLogin(raw)
-	if fail.Status != "" {
-		return Credential{}, fail
-	}
-	useKeychain := login.Storage == credentialStoreKeychain
+	useKeychain := meta.Storage == credentialStoreKeychain
 	if useKeychain && !allowKeychain {
 		return Credential{}, unsupportedAuth(keyringUnavailable)
 	}
-	if fail := login.checkSubscription(); fail.Status != "" {
+	if fail := meta.checkSubscription(); fail.Status != "" {
 		return Credential{}, fail
 	}
-	if !useKeychain && login.Access == "" {
+	if !useKeychain && meta.Access == "" {
 		return Credential{}, invalidCredentials()
 	}
-	auth := Credential{Identity: localIdentity(agentMuse, login.Email, "")}
+	auth := Credential{Identity: localIdentity(agentMuse, meta.Email, "")}
 	xdg := filepath.Dir(filepath.Dir(path))
 	// Native Muse calls must neither update the client nor start a sign-in.
 	s.env = clients.SetUniqueEnv(s.env, "MUSE_NO_AUTO_UPDATE", "1")
@@ -255,10 +269,10 @@ func museCredential(s credentialSource) (Credential, Failure) {
 		return auth, Failure{}
 	}
 	auth.native = s.native(filepath.Dir(path), "XDG_CONFIG_HOME", xdg)
-	auth.token, auth.refreshable = login.Access, login.Refresh != ""
-	auth.expires = jsontime.OptionalTime(login.Expires)
+	auth.token, auth.refreshable = meta.Access, meta.Refresh != ""
+	auth.expires = jsontime.OptionalTime(meta.Expires)
 	if auth.expires == nil {
-		auth.expires = jwtExpiry(login.Access)
+		auth.expires = jwtExpiry(meta.Access)
 	}
 	return auth, Failure{}
 }
