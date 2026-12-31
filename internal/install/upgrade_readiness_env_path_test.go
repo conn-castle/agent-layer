@@ -109,15 +109,42 @@ func TestReadAgentLayerEnvForReadiness_Branches(t *testing.T) {
 }
 
 func TestReadinessEnvHelpers_Branches(t *testing.T) {
-	sys := newFaultSystem(RealSystem{})
-	if lookupEnvFunc(nil) != nil {
-		t.Fatal("expected nil lookup function for nil system")
+	if _, ok := readinessEnvValue("AL_REPO_ROOT", map[string]string{}, "", RealSystem{}); ok {
+		t.Fatal("expected built-in AL_REPO_ROOT lookup to fail when repo root is empty")
 	}
+	if value, ok := readinessEnvValue("AL_REPO_ROOT", map[string]string{}, "/repo", RealSystem{}); !ok || value != "/repo" {
+		t.Fatalf("expected built-in AL_REPO_ROOT value, got value=%q ok=%v", value, ok)
+	}
+
+	processValue := "from-process"
+	sys := newFaultSystem(RealSystem{})
+	sys.lookupEnvs["AL_TOKEN"] = &processValue
+	if value, ok := readinessEnvValue("AL_TOKEN", map[string]string{"AL_TOKEN": "from-file"}, "/repo", sys); !ok || value != "from-process" {
+		t.Fatalf("expected process env precedence, got value=%q ok=%v", value, ok)
+	}
+
+	emptyProcess := ""
+	sys.lookupEnvs["AL_FALLBACK"] = &emptyProcess
+	if value, ok := readinessEnvValue("AL_FALLBACK", map[string]string{"AL_FALLBACK": "from-file"}, "/repo", sys); !ok || value != "from-file" {
+		t.Fatalf("expected fallback to file env, got value=%q ok=%v", value, ok)
+	}
+	if _, ok := readinessEnvValue("AL_MISSING", map[string]string{"AL_MISSING": ""}, "/repo", sys); ok {
+		t.Fatal("expected missing readiness env value when both sources are empty")
+	}
+
 	if _, ok := processEnvValue(nil, "AL_TOKEN"); ok {
 		t.Fatal("expected processEnvValue to return missing for nil system")
 	}
 	if _, ok := processEnvValue(sys, "AL_UNKNOWN"); ok {
 		t.Fatal("expected processEnvValue to return missing for unset key")
+	}
+
+	subst := readinessSubstitutionEnv("${AL_REPO_ROOT}/${AL_TOKEN}/${AL_MISSING}", map[string]string{"AL_MISSING": ""}, "/repo", sys)
+	if subst["AL_REPO_ROOT"] != "/repo" || subst["AL_TOKEN"] != "from-process" {
+		t.Fatalf("unexpected substitution env values: %#v", subst)
+	}
+	if _, ok := subst["AL_MISSING"]; ok {
+		t.Fatalf("did not expect unresolved env var in substitution map: %#v", subst)
 	}
 }
 

@@ -186,26 +186,6 @@ func TestPlaceholderEnvPrefersNonEmptyProcessValues(t *testing.T) {
 	}
 }
 
-func TestResolvePlaceholderEnv(t *testing.T) {
-	proc := map[string]string{"AL_TOKEN": "from-process", "AL_FALLBACK": ""}
-	lookup := func(key string) (string, bool) { v, ok := proc[key]; return v, ok }
-	dotenv := map[string]string{"AL_TOKEN": "from-file", "AL_FALLBACK": "from-file", "AL_MISSING": ""}
-
-	if _, ok := ResolvePlaceholderValue(BuiltinRepoRootEnvVar, dotenv, "", lookup); ok {
-		t.Fatal("expected empty repoRoot to leave AL_REPO_ROOT unresolved")
-	}
-	resolved := ResolvePlaceholderEnv([]string{BuiltinRepoRootEnvVar, "AL_TOKEN", "AL_FALLBACK", "AL_MISSING"}, dotenv, "/repo", lookup)
-	want := map[string]string{BuiltinRepoRootEnvVar: "/repo", "AL_TOKEN": "from-process", "AL_FALLBACK": "from-file"}
-	if len(resolved) != len(want) {
-		t.Fatalf("resolved = %#v, want %#v", resolved, want)
-	}
-	for k, v := range want {
-		if resolved[k] != v {
-			t.Fatalf("resolved[%q] = %q, want %q", k, resolved[k], v)
-		}
-	}
-}
-
 func TestLoadConfigStdioWithDottedHeaders(t *testing.T) {
 	// Regression: configs with dotted-key headers (headers.Foo = "bar") on
 	// stdio servers must load successfully. Validate() strips the headers

@@ -93,20 +93,3 @@ func TestLoadEnvMissingKey(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
-
-func TestParseEnvFiltersToAgentLayerPrefix(t *testing.T) {
-	env, err := ParseEnv([]byte("AL_KEEP=1\nOTHER=2\nAL_EMPTY=\n"))
-	if err != nil {
-		t.Fatalf("ParseEnv error: %v", err)
-	}
-	if env["AL_KEEP"] != "1" || env["AL_EMPTY"] != "" || len(env) != 2 {
-		t.Fatalf("unexpected filtered env: %#v", env)
-	}
-	if _, ok := env["OTHER"]; ok {
-		t.Fatalf("expected OTHER to be filtered out: %#v", env)
-	}
-	empty, err := ParseEnv(nil)
-	if err != nil || empty == nil || len(empty) != 0 {
-		t.Fatalf("ParseEnv(nil) = (%#v, %v), want empty non-nil map", empty, err)
-	}
-}

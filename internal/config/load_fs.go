@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/envfile"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -159,11 +160,11 @@ func LoadEnvFS(fsys fs.FS, root string, path string) (map[string]string, error) 
 		return nil, fmt.Errorf(messages.ConfigFailedReadEnvFileFmt, path, err)
 	}
 
-	env, err := ParseEnv(data)
+	env, err := envfile.Parse(string(data))
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigInvalidEnvFileFmt, path, err)
 	}
-	return env, nil
+	return FilterAgentLayerEnv(env), nil
 }
 
 // LoadSkillsFS reads .agent-layer/skills from fsys.

@@ -254,16 +254,6 @@ func TestParseConfigLenient_InvalidTOMLSyntax(t *testing.T) {
 	}
 }
 
-func TestDecodeConfigStrict(t *testing.T) {
-	cfg, err := DecodeConfigStrict([]byte("[approvals]\nmode = \"all\"\n"))
-	require.NoError(t, err)
-	require.Equal(t, ApprovalModeAll, cfg.Approvals.Mode)
-
-	_, err = DecodeConfigStrict([]byte("unknown = true\n"))
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "strict mode")
-}
-
 func TestLoadConfigLenient(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "config.toml")

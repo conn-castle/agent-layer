@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/envref"
+	"github.com/conn-castle/agent-layer/internal/envfile"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
@@ -107,16 +107,15 @@ func buildUpgradeReadinessChecks(project readinessProject) ([]UpgradeReadinessCh
 	}
 
 	checks := make([]UpgradeReadinessCheck, 0, 9)
-	cfg, strictErr := config.DecodeConfigStrict(configBytes)
-	if strictErr != nil {
-		var parseErr error
-		cfg, parseErr = config.ParseConfigLenient(configBytes, configRelPath)
-		if parseErr != nil {
-			checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErr.Error()}))
-			sortReadinessChecks(checks)
-			return checks, nil
-		}
+	if _, strictErr := config.DecodeConfig(configBytes, true); strictErr != nil {
 		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{strictErr.Error()}))
+	}
+
+	cfg, parseErr := config.DecodeConfig(configBytes, false)
+	if parseErr != nil {
+		checks = append(checks, *newReadinessCheck(readinessCheckUnrecognizedConfigKeys, []string{parseErr.Error()}))
+		sortReadinessChecks(checks)
+		return checks, nil
 	}
 
 	if validateErr := cfg.Validate(configRelPath); validateErr != nil {
@@ -175,22 +174,21 @@ func readAgentLayerEnvForReadiness(project readinessProject) (map[string]string,
 		}
 		return nil, readinessErr("read", envPath, err)
 	}
-	parsed, parseErr := config.ParseEnv(data)
+	parsed, parseErr := envfile.Parse(string(data))
 	if parseErr != nil {
 		return nil, readinessErr("parse", envPath, parseErr)
 	}
-	return parsed, nil
+	return config.FilterAgentLayerEnv(parsed), nil
 }
 
 func detectUnresolvedConfigPlaceholders(cfg *config.Config, env map[string]string, repoRoot string, sys readinessSystem) *UpgradeReadinessCheck {
-	lookup := lookupEnvFunc(sys)
 	details := make([]string, 0)
 	for i, server := range cfg.MCP.Servers {
 		if server.Enabled == nil || !*server.Enabled {
 			continue
 		}
 		for _, name := range config.RequiredEnvVarsForMCPServer(server) {
-			if _, ok := config.ResolvePlaceholderValue(name, env, repoRoot, lookup); ok {
+			if _, ok := readinessEnvValue(name, env, repoRoot, sys); ok {
 				continue
 			}
 			details = append(details, fmt.Sprintf("mcp.servers[%d] id=%q missing ${%s}", i, server.ID, name))
@@ -263,7 +261,7 @@ func checkPathExpansionValue(project readinessProject, env map[string]string, se
 	if !config.ShouldExpandPath(rawValue) {
 		return "", nil
 	}
-	substEnv := config.ResolvePlaceholderEnv(config.ExtractEnvVarNames(rawValue), env, project.root, lookupEnvFunc(project.sys))
+	substEnv := readinessSubstitutionEnv(rawValue, env, project.root, project.sys)
 	resolved, err := config.SubstituteEnvVars(rawValue, substEnv)
 	if err != nil {
 		return fmt.Sprintf("mcp.servers[%d] id=%q %s has unresolved path placeholder: %v", serverIndex, serverID, field, err), nil
@@ -289,26 +287,48 @@ func checkPathExpansionValue(project readinessProject, env map[string]string, se
 }
 
 func requiredAgentLayerEnvVarsForEnabledServers(cfg *config.Config) []string {
-	enabled := make([]config.MCPServer, 0, len(cfg.MCP.Servers))
+	seen := make(map[string]struct{})
 	for _, server := range cfg.MCP.Servers {
-		if server.Enabled != nil && *server.Enabled {
-			enabled = append(enabled, server)
+		if server.Enabled == nil || !*server.Enabled {
+			continue
+		}
+		for _, key := range config.RequiredEnvVarsForMCPServer(server) {
+			if strings.HasPrefix(key, "AL_") {
+				seen[key] = struct{}{}
+			}
 		}
 	}
-	var required []string
-	for _, key := range config.RequiredEnvVarsForMCPServers(enabled) {
-		if envref.IsAgentLayerName(key) {
-			required = append(required, key)
-		}
-	}
-	return required
+	return slices.Sorted(maps.Keys(seen))
 }
 
-func lookupEnvFunc(sys readinessSystem) func(string) (string, bool) {
-	if sys == nil {
-		return nil
+func readinessSubstitutionEnv(raw string, env map[string]string, repoRoot string, sys readinessSystem) map[string]string {
+	names := config.ExtractEnvVarNames(raw)
+	if len(names) == 0 {
+		return map[string]string{}
 	}
-	return sys.LookupEnv
+	out := make(map[string]string, len(names))
+	for _, name := range names {
+		if value, ok := readinessEnvValue(name, env, repoRoot, sys); ok {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+func readinessEnvValue(name string, env map[string]string, repoRoot string, sys readinessSystem) (string, bool) {
+	if config.IsBuiltInEnvVar(name) {
+		if repoRoot == "" {
+			return "", false
+		}
+		return repoRoot, true
+	}
+	if value, ok := processEnvValue(sys, name); ok && value != "" {
+		return value, true
+	}
+	if value, ok := env[name]; ok && value != "" {
+		return value, true
+	}
+	return "", false
 }
 
 func processEnvValue(sys readinessSystem, key string) (string, bool) {
