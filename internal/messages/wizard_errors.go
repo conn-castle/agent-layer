@@ -17,7 +17,7 @@ const (
 	WizardPatchConfigFailedFmt            = "failed to patch config: %w"
 	WizardBackupEnvFailedFmt              = "failed to backup .env: %w"
 	WizardWriteConfigFailedFmt            = "failed to write config: %w"
-	WizardLinkedConfigFmt                 = "cannot write %s because it is a symbolic link; no wizard changes were written. Replace the link with a regular file and rerun 'al wizard', or make the previewed config changes in the link target and run 'al sync'"
+	WizardLinkedConfigFmt                 = "cannot write %s because it is a symbolic link; no wizard changes were written. Make the previewed config changes in the link target, or replace the link with a regular file, then rerun 'al wizard'"
 	WizardDanglingConfigFmt               = "%s is a symbolic link whose target does not exist; no wizard changes were written. Restore the target or replace the link with a regular file, then rerun 'al wizard'"
 	WizardWriteEnvFailedFmt               = "failed to write .env: %w"
 	WizardWriteEnvRollbackConfigFailedFmt = "failed to write .env: %v (also failed to rollback config: %w)"

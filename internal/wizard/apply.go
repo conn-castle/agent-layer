@@ -90,11 +90,7 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 		return err
 	}
 	// Prepare and validate the complete config before creating backups or writing.
-	newConfig, err := PatchConfig(string(rawConfig), c)
-	if err != nil {
-		return fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
-	}
-	newConfig, err = config.MigrateInstructionOrderFS(os.DirFS(root), root, newConfig)
+	newConfig, err := proposedConfig(root, string(rawConfig), c)
 	if err != nil {
 		return fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
 	}
@@ -160,6 +156,15 @@ func (r *runner) writeConfigEnv(root, configPath, envPath string, c *Choices) er
 	}
 
 	return nil
+}
+
+// proposedConfig returns the complete config edit, so previews show what is written.
+func proposedConfig(root, raw string, c *Choices) (string, error) {
+	next, err := PatchConfig(raw, c)
+	if err != nil {
+		return "", err
+	}
+	return config.MigrateInstructionOrderFS(os.DirFS(root), root, next)
 }
 
 // Check only changed configs, before backup. Atomic replacement would unlink a symlink.

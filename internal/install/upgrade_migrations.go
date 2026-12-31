@@ -20,7 +20,6 @@ import (
 	tomlv2 "github.com/pelletier/go-toml/v2"
 
 	"github.com/conn-castle/agent-layer/internal/config"
-	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/skillmigration"
@@ -154,19 +153,15 @@ func (inst *installer) prepareUpgradeMigrations() error {
 	if err != nil {
 		return err
 	}
-	if len(plan.configMigrations) > 0 {
-		if err := inst.checkLinkedConfig(plan.executable); err != nil {
-			return err
-		}
-	}
 	inst.migrations = &plan
 	return nil
 }
 
-// Check before snapshot creation. Use the migration reader for missing targets
-// and TOML decoding, but never return replacement bytes.
+// checkLinkedConfig refuses config migrations that would replace a symlink or
+// skip a dangling one. It runs during planning, so upgrade plan reports the same
+// blocker as upgrade. It decodes with the migration reader but never writes.
 func (inst *installer) checkLinkedConfig(ops []upgradeMigrationOperation) error {
-	path := filepath.Join(inst.root, upgradeMigrationConfigPath)
+	path := filepath.Join(inst.root, filepath.FromSlash(upgradeMigrationConfigPath))
 	info, err := inst.sys.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -176,6 +171,9 @@ func (inst *installer) checkLinkedConfig(ops []upgradeMigrationOperation) error 
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
 		return nil
+	}
+	if _, err := inst.sys.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf(messages.InstallMigrationDanglingConfigFmt, upgradeMigrationConfigPath)
 	}
 	_, err = inst.editMigrationConfig(func(_ *tomlpatch.Editor, cfg map[string]any) ([]byte, error) {
 		var edits []string
@@ -338,6 +336,11 @@ func (inst *installer) planUpgradeMigrations() (migrationPlan, error) {
 	plan.report.Entries = entries
 	plan.rollbackTargets = uniqueNormalizedPaths(rollbackTargets)
 	plan.configMigrations = configMigrations
+	if len(configMigrations) > 0 {
+		if err := inst.checkLinkedConfig(plan.executable); err != nil {
+			return migrationPlan{}, err
+		}
+	}
 	return plan, nil
 }
 
@@ -750,13 +753,9 @@ func (inst *installer) editMigrationConfig(edit func(*tomlpatch.Editor, map[stri
 	if crlf {
 		encoded = []byte(strings.ReplaceAll(string(encoded), "\n", "\r\n"))
 	}
-	// The config may have changed since preflight, e.g. during a prompt.
-	info, err := inst.sys.Lstat(cfgPath)
+	info, err := inst.sys.Stat(cfgPath)
 	if err != nil {
 		return false, fmt.Errorf(messages.InstallFailedStatFmt, cfgPath, err)
-	}
-	if err := fsutil.RequireRegularFile(info, cfgPath); err != nil {
-		return false, err
 	}
 	if writeErr := inst.sys.WriteFileAtomic(cfgPath, encoded, info.Mode().Perm()); writeErr != nil {
 		return false, fmt.Errorf(messages.InstallFailedWriteFmt, cfgPath, writeErr)

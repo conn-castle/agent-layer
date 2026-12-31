@@ -357,18 +357,31 @@ func TestUpgradeRefusesToMigrateLinkedConfig(t *testing.T) {
 	root := seedRepoForTest(t, "1.13.1")
 	link := filepath.Join(root, ".agent-layer", "config.toml")
 	target := filepath.Join(root, "real.toml")
-	require.NoError(t, os.Rename(link, target))
+	template := readTestFile(t, link)
+	require.NoError(t, os.Remove(link))
 	require.NoError(t, os.Symlink("../real.toml", link))
-	before := readTestFile(t, target)
+	overrideMigrationForTest(t, "1.14.0", "1.0.0", `{"id":"a","kind":"config_set_default","rationale":"r","key":"agents.grok.local_config_dir","value":true},
+		{"id":"b","kind":"config_rename_key","rationale":"r","from":"old.name","to":"new.name"},
+		{"id":"c","kind":"config_delete_key","rationale":"r","key":"old.gone"}`)
 	opts := Options{System: RealSystem{}, Overwrite: true, Prompter: autoApprovePrompter(), PinVersion: "1.14.0"}
-	err := Run(root, opts)
-	require.ErrorContains(t, err, "symbolic link")
-	require.ErrorContains(t, err, "set agents.grok.local_config_dir (default: true)")
+	refuse := func(wants ...string) {
+		t.Helper()
+		_, planErr := BuildUpgradePlan(root, UpgradePlanOptions{System: RealSystem{}, TargetPinVersion: "1.14.0"})
+		for _, err := range []error{planErr, Run(root, opts)} {
+			for _, want := range wants {
+				require.ErrorContains(t, err, want)
+			}
+		}
+		requireAbsent(t, filepath.Join(root, upgradeSnapshotDirRelPath))
+	}
+	refuse("target does not exist")
+	before := template + "\n[old]\nname = 1\ngone = 2\n"
+	writeTestFile(t, target, before)
+	refuse("symbolic link", "set agents.grok.local_config_dir (default: true)", "rename old.name to new.name", "remove old.gone")
 	assertFileContent(t, target, before)
-	requireAbsent(t, filepath.Join(root, upgradeSnapshotDirRelPath))
 
 	// Following the printed step lets the upgrade finish with the link intact.
-	edited := strings.Replace(before, "[agents.grok]\n", "[agents.grok]\nlocal_config_dir = true\n", 1)
+	edited := strings.Replace(template, "[agents.grok]\n", "[agents.grok]\nlocal_config_dir = true\n", 1)
 	writeTestFile(t, target, edited)
 	require.NoError(t, Run(root, opts))
 	assertFileContent(t, target, edited)

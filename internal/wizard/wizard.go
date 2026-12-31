@@ -936,7 +936,7 @@ func (r *runner) confirmAndApply(ctx context.Context, root, configPath, envPath 
 	if err != nil {
 		return err
 	}
-	nextConfig, err := PatchConfig(string(currentConfig), choices)
+	nextConfig, err := proposedConfig(root, string(currentConfig), choices)
 	if err != nil {
 		return fmt.Errorf(messages.WizardPatchConfigFailedFmt, err)
 	}
