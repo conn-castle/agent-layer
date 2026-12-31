@@ -1349,7 +1349,7 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 		}
 	}
 
-	proj, err := config.LoadProjectConfig(repo)
+	proj, err := config.LoadProjectConfigForWorkspace(repo, repo)
 	mustNoErr(t, err)
 	codexHome := t.TempDir()
 	execute := func(name, script string, apiKey bool) (*dispatchRun, error) {

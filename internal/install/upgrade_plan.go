@@ -354,7 +354,7 @@ func (inst *installer) templateOrigins(effects migrationPathEffects, templatePat
 		renamed := false
 		for i := len(effects.ops) - 1; i >= 0 && originPath != ""; i-- {
 			op := effects.ops[i]
-			if isRenameMigrationKind(op.Kind) {
+			if op.Kind == upgradeMigrationKindRenameFile {
 				from, to := migrationRelPath(op.From), migrationRelPath(op.To)
 				if from == to {
 					continue

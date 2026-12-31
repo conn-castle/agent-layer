@@ -158,9 +158,6 @@ func (c *ConversionSource) open(ctx context.Context, runner *gitrepo.Runner, wor
 	return nil
 }
 
-// Commit is the resolved catalog commit every conversion imports.
-func (c *ConversionSource) Commit() string { return c.resolution.Commit }
-
 // Close removes the temporary Git workspace.
 func (c *ConversionSource) Close() {
 	if c.cleanup != nil {

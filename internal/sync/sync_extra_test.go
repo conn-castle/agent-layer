@@ -333,7 +333,7 @@ func loadSyncFixtureProject(t *testing.T) (string, *config.ProjectConfig) {
 	}
 	writeTemplateToFixtureSource(t, root, "claude-statusline.sh", filepath.Join(".agent-layer", "claude-statusline.sh"), 0o755)
 	writeTemplateToFixtureSource(t, root, "codex-statusline.toml", filepath.Join(".agent-layer", "codex-statusline.toml"), 0o644)
-	project, err := config.LoadProjectConfig(root)
+	project, err := config.LoadProjectConfigForWorkspace(root, root)
 	if err != nil {
 		t.Fatalf("load project: %v", err)
 	}

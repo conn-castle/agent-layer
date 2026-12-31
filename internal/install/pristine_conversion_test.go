@@ -233,7 +233,7 @@ func writeFakeImport(t *testing.T, root string, item PristineConversion) {
 	}
 	require.NoError(t, err)
 	lock.Upsert(entry)
-	require.NoError(t, lock.Save(lockPath))
+	testutil.WriteLock(t, lockPath, lock)
 }
 
 // fakeImportHash is the locked tree hash of the imported content, as the

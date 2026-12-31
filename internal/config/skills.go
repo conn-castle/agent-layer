@@ -19,7 +19,7 @@ type skillDirEntry struct {
 	mode  os.FileMode
 }
 
-type skillReadDir func(dir string) ([]skillDirEntry, error)
+type skillReadDir func(dir string) ([]os.DirEntry, error)
 
 type skillReadTree func(dir string) (skilltree.Tree, error)
 
@@ -35,29 +35,31 @@ type skillSource struct {
 // Directories without a supported skill file also fail loudly.
 func LoadSkills(dir string) ([]Skill, error) {
 	return loadSkills(dir,
-		func(path string) ([]skillDirEntry, error) {
-			entries, err := os.ReadDir(path)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]skillDirEntry, 0, len(entries))
-			for _, entry := range entries {
-				info, err := entry.Info()
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, skillDirEntry{name: entry.Name(), isDir: entry.IsDir(), mode: info.Mode()})
-			}
-			return out, nil
-		},
+		os.ReadDir,
 		func(path string) (skilltree.Tree, error) {
 			return skilltree.Read(skilltree.OSFS{}, path)
 		},
 	)
 }
 
-func loadSkills(dir string, readDir skillReadDir, readTree skillReadTree) ([]Skill, error) {
+func readSkillDirEntries(dir string, readDir skillReadDir) ([]skillDirEntry, error) {
 	entries, err := readDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]skillDirEntry, 0, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, skillDirEntry{name: entry.Name(), isDir: entry.IsDir(), mode: info.Mode()})
+	}
+	return out, nil
+}
+
+func loadSkills(dir string, readDir skillReadDir, readTree skillReadTree) ([]Skill, error) {
+	entries, err := readSkillDirEntries(dir, readDir)
 	if err != nil {
 		return nil, fmt.Errorf(messages.ConfigMissingSkillsDirFmt, dir, err)
 	}

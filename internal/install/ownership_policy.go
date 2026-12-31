@@ -70,19 +70,6 @@ type memoryPolicyPayload struct {
 	ManagedSectionHash string `json:"managed_section_hash"`
 }
 
-type ownershipComparableError struct {
-	reasonCode string
-	err        error
-}
-
-func (e ownershipComparableError) Error() string {
-	return e.err.Error()
-}
-
-func (e ownershipComparableError) Unwrap() error {
-	return e.err
-}
-
 func memoryOwnershipPolicyForPath(relPath string) string {
 	if relPath == roadmapPath {
 		return ownershipPolicyMemoryRoadmap
@@ -137,9 +124,9 @@ func ownershipComparableForPolicy(policyID string, content []byte) (ownershipCom
 	}
 
 	if marker, ok := memorySectionMarker(policyID); ok {
-		section, reasonCode, err := managedMarkerSection(string(content), marker)
+		section, _, err := managedMarkerSection(string(content), marker)
 		if err != nil {
-			return ownershipComparable{}, ownershipComparableError{reasonCode: reasonCode, err: err}
+			return ownershipComparable{}, err
 		}
 		out.ManagedHash = hashOwnershipString(section)
 	}
@@ -157,35 +144,14 @@ func memorySectionMarker(policyID string) (string, bool) {
 	}
 }
 
+// ownershipPolicyPayload returns nil for policies without a managed section:
+// the manifest entry's full hash is the only check they need.
 func ownershipPolicyPayload(comp ownershipComparable) (json.RawMessage, error) {
-	switch comp.PolicyID {
-	case ownershipPolicyMemoryEntries:
-		payload := memoryPolicyPayload{
-			Marker:             ownershipMarkerEntriesStart,
-			ManagedSectionHash: comp.ManagedHash,
-		}
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		return data, nil
-	case ownershipPolicyMemoryRoadmap:
-		payload := memoryPolicyPayload{
-			Marker:             ownershipMarkerPhasesStart,
-			ManagedSectionHash: comp.ManagedHash,
-		}
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		return data, nil
-	case ownershipPolicyCatalogSkills:
-		// Catalog skills carry no payload; the manifest entry's full hash is the
-		// only check needed (the wizard fully owns add/remove decisions).
-		return nil, nil
-	default:
+	marker, ok := memorySectionMarker(comp.PolicyID)
+	if !ok {
 		return nil, nil
 	}
+	return json.Marshal(memoryPolicyPayload{Marker: marker, ManagedSectionHash: comp.ManagedHash})
 }
 
 func comparableKey(comp ownershipComparable) string {

@@ -349,9 +349,7 @@ func TestPullFailsASkillWhoseRecordedBaseNoLongerMatches(t *testing.T) {
 	entry, _ := lock.Entry("alpha")
 	entry.TreeHash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	lock.Upsert(entry)
-	if err := lock.Save(proj.paths.SkillsLockPath); err != nil {
-		t.Fatalf("save lock: %v", err)
-	}
+	testutil.WriteLock(t, proj.paths.SkillsLockPath, lock)
 	source.WriteSkill("skills/alpha", "alpha", "Alpha advanced")
 	source.Commit("advance")
 

@@ -2,7 +2,6 @@ package install
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 )
@@ -30,34 +29,15 @@ func TestOwnershipPolicyForPath(t *testing.T) {
 }
 
 func TestBuildOwnershipComparable_MemoryMarkerErrors(t *testing.T) {
-	_, err := buildOwnershipComparable("docs/agent-layer/BACKLOG.md", []byte("# BACKLOG\n\nmissing marker\n"))
-	if err == nil {
-		t.Fatal("expected missing marker error")
-	}
-	var compErr ownershipComparableError
-	if !errors.As(err, &compErr) {
-		t.Fatalf("expected ownershipComparableError, got %T", err)
-	}
-	if compErr.reasonCode != ownershipReasonSectionMarkerMissing {
-		t.Fatalf("reasonCode = %q, want %q", compErr.reasonCode, ownershipReasonSectionMarkerMissing)
-	}
-
-	ambiguous := strings.Join([]string{
-		"# BACKLOG",
-		"<!-- ENTRIES START -->",
-		"content",
-		"<!-- ENTRIES START -->",
-		"",
-	}, "\n")
-	_, err = buildOwnershipComparable("docs/agent-layer/BACKLOG.md", []byte(ambiguous))
-	if err == nil {
-		t.Fatal("expected ambiguous marker error")
-	}
-	if !errors.As(err, &compErr) {
-		t.Fatalf("expected ownershipComparableError, got %T", err)
-	}
-	if compErr.reasonCode != ownershipReasonSectionMarkerAmbiguous {
-		t.Fatalf("reasonCode = %q, want %q", compErr.reasonCode, ownershipReasonSectionMarkerAmbiguous)
+	const marker = "<!-- ENTRIES START -->\n"
+	for content, want := range map[string]string{
+		"# BACKLOG\n\nmissing marker\n":               "missing",
+		"# BACKLOG\n" + marker + "content\n" + marker: "must appear exactly once",
+	} {
+		_, err := buildOwnershipComparable("docs/agent-layer/BACKLOG.md", []byte(content))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("buildOwnershipComparable(%q) error = %v, want %q", content, err, want)
+		}
 	}
 }
 

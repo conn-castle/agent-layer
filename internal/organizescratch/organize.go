@@ -130,7 +130,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	if err := resolveCheckoutWorktrees(ctx, plan); err != nil {
 		return err
 	}
-	_, outcomes, err := applySymlinkSafety(root, plan, opts.MoveWorktrees)
+	outcomes, err := applySymlinkSafety(root, plan, opts.MoveWorktrees)
 	if err != nil {
 		return err
 	}
@@ -432,11 +432,11 @@ func validateDestinationComponents(root, dest string) error {
 
 // The bounded convergence loop is required because rerouting or holding one
 // link owner changes the planned layout used to evaluate every other link.
-func applySymlinkSafety(root string, plan []placement, moveWorktrees bool) ([]placement, []moveOutcome, error) {
+func applySymlinkSafety(root string, plan []placement, moveWorktrees bool) ([]moveOutcome, error) {
 	for range len(plan) + 1 {
 		outcomes, err := predictOutcomes(root, plan, moveWorktrees)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		warnings := symlinkWarnings(root, outcomes)
 		changed := false
@@ -468,20 +468,18 @@ func applySymlinkSafety(root string, plan []placement, moveWorktrees bool) ([]pl
 		}
 		final, err := predictOutcomes(root, plan, moveWorktrees)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		activePlan := make([]placement, 0, len(plan))
 		activeOutcomes := make([]moveOutcome, 0, len(final))
 		for index := range final {
 			if plan[index].stationary && len(warnings[index]) == 0 {
 				continue
 			}
-			activePlan = append(activePlan, plan[index])
 			activeOutcomes = append(activeOutcomes, final[index])
 		}
-		return activePlan, activeOutcomes, nil
+		return activeOutcomes, nil
 	}
-	return nil, nil, errors.New("symlink routing did not converge")
+	return nil, errors.New("symlink routing did not converge")
 }
 
 type plannedLocation struct {
@@ -1117,10 +1115,9 @@ func parsePriorReasons(path string) (map[string]string, error) {
 }
 
 type gitFacts struct {
-	repository bool
-	top        string
-	worktrees  map[string]struct{}
-	tracked    map[string]struct{}
+	top       string
+	worktrees map[string]struct{}
+	tracked   map[string]struct{}
 }
 
 func gatherGitFacts(ctx context.Context, root string, stderr io.Writer) (gitFacts, error) {
@@ -1137,7 +1134,6 @@ func gatherGitFacts(ctx context.Context, root string, stderr io.Writer) (gitFact
 	if top == "" {
 		return facts, errors.New("git rev-parse recognized a repository but returned an empty top level")
 	}
-	facts.repository = true
 	facts.top = canonicalPath(top)
 	if canonicalPath(root) == facts.top {
 		return facts, fmt.Errorf("refusing to organize %s: requested root is the git repository top level", root)

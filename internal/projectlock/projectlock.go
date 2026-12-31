@@ -67,21 +67,11 @@ func DirPath(baseDir string) string {
 	return filepath.Join(filepath.Clean(baseDir), FileName)
 }
 
-// Path returns the lock file path for a repository root.
-func Path(root string) string {
-	return DirPath(filepath.Join(root, ".agent-layer"))
-}
-
-// With runs fn while holding the project lock.
+// WithContext runs fn under the project lock unless ctx is canceled.
 //
 // Callers must perform all source loading inside fn: loading configuration or
 // skill sources before acquisition would let a concurrent import mutate the
 // sources between the read and the projection built from it.
-func With(sys System, root string, fn func() error) error {
-	return WithContext(context.Background(), sys, root, fn)
-}
-
-// WithContext runs fn under the project lock unless ctx is canceled.
 func WithContext(ctx context.Context, sys System, root string, fn func() error) error {
 	return withLockDirContext(
 		ctx,

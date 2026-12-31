@@ -19,6 +19,18 @@ func PhysicalPath(t *testing.T, path string) string {
 	return physical
 }
 
+// WriteLock writes an import lock document's serialized form to path.
+func WriteLock(t *testing.T, path string, lock interface{ Marshal() ([]byte, error) }) {
+	t.Helper()
+	data, err := lock.Marshal()
+	if err != nil {
+		t.Fatalf("marshal import lock: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil { // #nosec G306 -- matches the mode of project lockfiles.
+		t.Fatalf("write import lock: %v", err)
+	}
+}
+
 // ExecCall records one captured executable handoff.
 type ExecCall struct {
 	Called bool

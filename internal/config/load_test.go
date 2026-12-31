@@ -80,7 +80,7 @@ Do it.`)
 func TestLoadProjectConfig(t *testing.T) {
 	root := writeProjectFixture(t, projectFixture{skillFile: "hello/SKILL.md"})
 
-	project, err := LoadProjectConfig(root)
+	project, err := LoadProjectConfigForWorkspace(root, root)
 	require.NoError(t, err)
 	require.Equal(t, root, project.Root)
 	require.Len(t, project.Instructions, 1)
@@ -90,14 +90,14 @@ func TestLoadProjectConfig(t *testing.T) {
 }
 
 func TestLoadProjectConfigMissingConfig(t *testing.T) {
-	_, err := LoadProjectConfig(t.TempDir())
+	_, err := LoadProjectConfigForWorkspace(t.TempDir(), "")
 	require.ErrorContains(t, err, "missing config file")
 }
 
 func TestLoadProjectConfigMissingEnv(t *testing.T) {
 	root := writeProjectFixture(t, projectFixture{omitEnv: true, skillFile: "hello/SKILL.md"})
 
-	project, err := LoadProjectConfig(root)
+	project, err := LoadProjectConfigForWorkspace(root, root)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{BuiltinRepoRootEnvVar: root}, project.Env)
 }
@@ -105,14 +105,14 @@ func TestLoadProjectConfigMissingEnv(t *testing.T) {
 func TestLoadProjectConfigMissingInstructions(t *testing.T) {
 	root := writeProjectFixture(t, projectFixture{omitInstructions: true, skillFile: "hello.md"})
 
-	_, err := LoadProjectConfig(root)
+	_, err := LoadProjectConfigForWorkspace(root, root)
 	require.ErrorContains(t, err, "missing instructions file")
 }
 
 func TestLoadProjectConfigMissingSkills(t *testing.T) {
 	root := writeProjectFixture(t, projectFixture{})
 
-	_, err := LoadProjectConfig(root)
+	_, err := LoadProjectConfigForWorkspace(root, root)
 	require.ErrorContains(t, err, "missing skills directory")
 }
 
@@ -137,7 +137,7 @@ func TestLoadProjectConfigMissingCommandsAllow(t *testing.T) {
 			configText := strings.Replace(string(config), `mode = "all"`, `mode = "`+tc.mode+`"`, 1)
 			require.NoError(t, os.WriteFile(paths.ConfigPath, []byte(configText), 0o600))
 
-			project, err := LoadProjectConfig(root)
+			project, err := LoadProjectConfigForWorkspace(root, root)
 			if tc.required {
 				require.ErrorIs(t, err, os.ErrNotExist)
 				require.ErrorContains(t, err, "missing commands allowlist")

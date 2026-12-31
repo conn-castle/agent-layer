@@ -20,36 +20,17 @@ const (
 	diffLineCapFlagName = "--diff-lines"
 )
 
-// DiffPreviewCategory classifies the ownership category of a diff preview.
-type DiffPreviewCategory string
-
-const (
-	// DiffPreviewCategoryManaged identifies a managed template file under .agent-layer/.
-	DiffPreviewCategoryManaged DiffPreviewCategory = "managed"
-	// DiffPreviewCategoryMemory identifies a memory document under docs/agent-layer/.
-	DiffPreviewCategoryMemory DiffPreviewCategory = "memory"
-	// DiffPreviewCategoryStatusline identifies an editable user-owned statusline source.
-	DiffPreviewCategoryStatusline DiffPreviewCategory = "statusline"
-)
-
 // DiffPreview is a user-facing, per-file diff preview used by upgrade prompts and plans.
 type DiffPreview struct {
 	Path         string
-	Category     DiffPreviewCategory
 	UnifiedDiff  string
 	LinesAdded   int
 	LinesRemoved int
 }
 
-func diffPreviewCategoryForPath(relPath string) DiffPreviewCategory {
-	normalized := normalizeRelPath(strings.TrimSpace(relPath))
-	if _, ok := statuslineSourceByRelPath(normalized); ok {
-		return DiffPreviewCategoryStatusline
-	}
-	if projectpaths.Contains(docsAgentLayerDir, normalized) {
-		return DiffPreviewCategoryMemory
-	}
-	return DiffPreviewCategoryManaged
+// isMemoryDocPath reports whether relPath is under docs/agent-layer/.
+func isMemoryDocPath(relPath string) bool {
+	return projectpaths.Contains(docsAgentLayerDir, normalizeRelPath(strings.TrimSpace(relPath)))
 }
 
 func normalizeDiffMaxLines(value int) int {
@@ -218,7 +199,6 @@ func (inst *installer) renderDiffPreview(path string, fromName string, toName st
 	rendered, added, removed := renderTruncatedUnifiedDiff(fromName, toName, fromContent, toContent, inst.diffMaxLines)
 	return DiffPreview{
 		Path:         path,
-		Category:     diffPreviewCategoryForPath(path),
 		UnifiedDiff:  rendered,
 		LinesAdded:   added,
 		LinesRemoved: removed,

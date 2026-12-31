@@ -13,6 +13,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/gitrepo"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // TestPushSkipsBlocksWithoutAWritePolicy proves `none` is the default and
@@ -207,9 +208,7 @@ func TestPushReportsAReversionWithoutAPublicationCheckpoint(t *testing.T) {
 	entry, _ := lock.Entry("alpha")
 	entry.Publication = nil
 	lock.Upsert(entry)
-	if err := lock.Save(proj.paths.SkillsLockPath); err != nil {
-		t.Fatalf("save checkpoint-less lock: %v", err)
-	}
+	testutil.WriteLock(t, proj.paths.SkillsLockPath, lock)
 	proj.WriteImportedFile("alpha", "SKILL.md", original)
 
 	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
@@ -452,9 +451,7 @@ func TestPushChecksSourceAdvancementForEveryEntry(t *testing.T) {
 	alpha.Commit = advanced
 	alpha.TreeHash = importedTreeHash(t, proj, "alpha")
 	lock.Upsert(alpha)
-	if err := lock.Save(proj.paths.SkillsLockPath); err != nil {
-		t.Fatalf("save lock: %v", err)
-	}
+	testutil.WriteLock(t, proj.paths.SkillsLockPath, lock)
 	proj.WriteImportedFile("zulu", "notes.md", "local note\n")
 
 	failed := proj.MustPushOutcome("zulu", OutcomeFailed)
@@ -817,9 +814,7 @@ func TestPushFailsASkillWithAnUnreadableMergeBase(t *testing.T) {
 	entry, _ := lock.Entry("alpha")
 	entry.Commit = "0000000000000000000000000000000000000000"
 	lock.Upsert(entry)
-	if err := lock.Save(proj.paths.SkillsLockPath); err != nil {
-		t.Fatalf("save lock: %v", err)
-	}
+	testutil.WriteLock(t, proj.paths.SkillsLockPath, lock)
 
 	failed := proj.MustPushOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "no merge base exists") {

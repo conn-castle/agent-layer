@@ -1,14 +1,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/mitchellh/go-homedir"
 
 	"github.com/conn-castle/agent-layer/internal/envref"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -121,10 +120,25 @@ func ShouldExpandPath(value string) bool {
 	return strings.HasPrefix(trimmed, "~") || strings.HasPrefix(trimmed, "${"+BuiltinRepoRootEnvVar+"}")
 }
 
+// expandHome replaces a leading "~" path element with the user's home directory.
+func expandHome(path string) (string, error) {
+	if !strings.HasPrefix(path, "~") {
+		return path, nil
+	}
+	if len(path) > 1 && path[1] != '/' && path[1] != '\\' {
+		return "", errors.New("cannot expand user-specific home dir")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, path[1:]), nil
+}
+
 // ExpandPath expands "~" and resolves relative paths against repoRoot.
 // value is the resolved string (placeholders already substituted).
 func ExpandPath(value string, repoRoot string) (string, error) {
-	expanded, err := homedir.Expand(value)
+	expanded, err := expandHome(value)
 	if err != nil {
 		return "", err
 	}

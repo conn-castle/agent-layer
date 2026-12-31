@@ -223,7 +223,7 @@ func TestLookupDiffPreview_NotExistFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookupDiffPreview: %v", err)
 	}
-	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block", Category: DiffPreviewCategoryManaged}) {
+	if preview != (DiffPreview{Path: ".agent-layer/gitignore.block"}) {
 		t.Fatalf("expected bare preview, got %#v", preview)
 	}
 }
@@ -289,10 +289,7 @@ func TestShouldOverwrite_UnifiedDecisionCachedAcrossManagedAndMemory(t *testing.
 			perFileCalls++
 			cache := inst.managedDiffPreviews
 			if strings.HasPrefix(wantPath, "docs/") {
-				require.Equal(t, DiffPreviewCategoryMemory, preview.Category)
 				cache = inst.memoryDiffPreviews
-			} else {
-				require.Equal(t, DiffPreviewCategoryManaged, preview.Category)
 			}
 			cached, ok := cache[wantPath]
 			if !ok || preview != cached || preview.Path != wantPath || preview.UnifiedDiff == "" {
@@ -344,21 +341,16 @@ func TestResolveOverwriteAllDecisions_PreviewErrorsBeforePrompt(t *testing.T) {
 	}
 }
 
-func TestDiffPreviewCategoryForPath(t *testing.T) {
-	cases := []struct {
-		path string
-		want DiffPreviewCategory
-	}{
-		{"docs/agent-layer", DiffPreviewCategoryMemory},
-		{"docs/agent-layer/ROADMAP.md", DiffPreviewCategoryMemory},
-		{".agent-layer/claude-statusline.sh", DiffPreviewCategoryStatusline},
-		{".agent-layer/codex-statusline.toml", DiffPreviewCategoryStatusline},
-		{".agent-layer/gitignore.block", DiffPreviewCategoryManaged},
-		{"docs/other/file.md", DiffPreviewCategoryManaged},
-	}
-	for _, tc := range cases {
-		if got := diffPreviewCategoryForPath(tc.path); got != tc.want {
-			t.Errorf("diffPreviewCategoryForPath(%q) = %q, want %q", tc.path, got, tc.want)
+func TestIsMemoryDocPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"docs/agent-layer":                  true,
+		"docs/agent-layer/ROADMAP.md":       true,
+		".agent-layer/claude-statusline.sh": false,
+		".agent-layer/gitignore.block":      false,
+		"docs/other/file.md":                false,
+	} {
+		if got := isMemoryDocPath(path); got != want {
+			t.Errorf("isMemoryDocPath(%q) = %v, want %v", path, got, want)
 		}
 	}
 }

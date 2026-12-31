@@ -421,7 +421,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 	skills := filepath.Join(root, ".agent-layer", "skills")
 	writeSkillFixture(t, skills, "allowed-skill")
 	writeSkillFixture(t, skills, "other-skill")
-	project, err := config.LoadProjectConfig(root)
+	project, err := config.LoadProjectConfigForWorkspace(root, root)
 	mustNoErr(t, err)
 	homeID, err := dispatchcontract.NewUUID()
 	mustNoErr(t, err)
@@ -542,7 +542,7 @@ func TestIsolatedClaudeCommandAndContinuationConfig(t *testing.T) {
 func TestIsolatedProviderAdapters(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "allowed-skill")
-	project, err := config.LoadProjectConfig(root)
+	project, err := config.LoadProjectConfigForWorkspace(root, root)
 	mustNoErr(t, err)
 	project.Config.Agents.Antigravity.Model = "gemini-4-neon-high"
 	sessionID, err := dispatchcontract.NewUUID()
@@ -1294,7 +1294,7 @@ esac
 		t.Fatalf("fresh isolated record missing fields: %+v", rec)
 	}
 	sess := mustLoadSession(t, root, rec.Name)
-	project, err := config.LoadProjectConfig(root)
+	project, err := config.LoadProjectConfigForWorkspace(root, root)
 	mustNoErr(t, err)
 	img, err := provisionIsolatedImage(root, rec.ID, AgentClaude, "dev", env)
 	mustNoErr(t, err)
@@ -1744,7 +1744,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	writeTestFile(t, filepath.Join(root, "HOST_SECRET_FILE.txt"), "do-not-expose", 0o600)
-	project, err := config.LoadProjectConfig(root)
+	project, err := config.LoadProjectConfigForWorkspace(root, root)
 	mustNoErr(t, err)
 	mcpScript := filepath.Join(buildDir, "mcp-srv.sh")
 	writeExecutable(t, mcpScript, `#!/bin/sh

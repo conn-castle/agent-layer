@@ -29,7 +29,7 @@ func TestDispatchRefusesUnsafeReaderBeforeLookingForBinary(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(paths.ImportedSkillsDir, "ship-pr"), 0o750))
 			lock := skilllock.New()
 			lock.Upsert(skilllock.Entry{Name: "ship-pr", Repository: templates.GeneralSkillsRepository, Selector: "skills/development/ship-pr", SelectedPath: "skills/development/ship-pr", ResolvedRef: "main", RefKind: "branch", Tracking: "tracked", Commit: strings.Repeat("a", 40), TreeHash: "sha256:" + strings.Repeat("b", 64)})
-			require.NoError(t, lock.Save(paths.SkillsLockPath))
+			testutil.WriteLock(t, paths.SkillsLockPath, lock)
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "sync.lock"), nil, 0o600))
 		before := testutil.SnapshotEvidence(t, root)

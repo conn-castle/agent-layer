@@ -63,7 +63,7 @@ func TestCheckVersionLegacyProject(t *testing.T) {
 			ResolvedRef: "main", RefKind: gitref.RefKindBranch, Tracking: skilllock.TrackingTracked,
 			Commit: strings.Repeat("a", 40), TreeHash: "sha256:" + strings.Repeat("b", 64),
 		})
-		require.NoError(t, lock.Save(path))
+		testutil.WriteLock(t, path, lock)
 		require.ErrorContains(t, check(), "active moved imports", name)
 	}
 }

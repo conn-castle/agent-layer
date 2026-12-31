@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/aymanbagabas/go-udiff"
-	"github.com/fatih/color"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -77,23 +76,9 @@ func (r *runner) runProfile(ctx context.Context, root string, runSync SyncFunc, 
 		return err
 	}
 
-	_, _ = fmt.Fprintln(out, messages.WizardRunningSync)
-	result, err := runSync(ctx, root)
-	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf(messages.WizardSyncCanceledAfterWritesFmt, err)
-	}
-	if err != nil {
+	if err := syncAfterWrites(ctx, root, runSync, out); err != nil {
 		return err
 	}
-	if len(result.Warnings) > 0 {
-		_, _ = fmt.Fprintln(out)
-		warnColor := color.New(color.FgYellow)
-		for _, warningItem := range result.Warnings {
-			_, _ = warnColor.Fprintf(out, messages.WizardWarningFmt, warningItem.Message)
-		}
-		_, _ = fmt.Fprintln(out)
-	}
-
 	_, _ = fmt.Fprintln(out, messages.WizardCompleted)
 	return nil
 }

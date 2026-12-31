@@ -70,7 +70,7 @@ func TestRunProfileCancellationStopsLockWaitAndReplacement(t *testing.T) {
 			require.Less(t, time.Since(start), 5*time.Second)
 			return nil
 		}))
-		require.NoError(t, projectlock.With(sys, root, func() error { return nil }))
+		require.NoError(t, projectlock.WithContext(t.Context(), sys, root, func() error { return nil }))
 	})
 	require.Equal(t, before, testutil.SnapshotEvidence(t, root))
 	require.False(t, syncCalled.Load())

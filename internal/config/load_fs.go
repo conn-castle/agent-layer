@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/conn-castle/agent-layer/internal/envfile"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/skilltree"
@@ -153,18 +152,7 @@ func LoadConfigFS(fsys fs.FS, root string, path string) (*Config, error) {
 // root is used for path resolution when path is absolute; path is used for error messages.
 func LoadEnvFS(fsys fs.FS, root string, path string) (map[string]string, error) {
 	data, err := readFileFS(fsys, root, path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return map[string]string{}, nil
-		}
-		return nil, fmt.Errorf(messages.ConfigFailedReadEnvFileFmt, path, err)
-	}
-
-	env, err := envfile.Parse(string(data))
-	if err != nil {
-		return nil, fmt.Errorf(messages.ConfigInvalidEnvFileFmt, path, err)
-	}
-	return FilterAgentLayerEnv(env), nil
+	return parseEnvFile(path, data, err)
 }
 
 // LoadSkillsFS reads .agent-layer/skills from fsys.
@@ -173,20 +161,8 @@ func LoadEnvFS(fsys fs.FS, root string, path string) (map[string]string, error) 
 func LoadSkillsFS(fsys fs.FS, root string, dir string) ([]Skill, error) {
 	return loadSkills(
 		dir,
-		func(path string) ([]skillDirEntry, error) {
-			entries, err := readDirFS(fsys, root, path)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]skillDirEntry, 0, len(entries))
-			for _, entry := range entries {
-				info, err := entry.Info()
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, skillDirEntry{name: entry.Name(), isDir: entry.IsDir(), mode: info.Mode()})
-			}
-			return out, nil
+		func(path string) ([]fs.DirEntry, error) {
+			return readDirFS(fsys, root, path)
 		},
 		func(path string) (skilltree.Tree, error) {
 			return skilltree.Read(skillTreeFS{fsys: fsys, root: root}, path)

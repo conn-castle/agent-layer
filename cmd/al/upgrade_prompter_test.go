@@ -90,7 +90,6 @@ func TestBuildUpgradePrompter_StatuslineSourceInteractiveReview(t *testing.T) {
 	p, out := newTestUpgradePrompter(defaultCLIDeps(), "y\n")
 	apply, err := p.StatuslineSourcePreviewFunc(install.DiffPreview{
 		Path:         ".agent-layer/claude-statusline.sh",
-		Category:     install.DiffPreviewCategoryStatusline,
 		UnifiedDiff:  "--- current\n+++ template\n-old\n+new\n",
 		LinesAdded:   1,
 		LinesRemoved: 1,
