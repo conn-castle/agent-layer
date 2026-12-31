@@ -111,7 +111,8 @@ func TestBenchmarkRequiresMatchingActiveVersion(t *testing.T) {
 		{"failed probe", "exit 2", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+			// Not parallel: a concurrent fork can inherit the script's write
+			// descriptor and make its exec fail with ETXTBSY.
 			deps := defaultCLIDeps()
 			deps.version = "v1.1.0"
 			path := filepath.Join(t.TempDir(), "al-benchmark")

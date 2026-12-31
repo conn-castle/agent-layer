@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,12 +242,22 @@ func TestFirstWritableFpath_ExecFail(t *testing.T) {
 }
 
 func TestFirstWritableFpath_ExecZshSkipsEmpty(t *testing.T) {
+	if dir := os.Getenv("AL_TEST_ZSH_FPATH"); dir != "" {
+		fmt.Printf("\n\n%s\n", dir)
+		os.Exit(0)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FPATH", "")
 	tempDir := t.TempDir()
 	deps := defaultCLIDeps()
 	deps.lookPath = func(string) (string, error) { return "zsh", nil }
 	deps.completionExec = func(string, ...string) *exec.Cmd {
-		return exec.CommandContext(t.Context(), "printf", "\n\n%s\n", tempDir)
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestFirstWritableFpath_ExecZshSkipsEmpty$")
+		cmd.Env = append(os.Environ(), "AL_TEST_ZSH_FPATH="+tempDir)
+		return cmd
 	}
 
 	got, ok := firstWritableFpath(deps)
