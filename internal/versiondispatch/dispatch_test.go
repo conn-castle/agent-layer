@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/skilljournal"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -23,7 +24,7 @@ import (
 // and the caller's download settings. Individual tests set these explicitly.
 func TestMain(m *testing.M) {
 	imageHelper()
-	for _, key := range []string{EnvDevelopmentBypassVersionDispatch, EnvNoNetwork, "AL_MAX_DOWNLOAD_BYTES"} {
+	for _, key := range []string{alenv.EnvDevelopmentBypassVersionDispatch, alenv.EnvNoNetwork, "AL_MAX_DOWNLOAD_BYTES"} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintf(os.Stderr, "clear %s: %v\n", key, err)
 			os.Exit(1)
@@ -69,7 +70,7 @@ func TestReadPinnedVersion(t *testing.T) {
 }
 
 func TestUnreadablePin(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "")
+	t.Setenv(alenv.EnvVersionOverride, "")
 	root := dispatchRoot(t, "1.0.0")
 	require.NoError(t, os.Chmod(filepath.Join(root, ".agent-layer", "al.version"), 0))
 	_, _, warning, err := ReadPinnedVersion(root)
@@ -82,12 +83,12 @@ func TestResolveRequestedVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name, override, pin, want, wantSource string
 	}{
-		{name: "prefers override", override: "v1.2.3", want: "1.2.3", wantSource: EnvVersionOverride},
+		{name: "prefers override", override: "v1.2.3", want: "1.2.3", wantSource: alenv.EnvVersionOverride},
 		{name: "uses pin", pin: "0.9.0\n", want: "0.9.0", wantSource: "pin"},
 		{name: "uses current", want: "0.5.0", wantSource: "current"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvVersionOverride, tc.override)
+			t.Setenv(alenv.EnvVersionOverride, tc.override)
 			root := dispatchRoot(t, tc.pin)
 			got, source, warning, overridePinned, hasOverridePinned, err := resolveRequestedVersion(RealSystem{}, root, tc.pin != "", "0.5.0")
 			require.NoError(t, err)
@@ -100,7 +101,7 @@ func TestResolveRequestedVersion(t *testing.T) {
 }
 
 func TestCacheRootDir(t *testing.T) {
-	t.Setenv(EnvCacheDir, "/custom/cache")
+	t.Setenv(alenv.EnvCacheDir, "/custom/cache")
 	got, err := cacheRootDir(RealSystem{})
 	if err != nil {
 		t.Fatalf("cacheRootDir error: %v", err)
@@ -109,7 +110,7 @@ func TestCacheRootDir(t *testing.T) {
 		t.Errorf("got %q, want /custom/cache", got)
 	}
 
-	t.Setenv(EnvCacheDir, "")
+	t.Setenv(alenv.EnvCacheDir, "")
 	// Just check it doesn't error and looks like a path
 	got, err = cacheRootDir(RealSystem{})
 	if err != nil {
@@ -129,15 +130,15 @@ func TestMaybeExec_KeepsCurrentBinary(t *testing.T) {
 		{name: "current is dev", current: "dev"},
 		{name: "invalid current version", current: "invalid-version", wantErr: "invalid build version"},
 		{name: "override matches current", current: "1.0.0", override: "1.0.0"},
-		{name: "invalid override", current: "1.0.0", override: "invalid-version", wantErr: "invalid " + EnvVersionOverride},
-		{name: "dev override", current: "1.0.0", override: "dev", wantErr: "invalid " + EnvVersionOverride},
+		{name: "invalid override", current: "1.0.0", override: "invalid-version", wantErr: "invalid " + alenv.EnvVersionOverride},
+		{name: "dev override", current: "1.0.0", override: "dev", wantErr: "invalid " + alenv.EnvVersionOverride},
 		{name: "dispatch already active", current: "1.0.0", override: "1.1.0", shim: "1", wantErr: "version dispatch already active"},
 		{name: "pin matches current", current: "1.0.0", pin: "1.0.0\n", wantStderr: "version source"},
 		{name: "corrupt pin", current: "1.0.0", pin: "garbage\n", wantStderr: "invalid pinned version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvVersionOverride, tc.override)
-			t.Setenv(EnvShimActive, tc.shim)
+			t.Setenv(alenv.EnvVersionOverride, tc.override)
+			t.Setenv(alenv.EnvShimActive, tc.shim)
 			root := dispatchRoot(t, tc.pin)
 			var stderr bytes.Buffer
 			err := MaybeExec(t.Context(), RealSystem{StderrWriter: &stderr}, []string{"cmd"}, tc.current, root)
@@ -171,9 +172,9 @@ func TestMaybeExec_DispatchSuccess(t *testing.T) {
 		},
 		StderrFunc: func() io.Writer { return &stderr },
 	}
-	t.Setenv(EnvVersionOverride, version)
+	t.Setenv(alenv.EnvVersionOverride, version)
 	cacheDir := t.TempDir()
-	t.Setenv(EnvCacheDir, cacheDir)
+	t.Setenv(alenv.EnvCacheDir, cacheDir)
 
 	root := t.TempDir()
 	stage := filepath.Join(root, ".agent-layer", "skills-imported", skilljournal.StagingDirName)
@@ -204,8 +205,8 @@ func TestMaybeExec_CanceledWhileWaitingForCacheLockDoesNotExec(t *testing.T) {
 			return nil
 		},
 	}
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	t.Setenv(EnvCacheDir, t.TempDir())
+	t.Setenv(alenv.EnvVersionOverride, "1.0.0")
+	t.Setenv(alenv.EnvCacheDir, t.TempDir())
 	t.Setenv("AL_DOWNLOAD_TIMEOUT", "1ms")
 
 	err := MaybeExec(ctx, sys, []string{"al", "doctor"}, "0.9.0", t.TempDir())
@@ -220,8 +221,8 @@ func TestMaybeExec_CanceledWhileWaitingForCacheLockDoesNotExec(t *testing.T) {
 func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 	cacheDir := t.TempDir()
 	writeCachedBinary(t, cacheDir, "1.0.0")
-	t.Setenv(EnvVersionOverride, "1.0.0")
-	t.Setenv(EnvCacheDir, cacheDir)
+	t.Setenv(alenv.EnvVersionOverride, "1.0.0")
+	t.Setenv(alenv.EnvCacheDir, cacheDir)
 	sys := &testSystem{
 		ExecBinaryFunc: func(string, []string, []string) error {
 			t.Fatal("ExecBinary called after cancellation")
@@ -234,7 +235,7 @@ func TestMaybeExec_CanceledWithCachedBinaryDoesNotExec(t *testing.T) {
 }
 
 func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
-	t.Setenv(EnvVersionOverride, "1.0.0")
+	t.Setenv(alenv.EnvVersionOverride, "1.0.0")
 	var stderr bytes.Buffer
 	readCount := 0
 	sys := &testSystem{
@@ -251,8 +252,8 @@ func TestMaybeExec_OverrideReadsPinOnce(t *testing.T) {
 }
 
 func TestMaybeExec_DevelopmentBypassSkipsVersionResolution(t *testing.T) {
-	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
-	t.Setenv(EnvDevelopmentSourceRoot, "")
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, "")
 	sys := &testSystem{
 		FindAgentLayerRootFunc: func(string) (string, bool, error) {
 			t.Fatal("development bypass must not inspect a repository version pin")
@@ -274,14 +275,14 @@ func TestMaybeExec_DispatchRoundTrip_PrintsDiagnosticsOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serveRelease(t, "1.0.0", releaseFiles("binary-content", hostAsset))
-			t.Setenv(EnvVersionOverride, tc.override)
-			t.Setenv(EnvCacheDir, t.TempDir())
-			t.Setenv(EnvShimActive, "")
+			t.Setenv(alenv.EnvVersionOverride, tc.override)
+			t.Setenv(alenv.EnvCacheDir, t.TempDir())
+			t.Setenv(alenv.EnvShimActive, "")
 			root := dispatchRoot(t, tc.pin)
 			var stderr bytes.Buffer
 			sys := &testSystem{StderrFunc: func() io.Writer { return &stderr }}
 			sys.ExecBinaryFunc = func(_ string, args []string, _ []string) error {
-				t.Setenv(EnvShimActive, "1")
+				t.Setenv(alenv.EnvShimActive, "1")
 				return MaybeExec(t.Context(), &testSystem{StderrFunc: sys.StderrFunc}, args, "1.0.0", root)
 			}
 			require.ErrorIs(t, MaybeExec(t.Context(), sys, []string{"cmd"}, "0.9.0", root), ErrDispatched)
@@ -387,12 +388,12 @@ func TestMaybeExec_PassesInvokingEntryToCachedBinary(t *testing.T) {
 	const version = "1.0.0"
 	cacheDir := t.TempDir()
 	cached := writeCachedBinary(t, cacheDir, version)
-	t.Setenv(EnvVersionOverride, version)
-	t.Setenv(EnvCacheDir, cacheDir)
-	t.Setenv(EnvShimActive, "")
+	t.Setenv(alenv.EnvVersionOverride, version)
+	t.Setenv(alenv.EnvCacheDir, cacheDir)
+	t.Setenv(alenv.EnvShimActive, "")
 	cwd := t.TempDir()
 	t.Chdir(cwd)
-	inherited := EnvInstalledExecutable + "=/inherited/al"
+	inherited := alenv.EnvInstalledExecutable + "=/inherited/al"
 	notFound := func(string) (string, error) { return "", errors.New("not found") }
 	for _, tc := range []struct {
 		name, argv0, current string
@@ -437,12 +438,12 @@ func TestMaybeExec_PassesInvokingEntryToCachedBinary(t *testing.T) {
 			require.Equal(t, []string{cached, "sync"}, execArgs)
 			var entries []string
 			for _, entry := range execEnv {
-				if value, ok := strings.CutPrefix(entry, EnvInstalledExecutable+"="); ok {
+				if value, ok := strings.CutPrefix(entry, alenv.EnvInstalledExecutable+"="); ok {
 					entries = append(entries, value)
 				}
 			}
 			require.Equal(t, []string{tc.want}, entries)
-			require.Contains(t, execEnv, EnvShimActive+"=1")
+			require.Contains(t, execEnv, alenv.EnvShimActive+"=1")
 		})
 	}
 }

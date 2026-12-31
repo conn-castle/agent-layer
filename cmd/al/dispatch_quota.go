@@ -12,9 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/quota"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 const (
@@ -100,7 +100,7 @@ func runDispatchQuota(deps cliDeps, cmd *cobra.Command, options dispatchQuotaFla
 	if req.Project != nil {
 		effective = clients.BuildEnv(effective, req.Project.Env, nil)
 	}
-	noNetwork, _ := clients.GetEnv(effective, versiondispatch.EnvNoNetwork)
+	noNetwork, _ := clients.GetEnv(effective, alenv.EnvNoNetwork)
 	req.Offline = strings.TrimSpace(noNetwork) != ""
 	req.MaxRetries = options.retries
 	output := deps.quotaQuery(ctx, req)

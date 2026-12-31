@@ -265,32 +265,93 @@ func firstCommandArg(args []string) string {
 	return ""
 }
 
-func hasQuietFlag(deps cliDeps, args []string) bool {
+// valueFlags lists every subcommand flag that consumes the following argument.
+// TestStartupFlagTablesMatchCommands checks both tables against the command tree.
+var valueFlags = []string{
+	"--agent",
+	"--allow-skill",
+	"--answers",
+	"--artifact",
+	"--client",
+	"--condition",
+	"--continue",
+	"--diff-lines",
+	"--digest",
+	"--expect-account",
+	"--format",
+	"--from",
+	"--from-invocation",
+	"--keep",
+	"--lease-fd",
+	"--max-depth",
+	"--mcp-config",
+	"--min-group",
+	"--model",
+	"--offset",
+	"--order",
+	"--profile",
+	"--prompt",
+	"--prompt-file",
+	"--push-branch",
+	"--push-repository",
+	"--reasoning-effort",
+	"--ref",
+	"--reservation",
+	"--retries",
+	"--role",
+	"--root",
+	"--run",
+	"--run-dir",
+	"--sandbox",
+	"--server",
+	"--skill",
+	"--spec",
+	"--timeout",
+	"--to",
+	"--tracking",
+	"--version",
+	"--write",
+}
+
+// rawArgCommands lists the commands that parse their own arguments.
+var rawArgCommands = []string{
+	messages.ClaudeUse, messages.CodexUse, messages.VSCodeUse, messages.AntigravityUse,
+	messages.CopilotUse, messages.GrokUse, agentMuse, "benchmark",
+}
+
+// hasQuietFlag reports the effective quiet flag before Cobra runs. Values such
+// as --prompt "--quiet=false" are skipped. The selected binary reports parse
+// errors.
+func hasQuietFlag(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
 	args = args[1:]
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if _, valid, _ := quietflag.Parse(arg); !valid {
-			continue
-		}
-
-		// Let Cobra consume values such as --prompt "--quiet=false".
-		// Only inspect flags here. The selected binary reports parse errors.
-		cmd, rest, err := newRootCmd(deps).Find(args)
-		if err == nil && !cmd.DisableFlagParsing {
-			_ = cmd.ParseFlags(rest)
-			quiet, _ := cmd.Flags().GetBool("quiet")
+	quiet, sawCommand := false, false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		enabled, valid, err := quietflag.Parse(arg)
+		switch {
+		case err != nil:
+			return false
+		case valid:
+			quiet = enabled
+		case arg == "--" || arg == "--help" || arg == "-h":
 			return quiet
+		case arg == "" || strings.HasPrefix(arg, "-"):
+			// Before a command, --version is the root's boolean flag.
+			if slices.Contains(valueFlags, arg) && (sawCommand || arg != "--version") {
+				i++
+			}
+		case !sawCommand:
+			if slices.Contains(rawArgCommands, arg) {
+				_, quiet, _, _ := splitLaunchArgs(args, false)
+				return quiet
+			}
+			sawCommand = true
 		}
-		// Launchers parse their own arguments, including flags after the command.
-		_, quiet, _, _ := splitLaunchArgs(args, false)
-		return quiet
 	}
-	return false
+	return quiet
 }
 
 // startupSystem shares discovery only for the invocation's working directory.
@@ -321,7 +382,7 @@ func (s *startupSystem) FindProjectRoots(start string) (root.ProjectRoots, bool,
 
 func (s *startupSystem) Stderr() io.Writer {
 	s.diagnostics.Do(func() {
-		if hasQuietFlag(s.deps, s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
+		if hasQuietFlag(s.args) || (!hasUserConfigFlag(s.args) && s.quietFromConfig()) {
 			s.stderr = io.Discard
 		}
 	})

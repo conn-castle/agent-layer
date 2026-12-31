@@ -32,11 +32,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/providerauth"
 	"github.com/conn-castle/agent-layer/internal/testutil"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 func TestIsolatedPinnedProviderVersion(t *testing.T) {
@@ -1717,7 +1717,7 @@ func TestIsolatedLiveDockerContract(t *testing.T) {
 	}
 	arch := info.Arch
 	const baseDebian = "docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
-	if versiondispatch.NoNetwork() {
+	if alenv.NoNetwork() {
 		ids, lsErr := docker.Run(t.Context(), nil, "image", "ls", "-q", "--no-trunc", baseDebian)
 		if lsErr != nil || strings.TrimSpace(ids) == "" {
 			t.Skip("base image not cached locally and AL_NO_NETWORK is set")

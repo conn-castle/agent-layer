@@ -173,16 +173,6 @@ func cacheIsFresh() bool {
 	return err == nil && time.Since(cache.CheckedAt) < releaseCacheTTL
 }
 
-var (
-	// refreshExecutable resolves the helper binary. It is a variable so tests
-	// can redirect spawns without touching the real executable path.
-	refreshExecutable = os.Executable
-	// forkRefreshHelper spawns the short-lived fork intermediate and waits for
-	// it. It is a variable so concurrent-spawn tests can count attempts without
-	// starting real helpers.
-	forkRefreshHelper = runRefreshFork
-)
-
 // runRefreshFork runs the fork intermediate to completion. The intermediate
 // performs no network I/O; the timeout is a fail-safe so a stuck intermediate
 // can never block a client launch.
@@ -203,17 +193,22 @@ func runRefreshFork(path string) error {
 // handoff, and concurrent launches share one attempt claim from before the
 // spawn. The wait covers the intermediate only, never the helper's network I/O.
 func StartCacheRefresh() {
+	startCacheRefresh(runRefreshFork)
+}
+
+// startCacheRefresh is StartCacheRefresh with an injected fork step.
+func startCacheRefresh(fork func(path string) error) {
 	if cacheIsFresh() {
 		return
 	}
 	if !tryClaimRefreshAttempt() {
 		return
 	}
-	path, err := refreshExecutable()
+	path, err := os.Executable()
 	if err != nil {
 		return
 	}
-	_ = forkRefreshHelper(path)
+	_ = fork(path)
 }
 
 // SpawnDetachedRefresh starts the real refresh helper and returns immediately
@@ -221,7 +216,7 @@ func StartCacheRefresh() {
 // helper reparents to init when the intermediate exits, so no Wait goroutine
 // must survive the client's exec handoff.
 func SpawnDetachedRefresh() {
-	path, err := refreshExecutable()
+	path, err := os.Executable()
 	if err != nil {
 		return
 	}

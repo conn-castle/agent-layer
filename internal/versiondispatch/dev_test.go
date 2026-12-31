@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 )
 
@@ -15,30 +16,30 @@ func TestExplicitDevelopmentEnvironmentPreservesProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
-	t.Setenv(EnvDevelopmentSourceRoot, root)
-	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
-	t.Setenv(EnvDevelopmentExecutable, "")
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, root)
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(alenv.EnvDevelopmentExecutable, "")
 	original := os.Getenv("PATH")
 	t.Setenv("PATH", original)
 	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv(EnvDevelopmentExecutable) != "" || os.Getenv("PATH") != original {
+	if os.Getenv(alenv.EnvDevelopmentExecutable) != "" || os.Getenv("PATH") != original {
 		t.Fatal("bypass alone invented executable provenance")
 	}
 	source := filepath.Join(t.TempDir(), "source with spaces", "al")
-	t.Setenv(EnvDevelopmentExecutable, source)
+	t.Setenv(alenv.EnvDevelopmentExecutable, source)
 	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv(EnvDevelopmentExecutable) != source || !strings.HasPrefix(os.Getenv("PATH"), filepath.Dir(source)+string(os.PathListSeparator)) {
+	if os.Getenv(alenv.EnvDevelopmentExecutable) != source || !strings.HasPrefix(os.Getenv("PATH"), filepath.Dir(source)+string(os.PathListSeparator)) {
 		t.Fatal("explicit selection did not reach descendants")
 	}
 	once := os.Getenv("PATH")
 	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil || os.Getenv("PATH") != once {
 		t.Fatal("development PATH prepending is not idempotent")
 	}
-	t.Setenv(EnvDevelopmentExecutable, "relative/al")
+	t.Setenv(alenv.EnvDevelopmentExecutable, "relative/al")
 	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err == nil {
 		t.Fatal("relative executable must not be projected")
 	}
@@ -47,10 +48,10 @@ func TestExplicitDevelopmentEnvironmentPreservesProvenance(t *testing.T) {
 func TestDevelopmentSelectionIsScopedToExplicitRoot(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	source := filepath.Join(a, projectpaths.Cache, "dev-bin", "al")
-	t.Setenv(EnvDevelopmentExecutable, source)
-	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
-	t.Setenv(EnvDevelopmentSourceRoot, a)
-	t.Setenv(EnvVersionOverride, "")
+	t.Setenv(alenv.EnvDevelopmentExecutable, source)
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, a)
+	t.Setenv(alenv.EnvVersionOverride, "")
 	if got := DevelopmentExecutableForRoots(b); got != "" {
 		t.Fatalf("inherited source leaked into B: %s", got)
 	}
@@ -64,12 +65,12 @@ func TestDevelopmentSelectionIsScopedToExplicitRoot(t *testing.T) {
 	if DevelopmentExecutableForRoots(alias) != source {
 		t.Fatal("same-root symlink lost provenance")
 	}
-	t.Setenv(EnvDevelopmentSourceRoot, "")
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, "")
 	if DevelopmentExecutableForRoots(a) != "" {
 		t.Fatal("unscoped environment inferred a project")
 	}
 	// Deliberate scratch-project testing requires an explicit matching opt-in.
-	t.Setenv(EnvDevelopmentSourceRoot, b)
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, b)
 	if DevelopmentExecutableForRoots(b) != source || DevelopmentExecutableForRoots(a) != "" {
 		t.Fatal("explicit scratch root did not scope selection")
 	}
@@ -81,9 +82,9 @@ func TestForeignDevelopmentEnvironmentDoesNotChangePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
-	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
-	t.Setenv(EnvDevelopmentSourceRoot, t.TempDir())
-	t.Setenv(EnvDevelopmentExecutable, filepath.Join(t.TempDir(), "al"))
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, t.TempDir())
+	t.Setenv(alenv.EnvDevelopmentExecutable, filepath.Join(t.TempDir(), "al"))
 	before := os.Getenv("PATH")
 	if err := ConfigureDevelopmentEnvironment(RealSystem{}); err != nil {
 		t.Fatal(err)

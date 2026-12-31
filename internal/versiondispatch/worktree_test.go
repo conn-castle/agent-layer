@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -37,12 +38,12 @@ func TestMaybeExec_LinkedWorktreePinAndDevBypass(t *testing.T) {
 			RealSystem:       RealSystem{StderrWriter: &bytes.Buffer{}},
 			UserCacheDirFunc: func() (string, error) { return cacheDir, nil },
 			GetenvFunc: func(k string) string {
-				if k == EnvNoNetwork {
+				if k == alenv.EnvNoNetwork {
 					return "1"
 				}
 				return ""
 			},
-			EnvironFunc:    func() []string { return []string{EnvNoNetwork + "=1"} },
+			EnvironFunc:    func() []string { return []string{alenv.EnvNoNetwork + "=1"} },
 			ExecBinaryFunc: execFn,
 		}
 	}
@@ -83,9 +84,9 @@ func TestMaybeExec_LinkedWorktreePinAndDevBypass(t *testing.T) {
 	if err := os.WriteFile(devBin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { // #nosec G306 -- test executable fixture.
 		t.Fatal(err)
 	}
-	t.Setenv(EnvDevelopmentBypassVersionDispatch, "1")
-	t.Setenv(EnvDevelopmentExecutable, devBin)
-	t.Setenv(EnvDevelopmentSourceRoot, wtDir)
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(alenv.EnvDevelopmentExecutable, devBin)
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, wtDir)
 	if got := DevelopmentExecutableForRoots(mainDir, wtDir); got != testutil.PhysicalPath(t, devBin) {
 		t.Fatalf("DevelopmentExecutableForRoots = %q", got)
 	}

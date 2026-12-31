@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/quota"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 func dispatchQuotaCommandWithReader(query func(context.Context, quota.Request) quota.Response) *cobra.Command {
@@ -250,9 +250,9 @@ func TestDispatchQuotaUsesEffectiveProjectNoNetwork(t *testing.T) {
 	t.Chdir(root)
 	paths := config.DefaultPaths(root)
 	require.NoError(t, os.WriteFile(filepath.Join(paths.SkillsDir, "alpha", "SKILL.md"), []byte("invalid skill"), 0o600))
-	require.NoError(t, os.WriteFile(paths.EnvPath, []byte(versiondispatch.EnvNoNetwork+"=1\n"), 0o600)) // #nosec G703 -- owned fixture path.
+	require.NoError(t, os.WriteFile(paths.EnvPath, []byte(alenv.EnvNoNetwork+"=1\n"), 0o600)) // #nosec G703 -- owned fixture path.
 	for _, ambient := range []string{"", " ", "1"} {
-		t.Setenv(versiondispatch.EnvNoNetwork, ambient)
+		t.Setenv(alenv.EnvNoNetwork, ambient)
 		var stdout bytes.Buffer
 		cmd := dispatchQuotaCommandWithReader(func(_ context.Context, req quota.Request) quota.Response {
 			assert.Equal(t, ambient == "" || strings.TrimSpace(ambient) != "", req.Offline)

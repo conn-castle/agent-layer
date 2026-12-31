@@ -17,30 +17,36 @@ import (
 // execution contexts whose output must stay focused on the requested work.
 const EnvSuppress = "AL_SUPPRESS_UPDATE_WARNING"
 
-// CheckForUpdate is a seam for tests.
-var CheckForUpdate = update.Check
+// CheckFunc compares currentVersion with the latest known release.
+type CheckFunc func(ctx context.Context, currentVersion string) (update.CheckResult, error)
 
-// CachedCheckForUpdate is the cached launch check seam for tests.
-var CachedCheckForUpdate = update.CachedCheck
-
-// RefreshUpdateCache is the background refresh seam for tests.
-var RefreshUpdateCache = update.StartCacheRefresh
+// Options configures a live update notice.
+type Options struct {
+	// Check performs the live release check.
+	Check CheckFunc
+	// IgnoreSuppress emits the notice even when EnvSuppress is set.
+	IgnoreSuppress bool
+}
 
 // WarnCachedIfOutdated reads local release information and starts a bounded,
 // silent refresh for the next launch. Cache misses and corruption are silent.
 func WarnCachedIfOutdated(ctx context.Context, currentVersion string, stderr io.Writer) {
-	if suppressed() {
+	warnCached(ctx, currentVersion, stderr, update.CachedCheck, update.StartCacheRefresh)
+}
+
+func warnCached(ctx context.Context, currentVersion string, stderr io.Writer, check CheckFunc, refresh func()) {
+	if suppressed(false) {
 		return
 	}
-	result, err := CachedCheckForUpdate(ctx, currentVersion)
+	result, err := check(ctx, currentVersion)
 	if err == nil {
 		printNotice(result, stderr)
 	}
-	RefreshUpdateCache()
+	refresh()
 }
 
-func suppressed() bool {
-	return strings.TrimSpace(os.Getenv(EnvSuppress)) != "" ||
+func suppressed(ignoreSuppress bool) bool {
+	return (!ignoreSuppress && strings.TrimSpace(os.Getenv(EnvSuppress)) != "") ||
 		strings.TrimSpace(os.Getenv(alenv.EnvVersionOverride)) != "" ||
 		alenv.NoNetwork()
 }
@@ -48,20 +54,25 @@ func suppressed() bool {
 // WarnIfOutdated emits update warnings to stderr when a newer release is available.
 // It is a best-effort warning and never returns an error.
 func WarnIfOutdated(ctx context.Context, currentVersion string, stderr io.Writer) {
-	if suppressed() {
+	WarnIfOutdatedWithOptions(ctx, currentVersion, stderr, Options{Check: update.Check})
+}
+
+// WarnIfOutdatedWithOptions is WarnIfOutdated with an explicit release check
+// and suppression policy.
+func WarnIfOutdatedWithOptions(ctx context.Context, currentVersion string, stderr io.Writer, opts Options) {
+	if suppressed(opts.IgnoreSuppress) {
 		return
 	}
 	if stderr == nil {
 		stderr = io.Discard
 	}
 
-	warnColor := color.New(color.FgYellow)
-	result, err := CheckForUpdate(ctx, currentVersion)
+	result, err := opts.Check(ctx, currentVersion)
 	if err != nil {
 		if update.IsRateLimitError(err) {
 			return
 		}
-		_, _ = warnColor.Fprintf(stderr, messages.InitWarnUpdateCheckFailedFmt, err)
+		_, _ = color.New(color.FgYellow).Fprintf(stderr, messages.InitWarnUpdateCheckFailedFmt, err)
 		return
 	}
 	printNotice(result, stderr)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
@@ -72,7 +73,7 @@ func ensureCachedPlatformBinary(ctx context.Context, sys System, cacheRoot, vers
 	}
 
 	if noNetworkWithSystem(sys) {
-		return "", fmt.Errorf(messages.DispatchVersionNotCachedFmt, version, binPath, EnvNoNetwork)
+		return "", fmt.Errorf(messages.DispatchVersionNotCachedFmt, version, binPath, alenv.EnvNoNetwork)
 	}
 
 	lockPath := binPath + ".lock"
@@ -174,14 +175,9 @@ func assetName(osName string, arch string) string {
 	return fmt.Sprintf("al-%s-%s", osName, arch)
 }
 
-// NoNetwork reports whether downloads are disabled via AL_NO_NETWORK.
-func NoNetwork() bool {
-	return noNetworkWithSystem(RealSystem{})
-}
-
 // noNetworkWithSystem reports whether downloads are disabled via AL_NO_NETWORK.
 func noNetworkWithSystem(sys System) bool {
-	return strings.TrimSpace(sys.Getenv(EnvNoNetwork)) != ""
+	return strings.TrimSpace(sys.Getenv(alenv.EnvNoNetwork)) != ""
 }
 
 // getWithRetry GETs url under the dispatch retry policy and passes each 200

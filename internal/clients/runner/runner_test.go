@@ -10,12 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	projectroot "github.com/conn-castle/agent-layer/internal/root"
 	"github.com/conn-castle/agent-layer/internal/run"
-	"github.com/conn-castle/agent-layer/internal/update"
 	"github.com/conn-castle/agent-layer/internal/updatewarn"
 )
 
@@ -254,15 +255,14 @@ func TestRunWithStderrWarnings(t *testing.T) {
 			root := t.TempDir()
 			tc.repo.write(t, root)
 			t.Setenv(updatewarn.EnvSuppress, "")
-			origCheck, origRefresh := updatewarn.CachedCheckForUpdate, updatewarn.RefreshUpdateCache
-			t.Cleanup(func() {
-				updatewarn.CachedCheckForUpdate, updatewarn.RefreshUpdateCache = origCheck, origRefresh
-			})
-			updatewarn.RefreshUpdateCache = func() {}
-			calls := 0
-			updatewarn.CachedCheckForUpdate = func(context.Context, string) (update.CheckResult, error) {
-				calls++
-				return update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil
+			t.Setenv(alenv.EnvVersionOverride, "")
+			t.Setenv(alenv.EnvNoNetwork, "")
+			cacheDir := t.TempDir()
+			t.Setenv(alenv.EnvCacheDir, cacheDir)
+			// A fresh cached release needs no background refresh.
+			release := fmt.Sprintf(`{"latest":"2.0.0","checked_at":%q}`, time.Now().Format(time.RFC3339))
+			if err := os.WriteFile(filepath.Join(cacheDir, "latest-release.json"), []byte(release), 0o600); err != nil {
+				t.Fatal(err)
 			}
 
 			var stderr bytes.Buffer
@@ -271,9 +271,6 @@ func TestRunWithStderrWarnings(t *testing.T) {
 			}, func(*config.ProjectConfig, *run.Info, []string, []string) error { return nil }, tc.quietFlag, nil, "v1.0.0", &stderr)
 			if err != nil {
 				t.Fatalf("RunForWorkspaceWithStderr: %v", err)
-			}
-			if calls != 1 {
-				t.Fatalf("expected update check to run once, got %d", calls)
 			}
 			if tc.wantUpdate {
 				if !strings.Contains(stderr.String(), "update available") {

@@ -10,15 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/update"
+	"github.com/conn-castle/agent-layer/internal/updatewarn"
 	"github.com/conn-castle/agent-layer/internal/version"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 func newInitCmd(deps cliDeps) *cobra.Command {
@@ -69,7 +67,14 @@ func newInitCmd(deps cliDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			warnInitUpdate(deps, cmd, pinVersion)
+			if strings.TrimSpace(pinVersion) == "" {
+				// An explicit init reports updates even where AL_SUPPRESS_UPDATE_WARNING
+				// silences the sync and launch notices.
+				updatewarn.WarnIfOutdatedWithOptions(cmd.Context(), deps.version, cmd.ErrOrStderr(), updatewarn.Options{
+					Check:          deps.checkForUpdate,
+					IgnoreSuppress: true,
+				})
+			}
 			opts := install.Options{
 				Overwrite:  false,
 				PinVersion: pinned,
@@ -98,35 +103,6 @@ func newInitCmd(deps cliDeps) *cobra.Command {
 	cmd.Flags().BoolVar(&userConfig, "user-config", false, "Initialize machine-level User Config ($XDG_CONFIG_HOME/agent-layer/) instead of a repository")
 
 	return cmd
-}
-
-// warnInitUpdate emits a warning when a newer Agent Layer release is available.
-func warnInitUpdate(deps cliDeps, cmd *cobra.Command, flagVersion string) {
-	if strings.TrimSpace(flagVersion) != "" {
-		return
-	}
-	if strings.TrimSpace(os.Getenv(versiondispatch.EnvVersionOverride)) != "" {
-		return
-	}
-	if strings.TrimSpace(os.Getenv(versiondispatch.EnvNoNetwork)) != "" {
-		return
-	}
-	warnColor := color.New(color.FgYellow)
-	result, err := deps.checkForUpdate(cmd.Context(), deps.version)
-	if err != nil {
-		if update.IsRateLimitError(err) {
-			return
-		}
-		_, _ = warnColor.Fprintf(cmd.ErrOrStderr(), messages.InitWarnUpdateCheckFailedFmt, err)
-		return
-	}
-	if result.CurrentIsDev {
-		_, _ = warnColor.Fprintf(cmd.ErrOrStderr(), messages.InitWarnDevBuildFmt, result.Latest)
-		return
-	}
-	if result.Outdated {
-		_, _ = warnColor.Fprintf(cmd.ErrOrStderr(), messages.InitWarnUpdateAvailableFmt, result.Latest, result.Current)
-	}
 }
 
 // resolvePinVersion returns the normalized pin version for init, or empty when dev builds should not pin.

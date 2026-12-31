@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/version"
@@ -91,8 +92,8 @@ func Ensure(ctx context.Context, env []string, agent, alVersion string) (Image, 
 	}
 	baseTag := fmt.Sprintf("al-isolated-base:%x", sha256.Sum256([]byte(arch+"\n"+isolatedBaseDockerfile)))
 	baseID, err := ensureDockerImage(ctx, docker, baseTag, func() error {
-		if versiondispatch.NoNetwork() {
-			return fmt.Errorf("isolated base image %s is not built locally and %s is set", baseTag, versiondispatch.EnvNoNetwork)
+		if alenv.NoNetwork() {
+			return fmt.Errorf("isolated base image %s is not built locally and %s is set", baseTag, alenv.EnvNoNetwork)
 		}
 		return docker.Build(ctx, baseTag, arch, isolatedBaseDockerfile, "", nil)
 	})
@@ -167,8 +168,8 @@ func ensureIsolatedProviderBinary(ctx context.Context, client *http.Client, cach
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("check cached isolated %s binary %s: %w", agent, target, err)
 	}
-	if versiondispatch.NoNetwork() {
-		return "", fmt.Errorf("isolated %s %s binary is not cached at %s and %s is set", agent, artifact.Version, target, versiondispatch.EnvNoNetwork)
+	if alenv.NoNetwork() {
+		return "", fmt.Errorf("isolated %s %s binary is not cached at %s and %s is set", agent, artifact.Version, target, alenv.EnvNoNetwork)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- user cache directory holding executables copied into local images.
 		return "", fmt.Errorf("create isolated cache directory: %w", err)

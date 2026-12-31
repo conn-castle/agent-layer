@@ -422,27 +422,25 @@ func TestStartCacheRefreshThrottlesConcurrentSpawns(t *testing.T) {
 	if err := os.WriteFile(path, stale, 0o600); err != nil { // #nosec G304 -- test cache.
 		t.Fatal(err)
 	}
-	orig := forkRefreshHelper
 	var spawns atomic.Int32
-	forkRefreshHelper = func(string) error {
+	fork := func(string) error {
 		spawns.Add(1)
 		return nil
 	}
-	t.Cleanup(func() { forkRefreshHelper = orig })
 	const launchers = 32
 	var wg sync.WaitGroup
 	for range launchers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			StartCacheRefresh()
+			startCacheRefresh(fork)
 		}()
 	}
 	wg.Wait()
 	if got := spawns.Load(); got != 1 {
 		t.Fatalf("concurrent launches spawned %d helpers, want exactly 1", got)
 	}
-	StartCacheRefresh()
+	startCacheRefresh(fork)
 	if got := spawns.Load(); got != 1 {
 		t.Fatalf("repeated launch spawned another helper, total %d, want 1", got)
 	}

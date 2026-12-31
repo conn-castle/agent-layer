@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/executableimage"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -69,7 +70,7 @@ func RunningFromImageCache() bool {
 // should move to an immutable image. AL_SHIM_ACTIVE marks a process that a
 // handoff already started, so it never re-executes again.
 func wantsImageHandoff(sys System, opts execOptions, source string, current string) bool {
-	return opts.runningImage != nil && source != sourceCurrent && !version.IsDev(current) && sys.Getenv(EnvShimActive) == ""
+	return opts.runningImage != nil && source != sourceCurrent && !version.IsDev(current) && sys.Getenv(alenv.EnvShimActive) == ""
 }
 
 // handOffToImage re-executes this process from <cache root>/images/<sha256>/al.

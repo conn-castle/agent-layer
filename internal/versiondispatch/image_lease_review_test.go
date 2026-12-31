@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 func TestDirectImageStartupWaitsForCreationLock(t *testing.T) {
@@ -27,7 +29,7 @@ func TestDirectImageStartupWaitsForCreationLock(t *testing.T) {
 			defer func() { _ = lock.Close() }()
 			require.NoError(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB))
 			cmd := exec.Command(path)
-			cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER="+mode, EnvCacheDir+"="+cache, "HOME="+t.TempDir())
+			cmd.Env = append(os.Environ(), "AL_TEST_IMAGE_HELPER="+mode, alenv.EnvCacheDir+"="+cache, "HOME="+t.TempDir())
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
 			input, err := cmd.StdinPipe()

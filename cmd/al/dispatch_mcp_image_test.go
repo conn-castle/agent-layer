@@ -18,7 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 )
 
 // TestDispatchMCPLauncherRunsPinnedServerFromImage starts the generated
@@ -33,7 +33,7 @@ func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "al.version"), []byte("1.2.3\n"), 0o600))
-	env := []string{"HOME=" + home, "PATH=" + installDir + ":/usr/bin:/bin", versiondispatch.EnvNoNetwork + "=1", versiondispatch.EnvCacheDir + "=" + cacheDir}
+	env := []string{"HOME=" + home, "PATH=" + installDir + ":/usr/bin:/bin", alenv.EnvNoNetwork + "=1", alenv.EnvCacheDir + "=" + cacheDir}
 	runLauncherAL(t, root, env, installed, "sync")
 	command, args := codexDispatchLauncher(t, readGeneratedLauncherConfig(t, root))
 
@@ -64,7 +64,7 @@ func TestDispatchMCPLauncherRunsPinnedServerFromImage(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(installDir, "git"), []byte(git), 0o700))                                  // #nosec G306 -- test Git stub.
 	worker := exec.CommandContext(ctx, want, "__dispatch-worker", "--root", root, "--run", "unprepared", "--lease-fd", "5") // #nosec G204 -- test image.
 	worker.Dir = base
-	worker.Env = []string{"PATH=" + installDir, versiondispatch.EnvDevelopmentBypassVersionDispatch + "=1", versiondispatch.EnvDevelopmentSourceRoot + "=" + base}
+	worker.Env = []string{"PATH=" + installDir, alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentSourceRoot + "=" + base}
 	worker.ExtraFiles = []*os.File{os.Stdin, lease, lease}
 	out, err := worker.CombinedOutput()
 	require.Error(t, err)

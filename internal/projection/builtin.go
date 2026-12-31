@@ -199,7 +199,7 @@ func ServerReferencesRepoRoot(server config.MCPServer) bool {
 // are never recorded, and the entry is not resolved through symlinks because
 // package-manager targets are versioned and go stale on upgrade.
 func InstalledExecutable() string {
-	if candidate := os.Getenv(versiondispatch.EnvInstalledExecutable); filepath.Base(candidate) == builtInDispatchCommand && installedEntry(candidate) {
+	if candidate := os.Getenv(alenv.EnvInstalledExecutable); filepath.Base(candidate) == builtInDispatchCommand && installedEntry(candidate) {
 		return candidate
 	}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -212,7 +212,7 @@ func InstalledExecutable() string {
 	}
 	// Dev snapshots intentionally do not export a shim marker. Their argv[0]
 	// is still a cache image, never an installed entry for regenerated launchers.
-	if len(os.Args) == 0 || os.Getenv(versiondispatch.EnvShimActive) != "" || versiondispatch.RunningFromImageCache() {
+	if len(os.Args) == 0 || os.Getenv(alenv.EnvShimActive) != "" || versiondispatch.RunningFromImageCache() {
 		return ""
 	}
 	invoked := os.Args[0]
@@ -247,7 +247,7 @@ func installedEntry(path string) bool {
 	if err := fsutil.RequireExecutable(path, info); err != nil {
 		return false
 	}
-	development := os.Getenv(versiondispatch.EnvDevelopmentExecutable)
+	development := os.Getenv(alenv.EnvDevelopmentExecutable)
 	if !filepath.IsAbs(development) {
 		return true
 	}
@@ -440,7 +440,7 @@ func BuiltInDispatchEnvVars() []string {
 		config.EnvWorkspaceRoot,
 		config.EnvNoUserConfig,
 		config.EnvXDGConfigHome,
-		versiondispatch.EnvDevelopmentBypassVersionDispatch,
-		versiondispatch.EnvDevelopmentExecutable,
+		alenv.EnvDevelopmentBypassVersionDispatch,
+		alenv.EnvDevelopmentExecutable,
 	}
 }

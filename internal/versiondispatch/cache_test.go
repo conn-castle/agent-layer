@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
@@ -54,15 +55,15 @@ func TestEnsureCachedBinary(t *testing.T) {
 	require.Equal(t, content, string(gotContent))
 
 	t.Run("EnsureCachedBinaryForPlatform", func(t *testing.T) {
-		t.Setenv(EnvCacheDir, cacheRoot)
+		t.Setenv(alenv.EnvCacheDir, cacheRoot)
 		if _, err := EnsureCachedBinaryForPlatform(t.Context(), version, "windows", otherArch, io.Discard); err == nil {
 			t.Fatal("expected unsupported OS error")
 		}
-		t.Setenv(EnvNoNetwork, "1")
-		if _, err := EnsureCachedBinaryForPlatform(t.Context(), version, "linux", otherArch, io.Discard); err == nil || !strings.Contains(err.Error(), EnvNoNetwork) {
-			t.Fatalf("expected %s error, got %v", EnvNoNetwork, err)
+		t.Setenv(alenv.EnvNoNetwork, "1")
+		if _, err := EnsureCachedBinaryForPlatform(t.Context(), version, "linux", otherArch, io.Discard); err == nil || !strings.Contains(err.Error(), alenv.EnvNoNetwork) {
+			t.Fatalf("expected %s error, got %v", alenv.EnvNoNetwork, err)
 		}
-		t.Setenv(EnvNoNetwork, "")
+		t.Setenv(alenv.EnvNoNetwork, "")
 		path, err := EnsureCachedBinaryForPlatform(t.Context(), "v"+version, "linux", otherArch, io.Discard)
 		if want := filepath.Join(cacheRoot, "versions", version, "linux-"+otherArch, linuxAsset); err != nil || path != want {
 			t.Fatalf("path = %q, %v, want %q", path, err, want)
@@ -152,10 +153,10 @@ func TestEnsureCachedBinary_RaceCondition(t *testing.T) {
 }
 
 func TestEnsureCachedBinary_NoNetwork(t *testing.T) {
-	t.Setenv(EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvNoNetwork, "1")
 	cacheRoot := t.TempDir()
 	_, err := ensureCachedBinary(t.Context(), cacheRoot, "1.0.0", io.Discard)
-	require.ErrorContains(t, err, EnvNoNetwork)
+	require.ErrorContains(t, err, alenv.EnvNoNetwork)
 
 	binPath := cachedBinaryPath(cacheRoot, "1.0.0")
 	require.NoError(t, os.MkdirAll(filepath.Dir(binPath), 0o700))

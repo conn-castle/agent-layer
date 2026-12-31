@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 type updateRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -36,11 +36,11 @@ func TestUpdateCmdRejectsDevBuildAndDispatchedInvocation(t *testing.T) {
 
 	deps.version = "1.2.3"
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv(versiondispatch.EnvShimActive, "")
+	t.Setenv(alenv.EnvShimActive, "")
 	if err := newUpdateCmd(deps).Execute(); err == nil || !strings.Contains(err.Error(), "expected <prefix>/bin/al") {
 		t.Fatalf("unexpected layout: %v", err)
 	}
-	t.Setenv(versiondispatch.EnvShimActive, "1")
+	t.Setenv(alenv.EnvShimActive, "1")
 	cmd := newUpdateCmd(deps)
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "older global CLI") || !strings.Contains(err.Error(), "brew upgrade") {
 		t.Fatalf("error = %v, want manual-update guidance", err)
@@ -50,10 +50,10 @@ func TestUpdateCmdRejectsDevBuildAndDispatchedInvocation(t *testing.T) {
 func TestUpdateReportsInstalledVersionInsidePinnedRepository(t *testing.T) {
 	deps := defaultCLIDeps()
 	deps.version = "0.22.0"
-	t.Setenv(versiondispatch.EnvShimActive, "")
-	t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, "")
-	t.Setenv(versiondispatch.EnvNoNetwork, "1")
-	t.Setenv(versiondispatch.EnvDevelopmentSourceRoot, t.TempDir())
+	t.Setenv(alenv.EnvShimActive, "")
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "")
+	t.Setenv(alenv.EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvDevelopmentSourceRoot, t.TempDir())
 
 	installRoot := t.TempDir()
 	binDir := filepath.Join(installRoot, "bin")

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
@@ -23,7 +24,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/projectlock"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 	"github.com/conn-castle/agent-layer/internal/update"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -108,7 +108,7 @@ func TestDoctorCommand_UpdateSkippedNoNetwork(t *testing.T) {
 	writeDoctorTestRepo(t, root)
 	deps, calls := doctorTestDeps(update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil)
 
-	t.Setenv(versiondispatch.EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvNoNetwork, "1")
 	testutil.WithWorkingDir(t, root, func() {
 		cmd := newDoctorCmd(deps)
 		if err := cmd.RunE(cmd, nil); err != nil {
@@ -730,7 +730,7 @@ func (w doctorProgressWriter) Write(data []byte) (int, error) {
 func TestDoctorPrintsCompletedChecksWhileModelsAndUpdatesArePending(t *testing.T) {
 	root := t.TempDir()
 	writeDoctorTestRepo(t, root)
-	t.Setenv(versiondispatch.EnvNoNetwork, "")
+	t.Setenv(alenv.EnvNoNetwork, "")
 	path := config.DefaultPaths(root).ConfigPath
 	data, err := os.ReadFile(path) // #nosec G304 -- test repo.
 	if err != nil {

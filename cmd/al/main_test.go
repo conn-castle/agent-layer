@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,6 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/probe"
 	"github.com/conn-castle/agent-layer/internal/probe/antigravity"
@@ -287,16 +293,48 @@ func TestHasQuietFlag(t *testing.T) {
 		{name: "quiet one", args: []string{"al", "--quiet=1"}, want: true},
 		{name: "quiet false", args: []string{"al", "--quiet=false"}, want: false},
 		{name: "quiet zero", args: []string{"al", "--quiet=0"}, want: false},
+		{name: "value then quiet", args: []string{"al", "dispatch", "start", "--prompt", "--agent", "-q"}, want: true},
+		{name: "boolean then quiet", args: []string{"al", "inspect", "--json", "-q"}, want: true},
+		{name: "root version then quiet", args: []string{"al", "--version", "-q"}, want: true},
+		{name: "init version value", args: []string{"al", "init", "--version", "-q"}},
+		{name: "malformed assignment", args: []string{"al", "-q", "doctor", "--quiet=maybe"}},
+		{name: "help stops", args: []string{"al", "doctor", "--help", "-q"}},
 		{name: "separator stops", args: []string{"al", "--", "--quiet"}, want: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deps := defaultCLIDeps()
-			if got := hasQuietFlag(deps, tt.args); got != tt.want {
+			if got := hasQuietFlag(tt.args); got != tt.want {
 				t.Fatalf("hasQuietFlag(%v) = %v, want %v", tt.args, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStartupFlagTablesMatchCommands(t *testing.T) {
+	values := map[string]bool{}
+	var booleans, raw []string
+	var visit func(*cobra.Command)
+	visit = func(cmd *cobra.Command) {
+		if cmd.DisableFlagParsing {
+			raw = append(raw, cmd.Name())
+		}
+		cmd.LocalFlags().VisitAll(func(f *pflag.Flag) {
+			if f.NoOptDefVal == "" {
+				values["--"+f.Name] = true
+			} else if cmd.HasParent() {
+				booleans = append(booleans, "--"+f.Name)
+			}
+		})
+		for _, child := range cmd.Commands() {
+			visit(child)
+		}
+	}
+	visit(newRootCmd(defaultCLIDeps()))
+	require.ElementsMatch(t, slices.Collect(maps.Keys(values)), valueFlags)
+	require.ElementsMatch(t, raw, rawArgCommands)
+	for _, name := range booleans {
+		require.NotContains(t, valueFlags, name, "flag takes a value on only some commands")
 	}
 }
 
@@ -314,8 +352,8 @@ func TestRunMainStartupDiscovery(t *testing.T) {
 	outside := t.TempDir()
 	deps := defaultCLIDeps()
 	deps.version = "1.9.0"
-	t.Setenv(versiondispatch.EnvVersionOverride, deps.version)
-	t.Setenv(versiondispatch.EnvDevelopmentExecutable, "")
+	t.Setenv(alenv.EnvVersionOverride, deps.version)
+	t.Setenv(alenv.EnvDevelopmentExecutable, "")
 	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error { return nil }
 
 	for _, tc := range []struct {
@@ -334,8 +372,8 @@ func TestRunMainStartupDiscovery(t *testing.T) {
 		{rootDir, "inspect", "1", rootDir, 1, false},
 	} {
 		t.Chdir(tc.cwd)
-		t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, tc.bypass)
-		t.Setenv(versiondispatch.EnvDevelopmentSourceRoot, tc.source)
+		t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, tc.bypass)
+		t.Setenv(alenv.EnvDevelopmentSourceRoot, tc.source)
 		calls := 0
 		deps.findProjectRoots = func(start string) (root.ProjectRoots, bool, error) {
 			calls++
@@ -523,12 +561,12 @@ func TestVersionString(t *testing.T) {
 // Explicit source provenance survives CLI setup instead of being replaced with
 // the current executable (which may be a transient go run binary).
 func TestRunMainPreservesExplicitDevelopmentExecutable(t *testing.T) {
-	t.Setenv(versiondispatch.EnvDevelopmentBypassVersionDispatch, "1")
-	t.Setenv(versiondispatch.EnvDevelopmentExecutable, "/stale/al")
+	t.Setenv(alenv.EnvDevelopmentBypassVersionDispatch, "1")
+	t.Setenv(alenv.EnvDevelopmentExecutable, "/stale/al")
 	want := "/stale/al"
 	deps := defaultCLIDeps()
 	deps.execute = func(context.Context, cliDeps, []string, io.Writer, io.Writer) error {
-		if got := os.Getenv(versiondispatch.EnvDevelopmentExecutable); got != want {
+		if got := os.Getenv(alenv.EnvDevelopmentExecutable); got != want {
 			t.Fatalf("child executable = %q, want %q", got, want)
 		}
 		return nil
@@ -537,7 +575,7 @@ func TestRunMainPreservesExplicitDevelopmentExecutable(t *testing.T) {
 }
 
 func TestRunMainRefreshBypassesDispatchAndProjectCommands(t *testing.T) {
-	t.Setenv(versiondispatch.EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvNoNetwork, "1")
 	deps := defaultCLIDeps()
 	deps.maybeExec = func(context.Context, versiondispatch.System, []string, string, string) error {
 		t.Fatal("refresh attempted version dispatch")

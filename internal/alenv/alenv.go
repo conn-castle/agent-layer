@@ -24,6 +24,10 @@ const (
 	EnvDevelopmentExecutable = "AL_DEV_EXECUTABLE"
 	// EnvDevelopmentSourceRoot scopes persistent source selection to one configuration root.
 	EnvDevelopmentSourceRoot = "AL_DEV_SOURCE_ROOT"
+	// EnvInstalledExecutable carries the installed al entry a generated release
+	// MCP launcher executed, or the entry a pinned re-exec was invoked through,
+	// so regeneration in that process records it again.
+	EnvInstalledExecutable = "AL_INSTALLED_EXECUTABLE"
 	// EnvDispatchActive tracks the current Agent Dispatch nesting depth inside dispatched children.
 	EnvDispatchActive = "AL_DISPATCH_ACTIVE"
 	// EnvDispatchMaxDepth forwards the effective per-conversation maximum dispatch depth cap to dispatched children.

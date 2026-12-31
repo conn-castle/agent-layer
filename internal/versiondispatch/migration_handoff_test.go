@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/skilllock"
 	"github.com/conn-castle/agent-layer/internal/templates"
@@ -32,9 +33,9 @@ func TestDispatchRefusesUnsafeReaderBeforeLookingForBinary(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(root, ".agent-layer", "sync.lock"), nil, 0o600))
 		before := testutil.SnapshotEvidence(t, root)
-		t.Setenv(EnvCacheDir, t.TempDir())
-		t.Setenv(EnvVersionOverride, "0.99.0")
-		t.Setenv(EnvShimActive, "")
+		t.Setenv(alenv.EnvCacheDir, t.TempDir())
+		t.Setenv(alenv.EnvVersionOverride, "0.99.0")
+		t.Setenv(alenv.EnvShimActive, "")
 		sys := &testSystem{ExecBinaryFunc: func(string, []string, []string) error { t.Fatal("unsafe reader dispatched"); return nil }}
 		err := MaybeExec(context.Background(), sys, []string{"al", "sync"}, "1.0.0", root)
 		if future {

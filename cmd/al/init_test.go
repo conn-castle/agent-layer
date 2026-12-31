@@ -15,10 +15,11 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/install"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/update"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
+	"github.com/conn-castle/agent-layer/internal/updatewarn"
 )
 
 func initTestDeps(t *testing.T, interactive bool) (cliDeps, string) {
@@ -437,6 +438,7 @@ func TestInitCmdAcceptsInvokingCLIVersion(t *testing.T) {
 }
 
 func TestInitCmd_UpdateWarning(t *testing.T) {
+	t.Setenv(updatewarn.EnvSuppress, "1") // Silences sync and launch notices, not init's.
 	deps, _ := initTestDeps(t, false)
 	deps.checkForUpdate = func(context.Context, string) (update.CheckResult, error) {
 		return update.CheckResult{Current: "1.0.0", Latest: "2.0.0", Outdated: true}, nil
@@ -589,8 +591,8 @@ func TestInitCmd_UpdateWarningSkipped(t *testing.T) {
 		envKey, envValue string
 	}{
 		{"Skip when --version is set", []string{"--version", "1.2.3"}, "", ""},
-		{"Skip when AL_VERSION is set", nil, versiondispatch.EnvVersionOverride, "1.2.3"},
-		{"Skip when AL_NO_NETWORK is set", nil, versiondispatch.EnvNoNetwork, "1"},
+		{"Skip when AL_VERSION is set", nil, alenv.EnvVersionOverride, "1.2.3"},
+		{"Skip when AL_NO_NETWORK is set", nil, alenv.EnvNoNetwork, "1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			deps, _ := initTestDeps(t, false)

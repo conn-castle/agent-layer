@@ -20,8 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolateddocker"
+	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
-	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 )
 
 func TestIsolatedManifestComplete(t *testing.T) {
@@ -77,7 +77,7 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 		{"archive mismatch", "/", strings.Repeat("0", 64), "pkg/tool", "", "", "does not match"},
 		{"symlink", "/", digest, "link", "", "", "not a regular file"},
 		{"traversal", "/", digest, "tool", "", "", "not found"},
-		{"offline", "/", digest, "", " 1 ", "", versiondispatch.EnvNoNetwork},
+		{"offline", "/", digest, "", " 1 ", "", alenv.EnvNoNetwork},
 		{"stall", "/stall", digest, "", "", "", "download stalled"},
 		{"downgrade redirect", "/redirect", digest, "", "", "", "non-HTTPS redirect"},
 	} {
@@ -87,7 +87,7 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 				isolatedDownloadStall = 100 * time.Millisecond
 				t.Cleanup(func() { isolatedDownloadStall = saved })
 			}
-			t.Setenv(versiondispatch.EnvNoNetwork, tc.offline)
+			t.Setenv(alenv.EnvNoNetwork, tc.offline)
 			root := t.TempDir()
 			artifact := isolatedArtifact{URL: server.URL + tc.path, SHA256: tc.sha, TarMember: tc.member}
 			fetch := func() (string, error) {
@@ -105,7 +105,7 @@ func TestEnsureIsolatedProviderBinary(t *testing.T) {
 			if got != target || readTestFile(t, got) != tc.want {
 				t.Fatalf("wrong cache path or contents at %q", got)
 			}
-			t.Setenv(versiondispatch.EnvNoNetwork, "1")
+			t.Setenv(alenv.EnvNoNetwork, "1")
 			_, err = fetch()
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(got, []byte("tampered"), 0o600))
@@ -156,7 +156,7 @@ build) cat > "$4.Dockerfile"; echo "$7 $8 $9 ${10}" > "$4.flags"; ls "${11}" > "
 esac
 `), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv(versiondispatch.EnvCacheDir, dir)
+	t.Setenv(alenv.EnvCacheDir, dir)
 	t.Setenv("FAIL_DOCKER", "")
 	t.Setenv("DAEMON_ID", "daemon-1")
 	t.Setenv("SEC_OPTS", "")
@@ -197,7 +197,7 @@ esac
 	require.NoError(t, os.WriteFile(builds, nil, 0o600))
 	ensure := func() (Image, error) { return Ensure(t.Context(), nil, "codex", "dev") }
 
-	t.Setenv(versiondispatch.EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvNoNetwork, "1")
 	t.Run("missing daemon identity", func(t *testing.T) {
 		t.Setenv("DAEMON_ID", "")
 		_, err := ensure()
@@ -206,7 +206,7 @@ esac
 	if _, err := ensure(); err == nil || !strings.Contains(err.Error(), "is not built locally") || readTestFile(t, builds) != "" {
 		t.Fatalf("offline uncached base: %v", err)
 	}
-	t.Setenv(versiondispatch.EnvNoNetwork, "")
+	t.Setenv(alenv.EnvNoNetwork, "")
 	for _, command := range []string{"image", "build"} {
 		t.Run(command+" failure", func(t *testing.T) {
 			t.Setenv("FAIL_DOCKER", command)
@@ -234,13 +234,13 @@ esac
 	if image != (Image{"sha256:" + tags[1], "0.179.0", pin.SHA256, "arm64", "daemon-1"}) {
 		t.Fatalf("image = %+v", image)
 	}
-	t.Setenv(versiondispatch.EnvNoNetwork, "1")
+	t.Setenv(alenv.EnvNoNetwork, "1")
 	require.NoError(t, os.Remove(cached))
 	if again, err := ensure(); err != nil || again != image || len(strings.Fields(readTestFile(t, builds))) != 2 {
 		t.Fatalf("cache hit = %+v, %v", again, err)
 	}
 	require.NoError(t, os.Remove(provider))
 	_, err = ensure()
-	require.ErrorContains(t, err, versiondispatch.EnvNoNetwork)
+	require.ErrorContains(t, err, alenv.EnvNoNetwork)
 	require.Equal(t, tags, strings.Fields(readTestFile(t, builds)))
 }
