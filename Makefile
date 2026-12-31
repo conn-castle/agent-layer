@@ -72,9 +72,6 @@ check-govulncheck: ## Fail if govulncheck is missing
 	  exit 1; \
 	fi
 
-.PHONY: check-tools
-check-tools: check-goimports check-golangci-lint check-gotestsum check-deadcode ## Fail if any required tool is missing
-
 .PHONY: fmt
 fmt: check-goimports ## Format Go files (gofmt + goimports)
 	@$(GO_FILES_FIND_CMD) -print0 | xargs -0 gofmt -w
@@ -340,7 +337,7 @@ release-preflight: ## Validate upgrade docs, build unsigned release artifacts, a
 	  AL_CODESIGN_IDENTITY= AL_REQUIRE_CODESIGN=0 AL_VERSION="$${RELEASE_TAG}" DIST_DIR="$$artifact_dir" ./scripts/build-release.sh; \
 	  $(MAKE) release-vuln-check DIST_DIR="$$artifact_dir"
 
-.PHONY: release release-rehearsal release-probe release-certify release-catalog-certify
+.PHONY: release release-rehearsal release-probe release-certify
 release: ## Dispatch single-run release workflow on clean, pushed main (set AL_VERSION=vX.Y.Z)
 	@AL_VERSION="$(AL_VERSION)" AL_RELEASE_REHEARSAL=0 ./scripts/release.sh
 
@@ -352,8 +349,6 @@ release-probe: ## Probe all locally enabled Agent Dispatch providers in parallel
 
 release-certify: ## Verify CI readiness and run optional signed release rehearsal (set AL_VERSION=vX.Y.Z)
 	@AL_VERSION="$(AL_VERSION)" ./scripts/certify-release.sh
-
-release-catalog-certify: release-certify ## Compatibility alias for release-certify; no catalog downloads
 
 .PHONY: benchmark-install benchmark-contract-check benchmark-boundary-check
 benchmark-install: ## Install the optional companion from this checkout into GOBIN (or Go's default bin directory)
