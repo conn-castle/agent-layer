@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -45,14 +46,10 @@ func EnsureForWorkspaceContext(ctx context.Context, configRoot, workspaceRoot st
 
 func runForWorkspace(ctx context.Context, sys system, configRoot, workspaceRoot string, ifUnsynced bool) (*Result, error) {
 	policy := PolicyForEnv(nil)
-	run := policy.runLockedProjectForWorkspace
-	if ifUnsynced {
-		run = policy.ensureLockedProjectForWorkspace
-	}
 	var result *Result
-	err := policy.withLockedProjectForWorkspace(ctx, sys, configRoot, workspaceRoot, func(project *config.ProjectConfig) error {
+	err := policy.WithLockedProjectForWorkspace(ctx, configRoot, workspaceRoot, func(project *config.ProjectConfig) error {
 		var runErr error
-		result, runErr = run(ctx, sys, configRoot, workspaceRoot, project)
+		result, runErr = policy.projectLocked(ctx, sys, configRoot, workspaceRoot, project, ifUnsynced)
 		return runErr
 	})
 	// Preserve completed output and warnings even if releasing the lock fails.
@@ -62,15 +59,7 @@ func runForWorkspace(ctx context.Context, sys system, configRoot, workspaceRoot 
 // RunLockedProjectForWorkspace unconditionally projects the loaded snapshot.
 // The caller must hold configRoot's project lock from loading through projection.
 func (p Policy) RunLockedProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return p.runLockedProjectForWorkspace(ctx, realSystem{}, configRoot, workspaceRoot, project)
-}
-
-func (p Policy) runLockedProjectForWorkspace(ctx context.Context, sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	ws, err := normalizeLockedProjectInputs(configRoot, workspaceRoot, project)
-	if err != nil {
-		return nil, err
-	}
-	return p.runLocked(ctx, sys, configRoot, ws, project, false)
+	return p.projectLocked(ctx, realSystem{}, configRoot, workspaceRoot, project, false)
 }
 
 // EnsureLockedProjectForWorkspace requires the caller to hold configRoot's
@@ -79,16 +68,16 @@ func (p Policy) runLockedProjectForWorkspace(ctx context.Context, sys system, co
 // launches still check preflights, refresh changed User Config and report
 // warnings. Explicit sync uses RunForWorkspaceContext to refresh all outputs.
 func (p Policy) EnsureLockedProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	return p.ensureLockedProjectForWorkspace(ctx, realSystem{}, configRoot, workspaceRoot, project)
+	return p.projectLocked(ctx, realSystem{}, configRoot, workspaceRoot, project, true)
 }
 
-func (p Policy) ensureLockedProjectForWorkspace(ctx context.Context, sys system, configRoot, workspaceRoot string, project *config.ProjectConfig) (*Result, error) {
-	ws, err := normalizeLockedProjectInputs(configRoot, workspaceRoot, project)
-	if err != nil {
-		return nil, err
+func (p Policy) projectLocked(ctx context.Context, sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, ifUnsynced bool) (*Result, error) {
+	if project == nil {
+		return nil, fmt.Errorf(messages.SyncProjectRequired)
 	}
-	linked := linkedworktree.IsLinked(configRoot, ws)
-	if linked {
+	ws := cmp.Or(workspaceRoot, project.EffectiveWorkspaceRoot(), configRoot)
+	automaticLinkedSync := ifUnsynced && linkedworktree.IsLinked(configRoot, ws)
+	if automaticLinkedSync {
 		synced, err := isLinkedWorktreeSynced(sys, configRoot, ws)
 		if err != nil {
 			return nil, err
@@ -132,7 +121,7 @@ func (p Policy) ensureLockedProjectForWorkspace(ctx context.Context, sys system,
 			return p.collectPostSyncResult(ctx, sys, configRoot, ws, project, true, extra)
 		}
 	}
-	return p.runLocked(ctx, sys, configRoot, ws, project, linked)
+	return p.runLocked(ctx, sys, configRoot, ws, project, automaticLinkedSync)
 }
 
 // refreshLinkedWorktreeUserConfig updates only instruction shims and skill
@@ -180,19 +169,6 @@ func appendSkillRootSteps(steps []func() error, sys system, workspaceRoot string
 	return steps
 }
 
-func normalizeLockedProjectInputs(configRoot, workspaceRoot string, project *config.ProjectConfig) (string, error) {
-	if project == nil {
-		return "", fmt.Errorf(messages.SyncProjectRequired)
-	}
-	if workspaceRoot == "" {
-		workspaceRoot = project.EffectiveWorkspaceRoot()
-	}
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
-	return workspaceRoot, nil
-}
-
 func runReadOnlyPreflights(configRoot, workspaceRoot string, project *config.ProjectConfig) error {
 	if _, err := canonicalHerdRDevelopmentExecutable(configRoot, workspaceRoot); err != nil {
 		return err
@@ -220,9 +196,6 @@ func preflightOutputParent(sys system, workspaceRoot, output string) error {
 }
 
 func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspaceRoot string, project *config.ProjectConfig, automaticLinkedSync bool) (*Result, error) {
-	if workspaceRoot == "" {
-		workspaceRoot = configRoot
-	}
 	linked := linkedworktree.IsLinked(configRoot, workspaceRoot)
 
 	if err := runReadOnlyPreflights(configRoot, workspaceRoot, project); err != nil {
@@ -386,7 +359,7 @@ func (p Policy) runLocked(ctx context.Context, sys system, configRoot, workspace
 				if err != nil {
 					return err
 				}
-				return writeProviderHerdRHook(sys, workspaceRoot, "grok", "SessionStart", command)
+				return writeProviderHerdRHook(sys, workspaceRoot, herdrGrokProvider, command)
 			},
 		)
 		if config.GrokLocalConfigDirEnabled(agents.Grok) {

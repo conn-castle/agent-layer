@@ -129,7 +129,7 @@ func TestWriteVSCodeSettings(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeSettings error: %v", err)
 	}
 	settingsPath := filepath.Join(root, ".vscode", "settings.json")
@@ -164,7 +164,7 @@ func TestWriteVSCodeSettingsAgentSkillsLocationsIdempotent(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("first writeVSCodeSettings error: %v", err)
 	}
 	first, err := os.ReadFile(filepath.Join(root, ".vscode", "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -172,7 +172,7 @@ func TestWriteVSCodeSettingsAgentSkillsLocationsIdempotent(t *testing.T) {
 		t.Fatalf("read first: %v", err)
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("second writeVSCodeSettings error: %v", err)
 	}
 	second, err := os.ReadFile(filepath.Join(root, ".vscode", "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -200,7 +200,7 @@ func TestBuildVSCodeSettingsYOLO(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeSettings error: %v", err)
 	}
 	updatedBytes, err := os.ReadFile(filepath.Join(root, ".vscode", "settings.json")) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -268,7 +268,7 @@ func TestWriteVSCodeSettingsPreservesExistingContent(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeSettings error: %v", err)
 	}
 
@@ -318,7 +318,7 @@ func TestWriteVSCodeSettingsReplacesManagedBlock(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeSettings error: %v", err)
 	}
 
@@ -362,7 +362,7 @@ func TestWriteVSCodeSettingsNoTrailingCommaWhenManagedBlockIsLast(t *testing.T) 
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeSettings error: %v", err)
 	}
 
@@ -400,7 +400,7 @@ func TestWriteVSCodeSettingsInsertsManagedBlockWithExistingFields(t *testing.T) 
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeSettings error: %v", err)
 	}
 
@@ -460,7 +460,7 @@ func TestWriteVSCodeSettingsInvalidJSONC(t *testing.T) {
 					Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone},
 				},
 			}
-			if err := writeVSCodeSettings(realSystem{}, root, project); !errors.Is(err, vscodesettings.ErrInvalidSettings) {
+			if err := writeVSCodeSettings(RealSystem{}, root, project); !errors.Is(err, vscodesettings.ErrInvalidSettings) {
 				t.Fatalf("expected invalid settings error, got %v", err)
 			}
 			unchanged, err := os.ReadFile(path) // #nosec G304 -- path is constructed from test-controlled inputs.
@@ -492,7 +492,7 @@ func TestWriteVSCodeSettingsInvalidJSONCExtraTokensBeforeRoot(t *testing.T) {
 		},
 	}
 
-	if err := writeVSCodeSettings(realSystem{}, root, project); err == nil {
+	if err := writeVSCodeSettings(RealSystem{}, root, project); err == nil {
 		t.Fatalf("expected error")
 	}
 }

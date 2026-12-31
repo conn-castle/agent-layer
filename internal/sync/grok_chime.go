@@ -30,7 +30,7 @@ func writeGrokChimeHook(sys system, root string, project *config.ProjectConfig) 
 
 	path := grokChimeHookPath(root)
 	dir := filepath.Dir(path)
-	if err := ensureChimePathContained(sys, root, path, messages.SyncGrokChimeHookConflictFmt); err != nil {
+	if err := checkChimeParents(sys, root, path, messages.SyncGrokChimeHookConflictFmt); err != nil {
 		return err
 	}
 	info, err := sys.Lstat(path)

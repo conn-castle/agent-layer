@@ -73,7 +73,7 @@ func TestSyncSerializesConcurrentRuns(t *testing.T) {
 }
 
 type overlapDetectingSystem struct {
-	system
+	RealSystem
 
 	target            string
 	firstWriteBlocked chan struct{}
@@ -89,7 +89,6 @@ type overlapDetectingSystem struct {
 
 func newOverlapDetectingSystem(target string) *overlapDetectingSystem {
 	return &overlapDetectingSystem{
-		system:            realSystem{},
 		target:            target,
 		firstWriteBlocked: make(chan struct{}),
 		releaseWrite:      make(chan struct{}),
@@ -99,7 +98,7 @@ func newOverlapDetectingSystem(target string) *overlapDetectingSystem {
 
 func (s *overlapDetectingSystem) WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	if filename != s.target {
-		return s.system.WriteFileAtomic(filename, data, perm)
+		return s.RealSystem.WriteFileAtomic(filename, data, perm)
 	}
 
 	shouldBlock := false
@@ -118,14 +117,14 @@ func (s *overlapDetectingSystem) WriteFileAtomic(filename string, data []byte, p
 
 	if shouldBlock {
 		<-s.releaseWrite
-		err := s.system.WriteFileAtomic(filename, data, perm)
+		err := s.RealSystem.WriteFileAtomic(filename, data, perm)
 		s.mu.Lock()
 		s.writeBlocked = false
 		s.mu.Unlock()
 		return err
 	}
 
-	return s.system.WriteFileAtomic(filename, data, perm)
+	return s.RealSystem.WriteFileAtomic(filename, data, perm)
 }
 
 func (s *overlapDetectingSystem) waitForOverlap(timeout time.Duration) bool {

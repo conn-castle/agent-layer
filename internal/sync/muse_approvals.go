@@ -2,7 +2,6 @@ package sync
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,7 +42,7 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 		return musePolicyReceiptReadError(receiptPath, receiptErr)
 	}
 	if !enabled && os.IsNotExist(receiptErr) {
-		data, err := museLocalOwnershipEvidence(sys, path)
+		data, err := readCleanupFile(sys, workspaceRoot, path)
 		if err != nil {
 			return err
 		}
@@ -188,12 +187,8 @@ func writeMuseApprovalsForWorkspace(sys system, configRoot, workspaceRoot string
 		}
 		return nil
 	}
-	data, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return err
-	}
 	if err = sys.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return sys.WriteFileAtomic(path, append(data, '\n'), 0o600)
+	return writeJSONObjectFile(sys, path, document, 0o600)
 }

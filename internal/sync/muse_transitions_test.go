@@ -119,7 +119,7 @@ func TestMuseTransitionsPreserveExistingClientOutputs(t *testing.T) {
 }
 
 func runMuseTransition(root string, project *config.ProjectConfig) error {
-	_, err := RunWithProject(realSystem{}, root, project)
+	_, err := RunWithProject(RealSystem{}, root, project)
 	return err
 }
 

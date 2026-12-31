@@ -24,7 +24,7 @@ func writeAntigravityChimePlugin(sys system, root string, project *config.Projec
 		return cleanAntigravityChimePlugin(sys, root)
 	}
 	dir := antigravityChimePluginDir(root)
-	if err := ensureChimePathContained(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
+	if err := checkChimeParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
 		return err
 	}
 	created := false
@@ -103,7 +103,7 @@ func rollbackNewAntigravityChimePlugin(sys system, dir string, written []antigra
 // Antigravity chime plugin, preserving any other user plugins or .agents state.
 func cleanAntigravityChimePlugin(sys system, root string) error {
 	dir := antigravityChimePluginDir(root)
-	if err := ensureChimePathContained(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
+	if err := checkChimeParents(sys, root, dir, messages.SyncAntigravityChimePluginConflictFmt); err != nil {
 		return err
 	}
 	info, err := sys.Lstat(dir)

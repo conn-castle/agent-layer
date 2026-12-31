@@ -124,7 +124,7 @@ func TestWriteVSCodeMCPConfig(t *testing.T) {
 		Env: map[string]string{"TOKEN": "abc"},
 	}
 
-	if err := writeVSCodeMCPConfig(realSystem{}, root, project); err != nil {
+	if err := writeVSCodeMCPConfig(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeVSCodeMCPConfig error: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".vscode", "mcp.json")); err != nil {
@@ -152,7 +152,7 @@ func TestWriteVSCodeMCPConfigMissingEnv(t *testing.T) {
 		Env: map[string]string{},
 	}
 
-	if err := writeVSCodeMCPConfig(realSystem{}, root, project); err == nil {
+	if err := writeVSCodeMCPConfig(RealSystem{}, root, project); err == nil {
 		t.Fatalf("expected error")
 	}
 }

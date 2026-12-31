@@ -43,17 +43,13 @@ func (p Policy) writeGrokTrustedFoldersForWorkspace(sys system, configRoot, work
 		return fmt.Errorf(messages.SyncGrokHomeEnsureFailedFmt, err)
 	}
 
-	decidedAt := p.TrustDecisionTime
-	if decidedAt.IsZero() {
-		decidedAt = time.Now()
-	}
-	section := grokTrustedFolderSection(absRoot, decidedAt.Unix())
 	path := filepath.Join(homeDir, "trusted_folders.toml")
 	existing, err := readRegularFile(sys, path)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf(messages.SyncGrokTrustReadFailedFmt, path, err)
 	}
 
+	prefix := grokTrustedFoldersHeader
 	if len(existing) > 0 {
 		var parsed providertrust.GrokTrustedFolders
 		if err := toml.Unmarshal(existing, &parsed); err != nil {
@@ -62,14 +58,14 @@ func (p Policy) writeGrokTrustedFoldersForWorkspace(sys system, configRoot, work
 		if _, exists := parsed.Folders[absRoot]; exists {
 			return nil
 		}
-		content := strings.TrimRight(string(existing), "\n") + "\n\n" + section
-		if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
-			return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
-		}
-		return nil
+		prefix = strings.TrimRight(string(existing), "\n") + "\n\n"
 	}
 
-	content := grokTrustedFoldersHeader + section
+	decidedAt := p.TrustDecisionTime
+	if decidedAt.IsZero() {
+		decidedAt = time.Now()
+	}
+	content := prefix + grokTrustedFolderSection(absRoot, decidedAt.Unix())
 	if err := sys.WriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf(messages.SyncWriteFileFailedFmt, path, err)
 	}

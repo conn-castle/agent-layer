@@ -47,7 +47,7 @@ func newStatuslineSyncHarness(t *testing.T, defaultOn bool) (*statuslineSyncHarn
 }
 
 func (h *statuslineSyncHarness) sync() error {
-	_, err := RunWithProject(realSystem{}, h.root, h.project)
+	_, err := RunWithProject(RealSystem{}, h.root, h.project)
 	return err
 }
 
@@ -126,8 +126,8 @@ func TestStatuslineRelativeRoot(t *testing.T) {
 	require.NoError(t, os.WriteFile(h.grokPath, nil, 0o600))
 	for _, enabled := range []bool{true, false} {
 		cfg.Statusline.Enabled = testutil.BoolPtr(enabled)
-		require.NoError(t, writeAntigravitySettings(realSystem{}, ".", h.project))
-		require.NoError(t, writeGrokStatusline(realSystem{}, ".", enabled))
+		require.NoError(t, writeAntigravitySettings(RealSystem{}, ".", h.project))
+		require.NoError(t, writeGrokStatusline(RealSystem{}, ".", enabled))
 		var want any
 		if enabled {
 			want = map[string]any{"type": "command", "command": "bash '" + filepath.Join(h.root, ".agent-layer", "claude-statusline.sh") + "'"}

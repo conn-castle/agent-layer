@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 // decodeJSONObject decodes exactly one JSON object, keeping numbers verbatim so
@@ -53,4 +54,34 @@ func readJSONObjectFile(sys system, path, name string) (map[string]any, error) {
 		return nil, fmt.Errorf("decode %s %s: %w", name, path, err)
 	}
 	return object, nil
+}
+
+// readCleanupFile skips unmanaged links and special files. Callers check for
+// ownership markers before reporting malformed user data.
+func readCleanupFile(sys system, root, path string) ([]byte, error) {
+	if err := requireContainedPath(sys, root, filepath.Dir(path), rejectLinks); err != nil {
+		if _, conflict := errors.AsType[*pathConflictError](err); conflict {
+			return nil, nil
+		}
+		return nil, err
+	}
+	info, err := sys.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	return sys.ReadFile(path)
+}
+
+func writeJSONObjectFile(sys system, path string, object map[string]any, mode os.FileMode) error {
+	data, err := json.MarshalIndent(object, "", "  ")
+	if err != nil {
+		return err
+	}
+	return sys.WriteFileAtomic(path, append(data, '\n'), mode)
 }

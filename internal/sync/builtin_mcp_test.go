@@ -141,7 +141,7 @@ func TestCodexReceivesTheBuiltInDispatchServerWithItsHardTimeout(t *testing.T) {
 	*project.Config.Dispatch.MCPWaitTimeoutMinutes = 5
 	project.Config.Dispatch.MCPToolTimeoutMinutes = &minutes
 
-	managed, err := buildCodexManagedConfigWithSystem(realSystem{}, project.Root, project, true)
+	managed, err := buildCodexManagedConfigWithSystem(RealSystem{}, project.Root, project, true)
 	if err != nil {
 		t.Fatalf("build codex config: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestCodexPreservesUserDirectToolNamespaces(t *testing.T) {
 		},
 	}
 
-	managed, err := buildCodexManagedConfigWithSystem(realSystem{}, project.Root, project, true)
+	managed, err := buildCodexManagedConfigWithSystem(RealSystem{}, project.Root, project, true)
 	if err != nil {
 		t.Fatalf("build codex config: %v", err)
 	}
@@ -219,14 +219,14 @@ func TestCodexPreservesUserDirectToolNamespaces(t *testing.T) {
 func TestCodexRemovesAgentLayerDirectNamespaceWhenDispatchIsNotProjected(t *testing.T) {
 	t.Parallel()
 	project := builtInProject(t)
-	withDispatch, err := buildCodexManagedConfigWithSystem(realSystem{}, project.Root, project, true)
+	withDispatch, err := buildCodexManagedConfigWithSystem(RealSystem{}, project.Root, project, true)
 	if err != nil {
 		t.Fatalf("build Codex config with dispatch: %v", err)
 	}
 
 	off := false
 	project.Config.Agents.Codex.Enabled = &off
-	withoutDispatch, err := buildCodexManagedConfigWithSystem(realSystem{}, project.Root, project, false)
+	withoutDispatch, err := buildCodexManagedConfigWithSystem(RealSystem{}, project.Root, project, false)
 	if err != nil {
 		t.Fatalf("build VS Code-only Codex config: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestUserServersNeverReceiveTheDispatchToolTimeout(t *testing.T) {
 	project.Config.MCP.Servers = []config.MCPServer{
 		{ID: "user", Enabled: &on, Transport: config.TransportStdio, Command: "user-server"},
 	}
-	managed, err := buildCodexManagedConfigWithSystem(realSystem{}, project.Root, project, true)
+	managed, err := buildCodexManagedConfigWithSystem(RealSystem{}, project.Root, project, true)
 	if err != nil {
 		t.Fatalf("build codex config: %v", err)
 	}

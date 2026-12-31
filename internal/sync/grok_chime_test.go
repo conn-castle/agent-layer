@@ -40,7 +40,7 @@ func TestWriteGrokChimeHookWritesManagedStopHook(t *testing.T) {
 			Notifications: config.NotificationsConfig{Chime: &enabled},
 		},
 	}
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook: %v", err)
 	}
 	data, err := os.ReadFile(grokChimeHookPath(root)) // #nosec G304 -- test-owned path.
@@ -50,7 +50,7 @@ func TestWriteGrokChimeHookWritesManagedStopHook(t *testing.T) {
 	if string(data) != wantGrokChimeHook {
 		t.Fatalf("unexpected managed grok chime hook:\n%s", data)
 	}
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("idempotent writeGrokChimeHook: %v", err)
 	}
 }
@@ -67,7 +67,7 @@ func TestGrokChimeHookRejectsUnsafePathsAndCleanupConflicts(t *testing.T) {
 		if err := os.Symlink(t.TempDir(), filepath.Join(root, ".grok", "hooks")); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokChimeHook(realSystem{}, root, project); err == nil {
+		if err := writeGrokChimeHook(RealSystem{}, root, project); err == nil {
 			t.Fatal("expected symlink conflict")
 		}
 	})
@@ -80,7 +80,7 @@ func TestGrokChimeHookRejectsUnsafePathsAndCleanupConflicts(t *testing.T) {
 		if err := os.Symlink(t.TempDir(), filepath.Join(root, ".grok", "hooks")); err != nil {
 			t.Fatal(err)
 		}
-		if err := cleanGrokChimeHook(realSystem{}, root); err != nil {
+		if err := cleanGrokChimeHook(RealSystem{}, root); err != nil {
 			t.Fatalf("cleanGrokChimeHook: %v", err)
 		}
 	})
@@ -98,7 +98,7 @@ func TestGrokChimeHookRejectsUnsafePathsAndCleanupConflicts(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(root, ".grok", "hooks")); err != nil {
 			t.Fatal(err)
 		}
-		err := cleanGrokChimeHook(realSystem{}, root)
+		err := cleanGrokChimeHook(RealSystem{}, root)
 		if err == nil || !strings.Contains(err.Error(), "must be a real file") {
 			t.Fatalf("expected symlink cleanup error, got %v", err)
 		}
@@ -116,7 +116,7 @@ func TestGrokChimeHookRejectsUnsafePathsAndCleanupConflicts(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{"hooks":{}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := cleanGrokChimeHook(realSystem{}, root); err == nil {
+		if err := cleanGrokChimeHook(RealSystem{}, root); err == nil {
 			t.Fatal("expected user-owned cleanup conflict")
 		}
 	})
@@ -128,17 +128,17 @@ func TestGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 	project := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
 	root := t.TempDir()
 
-	mkdirSystem := &MockSystem{system: realSystem{}, MkdirAllFunc: func(string, os.FileMode) error { return injected }}
+	mkdirSystem := &MockSystem{MkdirAllFunc: func(string, os.FileMode) error { return injected }}
 	if err := writeGrokChimeHook(mkdirSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("mkdir error = %v", err)
 	}
 
-	writeSystem := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+	writeSystem := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 	if err := writeGrokChimeHook(writeSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("write error = %v", err)
 	}
 
-	statSystem := &MockSystem{system: realSystem{}, LstatFunc: func(string) (os.FileInfo, error) { return nil, injected }}
+	statSystem := &MockSystem{LstatFunc: func(string) (os.FileInfo, error) { return nil, injected }}
 	if err := writeGrokChimeHook(statSystem, root, project); !errors.Is(err, injected) {
 		t.Fatalf("lstat error = %v", err)
 	}
@@ -161,21 +161,21 @@ func TestCleanGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 
 	t.Run("read hook", func(t *testing.T) {
 		root, _ := seed(t)
-		sys := &MockSystem{system: realSystem{}, ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
+		sys := &MockSystem{ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("read error = %v", err)
 		}
 	})
 	t.Run("remove hook", func(t *testing.T) {
 		root, _ := seed(t)
-		sys := &MockSystem{system: realSystem{}, RemoveFunc: func(string) error { return injected }}
+		sys := &MockSystem{RemoveFunc: func(string) error { return injected }}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("remove error = %v", err)
 		}
 	})
 	t.Run("read hooks directory", func(t *testing.T) {
 		root, _ := seed(t)
-		sys := &MockSystem{system: realSystem{}, ReadDirFunc: func(string) ([]os.DirEntry, error) { return nil, injected }}
+		sys := &MockSystem{ReadDirFunc: func(string) ([]os.DirEntry, error) { return nil, injected }}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("read directory error = %v", err)
 		}
@@ -183,11 +183,11 @@ func TestCleanGrokChimeHookSurfacesFilesystemFailures(t *testing.T) {
 	t.Run("remove hooks directory", func(t *testing.T) {
 		root, path := seed(t)
 		dir := filepath.Dir(path)
-		sys := &MockSystem{system: realSystem{}, RemoveFunc: func(name string) error {
+		sys := &MockSystem{RemoveFunc: func(name string) error {
 			if name == dir {
 				return injected
 			}
-			return realSystem{}.Remove(name)
+			return RealSystem{}.Remove(name)
 		}}
 		if err := cleanGrokChimeHook(sys, root); !errors.Is(err, injected) {
 			t.Fatalf("remove directory error = %v", err)
@@ -205,11 +205,11 @@ func TestWriteGrokChimeHookCleansWhenDisabled(t *testing.T) {
 			Notifications: config.NotificationsConfig{Chime: &enabled},
 		},
 	}
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook: %v", err)
 	}
 	project.Config.Notifications.Chime = &disabled
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook cleanup: %v", err)
 	}
 	if _, err := os.Stat(grokChimeHookPath(root)); !os.IsNotExist(err) {
@@ -238,11 +238,11 @@ func TestWriteGrokChimeHookPreservesSiblingHooks(t *testing.T) {
 			Notifications: config.NotificationsConfig{Chime: &enabled},
 		},
 	}
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook: %v", err)
 	}
 	project.Config.Notifications.Chime = &disabled
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook cleanup: %v", err)
 	}
 	if _, err := os.Stat(sibling); err != nil {
@@ -273,7 +273,7 @@ func TestWriteGrokChimeHookOwnsReformattedManagedContents(t *testing.T) {
 			Notifications: config.NotificationsConfig{Chime: &enabled},
 		},
 	}
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook rewrite: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-owned path.
@@ -289,7 +289,7 @@ func TestWriteGrokChimeHookOwnsReformattedManagedContents(t *testing.T) {
 	}
 	disabled := false
 	project.Config.Notifications.Chime = &disabled
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook cleanup: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -327,7 +327,7 @@ func TestGrokChimeHookPreservesUserOwnedFiles(t *testing.T) {
 				project := &config.ProjectConfig{
 					Config: config.Config{Notifications: config.NotificationsConfig{Chime: &chimeEnabled}},
 				}
-				err := writeGrokChimeHook(realSystem{}, root, project)
+				err := writeGrokChimeHook(RealSystem{}, root, project)
 				if err == nil || !strings.Contains(err.Error(), "not the Agent Layer-managed Grok chime hook") {
 					t.Fatalf("error = %v, want managed-hook conflict", err)
 				}
@@ -362,7 +362,7 @@ func TestWriteGrokChimeHookRejectsLegacyAgentSpecific(t *testing.T) {
 			},
 		},
 	}
-	err := writeGrokChimeHook(realSystem{}, t.TempDir(), project)
+	err := writeGrokChimeHook(RealSystem{}, t.TempDir(), project)
 	if err == nil || !strings.Contains(err.Error(), "agents.grok.agent_specific.hooks") {
 		t.Fatalf("error = %v, want legacy agent_specific chime", err)
 	}
@@ -377,10 +377,10 @@ func TestCleanGrokOutputsRemovesManagedChimeHook(t *testing.T) {
 			Notifications: config.NotificationsConfig{Chime: &enabled},
 		},
 	}
-	if err := writeGrokChimeHook(realSystem{}, root, project); err != nil {
+	if err := writeGrokChimeHook(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeGrokChimeHook: %v", err)
 	}
-	if err := cleanGrokOutputs(realSystem{}, root); err != nil {
+	if err := cleanGrokOutputs(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanGrokOutputs: %v", err)
 	}
 	if _, err := os.Stat(grokChimeHookPath(root)); !os.IsNotExist(err) {

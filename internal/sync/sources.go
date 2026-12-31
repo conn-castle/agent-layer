@@ -40,14 +40,14 @@ func loadSourcesForWorkspace(fsys fs.FS, configRoot, workspaceRoot string, propo
 // and User Config before writing it. The caller must hold the project lock and
 // have recovered interrupted imports. Like sync, it prunes empty skill directories.
 func ValidateConfigLocked(ctx context.Context, root string, proposed *config.Config) error {
-	_, err := PolicyForEnv(nil).loadSourcesLocked(ctx, realSystem{}, root, root, proposed)
+	_, err := PolicyForEnv(nil).loadSourcesLocked(ctx, root, root, proposed)
 	return err
 }
 
 // loadSourcesLocked requires a recovered project under its exclusive lock.
 // Acquire the User Config lock only after the project lock.
-func (p Policy) loadSourcesLocked(ctx context.Context, sys system, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
-	if err := removeEmptyDeployedSkillDirs(sys, configRoot); err != nil {
+func (p Policy) loadSourcesLocked(ctx context.Context, configRoot, workspaceRoot string, proposed *config.Config) (*config.ProjectConfig, error) {
+	if err := removeEmptyDeployedSkillDirs(realSystem{}, configRoot); err != nil {
 		return nil, err
 	}
 	project, err := loadSourcesForWorkspace(os.DirFS(configRoot), configRoot, workspaceRoot, proposed)
@@ -192,12 +192,8 @@ func (p Policy) LoadProjectForWorkspace(ctx context.Context, configRoot, workspa
 // interrupted imports, and loads the snapshot anchored to workspaceRoot.
 // It holds the project lock through fn. The callback must not reacquire it.
 func (p Policy) WithLockedProjectForWorkspace(ctx context.Context, configRoot, workspaceRoot string, fn func(*config.ProjectConfig) error) error {
-	return p.withLockedProjectForWorkspace(ctx, realSystem{}, configRoot, workspaceRoot, fn)
-}
-
-func (p Policy) withLockedProjectForWorkspace(ctx context.Context, sys system, configRoot, workspaceRoot string, fn func(*config.ProjectConfig) error) error {
 	return withProjectSyncLock(ctx, configRoot, func() error {
-		project, err := p.loadSourcesLocked(ctx, sys, configRoot, workspaceRoot, nil)
+		project, err := p.loadSourcesLocked(ctx, configRoot, workspaceRoot, nil)
 		if err != nil {
 			return err
 		}
@@ -211,7 +207,7 @@ func (p Policy) withLockedProjectForWorkspace(ctx context.Context, sys system, c
 func ProjectLocked(root string) (*Result, error) {
 	ctx := context.Background()
 	policy := PolicyForEnv(nil)
-	project, err := policy.loadSourcesLocked(ctx, realSystem{}, root, root, nil)
+	project, err := policy.loadSourcesLocked(ctx, root, root, nil)
 	if err != nil {
 		return nil, err
 	}

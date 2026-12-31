@@ -32,22 +32,22 @@ func TestNativeConfigReadersRefuseFIFO(t *testing.T) {
 				err := testutil.BoundedFIFO(t, fifo, func() error {
 					switch relative {
 					case ".agent-layer/claude-statusline.sh", ".agent-layer/statusline.sh":
-						return writeClaudeStatusline(realSystem{}, root, enabledStatuslineProject())
+						return writeClaudeStatusline(RealSystem{}, root, enabledStatuslineProject())
 					case ".agent-layer/codex-statusline.toml":
-						_, err := readCodexStatuslineSource(realSystem{}, root)
+						_, err := readCodexStatuslineSource(RealSystem{}, root)
 						return err
 					case ".codex/config.toml":
-						return writeCodexConfig(realSystem{}, root, &config.ProjectConfig{})
+						return writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{})
 					case ".grok-config/trusted_folders.toml":
-						return writeGrokTrustedFolders(realSystem{}, root)
+						return writeGrokTrustedFolders(RealSystem{}, root)
 					default:
-						return writeVSCodeSettings(realSystem{}, root, &config.ProjectConfig{})
+						return writeVSCodeSettings(RealSystem{}, root, &config.ProjectConfig{})
 					}
 				})
 				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
 				}
-				if _, err := sharedStatusline(realSystem{}, root); relative == ".agent-layer/claude-statusline.sh" && !errors.Is(err, fsutil.ErrNotRegularFile) {
+				if _, err := sharedStatusline(RealSystem{}, root); relative == ".agent-layer/claude-statusline.sh" && !errors.Is(err, fsutil.ErrNotRegularFile) {
 					t.Fatalf("shared command error = %v", err)
 				}
 				info, err := os.Stat(path)
@@ -102,11 +102,11 @@ func TestNativeConfigReadersMergeRegularSymlinks(t *testing.T) {
 			var err error
 			switch relative {
 			case ".codex/config.toml":
-				err = writeCodexConfig(realSystem{}, root, &config.ProjectConfig{})
+				err = writeCodexConfig(RealSystem{}, root, &config.ProjectConfig{})
 			case ".grok-config/trusted_folders.toml":
-				err = writeGrokTrustedFolders(realSystem{}, root)
+				err = writeGrokTrustedFolders(RealSystem{}, root)
 			default:
-				err = writeVSCodeSettings(realSystem{}, root, &config.ProjectConfig{})
+				err = writeVSCodeSettings(RealSystem{}, root, &config.ProjectConfig{})
 			}
 			if err != nil {
 				t.Fatal(err)

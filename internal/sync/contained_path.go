@@ -30,14 +30,12 @@ func (e *pathConflictError) Error() string {
 	return "path conflicts with an unmanaged link or file type: " + e.path
 }
 
-// requireContainedPath checks that using path cannot leave root. Missing
-// components are allowed. rejectLinks requires every existing parent below root
-// to be a real directory and path itself not to be a symlink, returning a
-// *pathConflictError otherwise. allowInternalLinks follows symlinks and
-// requires the result to stay in root. Escapes match errPathOutside.
+// requireContainedPath permits missing components. With rejectLinks, path
+// names a directory and each component below root must be a real directory.
+// With allowInternalLinks, the resolved file or directory must stay in root.
 func requireContainedPath(sys system, root, path string, links linkPolicy) error {
-	root, path = filepath.Clean(root), filepath.Clean(path)
-	if !alenv.PathWithin(root, path) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) {
 		return errPathOutside
 	}
 	if links == allowInternalLinks {
@@ -54,13 +52,9 @@ func requireContainedPath(sys system, root, path string, links linkPolicy) error
 		}
 		return nil
 	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return err
-	}
 	// Check each parent before anything beneath it, so no lookup follows a link.
 	current := root
-	for _, component := range strings.Split(rel, string(filepath.Separator)) {
+	for component := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		current = filepath.Join(current, component)
 		info, err := sys.Lstat(current)
 		if os.IsNotExist(err) {
@@ -69,7 +63,7 @@ func requireContainedPath(sys system, root, path string, links linkPolicy) error
 		if err != nil {
 			return fmt.Errorf(messages.InstallFailedStatFmt, current, err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 || (current != path && !info.IsDir()) {
+		if !info.IsDir() {
 			return &pathConflictError{path: current}
 		}
 	}

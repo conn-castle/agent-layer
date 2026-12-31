@@ -36,7 +36,7 @@ func TestSyncRechecksDevelopmentAfterAcquiringLock(t *testing.T) {
 	if err := versiondispatch.ValidateDevelopmentExecutable(root); err != nil {
 		t.Fatal(err)
 	}
-	sys := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(path string, _ []byte, _ os.FileMode) error {
+	sys := &MockSystem{WriteFileAtomicFunc: func(path string, _ []byte, _ os.FileMode) error {
 		t.Errorf("unexpected projection write to %s", path)
 		return nil
 	}}
@@ -44,7 +44,7 @@ func TestSyncRechecksDevelopmentAfterAcquiringLock(t *testing.T) {
 		if err := os.Remove(source); err != nil {
 			return err
 		}
-		_, err := PolicyForEnv(nil).runLockedProjectForWorkspace(t.Context(), sys, root, "", project)
+		_, err := PolicyForEnv(nil).projectLocked(t.Context(), sys, root, "", project, false)
 		return err
 	})
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "selected development executable") {
@@ -79,7 +79,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 			}
 			// Prove the complete fixture can sync and change both operator files.
 			writeMarkers()
-			if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+			if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 				t.Fatalf("valid-source control sync: %v", err)
 			}
 			for _, path := range paths {
@@ -108,7 +108,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 			}
 			writeMarkers()
 			check := func() error {
-				_, syncErr := RunWithProject(realSystem{}, root, project)
+				_, syncErr := RunWithProject(RealSystem{}, root, project)
 				// Check writes even when sync fails at a later projection boundary.
 				for _, path := range paths {
 					data, err := fsutil.ReadRegularFile(path)
@@ -122,7 +122,7 @@ func TestDevelopmentProjectionRejectsUnusableSource(t *testing.T) {
 				if syncErr == nil || !strings.Contains(syncErr.Error(), "selected development executable") {
 					return fmt.Errorf("sync did not reject unusable dev source: %v", syncErr)
 				}
-				if err := writeCodexConfigWithCLISettings(realSystem{}, root, project, true); err == nil || !strings.Contains(err.Error(), "selected development executable") {
+				if err := writeCodexConfigWithCLISettings(RealSystem{}, root, project, true); err == nil || !strings.Contains(err.Error(), "selected development executable") {
 					return errors.New("direct projection accepted unusable dev source")
 				}
 				if command, err := herdrCommand("codex", root); err == nil {
@@ -183,7 +183,7 @@ func TestLegacyBypassDoesNotSelectDevelopmentProjections(t *testing.T) {
 				t.Setenv("AL_DEV_BYPASS_VERSION_DISPATCH", "1")
 				t.Setenv("AL_DEV_SOURCE_ROOT", "")
 				t.Setenv("AL_DEV_EXECUTABLE", source)
-				if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+				if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 					t.Fatalf("legacy bypass sync: %v", err)
 				}
 				command := mustHerdRCommand(t, "codex", root)

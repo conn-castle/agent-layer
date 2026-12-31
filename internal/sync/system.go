@@ -4,19 +4,18 @@ import (
 	"os"
 
 	"github.com/conn-castle/agent-layer/internal/fsutil"
+	"github.com/conn-castle/agent-layer/internal/skilltree"
 )
 
 // skillFS is the part of system used to publish a skill tree. Shared skills
 // use paths relative to a pinned directory. Claude uses ordinary paths.
 type skillFS interface {
-	Lstat(name string) (os.FileInfo, error)
+	skilltree.FS
 	Readlink(name string) (string, error)
 	Symlink(oldname, newname string) error
 	MkdirAll(path string, perm os.FileMode) error
 	Chmod(path string, perm os.FileMode) error
 	WriteFileAtomic(filename string, data []byte, perm os.FileMode) error
-	ReadFile(name string) ([]byte, error)
-	ReadDir(name string) ([]os.DirEntry, error)
 	RemoveAll(path string) error
 	Rename(oldpath string, newpath string) error
 }
@@ -31,22 +30,16 @@ type system interface {
 }
 
 // realSystem implements system using the OS.
-type realSystem struct{}
+type realSystem struct{ skilltree.OSFS }
 
 func (realSystem) Stat(name string) (os.FileInfo, error)        { return os.Stat(name) }
-func (realSystem) Lstat(name string) (os.FileInfo, error)       { return os.Lstat(name) }
 func (realSystem) Readlink(name string) (string, error)         { return os.Readlink(name) }
 func (realSystem) Symlink(oldname, newname string) error        { return os.Symlink(oldname, newname) }
 func (realSystem) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
 func (realSystem) Chmod(path string, perm os.FileMode) error    { return os.Chmod(path, perm) }
-func (realSystem) ReadDir(name string) ([]os.DirEntry, error)   { return os.ReadDir(name) }
 func (realSystem) Remove(name string) error                     { return os.Remove(name) }
 func (realSystem) RemoveAll(path string) error                  { return os.RemoveAll(path) }
 func (realSystem) Rename(oldpath string, newpath string) error  { return os.Rename(oldpath, newpath) }
-
-func (realSystem) ReadFile(name string) ([]byte, error) {
-	return os.ReadFile(name) // #nosec G304 -- pass-through wrapper; sync internals are responsible for the path origin.
-}
 
 // WriteFileAtomic writes changed data atomically and preserves an identical
 // regular file so no-op syncs do not emit configuration watcher events.

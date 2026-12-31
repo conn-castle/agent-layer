@@ -19,7 +19,7 @@ import (
 func TestWriteGrokTrustedFoldersSeedsMissingEntry(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := writeGrokTrustedFolders(realSystem{}, root); err != nil {
+	if err := writeGrokTrustedFolders(RealSystem{}, root); err != nil {
 		t.Fatalf("writeGrokTrustedFolders: %v", err)
 	}
 
@@ -74,7 +74,7 @@ func TestGrokTrustedFolderRootResolvesSymlinks(t *testing.T) {
 }
 
 func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
-	if err := writeGrokTrustedFolders(realSystem{}, ""); err == nil || !strings.Contains(err.Error(), "repo root required") {
+	if err := writeGrokTrustedFolders(RealSystem{}, ""); err == nil || !strings.Contains(err.Error(), "repo root required") {
 		t.Fatalf("empty root error = %v", err)
 	}
 
@@ -87,7 +87,7 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, "trusted_folders.toml"), []byte("[folders\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokTrustedFolders(realSystem{}, root); err == nil || !strings.Contains(err.Error(), "parse") {
+		if err := writeGrokTrustedFolders(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "parse") {
 			t.Fatalf("malformed trust error = %v", err)
 		}
 	})
@@ -103,12 +103,12 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		readSystem := &MockSystem{system: realSystem{}, ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
+		readSystem := &MockSystem{ReadFileFunc: func(string) ([]byte, error) { return nil, injected }}
 		if err := writeGrokTrustedFolders(readSystem, root); !errors.Is(err, injected) {
 			t.Fatalf("read error = %v", err)
 		}
 
-		writeSystem := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+		writeSystem := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 		if err := writeGrokTrustedFolders(writeSystem, root); !errors.Is(err, injected) {
 			t.Fatalf("write error = %v", err)
 		}
@@ -126,7 +126,7 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		err := writeGrokTrustedFolders(realSystem{}, root)
+		err := writeGrokTrustedFolders(RealSystem{}, root)
 		if err == nil || !strings.Contains(err.Error(), "must be a real directory") {
 			t.Fatalf("symlinked home error = %v", err)
 		}
@@ -146,7 +146,7 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := writeGrokTrustedFolders(realSystem{}, root); err != nil {
+		if err := writeGrokTrustedFolders(RealSystem{}, root); err != nil {
 			t.Fatalf("writeGrokTrustedFolders: %v", err)
 		}
 		homeInfo, err := os.Lstat(home)
@@ -167,7 +167,7 @@ func TestWriteGrokTrustedFoldersFailsLoudly(t *testing.T) {
 		if err := os.WriteFile(home, []byte("not a directory"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := writeGrokTrustedFolders(realSystem{}, root)
+		err := writeGrokTrustedFolders(RealSystem{}, root)
 		if err == nil || !strings.Contains(err.Error(), "must be a real directory") {
 			t.Fatalf("file home error = %v", err)
 		}
@@ -191,7 +191,7 @@ func TestWriteGrokTrustedFoldersPreservesExistingEntry(t *testing.T) {
 		t.Fatalf("write existing: %v", err)
 	}
 
-	if err := writeGrokTrustedFolders(realSystem{}, root); err != nil {
+	if err := writeGrokTrustedFolders(RealSystem{}, root); err != nil {
 		t.Fatalf("writeGrokTrustedFolders: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
@@ -216,7 +216,7 @@ func TestWriteGrokTrustedFoldersAppendsOtherFolders(t *testing.T) {
 		t.Fatalf("write existing: %v", err)
 	}
 
-	if err := writeGrokTrustedFolders(realSystem{}, root); err != nil {
+	if err := writeGrokTrustedFolders(RealSystem{}, root); err != nil {
 		t.Fatalf("writeGrokTrustedFolders: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
@@ -239,7 +239,7 @@ func TestWriteGrokTrustedFoldersAppendsOtherFolders(t *testing.T) {
 func TestWriteGrokHomeClaudeCompatSeedsMissingFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	if err := writeGrokHomeClaudeCompat(realSystem{}, root); err != nil {
+	if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
 		t.Fatalf("writeGrokHomeClaudeCompat: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, ".grok-config", "config.toml")) // #nosec G304 -- test-controlled path.
@@ -275,7 +275,7 @@ func TestWriteGrokHomeClaudeCompatSetsExistingTrue(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tc.existing), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokHomeClaudeCompat(realSystem{}, root); err != nil {
+		if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
@@ -328,7 +328,7 @@ func TestWriteGrokHomeClaudeCompatUpdatesExistingInlineAndDottedForms(t *testing
 			if err := os.WriteFile(path, []byte(tt.existing), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeGrokHomeClaudeCompat(realSystem{}, root); err != nil {
+			if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
 				t.Fatalf("writeGrokHomeClaudeCompat: %v", err)
 			}
 			data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
@@ -370,7 +370,7 @@ func TestWriteGrokHomeClaudeCompatAppendsWhenPathMissing(t *testing.T) {
 	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeGrokHomeClaudeCompat(realSystem{}, root); err != nil {
+	if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err != nil {
 		t.Fatalf("writeGrokHomeClaudeCompat: %v", err)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
@@ -403,7 +403,7 @@ func TestWriteGrokHomeClaudeCompatNoopWhenAlreadyFalse(t *testing.T) {
 		t.Fatal(err)
 	}
 	injected := errors.New("injected")
-	sys := &MockSystem{system: realSystem{}, WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
+	sys := &MockSystem{WriteFileAtomicFunc: func(string, []byte, os.FileMode) error { return injected }}
 	if err := writeGrokHomeClaudeCompat(sys, root); err != nil {
 		t.Fatalf("expected no write when already false, got %v", err)
 	}
@@ -420,7 +420,7 @@ func TestWriteGrokHomeClaudeCompatFailsLoudly(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[compat.claude\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokHomeClaudeCompat(realSystem{}, root); err == nil || !strings.Contains(err.Error(), "parse") {
+		if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "parse") {
 			t.Fatalf("malformed config error = %v", err)
 		}
 	})
@@ -438,7 +438,7 @@ func TestWriteGrokHomeClaudeCompatFailsLoudly(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(home, "config.toml")); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeGrokHomeClaudeCompat(realSystem{}, root); err == nil || !strings.Contains(err.Error(), "regular file") {
+		if err := writeGrokHomeClaudeCompat(RealSystem{}, root); err == nil || !strings.Contains(err.Error(), "regular file") {
 			t.Fatalf("symlink config error = %v", err)
 		}
 	})

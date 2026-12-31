@@ -182,10 +182,10 @@ func TestWriteAntigravityOutputs(t *testing.T) {
 		CommandsAllow: []string{"git status"},
 	}
 
-	if err := writeAntigravitySettings(realSystem{}, root, project); err != nil {
+	if err := writeAntigravitySettings(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravitySettings error: %v", err)
 	}
-	if err := writeAntigravityMCPConfig(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityMCPConfig(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityMCPConfig error: %v", err)
 	}
 
@@ -227,12 +227,12 @@ func TestWriteAntigravitySettingsPreservesNativeStateAndRefreshesManagedPaths(t 
 			Model: "new", AgentSpecific: map[string]any{"features": map[string]any{"managed": "first"}},
 		}},
 	}, CommandsAllow: []string{"git status"}}
-	if err := writeAntigravitySettings(realSystem{}, root, project); err != nil {
+	if err := writeAntigravitySettings(RealSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	project.Config.Agents.Antigravity.Model = "newer"
 	project.Config.Agents.Antigravity.AgentSpecific = map[string]any{"features": map[string]any{"managed": "second"}}
-	if err := writeAntigravitySettings(realSystem{}, root, project); err != nil {
+	if err := writeAntigravitySettings(RealSystem{}, root, project); err != nil {
 		t.Fatal(err)
 	}
 	got := readFileForTest(t, path)
@@ -260,7 +260,7 @@ func TestWriteAntigravitySettingsKeepsNativeValuesButOwnsAllow(t *testing.T) {
 	if err := os.WriteFile(path, seed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAntigravitySettings(realSystem{}, root, &config.ProjectConfig{}); err != nil {
+	if err := writeAntigravitySettings(RealSystem{}, root, &config.ProjectConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	got := readFileForTest(t, path)
@@ -291,14 +291,14 @@ func TestWriteAntigravitySettingsClearsGrantsWhenApprovalsBecomeEmpty(t *testing
 			root := t.TempDir()
 			path := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
 			granted := &config.ProjectConfig{Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeCommands}}, CommandsAllow: []string{"git status"}}
-			if err := writeAntigravitySettings(realSystem{}, root, granted); err != nil {
+			if err := writeAntigravitySettings(RealSystem{}, root, granted); err != nil {
 				t.Fatal(err)
 			}
 			if got := readFileForTest(t, path); !strings.Contains(got, `"command(git status)"`) {
 				t.Fatalf("expected the commands grant first:\n%s", got)
 			}
 			for range 2 {
-				if err := writeAntigravitySettings(realSystem{}, root, &tc.project); err != nil {
+				if err := writeAntigravitySettings(RealSystem{}, root, &tc.project); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -343,7 +343,7 @@ func TestWriteAntigravitySettingsRejectsInvalidStateBeforeWrite(t *testing.T) {
 			// buildAntigravitySettings always emits permissions.allow, so even
 			// approvals mode none writes the shape-conflict path (#475).
 			project := &config.ProjectConfig{Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeNone}}}
-			if err := writeAntigravitySettings(realSystem{}, root, project); err == nil {
+			if err := writeAntigravitySettings(RealSystem{}, root, project); err == nil {
 				t.Fatal("expected error")
 			}
 			assertAgyMode(t, root)
@@ -374,7 +374,7 @@ func TestWriteAntigravitySettingsRejectsSymlinkAndNonRegularTarget(t *testing.T)
 		if err := os.Symlink(target, path); err != nil {
 			t.Fatal(err)
 		}
-		err := writeAntigravitySettings(realSystem{}, root, &config.ProjectConfig{})
+		err := writeAntigravitySettings(RealSystem{}, root, &config.ProjectConfig{})
 		if err == nil || !strings.Contains(err.Error(), "must be a regular file") {
 			t.Fatalf("expected regular-file guard error, got %v", err)
 		}
@@ -392,7 +392,7 @@ func TestWriteAntigravitySettingsRejectsSymlinkAndNonRegularTarget(t *testing.T)
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		err := writeAntigravitySettings(realSystem{}, root, &config.ProjectConfig{})
+		err := writeAntigravitySettings(RealSystem{}, root, &config.ProjectConfig{})
 		if err == nil || !strings.Contains(err.Error(), "must be a regular file") {
 			t.Fatalf("expected regular-file guard error, got %v", err)
 		}
@@ -419,7 +419,6 @@ func TestWriteAntigravitySettingsReadErrorDoesNotWrite(t *testing.T) {
 	}
 	wrote := false
 	sys := &MockSystem{
-		system: realSystem{},
 		ReadFileFunc: func(string) ([]byte, error) {
 			return nil, errors.New("permission denied")
 		},
@@ -459,7 +458,7 @@ func TestWriteAntigravitySettingsRejectsManagedLeafShapeConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := &config.ProjectConfig{Config: config.Config{Agents: config.AgentsConfig{Antigravity: config.AntigravityConfig{Model: "gemini"}}}}
-	err := writeAntigravitySettings(realSystem{}, root, project)
+	err := writeAntigravitySettings(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "incompatible existing shape") {
 		t.Fatalf("expected shape conflict error, got %v", err)
 	}
@@ -488,7 +487,7 @@ func TestWriteAntigravitySettingsTreatsEmptyFileAsFresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			project := &config.ProjectConfig{Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll}}, CommandsAllow: []string{"git status"}}
-			if err := writeAntigravitySettings(realSystem{}, root, project); err != nil {
+			if err := writeAntigravitySettings(RealSystem{}, root, project); err != nil {
 				t.Fatalf("empty file should be treated as fresh, got %v", err)
 			}
 			got := readFileForTest(t, path)
@@ -512,7 +511,7 @@ func TestWriteAntigravitySettingsPreservesUnmanagedNonObjectValue(t *testing.T) 
 	if err := os.WriteFile(path, seed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAntigravitySettings(realSystem{}, root, &config.ProjectConfig{}); err != nil {
+	if err := writeAntigravitySettings(RealSystem{}, root, &config.ProjectConfig{}); err != nil {
 		t.Fatalf("unmanaged non-object native value must not error, got %v", err)
 	}
 	got := readFileForTest(t, path)
@@ -534,7 +533,7 @@ func TestWriteAntigravitySettingsPreservesFileMode(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{"trust":true}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeAntigravitySettings(realSystem{}, root, &config.ProjectConfig{}); err != nil {
+		if err := writeAntigravitySettings(RealSystem{}, root, &config.ProjectConfig{}); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(path)
@@ -549,7 +548,7 @@ func TestWriteAntigravitySettingsPreservesFileMode(t *testing.T) {
 		root := t.TempDir()
 		path := filepath.Join(root, ".agy", "antigravity-cli", "settings.json")
 		project := &config.ProjectConfig{Config: config.Config{Approvals: config.ApprovalsConfig{Mode: config.ApprovalModeAll}}, CommandsAllow: []string{"git status"}}
-		if err := writeAntigravitySettings(realSystem{}, root, project); err != nil {
+		if err := writeAntigravitySettings(RealSystem{}, root, project); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(path)
@@ -589,7 +588,7 @@ func TestWriteAntigravityMCPConfigUpdatesMigratedSymlinkTarget(t *testing.T) {
 		},
 	}
 
-	if err := writeAntigravityMCPConfig(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityMCPConfig(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityMCPConfig error: %v", err)
 	}
 
@@ -637,7 +636,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedMigratedSymlinkParent(t *testing
 		},
 	}
 
-	err := writeAntigravityMCPConfig(realSystem{}, root, project)
+	err := writeAntigravityMCPConfig(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
 		t.Fatalf("expected escaped symlink parent error, got %v", err)
 	}
@@ -656,12 +655,12 @@ func TestWriteAntigravityMCPConfigChecksMissingMigratedSymlinkParent(t *testing.
 	require.NoError(t, os.Symlink(filepath.Join("..", "config", "new", "mcp_config.json"), legacyPath))
 
 	require.NoError(t, os.Symlink(outside, configPath))
-	err := writeAntigravityMCPConfig(realSystem{}, root, &config.ProjectConfig{})
+	err := writeAntigravityMCPConfig(RealSystem{}, root, &config.ProjectConfig{})
 	require.ErrorContains(t, err, "resolves outside .agy")
 	require.NoDirExists(t, filepath.Join(outside, "new"))
 
 	require.NoError(t, os.Remove(configPath))
-	require.NoError(t, writeAntigravityMCPConfig(realSystem{}, root, &config.ProjectConfig{}))
+	require.NoError(t, writeAntigravityMCPConfig(RealSystem{}, root, &config.ProjectConfig{}))
 	require.FileExists(t, filepath.Join(configPath, "new", "mcp_config.json"))
 }
 
@@ -689,7 +688,7 @@ func TestWriteAntigravityMCPConfigRejectsEscapedDirectMigratedParent(t *testing.
 		},
 	}
 
-	err := writeAntigravityMCPConfig(realSystem{}, root, project)
+	err := writeAntigravityMCPConfig(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
 		t.Fatalf("expected escaped migrated parent error, got %v", err)
 	}
@@ -709,7 +708,7 @@ func TestWriteAntigravityOutputsKeepAgyOwnerOnly(t *testing.T) {
 		t.Run(name+" creates owner-only home", func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			if err := write(realSystem{}, root, &config.ProjectConfig{}); err != nil {
+			if err := write(RealSystem{}, root, &config.ProjectConfig{}); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			assertAgyMode(t, root)
@@ -728,7 +727,7 @@ func TestWriteAntigravityOutputsKeepAgyOwnerOnly(t *testing.T) {
 			if err := os.WriteFile(native, []byte("token"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := write(realSystem{}, root, &config.ProjectConfig{}); err != nil {
+			if err := write(RealSystem{}, root, &config.ProjectConfig{}); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			assertAgyMode(t, root)
@@ -759,7 +758,7 @@ func TestWriteAntigravitySettingsRejectsEscapedAgyRoot(t *testing.T) {
 	}
 	project := &config.ProjectConfig{Config: config.Config{}}
 
-	err := writeAntigravitySettings(realSystem{}, root, project)
+	err := writeAntigravitySettings(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "must not be a symlink") {
 		t.Fatalf("expected escaped .agy error, got %v", err)
 	}
@@ -788,7 +787,7 @@ func TestCleanAntigravityOutputsRemovesMigratedMCPConfig(t *testing.T) {
 		t.Fatalf("seed legacy symlink: %v", err)
 	}
 
-	if err := cleanAntigravityOutputs(realSystem{}, root); err != nil {
+	if err := cleanAntigravityOutputs(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanAntigravityOutputs: %v", err)
 	}
 	if _, err := os.Lstat(paths[0]); err != nil {
@@ -817,7 +816,7 @@ func TestCleanAntigravityOutputsRejectsEscapedMigratedParent(t *testing.T) {
 		t.Fatalf("seed outside config: %v", err)
 	}
 
-	err := cleanAntigravityOutputs(realSystem{}, root)
+	err := cleanAntigravityOutputs(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "resolves outside .agy") {
 		t.Fatalf("expected escaped cleanup error, got %v", err)
 	}
@@ -834,7 +833,7 @@ func TestWriteAntigravityChimePluginWritesManagedFiles(t *testing.T) {
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
 
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin: %v", err)
 	}
 	dir := antigravityChimePluginDir(root)
@@ -882,7 +881,7 @@ func TestCleanAntigravityChimePluginRemovesOnlyManagedPlugin(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin: %v", err)
 	}
 	otherPlugin := filepath.Join(root, ".agents", "plugins", "user-plugin", "plugin.json")
@@ -893,7 +892,7 @@ func TestCleanAntigravityChimePluginRemovesOnlyManagedPlugin(t *testing.T) {
 		t.Fatalf("write user plugin: %v", err)
 	}
 
-	if err := cleanAntigravityChimePlugin(realSystem{}, root); err != nil {
+	if err := cleanAntigravityChimePlugin(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanAntigravityChimePlugin: %v", err)
 	}
 	if _, err := os.Lstat(antigravityChimePluginDir(root)); !os.IsNotExist(err) {
@@ -918,7 +917,7 @@ func TestWriteAntigravityChimePluginMigratesLegacyArtifactSet(t *testing.T) {
 	}
 	enabled := true
 	project := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin: %v", err)
 	}
 	hooks := readFileForTest(t, filepath.Join(dir, "hooks.json"))
@@ -939,7 +938,7 @@ func TestCleanAntigravityChimePluginRemovesLegacyArtifactSet(t *testing.T) {
 			t.Fatalf("write legacy %s: %v", file.name, err)
 		}
 	}
-	if err := cleanAntigravityChimePlugin(realSystem{}, root); err != nil {
+	if err := cleanAntigravityChimePlugin(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanAntigravityChimePlugin: %v", err)
 	}
 	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
@@ -954,13 +953,13 @@ func TestWriteAntigravityChimePluginDisabledCleansManagedPlugin(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin enabled: %v", err)
 	}
 
 	disabled := false
 	project.Config.Notifications.Chime = &disabled
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin disabled: %v", err)
 	}
 	if _, err := os.Lstat(antigravityChimePluginDir(root)); !os.IsNotExist(err) {
@@ -972,7 +971,7 @@ func TestCleanAntigravityChimePluginNoopWhenMissing(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 
-	if err := cleanAntigravityChimePlugin(realSystem{}, root); err != nil {
+	if err := cleanAntigravityChimePlugin(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanAntigravityChimePlugin missing plugin: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(root, ".agents")); !os.IsNotExist(err) {
@@ -988,7 +987,7 @@ func TestCleanAntigravityChimePluginRejectsSymlinkAgentsParentWhenPluginMissing(
 		t.Fatalf("seed .agents symlink: %v", err)
 	}
 
-	err := cleanAntigravityChimePlugin(realSystem{}, root)
+	err := cleanAntigravityChimePlugin(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected symlink parent cleanup conflict, got %v", err)
 	}
@@ -1006,7 +1005,7 @@ func TestCleanAntigravityChimePluginRejectsUserOwnedPluginDir(t *testing.T) {
 		t.Fatalf("write user plugin: %v", err)
 	}
 
-	err := cleanAntigravityChimePlugin(realSystem{}, root)
+	err := cleanAntigravityChimePlugin(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected user-owned plugin cleanup conflict, got %v", err)
 	}
@@ -1022,7 +1021,7 @@ func TestCleanAntigravityChimePluginRejectsManagedPluginWithExtraFile(t *testing
 	project := &config.ProjectConfig{
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin: %v", err)
 	}
 	extraPath := filepath.Join(antigravityChimePluginDir(root), "notes.txt")
@@ -1030,7 +1029,7 @@ func TestCleanAntigravityChimePluginRejectsManagedPluginWithExtraFile(t *testing
 		t.Fatalf("write extra plugin file: %v", err)
 	}
 
-	err := cleanAntigravityChimePlugin(realSystem{}, root)
+	err := cleanAntigravityChimePlugin(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected augmented plugin cleanup conflict, got %v", err)
 	}
@@ -1047,7 +1046,7 @@ func TestCleanAntigravityChimePluginRejectsIncompletePluginDir(t *testing.T) {
 		t.Fatalf("mkdir plugin dir: %v", err)
 	}
 
-	err := cleanAntigravityChimePlugin(realSystem{}, root)
+	err := cleanAntigravityChimePlugin(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected incomplete plugin cleanup conflict, got %v", err)
 	}
@@ -1063,17 +1062,16 @@ func TestCleanAntigravityChimePluginReadDirErrorPreservesPlugin(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin: %v", err)
 	}
 	readDirErr := errors.New("readdir denied")
 	sys := &MockSystem{
-		system: realSystem{},
 		ReadDirFunc: func(name string) ([]os.DirEntry, error) {
 			if name == antigravityChimePluginDir(root) {
 				return nil, readDirErr
 			}
-			return realSystem{}.ReadDir(name)
+			return RealSystem{}.ReadDir(name)
 		},
 	}
 
@@ -1091,12 +1089,11 @@ func TestCleanAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	root := t.TempDir()
 	statErr := errors.New("stat denied")
 	sys := &MockSystem{
-		system: realSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == antigravityChimePluginDir(root) {
 				return nil, statErr
 			}
-			return realSystem{}.Lstat(name)
+			return RealSystem{}.Lstat(name)
 		},
 	}
 
@@ -1117,7 +1114,7 @@ func TestCleanAntigravityChimePluginRejectsNonDirectoryPluginPath(t *testing.T) 
 		t.Fatalf("write plugin path file: %v", err)
 	}
 
-	err := cleanAntigravityChimePlugin(realSystem{}, root)
+	err := cleanAntigravityChimePlugin(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected non-directory plugin cleanup conflict, got %v", err)
 	}
@@ -1134,14 +1131,14 @@ func TestCleanAntigravityChimePluginRejectsSymlinkAgentsParent(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, outside, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, outside, project); err != nil {
 		t.Fatalf("seed outside chime plugin: %v", err)
 	}
 	if err := os.Symlink(filepath.Join(outside, ".agents"), filepath.Join(root, ".agents")); err != nil {
 		t.Fatalf("seed .agents symlink: %v", err)
 	}
 
-	err := cleanAntigravityChimePlugin(realSystem{}, root)
+	err := cleanAntigravityChimePlugin(RealSystem{}, root)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected symlink parent cleanup conflict, got %v", err)
 	}
@@ -1165,7 +1162,7 @@ func TestWriteAntigravityChimePluginRejectsUserOwnedPluginDir(t *testing.T) {
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
 
-	err := writeAntigravityChimePlugin(realSystem{}, root, project)
+	err := writeAntigravityChimePlugin(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected user-owned plugin conflict, got %v", err)
 	}
@@ -1187,7 +1184,7 @@ func TestWriteAntigravityChimePluginRejectsSymlinkPluginDir(t *testing.T) {
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
 
-	err := writeAntigravityChimePlugin(realSystem{}, root, project)
+	err := writeAntigravityChimePlugin(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected symlink plugin conflict, got %v", err)
 	}
@@ -1221,9 +1218,9 @@ func TestAntigravityChimePluginRejectsSymlinkedManagedManifests(t *testing.T) {
 			if action == "write" {
 				enabled := true
 				project := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
-				err = writeAntigravityChimePlugin(realSystem{}, root, project)
+				err = writeAntigravityChimePlugin(RealSystem{}, root, project)
 			} else {
-				err = cleanAntigravityChimePlugin(realSystem{}, root)
+				err = cleanAntigravityChimePlugin(RealSystem{}, root)
 			}
 			if err == nil || !strings.Contains(err.Error(), "not the Agent Layer-managed chime plugin") {
 				t.Fatalf("%s error = %v, want ownership conflict", action, err)
@@ -1258,7 +1255,7 @@ func TestWriteAntigravityChimePluginRejectsNonDirectoryPluginPath(t *testing.T) 
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
 
-	err := writeAntigravityChimePlugin(realSystem{}, root, project)
+	err := writeAntigravityChimePlugin(RealSystem{}, root, project)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected non-directory plugin conflict, got %v", err)
 	}
@@ -1276,21 +1273,12 @@ func TestWriteAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	}
 	statErr := errors.New("stat denied")
 	target := antigravityChimePluginDir(root)
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	targetStats := 0
 	sys := &MockSystem{
-		system: realSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == target {
-				targetStats++
-				if targetStats == 1 {
-					return nil, os.ErrNotExist
-				}
 				return nil, statErr
 			}
-			return realSystem{}.Lstat(name)
+			return RealSystem{}.Lstat(name)
 		},
 	}
 
@@ -1304,7 +1292,7 @@ func TestRequireContainedPathRejectsSiblingPrefix(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	for _, links := range []linkPolicy{rejectLinks, allowInternalLinks} {
-		if err := requireContainedPath(realSystem{}, root, root+"-other", links); !errors.Is(err, errPathOutside) {
+		if err := requireContainedPath(RealSystem{}, root, root+"-other", links); !errors.Is(err, errPathOutside) {
 			t.Fatalf("expected sibling prefix containment error, got %v", err)
 		}
 	}
@@ -1316,12 +1304,11 @@ func TestCleanAntigravityChimePluginParentStatErrorFailsLoud(t *testing.T) {
 	statErr := errors.New("stat denied")
 	agentsDir := filepath.Join(root, ".agents")
 	sys := &MockSystem{
-		system: realSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == agentsDir {
 				return nil, statErr
 			}
-			return realSystem{}.Lstat(name)
+			return RealSystem{}.Lstat(name)
 		},
 	}
 
@@ -1340,7 +1327,6 @@ func TestWriteAntigravityChimePluginWriteErrorReportsTarget(t *testing.T) {
 	}
 	writeErr := errors.New("write denied")
 	sys := &MockSystem{
-		system: realSystem{},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			return writeErr
 		},
@@ -1364,15 +1350,14 @@ func TestWriteAntigravityChimePluginSecondWriteFailureRollsBackFreshPlugin(t *te
 	}
 	writeErr := errors.New("hooks write denied")
 	sys := &MockSystem{
-		system: realSystem{},
 		WriteFileAtomicFunc: func(filename string, data []byte, perm os.FileMode) error {
 			if filepath.Base(filename) == "hooks.json" {
-				if err := (realSystem{}).WriteFileAtomic(filename, data, perm); err != nil {
+				if err := (RealSystem{}).WriteFileAtomic(filename, data, perm); err != nil {
 					return err
 				}
 				return writeErr
 			}
-			return realSystem{}.WriteFileAtomic(filename, data, perm)
+			return RealSystem{}.WriteFileAtomic(filename, data, perm)
 		},
 	}
 
@@ -1383,7 +1368,7 @@ func TestWriteAntigravityChimePluginSecondWriteFailureRollsBackFreshPlugin(t *te
 	if _, err := os.Lstat(antigravityChimePluginDir(root)); !os.IsNotExist(err) {
 		t.Fatalf("fresh partial plugin must be rolled back, lstat err=%v", err)
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("retry after rolled-back write failure: %v", err)
 	}
 }
@@ -1399,7 +1384,7 @@ func TestAntigravityChimePluginValidateWhenAgyAvailable(t *testing.T) {
 	project := &config.ProjectConfig{
 		Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}},
 	}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, project); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, project); err != nil {
 		t.Fatalf("writeAntigravityChimePlugin: %v", err)
 	}
 	cmd := exec.Command(agy, "plugin", "validate", antigravityChimePluginDir(root))

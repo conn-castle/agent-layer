@@ -229,11 +229,7 @@ func antigravityMCPConfigWritePath(sys system, root string) (string, error) {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(legacyPath), target)
 		}
-		target = filepath.Clean(target)
-		if err := ensureAntigravityPathContained(sys, root, target); err != nil {
-			return "", fmt.Errorf("follow Antigravity MCP config symlink %s: %w", legacyPath, err)
-		}
-		return target, nil
+		return filepath.Clean(target), nil
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf(messages.InstallFailedStatFmt, legacyPath, err)

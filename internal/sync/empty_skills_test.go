@@ -70,7 +70,7 @@ func TestRemoveEmptyDeployedSkillDirsPreservesOtherEntries(t *testing.T) {
 		t.Fatalf("write plain file: %v", err)
 	}
 
-	if err := removeEmptyDeployedSkillDirs(realSystem{}, root); err != nil {
+	if err := removeEmptyDeployedSkillDirs(RealSystem{}, root); err != nil {
 		t.Fatalf("remove empty skill directories: %v", err)
 	}
 	if _, err := os.Stat(emptyDir); !os.IsNotExist(err) {
@@ -84,7 +84,7 @@ func TestRemoveEmptyDeployedSkillDirsPreservesOtherEntries(t *testing.T) {
 }
 
 func TestRemoveEmptyDeployedSkillDirsMissingRootIsNoop(t *testing.T) {
-	if err := removeEmptyDeployedSkillDirs(realSystem{}, t.TempDir()); err != nil {
+	if err := removeEmptyDeployedSkillDirs(RealSystem{}, t.TempDir()); err != nil {
 		t.Fatalf("missing skills root should be a no-op: %v", err)
 	}
 }
@@ -95,9 +95,8 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 	t.Run("skills root read", func(t *testing.T) {
 		root := t.TempDir()
 		skillsRoot := filepath.Join(root, ".agent-layer", "skills")
-		sys := emptySkillCleanupFaultSystem{
-			system: realSystem{},
-			readDir: func(path string) ([]os.DirEntry, error) {
+		sys := &MockSystem{
+			ReadDirFunc: func(path string) ([]os.DirEntry, error) {
 				if path == skillsRoot {
 					return nil, injected
 				}
@@ -116,9 +115,8 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 		if err := os.MkdirAll(emptyDir, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		sys := emptySkillCleanupFaultSystem{
-			system: realSystem{},
-			remove: func(path string) error {
+		sys := &MockSystem{
+			RemoveFunc: func(path string) error {
 				if path == emptyDir {
 					return injected
 				}
@@ -137,9 +135,8 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 		if err := os.MkdirAll(skillDir, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		sys := emptySkillCleanupFaultSystem{
-			system: realSystem{},
-			readDir: func(path string) ([]os.DirEntry, error) {
+		sys := &MockSystem{
+			ReadDirFunc: func(path string) ([]os.DirEntry, error) {
 				if path == skillDir {
 					return nil, injected
 				}
@@ -151,24 +148,4 @@ func TestRemoveEmptyDeployedSkillDirsFailsLoudly(t *testing.T) {
 			t.Fatalf("expected path-specific skill read error, got %v", err)
 		}
 	})
-}
-
-type emptySkillCleanupFaultSystem struct {
-	system
-	readDir func(string) ([]os.DirEntry, error)
-	remove  func(string) error
-}
-
-func (s emptySkillCleanupFaultSystem) ReadDir(path string) ([]os.DirEntry, error) {
-	if s.readDir != nil {
-		return s.readDir(path)
-	}
-	return s.system.ReadDir(path)
-}
-
-func (s emptySkillCleanupFaultSystem) Remove(path string) error {
-	if s.remove != nil {
-		return s.remove(path)
-	}
-	return s.system.Remove(path)
 }

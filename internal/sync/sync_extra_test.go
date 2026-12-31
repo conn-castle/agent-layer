@@ -89,7 +89,7 @@ func TestRunWithProject_AppliesWarningNoiseControl(t *testing.T) {
 		// to the filtered output. If ApplyNoiseControl is not wired in
 		// RunWithProject, this warning never appears in result.Warnings.
 		project.Config.Warnings.NoiseMode = "invalid-mode-xyz"
-		result, err := RunWithProject(realSystem{}, root, project)
+		result, err := RunWithProject(RealSystem{}, root, project)
 		if err != nil {
 			t.Fatalf("RunWithProject: %v", err)
 		}
@@ -116,7 +116,7 @@ func TestRunWithProject_AppliesWarningNoiseControl(t *testing.T) {
 		threshold := 1
 		project.Config.Warnings.InstructionTokenThreshold = &threshold
 		project.Config.Warnings.NoiseMode = "quiet"
-		result, err := RunWithProject(realSystem{}, root, project)
+		result, err := RunWithProject(RealSystem{}, root, project)
 		if err != nil {
 			t.Fatalf("RunWithProject: %v", err)
 		}
@@ -146,7 +146,7 @@ func TestRunWithProjectWarnsWhenCodexTitleRecoveryIsExplicitlyDisabled(t *testin
 					codexTUIKey: map[string]any{codexTerminalTitleKey: []any{}},
 				}
 			}
-			result, err := RunWithProject(realSystem{}, root, project)
+			result, err := RunWithProject(RealSystem{}, root, project)
 			if err != nil {
 				t.Fatalf("RunWithProject: %v", err)
 			}
@@ -165,7 +165,7 @@ func TestRunWithProject_ProjectsNotificationsChimeForEnabledProviders(t *testing
 	enabled := true
 	project.Config.Notifications.Chime = &enabled
 
-	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 		t.Fatalf("RunWithProject: %v", err)
 	}
 	for _, path := range []string{
@@ -207,7 +207,7 @@ func TestRunWithProject_ProjectsCodexRuntimeFeaturesForVSCodeOnly(t *testing.T) 
 	if err := os.Remove(filepath.Join(root, ".agent-layer", codexStatuslineSourceName)); err != nil {
 		t.Fatalf("remove CLI-only statusline source: %v", err)
 	}
-	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 		t.Fatalf("RunWithProject: %v", err)
 	}
 
@@ -260,11 +260,11 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersDisabled(t *testing
 	writeExistingCodexConfig(t, root, codexPartialHeader+codexChimeBlockForTest())
 	enabled := true
 	chimeProject := &config.ProjectConfig{Config: config.Config{Notifications: config.NotificationsConfig{Chime: &enabled}}}
-	if err := writeAntigravityChimePlugin(realSystem{}, root, chimeProject); err != nil {
+	if err := writeAntigravityChimePlugin(RealSystem{}, root, chimeProject); err != nil {
 		t.Fatalf("seed Antigravity chime plugin: %v", err)
 	}
 
-	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 		t.Fatalf("RunWithProject: %v", err)
 	}
 	for _, path := range []string{
@@ -286,7 +286,7 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersStayEnabled(t *test
 	enabled := true
 	project.Config.Notifications.Chime = &enabled
 
-	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 		t.Fatalf("RunWithProject chime enabled: %v", err)
 	}
 
@@ -304,7 +304,7 @@ func TestRunWithProject_CleansNotificationsChimeWhenProvidersStayEnabled(t *test
 
 	disabled := false
 	project.Config.Notifications.Chime = &disabled
-	if _, err := RunWithProject(realSystem{}, root, project); err != nil {
+	if _, err := RunWithProject(RealSystem{}, root, project); err != nil {
 		t.Fatalf("RunWithProject chime disabled: %v", err)
 	}
 	for _, path := range paths[:2] {
@@ -349,7 +349,7 @@ func TestUpdateGitignoreValidationError(t *testing.T) {
 		t.Fatalf("write gitignore.block: %v", err)
 	}
 
-	if err := updateGitignore(realSystem{}, root); err == nil {
+	if err := updateGitignore(RealSystem{}, root); err == nil {
 		t.Fatal("expected updateGitignore validation error")
 	}
 }

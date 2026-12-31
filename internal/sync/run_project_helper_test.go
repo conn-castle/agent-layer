@@ -12,7 +12,7 @@ func RunWithProject(sys system, root string, project *config.ProjectConfig) (*Re
 	var result *Result
 	err := withProjectSyncLock(ctx, root, func() error {
 		var runErr error
-		result, runErr = PolicyForEnv(nil).runLockedProjectForWorkspace(ctx, sys, root, "", project)
+		result, runErr = PolicyForEnv(nil).projectLocked(ctx, sys, root, "", project, false)
 		return runErr
 	})
 	return result, err

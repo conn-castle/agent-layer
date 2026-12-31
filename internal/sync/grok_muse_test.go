@@ -40,7 +40,7 @@ func TestGrokRootMCPSelection(t *testing.T) {
 						project.Config.MCP.Servers = append(project.Config.MCP.Servers, server)
 					}
 					root := t.TempDir()
-					require.NoError(t, writeGrokConfig(realSystem{}, root, project))
+					require.NoError(t, writeGrokConfig(RealSystem{}, root, project))
 					data, err := os.ReadFile(filepath.Join(root, ".grok/config.toml")) // #nosec G304 -- generated file inside a test-owned temporary directory.
 					require.NoError(t, err)
 					require.NotContains(t, string(data), "synthetic-private-mask-token")

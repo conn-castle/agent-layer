@@ -19,13 +19,13 @@ func TestClaudeInstructionLinkMigrationAndUpdates(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, []byte(instructionHeader+"old generated copy"), 0o600))
 	instructions := []config.InstructionFile{{Name: "rules.md", Content: "Initial guidance"}}
-	require.NoError(t, writeInstructionShims(realSystem{}, root, instructions))
+	require.NoError(t, writeInstructionShims(RealSystem{}, root, instructions))
 	target, err := os.Readlink(path)
 	require.NoError(t, err)
 	require.Equal(t, "../AGENTS.md", target)
 	before, err := os.Lstat(path)
 	require.NoError(t, err)
-	require.NoError(t, writeInstructionShims(realSystem{}, root, instructions))
+	require.NoError(t, writeInstructionShims(RealSystem{}, root, instructions))
 	after, err := os.Lstat(path)
 	require.NoError(t, err)
 	require.True(t, os.SameFile(before, after), "no-op sync must preserve the link")
@@ -35,7 +35,7 @@ func TestClaudeInstructionLinkMigrationAndUpdates(t *testing.T) {
 		if content != "" {
 			instructions = []config.InstructionFile{{Name: "rules.md", Content: content}}
 		}
-		require.NoError(t, writeInstructionShims(realSystem{}, root, instructions))
+		require.NoError(t, writeInstructionShims(RealSystem{}, root, instructions))
 		canonical, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test-owned canonical instruction path.
 		require.NoError(t, err)
 		claude, err := os.ReadFile(path) // #nosec G304 -- test-owned instruction path.
@@ -50,7 +50,7 @@ func TestClaudeInstructionLinkMigrationAndUpdates(t *testing.T) {
 	}
 	// Older writers use an atomic regular-file replacement. It must replace
 	// the link rather than write through it and corrupt canonical instructions.
-	require.NoError(t, realSystem{}.WriteFileAtomic(path, []byte("legacy copy"), 0o644))
+	require.NoError(t, RealSystem{}.WriteFileAtomic(path, []byte("legacy copy"), 0o644))
 	canonical, err := os.ReadFile(filepath.Join(root, "AGENTS.md")) // #nosec G304 -- test-owned canonical instruction path.
 	require.NoError(t, err)
 	require.Empty(t, canonical)
@@ -63,7 +63,7 @@ func TestClaudeInstructionsInRelocatedDirectory(t *testing.T) {
 	t.Parallel()
 	root, external := t.TempDir(), t.TempDir()
 	require.NoError(t, os.Symlink(external, filepath.Join(root, ".claude")))
-	require.NoError(t, writeInstructionShims(realSystem{}, root, []config.InstructionFile{{Name: "rules.md", Content: "Project guidance"}}))
+	require.NoError(t, writeInstructionShims(RealSystem{}, root, []config.InstructionFile{{Name: "rules.md", Content: "Project guidance"}}))
 	path := filepath.Join(external, "CLAUDE.md")
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestClaudeInstructionPublicationFailurePreservesCopy(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 			require.NoError(t, os.WriteFile(path, []byte(instructionHeader+"previous guidance"), 0o600))
 			failure := errors.New("injected publication failure")
-			sys := &MockSystem{system: realSystem{}}
+			sys := &MockSystem{}
 			if stage == "symlink" {
 				sys.SymlinkFunc = func(_, _ string) error { return failure }
 			} else {
@@ -118,7 +118,7 @@ func TestWriteInstructionShims(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	instructions := []config.InstructionFile{{Name: "00_base.md", Content: "base\n"}}
-	if err := writeInstructionShims(realSystem{}, root, instructions); err != nil {
+	if err := writeInstructionShims(RealSystem{}, root, instructions); err != nil {
 		t.Fatalf("writeInstructionShims error: %v", err)
 	}
 
@@ -152,7 +152,7 @@ func TestCleanCodexInstructionsRemovesGeneratedShim(t *testing.T) {
 		t.Fatalf("write generated shim: %v", err)
 	}
 
-	if err := cleanCodexInstructions(realSystem{}, root); err != nil {
+	if err := cleanCodexInstructions(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanCodexInstructions error: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -169,7 +169,7 @@ func TestCleanClaudeRootInstructionsRemovesGeneratedShim(t *testing.T) {
 		t.Fatalf("write generated shim: %v", err)
 	}
 
-	if err := cleanClaudeRootInstructions(realSystem{}, root); err != nil {
+	if err := cleanClaudeRootInstructions(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeRootInstructions error: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -186,7 +186,7 @@ func TestCleanClaudeRootInstructionsPreservesUserAuthoredFile(t *testing.T) {
 		t.Fatalf("write user instructions: %v", err)
 	}
 
-	if err := cleanClaudeRootInstructions(realSystem{}, root); err != nil {
+	if err := cleanClaudeRootInstructions(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanClaudeRootInstructions error: %v", err)
 	}
 	got, err := os.ReadFile(path) // #nosec G304 -- path is test-controlled.
@@ -210,7 +210,7 @@ func TestCleanCodexInstructionsPreservesUserAuthoredFile(t *testing.T) {
 		t.Fatalf("write user instructions: %v", err)
 	}
 
-	if err := cleanCodexInstructions(realSystem{}, root); err != nil {
+	if err := cleanCodexInstructions(RealSystem{}, root); err != nil {
 		t.Fatalf("cleanCodexInstructions error: %v", err)
 	}
 	got, err := os.ReadFile(path) // #nosec G304 -- path is test-controlled.
@@ -250,7 +250,7 @@ func TestClaudeInstructionsPreserveUnmanagedPaths(t *testing.T) {
 				}
 				before, err := os.Lstat(path)
 				require.NoError(t, err)
-				err = writeInstructionShims(realSystem{}, root, []config.InstructionFile{{Name: "rules.md", Content: "Generated guidance"}})
+				err = writeInstructionShims(RealSystem{}, root, []config.InstructionFile{{Name: "rules.md", Content: "Generated guidance"}})
 				require.ErrorContains(t, err, "refusing to overwrite unmanaged Claude instructions")
 				require.ErrorContains(t, err, ".agent-layer/instructions/")
 				after, err := os.Lstat(path)
@@ -289,7 +289,7 @@ func TestRemoveGeneratedInstructionShimPreservesNonRegularPaths(t *testing.T) {
 			}
 			before, err := os.Lstat(path)
 			require.NoError(t, err)
-			require.NoError(t, removeGeneratedInstructionShim(realSystem{}, path))
+			require.NoError(t, removeGeneratedInstructionShim(RealSystem{}, path))
 			after, err := os.Lstat(path)
 			require.NoError(t, err)
 			require.True(t, os.SameFile(before, after))
@@ -311,12 +311,11 @@ func TestRemoveGeneratedInstructionShimInspectError(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, content, 0o600))
 	failure := errors.New("injected lstat failure")
 	sys := &MockSystem{
-		system: realSystem{},
 		LstatFunc: func(name string) (os.FileInfo, error) {
 			if name == path {
 				return nil, failure
 			}
-			return realSystem{}.Lstat(name)
+			return RealSystem{}.Lstat(name)
 		},
 	}
 	err := removeGeneratedInstructionShim(sys, path)

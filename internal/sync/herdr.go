@@ -2,10 +2,8 @@ package sync
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,15 +64,12 @@ func herdrCommandWithDevRoots(provider string, arguments []string, devRoots []st
 
 // canonicalHerdRDevelopmentExecutable validates and canonicalizes root-scoped dev selection.
 func canonicalHerdRDevelopmentExecutable(roots ...string) (string, error) {
-	if len(roots) == 0 {
+	executable := versiondispatch.DevelopmentExecutableForRoots(roots...)
+	if executable == "" {
 		return "", nil
 	}
 	if err := versiondispatch.ValidateDevelopmentExecutableForRoots(roots...); err != nil {
 		return "", err
-	}
-	executable := versiondispatch.DevelopmentExecutableForRoots(roots...)
-	if executable == "" {
-		return "", nil
 	}
 	canonical, err := filepath.EvalSymlinks(executable)
 	if err != nil {
@@ -187,16 +182,12 @@ func cleanClaudeHerdRHook(sys system, root string) error {
 	if err := target.checkWritable(); err != nil {
 		return err
 	}
-	output, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return err
-	}
-	return sys.WriteFileAtomic(path, append(output, '\n'), target.mode)
+	return writeJSONObjectFile(sys, path, settings, target.mode)
 }
 
 func writeAgyHerdRHook(sys system, root string) error {
 	path := filepath.Join(root, ".agy", "config", "hooks.json")
-	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
+	if err := requireContainedPath(sys, root, filepath.Dir(path), rejectLinks); err != nil {
 		return err
 	}
 	document, err := readJSONObjectFile(sys, path, "Antigravity hooks")
@@ -211,30 +202,16 @@ func writeAgyHerdRHook(sys system, root string) error {
 		return err
 	}
 	document[agentLayerHerdRMarker] = map[string]any{herdrEnabledKey: true, "PreInvocation": []any{herdrHandler(command)}}
-	encoded, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return err
-	}
 	if err := sys.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
+	return writeJSONObjectFile(sys, path, document, 0o600)
 }
 
 func cleanAgyHerdRHook(sys system, root string) error {
 	path := filepath.Join(root, ".agy", "config", "hooks.json")
-	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
-		// Never follow, rewrite, or remove a user-managed symlinked path.
-		if _, conflict := errors.AsType[*pathConflictError](err); conflict {
-			return nil
-		}
-		return err
-	}
-	data, err := sys.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+	data, err := readCleanupFile(sys, root, path)
+	if err != nil || len(data) == 0 {
 		return err
 	}
 	document, err := decodeJSONObject(data)
@@ -248,11 +225,7 @@ func cleanAgyHerdRHook(sys system, root string) error {
 	if len(document) == 0 {
 		return sys.Remove(path)
 	}
-	encoded, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return err
-	}
-	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
+	return writeJSONObjectFile(sys, path, document, 0o600)
 }
 
 func providerHerdRHookPath(root, provider string) string {
@@ -262,42 +235,28 @@ func providerHerdRHookPath(root, provider string) string {
 	return filepath.Join(root, ".github", "hooks", "agent-layer-herdr.json")
 }
 
-func writeProviderHerdRHook(sys system, root, provider, event, command string) error {
+func writeProviderHerdRHook(sys system, root, provider, command string) error {
 	path := providerHerdRHookPath(root, provider)
-	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
+	if err := requireContainedPath(sys, root, filepath.Dir(path), rejectLinks); err != nil {
 		return err
 	}
 	document, err := readJSONObjectFile(sys, path, provider+" HerdR hooks")
 	if err != nil {
 		return err
 	}
-	if err := injectEventHook(document, event, command); err != nil {
+	if err := injectEventHook(document, "SessionStart", command); err != nil {
 		return fmt.Errorf("update %s HerdR hooks %s: %w", provider, path, err)
-	}
-	encoded, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return err
 	}
 	if err := sys.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
+	return writeJSONObjectFile(sys, path, document, 0o600)
 }
 
 func cleanProviderHerdRHook(sys system, root, provider string) error {
 	path := providerHerdRHookPath(root, provider)
-	if err := ensureHerdRHookPathContained(sys, root, path); err != nil {
-		// Never follow, rewrite, or remove a user-managed symlinked path.
-		if _, conflict := errors.AsType[*pathConflictError](err); conflict {
-			return nil
-		}
-		return err
-	}
-	data, err := sys.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+	data, err := readCleanupFile(sys, root, path)
+	if err != nil || len(data) == 0 {
 		return err
 	}
 	document, err := decodeJSONObject(data)
@@ -344,31 +303,7 @@ func cleanProviderHerdRHook(sys system, root, provider string) error {
 			return sys.Remove(path)
 		}
 	}
-	encoded, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return err
-	}
-	return sys.WriteFileAtomic(path, append(encoded, '\n'), 0o600)
-}
-
-// ensureHerdRHookPathContained rejects a hook path reached through a symlinked
-// or non-directory parent, or whose existing final entry is a symlink or
-// non-regular file, so writes and cleanup never follow user links.
-func ensureHerdRHookPathContained(sys system, root, path string) error {
-	if err := requireContainedPath(sys, root, path, rejectLinks); err != nil {
-		return fmt.Errorf("HerdR hook %s: %w", path, err)
-	}
-	info, err := sys.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf(messages.InstallFailedStatFmt, path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("HerdR hook %s: %w", path, &pathConflictError{path: path})
-	}
-	return nil
+	return writeJSONObjectFile(sys, path, document, 0o600)
 }
 
 func injectMuseHerdRHook(document map[string]any, enabled bool, configRoot string, devRoots ...string) error {

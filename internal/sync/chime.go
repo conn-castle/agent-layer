@@ -194,10 +194,9 @@ func filterHookGroupHandlers(entries []any, drop func(any) bool, nonListHooksErr
 	return result, changed, nil
 }
 
-// ensureChimePathContained refuses symlinks at the target or any parent below
-// root. conflictFmt receives the conflicting path.
-func ensureChimePathContained(sys system, root string, target string, conflictFmt string) error {
-	err := requireContainedPath(sys, root, target, rejectLinks)
+// Chime writers inspect the final entry themselves with Lstat.
+func checkChimeParents(sys system, root string, target string, conflictFmt string) error {
+	err := requireContainedPath(sys, root, filepath.Dir(target), rejectLinks)
 	if conflict, ok := errors.AsType[*pathConflictError](err); ok {
 		return fmt.Errorf(conflictFmt, conflict.path)
 	}
