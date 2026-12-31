@@ -49,26 +49,19 @@ const (
 // warning; linked-worktree paths redirect to the main checkout.
 func ConfigureEnvironment(project *config.ProjectConfig, env []string, warning io.Writer) ([]string, error) {
 	configRoot := project.Root
+	workspaceRoot := project.EffectiveWorkspaceRoot()
 	enabled := project.Config.Agents.Muse.LocalConfigDir
-	localConfigDir := enabled != nil && *enabled
-	// Pin managed aliases so the adjacent session index stays inside .muse-data.
-	env, selection := clients.ConfigureHomeForWorkspace(env, clients.ConfigureHomeOptions{
-		ConfigRoot:       configRoot,
-		WorkspaceRoot:    project.EffectiveWorkspaceRoot(),
-		EnvKey:           EnvSessionsDir,
-		DirName:          sessionsDirName,
-		LocalConfigDir:   localConfigDir,
-		ForeignWarnFmt:   messages.ClientsMuseSessionsDirWarningFmt,
-		Warning:          warning,
-		PinManagedToMain: true,
-	})
-	if localConfigDir && !selection.Foreign {
-		dataDir := filepath.Join(configRoot, dataDirName)
-		if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
-			return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)
-		}
+	local := enabled != nil && *enabled
+	env, selection := clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvSessionsDir, sessionsDirName, local, messages.ClientsMuseSessionsDirWarningFmt, warning)
+	if !local || selection.Foreign {
+		return env, nil
 	}
-	return env, nil
+	// Pin managed aliases so the adjacent session index stays inside .muse-data.
+	dataDir := filepath.Join(configRoot, dataDirName)
+	if err := fsutil.EnsurePrivateDir(dataDir); err != nil {
+		return nil, fmt.Errorf(messages.ClientsMuseDataDirEnsureFailedFmt, dataDir, err)
+	}
+	return clients.SetUniqueEnv(env, EnvSessionsDir, filepath.Join(configRoot, sessionsDirName)), nil
 }
 
 // BaseArgs returns common interactive Muse flags for trust and approvals.

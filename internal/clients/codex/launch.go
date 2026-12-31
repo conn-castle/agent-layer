@@ -103,15 +103,7 @@ func ConfigureEnvironment(root string, env []string, cfg config.CodexConfig, war
 // bare shorthand and redirecting worktree CODEX_HOME overrides away from
 // workspaceRoot/.codex.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.CodexConfig, warning io.Writer) []string {
-	env, _ = clients.ConfigureHomeForWorkspace(env, clients.ConfigureHomeOptions{
-		ConfigRoot:     configRoot,
-		WorkspaceRoot:  workspaceRoot,
-		EnvKey:         EnvHome,
-		DirName:        HomeDirName,
-		LocalConfigDir: config.CodexLocalConfigDirEnabled(cfg),
-		ForeignWarnFmt: messages.ClientsCodexHomeWarningFmt,
-		Warning:        warning,
-	})
+	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.CodexLocalConfigDirEnabled(cfg), messages.ClientsCodexHomeWarningFmt, warning)
 	return env
 }
 

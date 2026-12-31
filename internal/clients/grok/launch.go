@@ -180,15 +180,7 @@ func ConfigureEnvironment(root string, env []string, cfg config.GrokConfig, warn
 // local_config_dir is true, while redirecting worktree overrides and clearing
 // stale repo-local homes when local_config_dir is false.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.GrokConfig, warning io.Writer) []string {
-	env, _ = clients.ConfigureHomeForWorkspace(env, clients.ConfigureHomeOptions{
-		ConfigRoot:     configRoot,
-		WorkspaceRoot:  workspaceRoot,
-		EnvKey:         EnvHome,
-		DirName:        HomeDirName,
-		LocalConfigDir: config.GrokLocalConfigDirEnabled(cfg),
-		ForeignWarnFmt: messages.ClientsGrokHomeWarningFmt,
-		Warning:        warning,
-	})
+	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvHome, HomeDirName, config.GrokLocalConfigDirEnabled(cfg), messages.ClientsGrokHomeWarningFmt, warning)
 	env = clients.SetEnv(env, EnvClaudeAgents, "false")
 	if config.GrokDisableMemory(cfg) {
 		env = clients.SetEnv(env, EnvMemory, "0")

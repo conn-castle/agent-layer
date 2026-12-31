@@ -119,15 +119,8 @@ func ConfigureEnvironment(root string, env []string, cfg config.ClaudeConfig, wa
 // repo-local homes anchored to configRoot (main checkout) while resolving
 // relative shorthand and stale home guards against workspaceRoot.
 func ConfigureEnvironmentForWorkspace(configRoot, workspaceRoot string, env []string, cfg config.ClaudeConfig, warning io.Writer) []string {
-	env, _ = clients.ConfigureHomeForWorkspace(env, clients.ConfigureHomeOptions{
-		ConfigRoot:     configRoot,
-		WorkspaceRoot:  workspaceRoot,
-		EnvKey:         EnvConfigDir,
-		DirName:        HomeDirName,
-		LocalConfigDir: cfg.LocalConfigDir != nil && *cfg.LocalConfigDir,
-		ForeignWarnFmt: messages.ClientsClaudeConfigDirWarningFmt,
-		Warning:        warning,
-	})
+	local := cfg.LocalConfigDir != nil && *cfg.LocalConfigDir
+	env, _ = clients.ConfigureHomeForWorkspace(configRoot, workspaceRoot, env, EnvConfigDir, HomeDirName, local, messages.ClientsClaudeConfigDirWarningFmt, warning)
 	return env
 }
 

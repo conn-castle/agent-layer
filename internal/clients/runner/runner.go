@@ -70,21 +70,15 @@ func RunWithStderr(ctx context.Context, root string, name string, enabled Enable
 // linked Git worktrees), creates a run directory in roots.ConfigRoot, and
 // launches a client.
 func RunForWorkspaceWithStderr(ctx context.Context, roots projectroot.ProjectRoots, name string, enabled EnabledSelector, launch LaunchFunc, quiet bool, args []string, currentVersion string, stderr io.Writer) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	configRoot := roots.ConfigRoot
 	workspaceRoot := roots.WorkspaceRoot
 	if workspaceRoot == "" {
 		workspaceRoot = configRoot
 	}
-	// Check config existence before opening the project lock so uninitialized
-	// projects keep their direct missing-config error instead of a lock error.
-	configPath := config.DefaultPaths(configRoot).ConfigPath
-	if _, err := os.Stat(configPath); err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf(messages.ConfigMissingFileFmt, configPath, err)
-		}
+	// Validate the small base config before opening the lock so missing or
+	// invalid projects keep their direct user-facing errors. Skill trees are
+	// loaded only once, inside the locked combined snapshot below.
+	if _, err := config.LoadConfigFS(os.DirFS(configRoot), configRoot, config.DefaultPaths(configRoot).ConfigPath); err != nil {
 		return err
 	}
 	var project *config.ProjectConfig

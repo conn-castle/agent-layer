@@ -14,16 +14,11 @@ import (
 	"github.com/conn-castle/agent-layer/internal/messages"
 )
 
-// ExecFunc replaces the current process or executes a target binary.
-type ExecFunc func(path string, argv []string, env []string) error
-
-// HandoffDeps injects executable lookup and process handoff functions for
-// client launchers. Zero-value fields fall back to exec.LookPath, ExecHandoff,
-// and RunHandoff.
+// HandoffDeps injects executable lookup and process replacement into client
+// launchers. Zero-value fields use exec.LookPath and ExecHandoff.
 type HandoffDeps struct {
 	LookPath func(file string) (string, error)
-	Exec     ExecFunc
-	Run      ExecFunc
+	Exec     func(path string, argv []string, env []string) error
 }
 
 // LookupExecutable resolves binary on PATH using deps.
@@ -34,30 +29,21 @@ func (d HandoffDeps) LookupExecutable(binary string) (string, error) {
 	return exec.LookPath(binary)
 }
 
-// Handoff executes path with argv and env. When keepAliveForCleanup is true,
-// it runs path as a child process via RunHandoff so callers can clean up
-// private temporary files after exit; otherwise it replaces the current process
-// via ExecHandoff. label is included in wrapped handoff errors.
+// Handoff replaces the current process with path. When keepAliveForCleanup is
+// true, it instead runs path as a child via RunHandoff so the caller can remove
+// private temporary files after exit. label names the client in wrapped errors.
 func (d HandoffDeps) Handoff(label, path string, argv, env []string, keepAliveForCleanup bool) error {
+	handoff := ExecHandoff
 	if keepAliveForCleanup {
-		runFn := RunHandoff
-		if d.Run != nil {
-			runFn = d.Run
-		}
-		if err := runFn(path, argv, env); err != nil {
-			var exitCode *ExitCodeError
-			if errors.As(err, &exitCode) {
-				return err
-			}
-			return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, label, err)
-		}
-		return nil
+		handoff = RunHandoff
+	} else if d.Exec != nil {
+		handoff = d.Exec
 	}
-	execFn := ExecHandoff
-	if d.Exec != nil {
-		execFn = d.Exec
-	}
-	if err := execFn(path, argv, env); err != nil {
+	if err := handoff(path, argv, env); err != nil {
+		var exitCode *ExitCodeError
+		if keepAliveForCleanup && errors.As(err, &exitCode) {
+			return err
+		}
 		return fmt.Errorf(messages.ClientsExecHandoffErrorFmt, label, err)
 	}
 	return nil
