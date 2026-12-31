@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -53,10 +54,17 @@ func requireContainedPath(sys system, root, path string, links linkPolicy) error
 		}
 		return nil
 	}
-	for current := path; current != root; current = filepath.Dir(current) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	// Check each parent before anything beneath it, so no lookup follows a link.
+	current := root
+	for _, component := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, component)
 		info, err := sys.Lstat(current)
 		if os.IsNotExist(err) {
-			continue
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf(messages.InstallFailedStatFmt, current, err)

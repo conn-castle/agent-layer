@@ -179,6 +179,42 @@ func TestHerdRHookWritersRejectSymlinkedProviderDirectories(t *testing.T) {
 	}
 }
 
+func TestHookPathsReportUnusableParentsAsConflicts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]func(path string) error{
+		"regular file":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"link to file":   func(path string) error { return os.Symlink(file, path) },
+		"link to itself": func(path string) error { return os.Symlink(path, path) },
+	} {
+		for _, parent := range []string{".agy", ".agy/config", ".grok", ".grok/hooks", ".agents", ".agents/plugins"} {
+			t.Run(name+" "+parent, func(t *testing.T) {
+				root := t.TempDir()
+				path := filepath.Join(root, parent)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := block(path); err != nil {
+					t.Fatal(err)
+				}
+				// HerdR cleanup leaves user-managed paths alone; chime cleanup names the conflict.
+				if err := cleanAgyHerdRHook(realSystem{}, root); err != nil {
+					t.Errorf("Antigravity HerdR cleanup: %v", err)
+				}
+				if err := cleanProviderHerdRHook(realSystem{}, root, herdrGrokProvider); err != nil {
+					t.Errorf("Grok HerdR cleanup: %v", err)
+				}
+				err := cleanAntigravityChimePlugin(realSystem{}, root)
+				if strings.HasPrefix(parent, ".agents") && (err == nil || !strings.Contains(err.Error(), path+" already exists")) {
+					t.Errorf("chime cleanup error = %v, want conflict at %s", err, path)
+				}
+			})
+		}
+	}
+}
+
 func TestProviderRecoveryProjectionPreservesUserHooksOnResyncAndDisable(t *testing.T) {
 	for _, provider := range []string{"grok", "copilot"} {
 		t.Run(provider, func(t *testing.T) {

@@ -1276,6 +1276,9 @@ func TestWriteAntigravityChimePluginStatErrorFailsLoud(t *testing.T) {
 	}
 	statErr := errors.New("stat denied")
 	target := antigravityChimePluginDir(root)
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	targetStats := 0
 	sys := &MockSystem{
 		system: realSystem{},
