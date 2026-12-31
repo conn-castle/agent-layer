@@ -35,7 +35,7 @@ func GrokAuthPaths(env []string, workDir string) (home, file string) {
 	file = s.value(grok.EnvAuthPath)
 	switch {
 	case file == "" && home != "":
-		file = filepath.Join(home, authFilename)
+		file = home + string(os.PathSeparator) + authFilename
 	case file != "" && !filepath.IsAbs(file):
 		dir, name := filepath.Split(file)
 		file = s.absolute(textFrom(dir, ".")) + string(os.PathSeparator) + name
@@ -110,7 +110,7 @@ func grokSettings(home string) (map[string]any, Failure) {
 	var result map[string]any
 	for _, name := range []string{"managed_config.toml", nativeConfig, "requirements.toml"} {
 		var layer map[string]any
-		if fail := settingsFile(filepath.Join(home, name), &layer); fail.Status != "" {
+		if fail := settingsFile(home+string(os.PathSeparator)+name, &layer); fail.Status != "" {
 			return nil, fail
 		}
 		result = mergeSettings(result, layer)

@@ -86,8 +86,9 @@ func EnsureSelectedHome(root string, env []string, cfg config.GrokConfig) error 
 
 // EffectiveHomeDir returns the active Grok home for a process started in workDir
 // with env: an explicit GROK_HOME when set, otherwise .grok under HOME or the
-// current user's home. An empty workDir means the current directory. The result
-// is safe to join, because symlink/.. pairs are resolved rather than cleaned.
+// current user's home. An empty workDir means the current directory. Symlink/..
+// pairs are resolved rather than cleaned. A .. that cannot be resolved is kept:
+// append file names to the result, because filepath.Join would clean it away.
 func EffectiveHomeDir(env []string, workDir string) string {
 	home, _ := clients.GetEnv(env, EnvHome)
 	if strings.TrimSpace(home) == "" {
@@ -106,7 +107,7 @@ func EffectiveHomeDir(env []string, workDir string) string {
 	if workDir != "" && !filepath.IsAbs(home) {
 		home = workDir + string(os.PathSeparator) + home
 	}
-	return providerhome.Canonical(home)
+	return providerhome.ResolvePath(home)
 }
 
 // ApplyAPIKeyEnv configures env for Grok API-key launches, clears inline and

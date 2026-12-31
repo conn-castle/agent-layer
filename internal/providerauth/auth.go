@@ -490,9 +490,9 @@ func decodeMember(raw []byte, out any, keys ...string) Failure {
 				return invalidCredentials()
 			}
 		}
-		value, ok := members[name]
-		if !ok {
-			continue
+		value := members[name]
+		if rawJSONAbsent(value) {
+			continue // Like encoding/json, null leaves the field unset.
 		}
 		dst := v.FieldByIndex(field.Index).Addr().Interface()
 		if nested {

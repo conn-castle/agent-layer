@@ -227,6 +227,9 @@ func TestLoadMatchesLoginKeysExactly(t *testing.T) {
 		{agentClaude, `{"claudeAiOauth":{"accessToken":"selected","ACCESSTOKEN":"other"}}`, "", "invalid_credentials"},
 		{agentCodex, `{"tokens":{"access_token":"selected"},"TOKENS":{"access_token":"other"}}`, "", ReasonCredentialScopeMismatch},
 		{agentCodex, `{"tokens":{"access_token":"replaced"},"tokens":{}}`, "", "invalid_credentials"},
+		{agentCodex, `{"tokens":{"access_token":"replaced"},"tokens":null}`, "", "invalid_credentials"},
+		{agentCodex, `{"auth_mode":"apikey","OPENAI_API_KEY":"fixture","tokens":null}`, "", ReasonAPIKey},
+		{agentAntigravity, `{"auth_method":"enterprise","token":null}`, "", reasonCustomAuth},
 		{agentClaude, `{"claudeAiOauth":{"accessToken":"replaced","accessToken":null}}`, "", reasonMissingCredential},
 	} {
 		writeFixture(t, file, tc.body)
@@ -257,6 +260,10 @@ func TestGrokHomeSelection(t *testing.T) {
 			assert.Equal(t, test.token, auth.Token(), env)
 		}
 	}
+	// The kernel cannot traverse a missing directory, so neither file is in use.
+	req.Env = []string{"GROK_HOME=" + home + "/missing/../.grok"}
+	_, fail := Load(t.Context(), req)
+	assert.Equal(t, reasonMissingCredential, fail.Reason)
 
 	require.NoError(t, os.Symlink(stored, filepath.Join(home, "login.json")))
 	_, entry := GrokAuthPaths([]string{"GROK_AUTH_PATH=link/../login.json"}, work)
