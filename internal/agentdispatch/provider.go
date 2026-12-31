@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
@@ -418,11 +419,11 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		return providerCommand{}, err
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := sessionruntime.Root.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
-		mcpConfigPath, err := sessionRuntime.StageClaudeConfig(staged, command.SessionMCPServers)
+		mcpConfigPath, err := sessionruntime.Root.StageClaudeConfig(staged, command.SessionMCPServers)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -565,7 +566,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := sessionruntime.Root.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -620,7 +621,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if err != nil {
 		return providerCommand{}, err
 	}
-	staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+	staged, err := sessionruntime.Root.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 	if err != nil {
 		return providerCommand{}, err
 	}
@@ -675,7 +676,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	default:
 		env = clients.SetEnv(env, grokSandboxEnv, grok.SandboxReadOnly)
 	}
-	staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+	staged, err := sessionruntime.Root.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 	if err != nil {
 		return providerCommand{}, err
 	}
@@ -717,7 +718,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		command.ObserveMuseApprovals = true
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := sessionRuntime.Stage(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := sessionruntime.Root.Stage(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}

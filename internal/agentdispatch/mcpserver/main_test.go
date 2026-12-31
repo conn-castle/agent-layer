@@ -7,10 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
-	_ "unsafe" // for go:linkname
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/imagelease"
@@ -33,12 +35,6 @@ const (
 )
 
 func init() { testutil.IsolateGit() }
-
-// sessionRuntime is agentdispatch's session MCP runtime root. It is linked by
-// name so TestMain can isolate it without agentdispatch exporting a test setter.
-//
-//go:linkname sessionRuntime github.com/conn-castle/agent-layer/internal/agentdispatch.sessionRuntime
-var sessionRuntime sessionmcp.RuntimeRoot
 
 // sessionRuntimeEnv passes the isolated runtime root to re-executed workers.
 const sessionRuntimeEnv = "AL_TEST_SESSION_MCP_RUNTIME_ROOT"
@@ -68,27 +64,28 @@ func TestMain(m *testing.M) {
 }
 
 func isolateSessionRuntime() (string, error) {
-	// A renamed target would link to a separate, empty variable.
-	if sessionRuntime != sessionmcp.DefaultRuntimeRoot() {
-		return "", errors.New("sessionRuntime is not linked to agentdispatch's runtime root")
-	}
 	root, err := os.MkdirTemp(fsutil.CanonicalTempDir(), "mcpserver-session-mcp-rt-")
 	if err != nil {
 		return "", err
 	}
-	sessionRuntime = sessionmcp.RuntimeRoot(root)
+	sessionruntime.Root = sessionmcp.RuntimeRoot(root)
 	return root, os.Setenv(sessionRuntimeEnv, root)
 }
 
 // runTestWorker mirrors cmd/al's hidden worker command.
 func runTestWorker(args []string) int {
+	runtimeRoot := os.Getenv(sessionRuntimeEnv)
+	if strings.TrimSpace(runtimeRoot) == "" {
+		fmt.Fprintf(os.Stderr, "test dispatch worker requires a nonblank %s\n", sessionRuntimeEnv)
+		return 2
+	}
+	sessionruntime.Root = sessionmcp.RuntimeRoot(runtimeRoot)
 	flags := flag.NewFlagSet(agentdispatch.WorkerCommand, flag.ExitOnError)
 	root := flags.String("root", "", "")
 	runID := flags.String("run", "", "")
 	leaseFD := flags.Int("lease-fd", 0, "")
 	_ = flags.Parse(args) // ExitOnError
 	imagelease.AdoptFD(*leaseFD)
-	sessionRuntime = sessionmcp.RuntimeRoot(os.Getenv(sessionRuntimeEnv))
 	if err := agentdispatch.RunWorker(*root, *runID, os.NewFile(3, "dispatch-worker-gate"), "dev"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -106,6 +103,7 @@ func stubProviders(t *testing.T) {
 	t.Setenv("PATH", testPath(bin))
 	dispatchtest.WriteExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
 case "$1" in --version) echo `+claudeVersion+`; exit;; auth) echo '{"loggedIn":true}'; exit;; esac
+echo "$*" > "$AL_RUN_DIR/observed-args.txt"
 args="$*" id=
 while [ "$#" -gt 0 ]; do
  case "$1" in --session-id) id=$2;; --resume) id=${id:-$2};; esac
@@ -188,4 +186,16 @@ func complete(t *testing.T, root string, session *mcp.ClientSession, input start
 	result := awaitTerminal(t, root, launch(t, root, session, ToolStart, input).InvocationID)
 	require.Equal(t, "completed", result.State, result.Error)
 	return result
+}
+
+func TestWorkerRejectsBlankSessionRuntime(t *testing.T) {
+	for _, env := range [][]string{{}, {sessionRuntimeEnv + "= \t"}} {
+		cmd := exec.Command(os.Args[0], agentdispatch.WorkerCommand) // #nosec G204 G702 -- re-executes this test binary.
+		cmd.Env = env
+		_, err := cmd.Output()
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit)
+		require.Equal(t, 2, exit.ExitCode())
+		require.Contains(t, string(exit.Stderr), sessionRuntimeEnv)
+	}
 }
