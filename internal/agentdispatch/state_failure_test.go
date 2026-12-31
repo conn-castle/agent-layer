@@ -23,8 +23,8 @@ func TestStateAPIsRejectMissingAndInvalidInputs(t *testing.T) {
 		requireDispatchExitCode(t, err, ExitUsage)
 	}
 	for _, id := range []string{"not-a-uuid", "11111111x1111-4111-8111-111111111111", "g111111-1111-4111-8111-111111111111"} {
-		if err := parseUUID(id); err == nil {
-			t.Fatalf("parseUUID accepted %q", id)
+		if err := dispatchcontract.ValidateUUID(id); err == nil {
+			t.Fatalf("ValidateUUID accepted %q", id)
 		}
 	}
 	if _, err := loadRunRecord(root, "11111111-1111-4111-8111-111111111111"); err == nil {
@@ -93,7 +93,7 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 func TestStateHelpersDescribeSafeNameFacts(t *testing.T) {
 	if id, err := newUUID(); err != nil {
 		t.Fatalf("newUUID: %v", err)
-	} else if err := parseUUID(id); err != nil {
+	} else if err := dispatchcontract.ValidateUUID(id); err != nil {
 		t.Fatalf("generated UUID invalid: %v", err)
 	}
 	if name, err := defaultDispatchNamePool().random(); err != nil || !validDispatchName(name) {

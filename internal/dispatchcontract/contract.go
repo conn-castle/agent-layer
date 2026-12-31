@@ -1,5 +1,6 @@
-// Package dispatchcontract defines the shared wire contracts between Agent
-// Dispatch and benchmark tooling without linking benchmark code into cmd/al.
+// Package dispatchcontract defines the contracts shared between Agent Dispatch,
+// its subpackages, and benchmark tooling without linking benchmark code into
+// cmd/al.
 package dispatchcontract
 
 import (
@@ -87,4 +88,24 @@ type RunEvidence struct {
 // Target returns the execution identity recorded for the run.
 func (r RunEvidence) Target() Target {
 	return Target{Agent: r.Agent, Model: r.Model, ReasoningEffort: r.ReasoningEffort}
+}
+
+// ValidateUUID requires the canonical lowercase form used by dispatch
+// identifiers, which also name files.
+func ValidateUUID(value string) error {
+	if len(value) != 36 {
+		return errors.New("invalid UUID length")
+	}
+	for index, r := range value {
+		if index == 8 || index == 13 || index == 18 || index == 23 {
+			if r != '-' {
+				return errors.New("invalid UUID separator")
+			}
+			continue
+		}
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return errors.New("invalid UUID character")
+		}
+	}
+	return nil
 }

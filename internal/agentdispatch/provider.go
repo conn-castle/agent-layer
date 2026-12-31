@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/antigravity"
 	"github.com/conn-castle/agent-layer/internal/clients/claude"
@@ -329,7 +330,7 @@ func buildProviderCommandForSession(
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionMCPServerNames(overrides.MCP)}
+	command := providerCommand{Path: target.Binary, Env: env, Provider: target.Name, UseACP: usesACP(target.Name), RunMode: mode, SessionMCPServers: sessionmcp.ServerNames(overrides.MCP)}
 	if mode == dispatchModeFork {
 		command.Fork = run.Record.Fork
 	}
@@ -421,7 +422,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		if err != nil {
 			return providerCommand{}, err
 		}
-		mcpConfigPath, err := stageClaudeSessionMCPConfig(run.Dir, staged, overrides.MCP)
+		mcpConfigPath, err := sessionmcp.StageClaudeConfig(run.Dir, staged, overrides.MCP)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -456,7 +457,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 			seenRule[rule] = true
 			args = append(args, "--allowedTools", rule)
 		}
-		for _, rule := range projection.MCPRules(sessionMCPServerNames(overrides.MCP), projection.ClaudeMCPRule) {
+		for _, rule := range projection.MCPRules(sessionmcp.ServerNames(overrides.MCP), projection.ClaudeMCPRule) {
 			if seenRule[rule] {
 				continue
 			}
@@ -568,8 +569,8 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		if err != nil {
 			return providerCommand{}, err
 		}
-		for _, server := range normalizeSessionMCPServers(overrides.MCP) {
-			args = append(args, "-c", codexSessionMCPConfigArg(run.Dir, staged, server.Name))
+		for _, server := range sessionmcp.NormalizeServers(overrides.MCP) {
+			args = append(args, "-c", sessionmcp.CodexConfigArg(run.Dir, staged, server.Name))
 		}
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
@@ -619,7 +620,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	if err != nil {
 		return providerCommand{}, err
 	}
-	var staged stagedSessionMCP
+	var staged sessionmcp.Staged
 	if len(overrides.MCP) > 0 {
 		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
 		if err != nil {
@@ -679,7 +680,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	default:
 		env = clients.SetEnv(env, grokSandboxEnv, grok.SandboxReadOnly)
 	}
-	var staged stagedSessionMCP
+	var staged sessionmcp.Staged
 	if len(overrides.MCP) > 0 {
 		var err error
 		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
@@ -732,9 +733,9 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		if err != nil {
 			return providerCommand{}, err
 		}
-		for _, server := range normalizeSessionMCPServers(overrides.MCP) {
-			wrapper := sessionMCPWrapperArgsWithSpec(run.Dir, server.Name, staged.SpecPath, staged.Digest, false)
-			cfgArg, err := museSessionMCPConfigArg(server.Name, staged.Executable, wrapper)
+		for _, server := range sessionmcp.NormalizeServers(overrides.MCP) {
+			wrapper := staged.WrapperArgs(run.Dir, server.Name, false)
+			cfgArg, err := sessionmcp.MuseConfigArg(server.Name, staged.Executable, wrapper)
 			if err != nil {
 				return providerCommand{}, err
 			}
@@ -1562,7 +1563,7 @@ func dispatchEnvironment(base []string, project *config.ProjectConfig, dispatchR
 	// HerdR pane or session MCP wrapper environment. Remove both namespaces
 	// before the native child and its hooks can inherit them.
 	env = withoutHerdREnvironment(env)
-	env = withoutSessionMCPEnvironment(env)
+	env = sessionmcp.StripEnvironment(env)
 	env = withoutInjectedGrokSessionEnv(env)
 	env = clients.SetEnv(env, clients.EnvDispatchActive, fmt.Sprintf("%d", depth))
 	if maxDepth > 0 {

@@ -24,21 +24,6 @@ type SessionMCPGrant struct {
 	ServerIDs []string `json:"server_ids"`
 }
 
-func grantPathWithinRoot(candidate string, canonicalRoot string) bool {
-	if strings.TrimSpace(candidate) == "" || strings.TrimSpace(canonicalRoot) == "" {
-		return true
-	}
-	resolvedCand, err := fsutil.ResolveThroughExistingAncestors(candidate)
-	if err != nil {
-		return true
-	}
-	rel, err := filepath.Rel(canonicalRoot, resolvedCand)
-	if err != nil {
-		return true
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
-}
-
 // sessionMCPGrantDirPath returns an out-of-workspace, owner-only directory for
 // Muse session MCP approval grants so workspace-writable agents cannot forge
 // grants for arbitrary MCP servers.
@@ -50,14 +35,14 @@ func sessionMCPGrantDirPath(root string) (string, error) {
 	var base string
 	if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil && strings.TrimSpace(cacheDir) != "" {
 		candidate := filepath.Join(cacheDir, "agent-layer", "muse-session-mcp")
-		if !grantPathWithinRoot(candidate, canonical) {
+		if !fsutil.MayBeWithin(candidate, canonical) {
 			base = candidate
 		}
 	}
 	if base == "" {
 		base = filepath.Join(fsutil.CanonicalTempDir(), fmt.Sprintf("agent-layer-muse-mcp-%d", os.Getuid()))
 	}
-	if grantPathWithinRoot(base, canonical) {
+	if fsutil.MayBeWithin(base, canonical) {
 		return "", errors.New("muse session MCP grant store resolves inside repository workspace")
 	}
 	sum := sha256.Sum256([]byte(canonical))
@@ -97,7 +82,7 @@ func WriteSessionMCPGrant(root string, sessionID string, serverIDs []string) err
 	if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
 		return fmt.Errorf("create Muse session MCP grant directory: %w", err)
 	}
-	if grantPathWithinRoot(dir, canonical) {
+	if fsutil.MayBeWithin(dir, canonical) {
 		return errors.New("write Muse session MCP grant: grant directory resolved inside repository workspace")
 	}
 	sorted := slices.Clone(serverIDs)

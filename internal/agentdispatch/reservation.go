@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/sync"
 )
@@ -302,7 +304,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 	if record.State != dispatchStateReserved {
 		return reportClaimedReservation(record)
 	}
-	sessionMCP, err := resolveSessionMCPServers(opts.MCPConfigs, opts.SessionMCPServers)
+	sessionMCP, err := sessionmcp.ResolveServers(opts.MCPConfigs, opts.SessionMCPServers)
 	if err != nil {
 		return err
 	}
@@ -410,7 +412,7 @@ func resolveReservation(root string, selector string) (RunRecord, error) {
 func resolveContinuationReservation(root string, selector string, handle string) (RunRecord, error) {
 	selector = strings.TrimSpace(selector)
 	notFound := exitError(ExitReservationNotFound, fmt.Sprintf("dispatch continuation reservation %q was not found; check the invocation ID or reserve again; nothing was launched", selector))
-	if parseUUID(selector) != nil {
+	if dispatchcontract.ValidateUUID(selector) != nil {
 		return RunRecord{}, notFound
 	}
 	record, err := loadRunRecord(root, selector)
@@ -522,7 +524,7 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 // records require diagnosis, so keep their session mappings.
 func loadContinuationReservation(root string, session Session) (RunRecord, error) {
 	id := session.ContinuationReservationID
-	if err := parseUUID(id); err != nil {
+	if err := dispatchcontract.ValidateUUID(id); err != nil {
 		path, pathErr := sessionPath(root, session.Name)
 		if pathErr != nil {
 			return RunRecord{}, pathErr
@@ -842,7 +844,7 @@ func claimReservation(ctx context.Context, root string, id string, launch func(*
 // claimReservedSession keeps the run locked through the mapping update so a
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
-func claimReservedSession(opts runOptions, name, runID, agent string, maxDepth int, writeSpec sessionSpecWriter) (Session, error) {
+func claimReservedSession(opts runOptions, name, runID, agent string, maxDepth int, writeSpec sessionmcp.DefinitionWriter) (Session, error) {
 	root := opts.Root
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
@@ -873,7 +875,7 @@ func claimReservedSession(opts runOptions, name, runID, agent string, maxDepth i
 			if tightened := minPositive(session.MaxDepth, maxDepth); tightened > 0 {
 				session.MaxDepth = tightened
 			}
-			session.SessionMCPServers = normalizeSessionMCPServers(opts.SessionMCPServers)
+			session.SessionMCPServers = sessionmcp.NormalizeServers(opts.SessionMCPServers)
 			session.SessionSkills = cloneSessionSkills(opts.SessionSkills)
 			session.State = sessionStatePending
 			session.LastUsedAt = time.Now().UTC()

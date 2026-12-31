@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -80,139 +80,10 @@ func TestBuildOptionsReportsSessionMCPServerSupport(t *testing.T) {
 	}
 }
 
-func TestResolveSessionMCPServersStrictValidation(t *testing.T) {
-	dir := t.TempDir()
-	validA := writeMCPConfigFile(t, dir, "a.json", `{
-		"mcpServers": {
-			"z-tool": {"type": "stdio", "command": "/bin/z", "args": ["--a", "${LIT}"], "env": {"PATH": "/custom/bin", "TOK": "v"}},
-			"a-tool": {"command": "/bin/a"}
-		}
-	}`)
-	validB := writeMCPConfigFile(t, dir, "b.json", `{"mcpServers": {"m-tool": {"command": "/bin/m"}}}`)
-
-	servers, err := resolveSessionMCPServers([]string{validA, validB}, nil)
-	if err != nil {
-		t.Fatalf("resolve valid configs: %v", err)
-	}
-	wantNames := []string{"a-tool", "m-tool", "z-tool"}
-	if got := sessionMCPServerNames(servers); !slices.Equal(got, wantNames) {
-		t.Fatalf("resolved names = %v, want %v", got, wantNames)
-	}
-	if servers[2].Env["PATH"] != "/custom/bin" || servers[2].Args[1] != "${LIT}" {
-		t.Fatalf("server fields not preserved verbatim: %#v", servers[2])
-	}
-
-	invalidCases := []struct {
-		name string
-		json string
-	}{
-		{"empty object", `{}`},
-		{"empty mcpServers", `{"mcpServers": {}}`},
-		{"unknown top-level key", `{"mcp_servers": {"a": {"command": "/bin/a"}}}`},
-		{"trailing data", `{"mcpServers": {"a": {"command": "/bin/a"}}} {}`},
-		{"duplicate server in file", `{"mcpServers": {"a": {"command": "/bin/a"}, "a": {"command": "/bin/b"}}}`},
-		{"duplicate env key", `{"mcpServers": {"a": {"command": "/bin/a", "env": {"K": "1", "K": "2"}}}}`},
-		{"http transport rejected", `{"mcpServers": {"a": {"type": "http", "command": "/bin/a"}}}`},
-		{"unknown server field", `{"mcpServers": {"a": {"command": "/bin/a", "url": "https://example.com"}}}`},
-		{"missing command", `{"mcpServers": {"a": {"args": ["--x"]}}}`},
-		{"command with newline", `{"mcpServers": {"a": {"command": "/bin/a\nbad"}}}`},
-		{"invalid server name dot", `{"mcpServers": {"a.b": {"command": "/bin/a"}}}`},
-		{"invalid server name leading dash", `{"mcpServers": {"-a": {"command": "/bin/a"}}}`},
-		{"invalid server name double underscore", `{"mcpServers": {"a__b": {"command": "/bin/a"}}}`},
-		{"invalid server name adjacent hyphen underscore", `{"mcpServers": {"a-_b": {"command": "/bin/a"}}}`},
-		{"invalid env key", `{"mcpServers": {"a": {"command": "/bin/a", "env": {"BAD-KEY": "1"}}}}`},
-		{"nul in env value", `{"mcpServers": {"a": {"command": "/bin/a", "env": {"K": "a\u0000b"}}}}`},
-		{"nul in arg", `{"mcpServers": {"a": {"command": "/bin/a", "args": ["a\u0000b"]}}}`},
-		{"null type rejected", `{"mcpServers": {"a": {"type": null, "command": "/bin/a"}}}`},
-		{"empty type rejected", `{"mcpServers": {"a": {"type": "", "command": "/bin/a"}}}`},
-		{"null arg element rejected", `{"mcpServers": {"a": {"command": "/bin/a", "args": [null]}}}`},
-		{"null env value rejected", `{"mcpServers": {"a": {"command": "/bin/a", "env": {"K": null}}}}`},
-		{"case-aliased top-level key rejected", `{"McpServers": {"a": {"command": "/bin/a"}}}`},
-		{"case-aliased server command rejected", `{"mcpServers": {"a": {"Command": "/bin/a"}}}`},
-		{"case-aliased server args rejected", `{"mcpServers": {"a": {"command": "/bin/a", "Args": ["--x"]}}}`},
-	}
-	for _, tc := range invalidCases {
-		path := writeMCPConfigFile(t, dir, strings.ReplaceAll(tc.name, " ", "_")+".json", tc.json)
-		_, err := resolveSessionMCPServers([]string{path}, nil)
-		if err == nil {
-			t.Errorf("%s: expected error, got nil", tc.name)
-			continue
-		}
-		requireDispatchExitCode(t, err, ExitUsage)
-	}
-
-	// Empty path, directory path, and duplicate across files all fail with ExitUsage.
-	for _, paths := range [][]string{{""}, {"   "}, {dir}, {validA, validA}} {
-		_, err := resolveSessionMCPServers(paths, nil)
-		requireDispatchExitCode(t, err, ExitUsage)
-	}
-}
-
-func TestValidateSessionMCPServersCollisionsAndPolicyConflicts(t *testing.T) {
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	project := loadApprovalsTestProject(t, root)
-	enabled := true
-	disabled := false
-	project.Config.MCP.Servers = []config.MCPServer{
-		{ID: "proj-enabled", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/p"},
-		{ID: "proj-disabled", Enabled: &disabled, Transport: config.TransportStdio, Command: "/bin/d"},
-		{ID: "docs.internal", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/docs", Clients: []string{"claude"}},
-		{ID: "muse-srv", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/ms", Clients: []string{"muse"}},
-		{ID: "foo_bar", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/fb"},
-		{ID: "grok__admin", Enabled: &enabled, Transport: config.TransportStdio, Command: "/bin/ga"},
-	}
-	project.Config.Agents.Codex.AgentSpecific = config.ProviderPassthrough{
-		config.CodexMCPServersKey: map[string]any{"codex-custom": map[string]any{"command": "/bin/c"}},
-	}
-	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
-		claudePermissionsPassthroughKey: map[string]any{"deny": []any{"mcp__denied_srv__*"}},
-	}
-
-	codexTarget, _ := lookupTarget(AgentCodex)
-	claudeTarget, _ := lookupTarget(AgentClaude)
-	museTarget, _ := lookupTarget(AgentMuse)
-	grokTarget, _ := lookupTarget(AgentGrok)
-	agyTarget, _ := lookupTarget(AgentAntigravity)
-
-	cases := []struct {
-		name    string
-		target  targetMeta
-		servers []SessionMCPServer
-		code    int
-	}{
-		{"collides with agent-layer on grok", grokTarget, []SessionMCPServer{{Name: "agent-layer", Command: "/bin/w"}}, ExitUsage},
-		{"collides with agent-layer on antigravity", agyTarget, []SessionMCPServer{{Name: "agent-layer", Command: "/bin/w"}}, ExitUsage},
-		{"collides with agent-layer", codexTarget, []SessionMCPServer{{Name: "agent-layer", Command: "/bin/w"}}, ExitUsage},
-		{"collides with agent_layer normalized", codexTarget, []SessionMCPServer{{Name: "agent_layer", Command: "/bin/w"}}, ExitUsage},
-		{"collides with enabled project server", claudeTarget, []SessionMCPServer{{Name: "proj-enabled", Command: "/bin/w"}}, ExitUsage},
-		{"collides with disabled project server", claudeTarget, []SessionMCPServer{{Name: "proj-disabled", Command: "/bin/w"}}, ExitUsage},
-		{"collides with codex agent_specific mcp_servers", codexTarget, []SessionMCPServer{{Name: "codex-custom", Command: "/bin/w"}}, ExitUsage},
-		{"collides with claude normalized namespace", claudeTarget, []SessionMCPServer{{Name: "docs_internal", Command: "/bin/w"}}, ExitUsage},
-		{"collides with muse normalized namespace", museTarget, []SessionMCPServer{{Name: "muse_srv", Command: "/bin/w"}}, ExitUsage},
-		{"grok session prefix of project server with double underscore", grokTarget, []SessionMCPServer{{Name: "grok", Command: "/bin/w"}}, ExitUsage},
-		{"antigravity session prefix of project server", agyTarget, []SessionMCPServer{{Name: "foo", Command: "/bin/w"}}, ExitUsage},
-		{"antigravity project prefix of session server", agyTarget, []SessionMCPServer{{Name: "proj-enabled_extra", Command: "/bin/w"}}, ExitUsage},
-		{"antigravity ambiguous session server pair", agyTarget, []SessionMCPServer{{Name: "wf", Command: "/bin/a"}, {Name: "wf_sub", Command: "/bin/b"}}, ExitUsage},
-		{"duplicate normalized session servers", museTarget, []SessionMCPServer{{Name: "wf-a", Command: "/bin/a"}, {Name: "wf_a", Command: "/bin/b"}}, ExitUsage},
-		{"claude permissions.deny conflict", claudeTarget, []SessionMCPServer{{Name: "denied_srv", Command: "/bin/w"}}, ExitConfig},
-	}
-	for _, tc := range cases {
-		err := validateSessionMCPServersForProject(project, tc.target, tc.servers)
-		if err == nil {
-			t.Errorf("%s: expected error, got nil", tc.name)
-			continue
-		}
-		requireDispatchExitCode(t, err, tc.code)
-	}
-	for _, target := range []targetMeta{codexTarget, claudeTarget, museTarget, grokTarget, agyTarget} {
-		if err := validateSessionMCPServersForProject(project, target, []SessionMCPServer{{Name: "wf", Command: "/bin/w"}}); err != nil {
-			t.Errorf("%s valid session MCP server rejected: %v", target.Name, err)
-		}
-	}
-}
-
 func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T) {
-	executable, err := sessionMCPExecutable()
+	executable, err := os.Executable()
+	mustNoErr(t, err)
+	executable, err = filepath.EvalSymlinks(executable)
 	mustNoErr(t, err)
 	servers := []SessionMCPServer{
 		{Name: "beta-srv", Command: "/bin/beta", Args: []string{"--id", "2"}, Env: map[string]string{"PATH": "/b/bin"}},
@@ -250,12 +121,12 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 			if got := envValues(claudeCmd.Env, "DISPATCH_CLAUDE_FIXTURE"); !slices.Equal(got, []string{"claude-only"}) {
 				t.Fatalf("claude %s/%s worker environment = %q, want configured value", mode, dispatchMode, got)
 			}
-			assertFileContains(t, filepath.Join(claudeRTDir, sessionMCPSpecFile), "DISPATCH_CLAUDE_FIXTURE=caller")
-			wantMCPFile := filepath.Join(claudeRTDir, sessionMCPClaudeFile)
+			assertFileContains(t, filepath.Join(claudeRTDir, sessionmcp.SpecFile), "DISPATCH_CLAUDE_FIXTURE=caller")
+			wantMCPFile := filepath.Join(claudeRTDir, sessionmcp.ClaudeConfigFile)
 			if !argPairPresent(claudeCmd.Args, "--mcp-config", wantMCPFile) {
 				t.Errorf("claude %s/%s missing --mcp-config %s in %v", mode, dispatchMode, wantMCPFile, claudeCmd.Args)
 			}
-			if _, statErr := os.Stat(filepath.Join(claudeRun.Dir, sessionMCPClaudeFile)); !errors.Is(statErr, os.ErrNotExist) {
+			if _, statErr := os.Stat(filepath.Join(claudeRun.Dir, sessionmcp.ClaudeConfigFile)); !errors.Is(statErr, os.ErrNotExist) {
 				t.Errorf("claude %s/%s unexpectedly wrote claude-mcp.json inside workspace run dir", mode, dispatchMode)
 			}
 			if slices.Contains(claudeCmd.Args, "--strict-mcp-config") {
@@ -576,7 +447,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	// 4b. Deleting a conversation's private session MCP file must NOT brick
 	// repo-wide operations (listSessions, Reserve, Start, expired pruning),
 	// while Continue on that damaged conversation still fails closed.
-	if err := removePrivateSessionMCPServers(root, afterContinue.SessionMCPID); err != nil {
+	if err := sessionmcp.RemoveDefinition(root, afterContinue.SessionMCPID); err != nil {
 		t.Fatal(err)
 	}
 	if sessions, listErr := listSessions(root); listErr != nil || len(sessions) == 0 {
@@ -739,84 +610,6 @@ func TestDispatchEnvironmentStripsSessionMCPEnvForNestedDispatches(t *testing.T)
 	}
 	if !slices.Contains(env, "KEEP=yes") {
 		t.Fatalf("dispatchEnvironment dropped unrelated env var: %v", env)
-	}
-}
-
-func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
-	runDir := t.TempDir()
-	workDir := t.TempDir()
-	customBin := t.TempDir()
-
-	// Create an executable inside customBin (NOT on process PATH).
-	toolPath := filepath.Join(customBin, "custom-wf-mcp")
-	writeExecutable(t, toolPath, "#!/bin/sh\nexit 0\n")
-	staged, err := stageSessionMCPSpec(runDir, workDir, []string{"AMBIENT_CALLER=kept-through-muse", "AL_SESSION_MCP_LEAK=strip-me"}, []SessionMCPServer{{
-		Name:    "wf",
-		Command: "custom-wf-mcp",
-		Args:    []string{"--literal", "${KEEP_ME}"},
-		Env:     map[string]string{"PATH": customBin, "CUSTOM_VAR": "val-${LITERAL}"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
-	t.Cleanup(func() { _ = removeSessionMCPArtifacts(runDir) })
-
-	t.Chdir(runDir) // Restore the original directory after the wrapper changes it.
-	var gotPath string
-	var gotArgv []string
-	var gotEnv []string
-	var gotWD string
-	recordExec := func(argv0 string, argv []string, envv []string) error {
-		gotPath = argv0
-		gotArgv = slices.Clone(argv)
-		gotEnv = slices.Clone(envv)
-		var err error
-		gotWD, err = os.Getwd()
-		return err
-	}
-
-	// Wrong digest must fail closed without execing.
-	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, strings.Repeat("0", 64), false, recordExec); err == nil || gotPath != "" {
-		t.Fatal("mismatched digest should have failed closed")
-	}
-
-	mustNoErr(t, runSessionMCPServer(runDir, "wf", staged.SpecPath, staged.Digest, false, recordExec))
-	if gotPath != toolPath {
-		t.Errorf("resolved binary = %q, want %q", gotPath, toolPath)
-	}
-	if !slices.Equal(gotArgv, []string{"custom-wf-mcp", "--literal", "${KEEP_ME}"}) {
-		t.Errorf("argv = %v", gotArgv)
-	}
-	realWantWD, _ := filepath.EvalSymlinks(workDir)
-	realGotWD, _ := filepath.EvalSymlinks(gotWD)
-	if realGotWD != realWantWD {
-		t.Errorf("working dir = %q, want %q", realGotWD, realWantWD)
-	}
-	if !slices.Contains(gotEnv, "PATH="+customBin) || !slices.Contains(gotEnv, "CUSTOM_VAR=val-${LITERAL}") {
-		t.Errorf("env missing caller overrides: %v", gotEnv)
-	}
-	if !slices.Contains(gotEnv, "AMBIENT_CALLER=kept-through-muse") {
-		t.Errorf("ambient caller env from BaseEnv lost: %v", gotEnv)
-	}
-	if slices.Contains(gotEnv, "AL_SESSION_MCP_LEAK=strip-me") {
-		t.Errorf("internal AL_SESSION_MCP_* leaked into server env: %v", gotEnv)
-	}
-
-	// Process ownership must have been recorded in the private runtime dir before exec.
-	rtDir, err := sessionMCPRuntimeDirPath(runDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	procs, err := mcpprocs.Close(rtDir)
-	if err != nil || len(procs) != 1 || procs[0].Server != "wf" || procs[0].PID != os.Getpid() {
-		t.Fatalf("recorded session MCP processes = %#v err=%v", procs, err)
-	}
-
-	// Once fenced closed, wrapper must refuse to exec.
-	gotPath = ""
-	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, staged.Digest, false, recordExec); err == nil || gotPath != "" {
-		t.Fatalf("fenced wrapper should have refused without execing (err=%v, path=%q)", err, gotPath)
 	}
 }
 
@@ -1091,164 +884,26 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 	}
 }
 
-func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
-	// 1. TOML basic string escaping must never emit Go-only \xNN escapes.
-	const path = "/tmp/a\"b\\c\x01\n日本語"
-	const quoted = `"/tmp/a\"b\\c\u0001\n日本語"`
-	got := codexSessionMCPConfigArg(path, stagedSessionMCP{Executable: path}, "wf")
-	if strings.Contains(got, `\x`) || !strings.Contains(got, "command="+quoted+",") || strings.Count(got, quoted) != 2 {
-		t.Fatalf("invalid TOML escaping in Codex command or args: %s", got)
-	}
-
-	// 2. Wrapper must reject path-traversal --server before creating or writing handshake files.
-	traversalRunDir := t.TempDir()
-	if err := RunSessionMCPServerWithOptions(traversalRunDir, "../../escape", "/nonexistent", "deadbeef", true); err == nil || !strings.Contains(err.Error(), "must contain only ASCII") {
-		t.Fatalf("expected invalid server name error for traversal, got %v", err)
-	}
-	if rtDir, err := sessionMCPRuntimeDirPath(traversalRunDir); err == nil {
-		if _, statErr := os.Stat(rtDir); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("runtime dir should not be created for invalid server name: %v", statErr)
-		}
-	}
-
-	// 3. Claude permissions.ask blocks session MCP in non-YOLO modes, allowed in YOLO.
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	project := loadApprovalsTestProject(t, root)
-	project.Config.Approvals.Mode = config.ApprovalModeAll
-	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
-		"permissions": map[string]any{"ask": []any{"mcp__wf__*"}},
-	}
-	claudeTarget, _ := lookupTarget(AgentClaude)
-	if err := validateSessionMCPServersForProject(project, claudeTarget, []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}); err == nil || !strings.Contains(err.Error(), "permissions.ask") {
-		t.Fatalf("expected Claude permissions.ask error in non-YOLO mode, got %v", err)
-	}
-	project.Config.Approvals.Mode = config.ApprovalModeYOLO
-	if err := validateSessionMCPServersForProject(project, claudeTarget, []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}); err != nil {
-		t.Fatalf("unexpected Claude permissions.ask error in YOLO mode: %v", err)
-	}
-
-	// 4. Invalid UTF-8 and unpaired UTF-16 surrogates rejected in --mcp-config.
-	if _, err := parseSessionMCPConfigJSON([]byte("{\"mcpServers\":{\"wf\":{\"command\":\"/bin/\xff\"}}}")); err == nil || !strings.Contains(err.Error(), "UTF-8") {
-		t.Fatalf("expected invalid UTF-8 rejection, got %v", err)
-	}
-	if _, err := parseSessionMCPConfigJSON([]byte(`{"mcpServers":{"wf":{"command":"/bin/wf","args":["\uD800"]}}}`)); err == nil || !strings.Contains(err.Error(), "surrogate") {
-		t.Fatalf("expected unpaired surrogate rejection, got %v", err)
-	}
-	// Valid surrogate pair must still be accepted.
-	if _, err := parseSessionMCPConfigJSON([]byte(`{"mcpServers":{"wf":{"command":"/bin/wf","args":["\uD83C\uDFF0"]}}}`)); err != nil {
-		t.Fatalf("valid surrogate pair rejected: %v", err)
-	}
-
-	// 5. Symlinked existing ancestor pointing inside workspace is caught for non-existent child.
-	ws := t.TempDir()
-	outside := t.TempDir()
-	linkIntoWS := filepath.Join(outside, "link-to-ws")
-	if err := os.Symlink(ws, linkIntoWS); err != nil {
-		t.Fatal(err)
-	}
-	if !pathWithinDir(filepath.Join(linkIntoWS, "nonexistent", "child"), ws) {
-		t.Fatal("pathWithinDir failed to catch non-existent path under symlink pointing into workspace")
-	}
-
-	// 6. Grok DisableMemory restores --no-memory on ACP launch args.
-	disableMem := true
-	project.Config.Agents.Grok.DisableMemory = &disableMem
-	grokTarget, _ := lookupTarget(AgentGrok)
-	run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd, err := buildProviderCommandForSession(grokTarget, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", sessionOverrides{}, run, io.Discard)
-	if err != nil {
-		t.Fatalf("buildProviderCommandForSession grok: %v", err)
-	}
-	if !slices.Contains(cmd.Args, "--no-memory") {
-		t.Fatalf("grok ACP command missing --no-memory when disable_memory=true: %v", cmd.Args)
-	}
-
-	// 7. Antigravity hyphen/underscore prefix AND normalized equality collisions rejected at preflight.
-	agyTarget, _ := lookupTarget(AgentAntigravity)
-	project.Config.MCP.Servers = []config.MCPServer{{ID: "foo-bar", Enabled: boolPtr(true), Transport: config.TransportStdio, Command: "/bin/true"}}
-	if err := validateSessionMCPServersForProject(project, agyTarget, []SessionMCPServer{{Name: "foo", Command: "/bin/wf"}}); err == nil || !strings.Contains(err.Error(), "ambiguous Antigravity") {
-		t.Fatalf("expected Antigravity hyphen/underscore prefix rejection, got %v", err)
-	}
-	if err := validateSessionMCPServersForProject(project, agyTarget, []SessionMCPServer{{Name: "foo_bar", Command: "/bin/wf"}}); err == nil || !strings.Contains(err.Error(), "ambiguous Antigravity") {
-		t.Fatalf("expected Antigravity normalized equality rejection for foo_bar vs foo-bar, got %v", err)
-	}
-
-	// 8. Dangling symlink pointing into workspace fails closed in pathWithinDir.
-	danglingLink := filepath.Join(outside, "dangling-into-ws")
-	if err := os.Symlink(filepath.Join(ws, "not-yet-created"), danglingLink); err != nil {
-		t.Fatal(err)
-	}
-	if !pathWithinDir(filepath.Join(danglingLink, "leaf"), ws) {
-		t.Fatal("pathWithinDir failed to reject path through dangling symlink")
-	}
-
-	// 9. Zombie child process is rejected by checkSessionMCPHandshakesReady.
-	zombieRunDir := t.TempDir()
-	zombieCmd := exec.Command("true")
-	if err := zombieCmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = zombieCmd.Wait() })
-	waitForProcessZombie(t, zombieCmd.Process.Pid)
-	wrapperPID := os.Getpid()
-	wrapperStart := ownedprocess.StartIdentity(wrapperPID)
-	zombieRT := registerTestSessionMCPProcess(t, zombieRunDir, "z", wrapperPID, wrapperStart)
-	if err := writeSessionMCPHandshakeStatus(zombieRT, sessionMCPHandshakeStatus{
-		Server:               "z",
-		Nonce:                "zn",
-		PID:                  wrapperPID,
-		ProcessStartIdentity: wrapperStart,
-		ChildPID:             zombieCmd.Process.Pid,
-		ChildStartIdentity:   ownedprocess.StartIdentity(zombieCmd.Process.Pid),
-		Ready:                true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := checkSessionMCPHandshakesReady(zombieRunDir, []string{"z"}, "zn"); err == nil || !strings.Contains(err.Error(), "child process exited") {
-		t.Fatalf("expected zombie child rejection, got %v", err)
-	}
+func TestSessionMCPWrapperRejectsUnsafeServerNameBeforeCreatingFiles(t *testing.T) {
+	runDir := t.TempDir()
+	err := RunSessionMCPServerWithOptions(runDir, "../../escape", "/nonexistent", "deadbeef", true)
+	requireDispatchExitCode(t, err, ExitUsage)
+	require.ErrorContains(t, err, "must contain only ASCII")
+	rtDir, err := sessionMCPRuntimeDirPath(runDir)
+	mustNoErr(t, err)
+	require.NoDirExists(t, rtDir)
 }
 
-func TestSessionMCPProcessExitsDuringIdentityLookup(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("requires the macOS ps identity lookup")
-	}
-	child := exec.Command("/bin/sleep", "30")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		_ = child.Wait()
-	})
-	pid := child.Process.Pid
-	start := ownedprocess.StartIdentity(pid)
-	if start == "" {
-		t.Fatal("could not read child start identity")
-	}
-	bin := t.TempDir()
-	// Return the live child's identity after it exits. The production ps
-	// timeout also bounds the fixture's wait for an unreaped zombie.
-	script := fmt.Sprintf(`#!/bin/sh
-set -eu
-[ "$4" = %d ] || exec /bin/ps "$@"
-start=$(/bin/ps "$@")
-kill -TERM "$4"
-while :; do
-  state=$(/bin/ps -o stat= -p "$4")
-  case "$state" in *Z*) break ;; esac
-  /bin/sleep 0.01
-done
-printf '%%s\n' "$start"
-`, pid)
-	writeExecutable(t, filepath.Join(bin, "ps"), script)
-	t.Setenv("PATH", testPath(bin))
-	if err := verifySessionMCPProcessLive(pid, start, "server", "child process"); err == nil || !strings.Contains(err.Error(), "exited before inference started") {
-		t.Fatalf("expected exit during identity lookup, got %v", err)
-	}
+func TestGrokDisableMemoryAppliesToACPLaunch(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	project := loadApprovalsTestProject(t, root)
+	project.Config.Agents.Grok.DisableMemory = boolPtr(true)
+	target, _ := lookupTarget(AgentGrok)
+	run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
+	mustNoErr(t, err)
+	cmd, err := buildProviderCommandForSession(target, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", sessionOverrides{}, run, io.Discard)
+	mustNoErr(t, err)
+	require.Contains(t, cmd.Args, "--no-memory")
 }
 
 func TestCancelTerminatesSurvivingSessionMCPFromRunningState(t *testing.T) {
@@ -1322,12 +977,12 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	}
 
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	storeDir, err := sessionMCPDurableStoreDir(root)
+	definition, err := sessionmcp.DefinitionPath(root, runtimeSessionID)
 	if err != nil {
-		t.Fatalf("sessionMCPDurableStoreDir: %v", err)
+		t.Fatalf("DefinitionPath: %v", err)
 	}
-	if !sessionMCPTestPathWithinDir(t, storeDir, home) {
-		t.Fatalf("durable store dir %q was not isolated inside test home %q", storeDir, home)
+	if !sessionMCPTestPathWithinDir(t, definition, home) {
+		t.Fatalf("durable definition %q was not isolated inside test home %q", definition, home)
 	}
 
 	project := loadApprovalsTestProject(t, root)
@@ -1372,25 +1027,4 @@ func sessionMCPTestPathWithinDir(t *testing.T, path, dir string) bool {
 		t.Fatalf("relate %q to %q: %v", resolvedPath, resolvedDir, err)
 	}
 	return filepath.IsLocal(rel)
-}
-
-func TestSessionMCPStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
-	base := []string{"KEEP=1"}
-	for _, key := range strings.Fields(`AL_CLAUDE_API_KEY AL_CODEX_API_KEY AL_GROK_API_KEY AL_MUSE_API_KEY AL_ANTIGRAVITY_API_KEY
-		ANTHROPIC_API_KEY CODEX_API_KEY OPENAI_API_KEY XAI_API_KEY GROK_CODE_XAI_API_KEY META_API_KEY GEMINI_API_KEY`) {
-		base = append(base, key+"=inherited-secret")
-	}
-	dir := t.TempDir()
-	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(dir) })
-	server := SessionMCPServer{Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit"}}
-	staged, err := stageSessionMCPSpec(dir, dir, base, []SessionMCPServer{server})
-	mustNoErr(t, err)
-	raw, err := os.ReadFile(staged.SpecPath)
-	mustNoErr(t, err)
-	if bytes.Contains(raw, []byte("inherited-secret")) {
-		t.Fatal("inherited billing key in session MCP spec")
-	}
-	if env := buildSessionMCPProcessEnv(base, server.Env); !slices.Equal(env, []string{"KEEP=1", "ANTHROPIC_API_KEY=explicit"}) {
-		t.Fatalf("unexpected server environment: %v", env)
-	}
 }

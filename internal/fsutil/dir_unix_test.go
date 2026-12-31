@@ -51,3 +51,20 @@ func TestEnsureOwnedPrivateDirRequiresExactMode(t *testing.T) {
 	require.NoError(t, EnsurePrivateDir(path))
 	require.ErrorContains(t, EnsureOwnedPrivateDir(path), "want 0700")
 }
+
+func TestMayBeWithinFollowsLinksAndFailsClosed(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Symlink(root, filepath.Join(outside, "into-root")))
+	require.NoError(t, os.Symlink(filepath.Join(root, "missing"), filepath.Join(outside, "dangling")))
+	for path, want := range map[string]bool{
+		root:                                   true,
+		filepath.Join(root, "missing", "leaf"): true,
+		filepath.Join(outside, "into-root", "missing", "leaf"): true,
+		filepath.Join(outside, "dangling", "leaf"):             true,
+		"":                             true,
+		filepath.Join(outside, "leaf"): false,
+		root + "-sibling":              false,
+	} {
+		require.Equal(t, want, MayBeWithin(path, root), "path %q", path)
+	}
+}

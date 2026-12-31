@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/projection"
 )
@@ -419,7 +420,7 @@ func buildACPLaunchConfig(
 	target targetMeta,
 	project *config.ProjectConfig,
 	workDir string,
-	staged stagedSessionMCP,
+	staged sessionmcp.Staged,
 	sessionMCP []SessionMCPServer,
 	runDir string,
 ) *acpLaunchConfig {
@@ -444,7 +445,7 @@ func buildACPLaunchConfig(
 		AllowMCP:          approvals.AllowMCP,
 		CommandsAllow:     slices.Clone(approvals.Commands),
 		ProjectMCPServers: projection.EffectiveServerIDs(project.Config, clientID),
-		SessionMCPServers: sessionMCPServerNames(sessionMCP),
+		SessionMCPServers: sessionmcp.ServerNames(sessionMCP),
 		MCPServers:        mcpSpecs,
 		HandshakeNonce:    staged.Nonce,
 		Authenticate:      target.Name == AgentGrok || apiKeyAuth,

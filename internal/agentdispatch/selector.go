@@ -3,6 +3,8 @@ package agentdispatch
 import (
 	"fmt"
 	"strings"
+
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 func selectorCount(values ...string) int {
@@ -32,7 +34,7 @@ func resolveInvocationSelector(root string, id string, handle string, invocation
 	if invocationID != "" {
 		return loadRunRecord(root, invocationID)
 	}
-	if id != "" && parseUUID(id) == nil {
+	if id != "" && dispatchcontract.ValidateUUID(id) == nil {
 		return loadRunRecord(root, id)
 	}
 	if handle == "" {

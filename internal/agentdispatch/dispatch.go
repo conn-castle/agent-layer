@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -198,7 +199,7 @@ func executeDispatch(request dispatchExecution) error {
 			}
 		}
 		if museGrants && session.ProviderSessionID != "" {
-			if err := musepolicy.WriteSessionMCPGrant(request.Root, session.ProviderSessionID, sessionMCPServerNames(sessionMCP)); err != nil {
+			if err := musepolicy.WriteSessionMCPGrant(request.Root, session.ProviderSessionID, sessionmcp.ServerNames(sessionMCP)); err != nil {
 				return finishDispatchFailure(request, &preStartFailure{err: wrapExitError(ExitConfig, "write Muse session MCP grant", err)})
 			}
 		}

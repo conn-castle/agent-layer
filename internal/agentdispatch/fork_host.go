@@ -18,6 +18,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients/codex"
 	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
@@ -40,7 +41,7 @@ func materializeFork(req dispatchExecution, isolatedImg isolatedimage.Image) (st
 		if err != nil {
 			return err
 		}
-		if parseUUID(id) != nil || id == source.SessionID {
+		if dispatchcontract.ValidateUUID(id) != nil || id == source.SessionID {
 			return errors.New("fork did not return a distinct child UUID")
 		}
 		return nil

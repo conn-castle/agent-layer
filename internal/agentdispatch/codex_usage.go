@@ -150,7 +150,7 @@ func matchesCount(count *int, expected int) bool {
 // findCodexRollout returns a session's newest rollout. Codex names the files
 // rollout-<timestamp>-<session>[_<revision>].jsonl, so the newest sorts last.
 func findCodexRollout(command providerCommand, sessionID string) (string, error) {
-	if err := parseUUID(sessionID); err != nil {
+	if err := dispatchcontract.ValidateUUID(sessionID); err != nil {
 		return "", err
 	}
 	home, _ := clients.GetEnv(command.Env, "CODEX_HOME")

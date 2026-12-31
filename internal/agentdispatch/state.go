@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/messages"
@@ -556,7 +557,7 @@ func hydrateSessionMCPServers(root string, session *Session) error {
 	if session.SessionMCPID == "" {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch session %q is missing session MCP identifier", session.Name))
 	}
-	servers, err := loadPrivateSessionMCPServers(root, session.SessionMCPID, session.SessionMCPDigest)
+	servers, err := sessionmcp.LoadDefinition(root, session.SessionMCPID, session.SessionMCPDigest)
 	if err != nil {
 		return err
 	}
@@ -564,7 +565,12 @@ func hydrateSessionMCPServers(root string, session *Session) error {
 	return nil
 }
 
-func persistSessionWithWriter(root string, session Session, writeSpec sessionSpecWriter) error {
+// Cancellation must still report a private definition left on disk.
+type retainedSessionMCPError struct{ error }
+
+func (e retainedSessionMCPError) Unwrap() error { return e.error }
+
+func persistSessionWithWriter(root string, session Session, writeSpec sessionmcp.DefinitionWriter) error {
 	return withSessionLock(root, session.Name, func() error {
 		return publishSessionLocked(root, &session, false, writeSpec)
 	})
@@ -572,7 +578,7 @@ func persistSessionWithWriter(root string, session Session, writeSpec sessionSpe
 
 // publishSessionLocked writes the private definition before the mapping.
 // A reservation claim already loaded the current mapping under this lock.
-func publishSessionLocked(root string, session *Session, reserved bool, writeSpec sessionSpecWriter) error {
+func publishSessionLocked(root string, session *Session, reserved bool, writeSpec sessionmcp.DefinitionWriter) error {
 	path, err := sessionPath(root, session.Name)
 	if err != nil {
 		return err
@@ -592,11 +598,11 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 			}
 			allocated = true
 		}
-		spec, pathErr := privateSessionSpecPath(root, session.SessionMCPID)
+		spec, pathErr := sessionmcp.DefinitionPath(root, session.SessionMCPID)
 		if pathErr != nil {
 			return pathErr
 		}
-		session.SessionMCPDigest, err = writePrivateSessionMCPServers(spec, session.SessionMCPServers, writeSpec)
+		session.SessionMCPDigest, err = sessionmcp.WriteDefinition(spec, session.SessionMCPServers, writeSpec)
 	}
 	if err == nil {
 		err = writeJSONAtomic(path, session)
@@ -607,7 +613,7 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 	// A failed private write may have renamed the file before syncing its
 	// directory. Never remove an ID that the previous mapping may reference.
 	if err != nil && allocated {
-		if cleanup := removePrivateSessionMCPServers(root, session.SessionMCPID); cleanup != nil {
+		if cleanup := sessionmcp.RemoveDefinition(root, session.SessionMCPID); cleanup != nil {
 			return retainedSessionMCPError{withSecondaryFailure(err, "unpublished session MCP definition was not removed", cleanup)}
 		}
 	}
@@ -826,7 +832,7 @@ func loadSession(root string, name string) (Session, error) {
 		return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid sandbox %q", name, session.Sandbox))
 	}
 	if session.IsolatedHomeID != "" {
-		if parseUUID(session.IsolatedHomeID) != nil || session.Sandbox != SandboxIsolated {
+		if dispatchcontract.ValidateUUID(session.IsolatedHomeID) != nil || session.Sandbox != SandboxIsolated {
 			return Session{}, exitError(ExitConfig, fmt.Sprintf("dispatch session %q has invalid isolated_home_id", name))
 		}
 	}
@@ -924,7 +930,7 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			return wrapExitError(ExitConfig, "list dispatch evidence for retention", err)
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() || parseUUID(entry.Name()) != nil {
+			if !entry.IsDir() || dispatchcontract.ValidateUUID(entry.Name()) != nil {
 				continue
 			}
 			dir := filepath.Join(runsDir, entry.Name())
@@ -1013,10 +1019,10 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return wrapExitError(ExitConfig, "prune expired dispatch mapping", err)
 		}
-		if session.SessionMCPID != "" && parseUUID(session.SessionMCPID) == nil {
-			_ = removePrivateSessionMCPServers(root, session.SessionMCPID)
+		if session.SessionMCPID != "" && dispatchcontract.ValidateUUID(session.SessionMCPID) == nil {
+			_ = sessionmcp.RemoveDefinition(root, session.SessionMCPID)
 		}
-		if session.IsolatedHomeID != "" && parseUUID(session.IsolatedHomeID) == nil {
+		if session.IsolatedHomeID != "" && dispatchcontract.ValidateUUID(session.IsolatedHomeID) == nil {
 			_ = removeIsolatedSessionDir(root, session.IsolatedHomeID)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
@@ -1221,7 +1227,7 @@ func applyRunEvidenceLocked(dir string, apply func(*RunRecord) error) (RunRecord
 }
 
 func loadRunRecord(root string, id string) (RunRecord, error) {
-	if err := parseUUID(id); err != nil {
+	if err := dispatchcontract.ValidateUUID(id); err != nil {
 		return RunRecord{}, exitError(ExitUsage, fmt.Sprintf("dispatch run ID %q is invalid", id))
 	}
 	dir := filepathForRun(root, id)
@@ -1247,7 +1253,7 @@ func loadRunRecord(root string, id string) (RunRecord, error) {
 }
 
 func validateRunRecord(record RunRecord) error {
-	if record.Fork != nil && (!validDispatchName(record.Fork.Handle) || parseUUID(record.Fork.InvocationID) != nil || record.Fork.SessionID == "" || record.Fork.Checkpoint == "") {
+	if record.Fork != nil && (!validDispatchName(record.Fork.Handle) || dispatchcontract.ValidateUUID(record.Fork.InvocationID) != nil || record.Fork.SessionID == "" || record.Fork.Checkpoint == "") {
 		return exitError(ExitConfig, "invalid dispatch fork origin")
 	}
 	validState := map[string]bool{dispatchStateReserved: true, dispatchStatePending: true, dispatchStateStarting: true, dispatchStateRunning: true, dispatchStateCompleted: true, dispatchStateFailed: true, dispatchStateCancelled: true, dispatchStateInterrupted: true}
@@ -1303,30 +1309,12 @@ func validateRunRecord(record RunRecord) error {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid sandbox %q", record.ID, record.Sandbox))
 	}
 	if record.IsolatedHomeID != "" {
-		if parseUUID(record.IsolatedHomeID) != nil || record.Sandbox != SandboxIsolated {
+		if dispatchcontract.ValidateUUID(record.IsolatedHomeID) != nil || record.Sandbox != SandboxIsolated {
 			return exitError(ExitConfig, fmt.Sprintf("dispatch run %q has invalid isolated_home_id", record.ID))
 		}
 	}
 	if (record.IsolatedContainerID != "" || record.IsolatedDaemonID != "" || record.IsolatedCreateIntent) && record.Sandbox != SandboxIsolated {
 		return exitError(ExitConfig, fmt.Sprintf("dispatch run %q records isolated container state without isolated sandbox", record.ID))
-	}
-	return nil
-}
-
-func parseUUID(value string) error {
-	if len(value) != 36 {
-		return errors.New("invalid UUID length")
-	}
-	for index, r := range value {
-		if index == 8 || index == 13 || index == 18 || index == 23 {
-			if r != '-' {
-				return errors.New("invalid UUID separator")
-			}
-			continue
-		}
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return errors.New("invalid UUID character")
-		}
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -164,8 +165,8 @@ type acpGrokMCPStatus struct {
 	Reason string
 }
 
-func buildACPMCPServerSpecs(runDir string, staged stagedSessionMCP, servers []SessionMCPServer) []acpMCPServerSpec {
-	normalized := normalizeSessionMCPServers(servers)
+func buildACPMCPServerSpecs(runDir string, staged sessionmcp.Staged, servers []SessionMCPServer) []acpMCPServerSpec {
+	normalized := sessionmcp.NormalizeServers(servers)
 	if len(normalized) == 0 {
 		return []acpMCPServerSpec{}
 	}
@@ -174,7 +175,7 @@ func buildACPMCPServerSpecs(runDir string, staged stagedSessionMCP, servers []Se
 		specs = append(specs, acpMCPServerSpec{
 			Name:    srv.Name,
 			Command: staged.Executable,
-			Args:    sessionMCPWrapperArgsWithSpec(runDir, srv.Name, staged.SpecPath, staged.Digest, true),
+			Args:    staged.WrapperArgs(runDir, srv.Name, true),
 			Env:     []acpEnvVar{},
 		})
 	}

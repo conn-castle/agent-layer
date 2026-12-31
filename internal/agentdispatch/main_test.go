@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedbridge"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
@@ -45,7 +46,7 @@ func TestMain(m *testing.M) {
 		os.Exit(runTestWorker(os.Args[2:]))
 	}
 	detachedLeaseHelper()
-	if len(os.Args) > 1 && os.Args[1] == sessionMCPSubcommand {
+	if len(os.Args) > 1 && os.Args[1] == sessionmcp.Subcommand {
 		os.Exit(runTestSessionMCP(os.Args[2:]))
 	}
 	if os.Getenv("AL_TEST_ISOLATED_BRIDGE") == "1" {
@@ -150,7 +151,7 @@ func runTestWorker(args []string) int {
 }
 
 func runTestSessionMCP(args []string) int {
-	flags := flag.NewFlagSet(sessionMCPSubcommand, flag.ContinueOnError)
+	flags := flag.NewFlagSet(sessionmcp.Subcommand, flag.ContinueOnError)
 	runDir := flags.String("run-dir", "", "")
 	server := flags.String("server", "", "")
 	specPath := flags.String("spec", "", "")
