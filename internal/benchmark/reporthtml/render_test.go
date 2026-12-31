@@ -5,23 +5,23 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestRenderStudyReportHTMLPresentsResultsAndPreservesSafeBoundaries(t *testing.T) {
 	scoreA, scoreB := .72, .64
 	mean, calibrated, difference := .8, .72, .08
 	p, adjusted, degrees := .018, .072, 7.4
+	tasks := []Task{{Task: "representative-task", RepetitionsRequired: 3, RepetitionsCompleted: 3, Weight: 1, RawMean: &mean, CalibratedMean: &calibrated}}
 	report := Report{
-		StudyID: strings.Repeat("a", 64), SelectionID: strings.Repeat("b", 64), GeneratedAt: time.Date(2026, time.August, 11, 14, 30, 0, 0, time.UTC),
-		SelectorModel: "gpt-5-6-luna", SelectorReasoning: "low", SnapshotURL: "https://example.com/snapshot.json", SnapshotSHA: strings.Repeat("c", 64),
-		ReproductionCommand: "al benchmark run study.toml --task-concurrency 2", CLI: "Agent Layer (al)", Harness: "DataCurve Pier 0.3.1", TaskConcurrency: 2, TaskArchitecture: "amd64",
+		Metadata: Metadata{
+			ReproductionCommand: "al benchmark run study.toml --task-concurrency 2", Harness: "DataCurve Pier 0.3.1",
+			HolmMethod: "Holm step-down", Limitations: []string{"Fixed selection only."},
+		},
 		Experiments: []Experiment{
-			{Name: "Bare", Model: "gpt-5-6-luna", Reasoning: "low", CompletedCells: 3, RequiredCells: 3, Score: &scoreB, ObservedCost: CostRange{Midpoint: .8, Minimum: .7, Maximum: .9}, Tasks: []Task{{Task: "representative-task", RepetitionsRequired: 3, RepetitionsCompleted: 3, Weight: 1, F2PMean: &mean, CalibratedMean: &calibrated}}},
-			{Name: "Agent <Layer>", Model: "gpt-5-6-luna", Reasoning: "low", CompletedCells: 3, RequiredCells: 3, Score: &scoreA, ObservedCost: CostRange{Midpoint: 1.2, Minimum: 1.1, Maximum: 1.3}, ComparabilityWarnings: []string{"Provider provenance differs."}, Tasks: []Task{{Task: "representative-task", RepetitionsRequired: 3, RepetitionsCompleted: 3, Weight: 1, F2PMean: &mean, CalibratedMean: &calibrated}}},
+			{Name: "Bare", CompletedCells: 3, RequiredCells: 3, Score: &scoreB, ObservedCost: CostRange{Midpoint: .8, Minimum: .7, Maximum: .9}, Tasks: tasks},
+			{Name: "Agent <Layer>", CompletedCells: 3, RequiredCells: 3, Score: &scoreA, ObservedCost: CostRange{Midpoint: 1.2, Minimum: 1.1, Maximum: 1.3}, ComparabilityWarnings: []string{"Provider provenance differs."}, Tasks: tasks},
 		},
 		Comparisons: []Comparison{{Left: "Agent <Layer>", Right: "Bare", Available: true, Difference: &difference, DegreesOfFreedom: &degrees, RawTwoSidedPValue: &p, HolmAdjustedPValue: &adjusted}},
-		HolmMethod:  "Holm step-down", HolmSize: 1, Limitations: []string{"Fixed selection only."},
 	}
 
 	html, err := Render(report)
@@ -89,7 +89,7 @@ func TestPinnedPlotlyBasicAsset(t *testing.T) {
 
 func TestRenderStudyReportHTMLDoesNotOfferComparisonControlsForOneExperiment(t *testing.T) {
 	score := .5
-	report := Report{StudyID: "single", Experiments: []Experiment{{Name: "Only experiment", Score: &score}}}
+	report := Report{Experiments: []Experiment{{Name: "Only experiment", Score: &score}}}
 	document, err := Render(report)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestRenderStudyReportHTMLDoesNotOfferComparisonControlsForOneExperiment(t *
 }
 
 func TestRenderStudyReportHTMLExplainsPartialEvidence(t *testing.T) {
-	report := Report{StudyID: "unfinished", Experiments: []Experiment{{Name: "Incomplete", CompletedCells: 1, RequiredCells: 2, Tasks: []Task{{Task: "task", RepetitionsRequired: 2, RepetitionsCompleted: 1}}}}, HolmMethod: "Holm"}
+	report := Report{Experiments: []Experiment{{Name: "Incomplete", CompletedCells: 1, RequiredCells: 2, Tasks: []Task{{Task: "task", RepetitionsRequired: 2, RepetitionsCompleted: 1}}}}}
 	document, err := Render(report)
 	if err != nil {
 		t.Fatal(err)

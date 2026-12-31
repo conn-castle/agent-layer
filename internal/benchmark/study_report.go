@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -232,7 +233,7 @@ func buildStudyReport(study preparedStudy, preparation matrixPreparation) (Study
 		}
 	}
 	report.Comparisons = buildStudyComparisons(&report)
-	if usesPublishedProxy(report.Comparisons) {
+	if _, usesProxy := studyReportProxy(report.Comparisons); usesProxy {
 		report.Limitations = append([]string{
 			fmt.Sprintf("published_proxy inference estimates uncertainty from pinned published %s runs, not from the executed repetitions in this study.", benchmarkDisplayName(study.selection.benchmarkSource())),
 		}, report.Limitations...)
@@ -263,33 +264,24 @@ func buildStudyReport(study preparedStudy, preparation matrixPreparation) (Study
 	return report, jsonPath, htmlPath, nil
 }
 
-// renderStudyReportHTML projects the canonical report onto the values the HTML
-// document presents.
 func renderStudyReportHTML(report StudyReport) ([]byte, error) {
+	selection, execution := report.Selection, report.Execution
+	proxy, usesProxy := studyReportProxy(report.Comparisons)
 	view := reporthtml.Report{
-		BenchmarkName: benchmarkDisplayName(report.Selection.BenchmarkSource), Dataset: report.Selection.Dataset,
-		StudyID: report.StudyID, SelectionID: report.SelectionID, GeneratedAt: report.GeneratedAt,
-		SelectorModel: report.Selection.Model, SelectorReasoning: report.Selection.Reasoning,
-		SnapshotURL: report.Selection.SnapshotURL, SnapshotSHA: report.Selection.SnapshotSHA,
-		ReproductionCommand: report.Execution.Command, CLI: report.Execution.CLI,
-		Harness:         strings.TrimSpace(report.Execution.Harness + " " + report.Execution.HarnessVersion),
-		TaskConcurrency: report.Execution.TaskConcurrency, TaskArchitecture: report.Execution.TaskContainerArchitecture,
-		ObservedCost: reporthtml.CostRange(studyReportCost(report)),
-		HolmMethod:   report.HolmFamily.Method, HolmSize: report.HolmFamily.Size, Limitations: report.Limitations,
-		UsesPublishedProxy: usesPublishedProxy(report.Comparisons),
-		PublishedProxy:     (*reporthtml.PublishedProxy)(firstPublishedProxyProvenance(report.Comparisons)),
-	}
-	if view.ReproductionCommand == "" {
-		view.ReproductionCommand = "al benchmark run <study.toml>"
-	}
-	if view.CLI == "" {
-		view.CLI = studyReportCLI
-	}
-	if view.Harness == "" {
-		view.Harness = "DataCurve Pier " + PierVersion
-	}
-	if view.TaskArchitecture == "" {
-		view.TaskArchitecture = benchmarkTaskContainerArchitecture
+		Metadata: reporthtml.Metadata{
+			BenchmarkName: benchmarkDisplayName(selection.BenchmarkSource), Dataset: selection.Dataset,
+			StudyID: report.StudyID, SelectionID: report.SelectionID,
+			SelectorModel: selection.Model, SelectorReasoning: selection.Reasoning,
+			SnapshotURL: selection.SnapshotURL, SnapshotSHA: selection.SnapshotSHA,
+			ReproductionCommand: cmp.Or(execution.Command, "al benchmark run <study.toml>"),
+			CLI:                 cmp.Or(execution.CLI, studyReportCLI),
+			Harness:             cmp.Or(strings.TrimSpace(execution.Harness+" "+execution.HarnessVersion), "DataCurve Pier "+PierVersion),
+			TaskConcurrency:     execution.TaskConcurrency,
+			TaskArchitecture:    cmp.Or(execution.TaskContainerArchitecture, benchmarkTaskContainerArchitecture),
+			HolmMethod:          report.HolmFamily.Method, Limitations: report.Limitations,
+		},
+		GeneratedAt: report.GeneratedAt, ObservedCost: reporthtml.CostRange(studyReportCost(report)),
+		UsesPublishedProxy: usesProxy, PublishedProxy: (*reporthtml.PublishedProxy)(proxy),
 	}
 	for _, experiment := range report.Experiments {
 		item := reporthtml.Experiment{
@@ -301,7 +293,7 @@ func renderStudyReportHTML(report StudyReport) ([]byte, error) {
 			item.Tasks = append(item.Tasks, reporthtml.Task{
 				Task: task.Task, Weight: task.Weight,
 				RepetitionsRequired: task.RepetitionsRequired, RepetitionsCompleted: task.RepetitionsCompleted,
-				ResolvedMean: task.ResolvedMean, F2PMean: task.F2PMean, SampleVariance: task.SampleVariance,
+				RawMean: cmp.Or(task.ResolvedMean, task.F2PMean), SampleVariance: task.SampleVariance,
 				CalibratedMean: task.CalibratedMean, ObservedCost: reporthtml.CostRange(task.ObservedCost),
 			})
 		}
@@ -731,22 +723,19 @@ func studyReportRepetitionLimitation(selection matrixSelection) string {
 	return "One repetition is descriptive only. At least two completed independent repetitions in every selected task and experiment enable the declared Welch inference; three or more are preferable for stability."
 }
 
-func usesPublishedProxy(comparisons []StudyComparisonReport) bool {
+// studyReportProxy returns the first recorded provenance and whether any
+// available comparison uses published inference, even without provenance.
+func studyReportProxy(comparisons []StudyComparisonReport) (*StudyPublishedProxyProvenance, bool) {
+	used := false
 	for _, comparison := range comparisons {
 		if comparison.Available && comparison.InferenceSource == inferenceSourcePublishedProxy {
-			return true
+			used = true
+			if comparison.PublishedProxy != nil {
+				return comparison.PublishedProxy, true
+			}
 		}
 	}
-	return false
-}
-
-func firstPublishedProxyProvenance(comparisons []StudyComparisonReport) *StudyPublishedProxyProvenance {
-	for _, comparison := range comparisons {
-		if comparison.Available && comparison.InferenceSource == inferenceSourcePublishedProxy && comparison.PublishedProxy != nil {
-			return comparison.PublishedProxy
-		}
-	}
-	return nil
+	return nil, used
 }
 
 func studyPublishedVariance(evidence *matrixPublishedTaskVariance) *StudyPublishedVariance {

@@ -27,18 +27,12 @@ var plotlyBasicJS string
 var studyReportColors = []string{"#3d74ac", "#1591a8", "#7c5bb8", "#d17b32", "#2f855a", "#be5f8a", "#64748b", "#9a6b3f"}
 
 type studyReportHTMLView struct {
-	BenchmarkName       string
-	Dataset             string
-	StudyID             string
+	Metadata
 	StudyIDShort        string
-	SelectionID         string
 	Generated           string
-	Status              string
-	StatusClass         string
+	Status, StatusClass string
 	CompletedCells      int
 	RequiredCells       int
-	TaskCount           int
-	ExperimentCount     int
 	ObservedCost        string
 	Experiments         []studyExperimentHTMLView
 	ChartExperiments    []studyExperimentHTMLView
@@ -47,8 +41,71 @@ type studyReportHTMLView struct {
 	Comparisons         []studyComparisonHTMLView
 	Warnings            []string
 	HasComparisons      bool
+	StatisticalMethod   string
+	InferenceWarnings   []string
+	PlotlyJS            template.JS
+}
+
+// Report contains the study values presented by the HTML document.
+type Report struct {
+	Metadata
+	GeneratedAt        time.Time
+	ObservedCost       CostRange
+	Experiments        []Experiment
+	Comparisons        []Comparison
+	UsesPublishedProxy bool
+	PublishedProxy     *PublishedProxy
+}
+
+// CostRange is a bounded observed provider cost in USD.
+type CostRange struct {
+	Midpoint, Minimum, Maximum float64
+}
+
+// Experiment lists its tasks in the common study order.
+type Experiment struct {
+	Name, Model, Reasoning        string
+	CompletedCells, RequiredCells int
+	Score                         *float64
+	ObservedCost                  CostRange
+	ComparabilityWarnings         []string
+	Tasks                         []Task
+}
+
+// Task is one experiment's evidence for a selected task.
+type Task struct {
+	Task                                      string
+	Weight                                    float64
+	RepetitionsRequired, RepetitionsCompleted int
+	RawMean, CalibratedMean                   *float64
+	SampleVariance                            *float64
+	ObservedCost                              CostRange
+}
+
+// Comparison identifies two experiments by name.
+type Comparison struct {
+	Left, Right                           string
+	Available                             bool
+	UnavailableReason, InferenceSource    string
+	Difference, DegreesOfFreedom          *float64
+	RawTwoSidedPValue, HolmAdjustedPValue *float64
+}
+
+// PublishedProxy identifies the pinned published evidence for inference.
+type PublishedProxy struct {
+	ConfigurationID                        string
+	PublishedModel, PublishedReasoning     string
+	VarianceEstimator, VarianceDenominator string
+	SnapshotSHA                            string
+}
+
+// Metadata holds study and execution details shown verbatim in the report.
+type Metadata struct {
+	BenchmarkName       string
+	Dataset             string
+	StudyID             string
+	SelectionID         string
 	HolmMethod          string
-	HolmSize            int
 	Limitations         []string
 	SelectorModel       string
 	SelectorReasoning   string
@@ -59,9 +116,6 @@ type studyReportHTMLView struct {
 	Harness             string
 	TaskConcurrency     int
 	TaskArchitecture    string
-	StatisticalMethod   string
-	InferenceWarnings   []string
-	PlotlyJS            template.JS
 }
 
 type studyExperimentHTMLView struct {
@@ -126,92 +180,6 @@ type studyPValueCellHTMLView struct {
 	Title string
 }
 
-// Report contains the study values presented by the HTML document.
-type Report struct {
-	BenchmarkName       string
-	Dataset             string
-	StudyID             string
-	SelectionID         string
-	GeneratedAt         time.Time
-	SelectorModel       string
-	SelectorReasoning   string
-	SnapshotURL         string
-	SnapshotSHA         string
-	ReproductionCommand string
-	CLI                 string
-	Harness             string
-	TaskConcurrency     int
-	TaskArchitecture    string
-	ObservedCost        CostRange
-	Experiments         []Experiment
-	Comparisons         []Comparison
-	HolmMethod          string
-	HolmSize            int
-	Limitations         []string
-	// UsesPublishedProxy selects the published_proxy method text and warnings.
-	UsesPublishedProxy bool
-	// PublishedProxy identifies the proxy evidence, when recorded.
-	PublishedProxy *PublishedProxy
-}
-
-// CostRange is a bounded observed provider cost in USD.
-type CostRange struct {
-	Midpoint float64
-	Minimum  float64
-	Maximum  float64
-}
-
-// Experiment is one declared experiment. Every experiment lists the study's
-// tasks in the same order.
-type Experiment struct {
-	Name                  string
-	Model                 string
-	Reasoning             string
-	CompletedCells        int
-	RequiredCells         int
-	Score                 *float64
-	ObservedCost          CostRange
-	ComparabilityWarnings []string
-	Tasks                 []Task
-}
-
-// Task is one experiment's evidence for a selected task.
-type Task struct {
-	Task                 string
-	Weight               float64
-	RepetitionsRequired  int
-	RepetitionsCompleted int
-	ResolvedMean         *float64
-	F2PMean              *float64
-	SampleVariance       *float64
-	CalibratedMean       *float64
-	ObservedCost         CostRange
-}
-
-// Comparison is the score comparison of two experiments identified by name.
-type Comparison struct {
-	Left               string
-	Right              string
-	Available          bool
-	UnavailableReason  string
-	InferenceSource    string
-	Difference         *float64
-	DegreesOfFreedom   *float64
-	RawTwoSidedPValue  *float64
-	HolmAdjustedPValue *float64
-}
-
-// PublishedProxy identifies the pinned published evidence behind
-// published_proxy inference.
-type PublishedProxy struct {
-	ConfigurationID     string
-	PublishedModel      string
-	PublishedReasoning  string
-	VarianceEstimator   string
-	VarianceDenominator string
-	SnapshotSHA         string
-}
-
 // Render returns the complete HTML document for report.
 func Render(report Report) ([]byte, error) {
 	view := newStudyReportHTMLView(report)
@@ -226,22 +194,14 @@ func Render(report Report) ([]byte, error) {
 
 func newStudyReportHTMLView(report Report) studyReportHTMLView {
 	view := studyReportHTMLView{
-		BenchmarkName: report.BenchmarkName, Dataset: report.Dataset,
-		StudyID: report.StudyID, StudyIDShort: shortIdentifier(report.StudyID), SelectionID: report.SelectionID,
-		Generated:       report.GeneratedAt.Format("Jan 2, 2006 at 3:04 PM MST"),
-		ObservedCost:    formatCostRange(report.ObservedCost),
-		ExperimentCount: len(report.Experiments), HolmMethod: report.HolmMethod, HolmSize: report.HolmSize,
-		Limitations: report.Limitations, SelectorModel: report.SelectorModel, SelectorReasoning: report.SelectorReasoning,
-		SnapshotURL: report.SnapshotURL, SnapshotSHA: report.SnapshotSHA,
-		ReproductionCommand: report.ReproductionCommand, CLI: report.CLI, Harness: report.Harness,
-		TaskConcurrency: report.TaskConcurrency, TaskArchitecture: report.TaskArchitecture,
+		Metadata:          report.Metadata,
+		StudyIDShort:      shortIdentifier(report.StudyID),
+		Generated:         report.GeneratedAt.Format("Jan 2, 2006 at 3:04 PM MST"),
+		ObservedCost:      formatCostRange(report.ObservedCost),
 		StatisticalMethod: studyReportStatisticalMethod(report.UsesPublishedProxy),
 	}
 	if report.GeneratedAt.IsZero() {
 		view.Generated = studyReportNotRecorded
-	}
-	if len(report.Experiments) > 0 {
-		view.TaskCount = len(report.Experiments[0].Tasks)
 	}
 	for _, experiment := range report.Experiments {
 		view.CompletedCells += experiment.CompletedCells
@@ -298,11 +258,7 @@ func newStudyReportHTMLView(report Report) studyReportHTMLView {
 					Runs: fmt.Sprintf("%d/%d runs", cell.RepetitionsCompleted, cell.RepetitionsRequired),
 					Cost: formatCostRange(cell.ObservedCost), Complete: cell.RepetitionsCompleted == cell.RepetitionsRequired,
 				}
-				rawMean := cell.ResolvedMean
-				if rawMean == nil {
-					rawMean = cell.F2PMean
-				}
-				if rawMean != nil && cell.CalibratedMean != nil && math.Abs(*rawMean-*cell.CalibratedMean) >= .0005 {
+				if rawMean := cell.RawMean; rawMean != nil && cell.CalibratedMean != nil && math.Abs(*rawMean-*cell.CalibratedMean) >= .0005 {
 					item.Raw = formatPercent(*rawMean)
 				}
 				item.Winner = cell.CalibratedMean != nil && math.Abs(*cell.CalibratedMean-bestCalibrated) < 1e-12
