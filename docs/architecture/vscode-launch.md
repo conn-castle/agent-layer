@@ -53,7 +53,7 @@ unchanged, with unknown option values conservatively treated as possible paths.
 Sync writes VS Code outputs from `.agent-layer/config.toml`:
 
 - `.vscode/mcp.json` via `internal/sync/vscode_mcp.go`
-- `.vscode/settings.json` managed block via `internal/sync/vscode.go` + `internal/sync/vscode_settings_jsonc.go`
+- `.vscode/settings.json` managed block via `internal/sync/vscode.go` + `internal/vscodesettings/jsonc.go`
 
 The shared `.agents/skills/` projection is also written when VS Code (or any other shared-skill consumer) is enabled, but is not VS-Code-specific. See `docs/SKILL-CLIENT-SPEC.md` for the full projection contract.
 

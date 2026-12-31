@@ -111,12 +111,6 @@ linters:
         linters:
           - gosec
         text: G101
-      # config loader reads caller-resolved paths (config.toml / .env / templates) — the path
-      # comes from internal callers that already resolved it via paths.AgentLayerDir(), not user input.
-      - path: internal/config/load\.go$
-        linters:
-          - gosec
-        text: G304
       # wizard tests repeatedly read files under test-controlled temporary config roots.
       - path: internal/wizard/.*_test\.go$
         linters:
@@ -127,19 +121,6 @@ linters:
         linters:
           - gosec
         text: G306
-      # Binary download uses HTTP without context (appropriate for non-cancellable downloads)
-      - path: internal/dispatch/cache\.go$
-        linters:
-          - noctx
-      # MCP connector starts external processes without context (appropriate for MCP discovery)
-      - path: internal/warnings/mcp_connector\.go$
-        linters:
-          - noctx
-      # buildClaudeSettings returns error for consistency with other build* functions
-      - path: internal/sync/claude\.go$
-        linters:
-          - unparam
-        text: buildClaudeSettings
 formatters:
   enable:
     - gofmt
