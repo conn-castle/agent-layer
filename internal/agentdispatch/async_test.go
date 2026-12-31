@@ -198,10 +198,7 @@ func TestStartDoesNotCreateRunWhenRetentionFails(t *testing.T) {
 }
 
 func TestStartRemovesUnpublishedRunWhenReservationFails(t *testing.T) {
-	originalSizes, originalShapes, originalElectrical := nameSizes, nameShapes, nameElectrical
-	t.Cleanup(func() { nameSizes, nameShapes, nameElectrical = originalSizes, originalShapes, originalElectrical })
-	nameSizes, nameShapes, nameElectrical = []string{"x"}, []string{"y"}, []string{"z"}
-
+	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	now := time.Now().UTC()
 	mustNoErr(t, persistSession(root, Session{
@@ -212,6 +209,7 @@ func TestStartRemovesUnpublishedRunWhenReservationFails(t *testing.T) {
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
 		Env: []string{}, LookPath: alwaysFound,
 		VersionLookup: supportedVersionsLookup,
+		namePool:      singleNamePool(),
 		launchWorker:  refuseWorkerLaunch(t, "Start launched a worker after reservation failed"),
 	})
 	if err == nil {

@@ -288,40 +288,51 @@ func newUUID() (string, error) {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", encoded[:8], encoded[8:12], encoded[12:16], encoded[16:20], encoded[20:]), nil
 }
 
-var nameSizes = []string{
-	"big", "small", "tiny", "short", "calm", "compact", "micro", "nimble", "slim",
-	"wide", "tall", "long", "thin", "thick", "dense", "light", "heavy", "vast",
-	"slight", "grand", "mini", "nano", "bulky", "lean", "broad", "narrow", "huge",
-	"modest", "spare", "stout", "faint", "solid", "tight", "loose", "deep", "flat",
-	"mega",
-}
-var nameShapes = []string{
-	"round", "bright", "silent", "rapid", "steady", "curved", "gentle", "linear",
-	"square", "swift", "oval", "sharp", "smooth", "jagged", "planar", "angular",
-	"circular", "spiral", "radial", "quiet", "slow", "still", "vivid", "dim",
-	"even", "bent", "arched", "conical", "cubic", "blunt", "flared", "tapered",
-	"rigid", "polar", "axial", "convex", "concave",
-	"red", "blue", "green", "gold", "silver", "amber", "copper", "bronze",
-	"azure", "coral", "crimson", "indigo", "violet", "orange", "yellow", "purple",
-	"pink", "teal", "navy", "gray", "white", "black", "brown", "scarlet",
-	"lucky", "merry", "jolly", "clever", "eager", "bold", "brave", "wild",
-	"warm", "cool", "quirky", "plucky", "jaunty", "peppy", "zesty", "zippy",
-	"magnetic", "static", "sleek", "shiny", "fiery", "sunny", "playful", "cheery",
-}
-var nameElectrical = []string{
-	"capacitor", "inductor", "resistor", "transistor", "rectifier", "amplifier",
-	"diode", "oscillator", "relay", "transformer", "thyristor", "varistor",
-	"thermistor", "solenoid", "armature", "stator", "rotor", "breaker", "fuse",
-	"switch", "ballast", "coupler", "inverter", "converter", "regulator",
-	"encoder", "decoder", "attenuator", "isolator", "jumper", "terminal", "anode",
-	"cathode", "winding", "coil", "choke", "sensor",
-	"mosfet", "triac", "diac", "zener", "led", "photodiode", "optocoupler",
-	"memristor", "comparator", "multiplexer", "battery", "servo", "stepper",
-	"speaker", "microphone", "buzzer", "crystal", "antenna", "ferrite", "balun",
-	"connector",
+// dispatchNamePool is the vocabulary that conversation names are drawn from.
+type dispatchNamePool struct {
+	sizes, shapes, electrical []string
 }
 
-func randomDispatchName() (string, error) {
+// defaultDispatchNamePool returns a fresh copy, so no caller can change the
+// production vocabulary.
+func defaultDispatchNamePool() dispatchNamePool {
+	return dispatchNamePool{
+		sizes: []string{
+			"big", "small", "tiny", "short", "calm", "compact", "micro", "nimble", "slim",
+			"wide", "tall", "long", "thin", "thick", "dense", "light", "heavy", "vast",
+			"slight", "grand", "mini", "nano", "bulky", "lean", "broad", "narrow", "huge",
+			"modest", "spare", "stout", "faint", "solid", "tight", "loose", "deep", "flat",
+			"mega",
+		},
+		shapes: []string{
+			"round", "bright", "silent", "rapid", "steady", "curved", "gentle", "linear",
+			"square", "swift", "oval", "sharp", "smooth", "jagged", "planar", "angular",
+			"circular", "spiral", "radial", "quiet", "slow", "still", "vivid", "dim",
+			"even", "bent", "arched", "conical", "cubic", "blunt", "flared", "tapered",
+			"rigid", "polar", "axial", "convex", "concave",
+			"red", "blue", "green", "gold", "silver", "amber", "copper", "bronze",
+			"azure", "coral", "crimson", "indigo", "violet", "orange", "yellow", "purple",
+			"pink", "teal", "navy", "gray", "white", "black", "brown", "scarlet",
+			"lucky", "merry", "jolly", "clever", "eager", "bold", "brave", "wild",
+			"warm", "cool", "quirky", "plucky", "jaunty", "peppy", "zesty", "zippy",
+			"magnetic", "static", "sleek", "shiny", "fiery", "sunny", "playful", "cheery",
+		},
+		electrical: []string{
+			"capacitor", "inductor", "resistor", "transistor", "rectifier", "amplifier",
+			"diode", "oscillator", "relay", "transformer", "thyristor", "varistor",
+			"thermistor", "solenoid", "armature", "stator", "rotor", "breaker", "fuse",
+			"switch", "ballast", "coupler", "inverter", "converter", "regulator",
+			"encoder", "decoder", "attenuator", "isolator", "jumper", "terminal", "anode",
+			"cathode", "winding", "coil", "choke", "sensor",
+			"mosfet", "triac", "diac", "zener", "led", "photodiode", "optocoupler",
+			"memristor", "comparator", "multiplexer", "battery", "servo", "stepper",
+			"speaker", "microphone", "buzzer", "crystal", "antenna", "ferrite", "balun",
+			"connector",
+		},
+	}
+}
+
+func (p dispatchNamePool) random() (string, error) {
 	pick := func(values []string) (string, error) {
 		if len(values) == 0 {
 			return "", errors.New("empty dispatch name vocabulary")
@@ -333,34 +344,36 @@ func randomDispatchName() (string, error) {
 		}
 		return values[value.Int64()], nil
 	}
-	first, err := pick(nameSizes)
+	first, err := pick(p.sizes)
 	if err != nil {
 		return "", err
 	}
-	second, err := pick(nameShapes)
+	second, err := pick(p.shapes)
 	if err != nil {
 		return "", err
 	}
-	third, err := pick(nameElectrical)
+	third, err := pick(p.electrical)
 	if err != nil {
 		return "", err
 	}
 	return first + "-" + second + "-" + third, nil
 }
 
-// bigInt is a narrow seam that keeps randomDispatchName's selection readable.
+// bigInt is a narrow seam that keeps dispatchNamePool.random's selection readable.
 func bigInt(value int) *big.Int { return big.NewInt(int64(value)) }
 
-func reserveSession(root string, run *dispatchRun, retention time.Duration) (Session, error) {
-	return reserveSessionWithMaxDepth(root, run, retention, 0)
-}
-
-func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Duration, maxDepth int) (Session, error) {
+// reserveSessionWithMaxDepth reserves an unused name from names, or from the
+// default pool when names is nil.
+func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Duration, maxDepth int, names *dispatchNamePool) (Session, error) {
+	pool := defaultDispatchNamePool()
+	if names != nil {
+		pool = *names
+	}
 	if err := os.MkdirAll(dispatchStatePath(root), 0o700); err != nil {
 		return Session{}, wrapExitError(ExitConfig, "create dispatch state directory", err)
 	}
 	for attempts := 0; attempts < 256; attempts++ {
-		name, err := randomDispatchName()
+		name, err := pool.random()
 		if err != nil {
 			return Session{}, wrapExitError(ExitTargetFailure, "generate dispatch name", err)
 		}
@@ -372,7 +385,7 @@ func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Du
 			return session, nil
 		}
 	}
-	unused, err := unusedDispatchPoolNames(root)
+	unused, err := pool.unused(root)
 	if err != nil {
 		return Session{}, err
 	}
@@ -388,7 +401,7 @@ func reserveSessionWithMaxDepth(root string, run *dispatchRun, retention time.Du
 			return session, nil
 		}
 	}
-	return Session{}, dispatchNamePoolExhaustedError(root, retention)
+	return Session{}, dispatchNamePoolExhaustedError(root, retention, pool)
 }
 
 func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth int) (Session, bool, error) {
@@ -421,7 +434,7 @@ func createExclusiveSession(root string, name string, run *dispatchRun, maxDepth
 	return session, true, nil
 }
 
-func unusedDispatchPoolNames(root string) ([]string, error) {
+func (p dispatchNamePool) unused(root string) ([]string, error) {
 	occupied := make(map[string]struct{})
 	entries, err := os.ReadDir(dispatchStatePath(root))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -433,10 +446,10 @@ func unusedDispatchPoolNames(root string) ([]string, error) {
 		}
 		occupied[strings.TrimSuffix(entry.Name(), ".json")] = struct{}{}
 	}
-	unused := make([]string, 0, dispatchNamePoolCapacity())
-	for _, size := range nameSizes {
-		for _, shape := range nameShapes {
-			for _, electrical := range nameElectrical {
+	unused := make([]string, 0, p.capacity())
+	for _, size := range p.sizes {
+		for _, shape := range p.shapes {
+			for _, electrical := range p.electrical {
 				name := size + "-" + shape + "-" + electrical
 				if _, exists := occupied[name]; !exists {
 					unused = append(unused, name)
@@ -447,16 +460,16 @@ func unusedDispatchPoolNames(root string) ([]string, error) {
 	return unused, nil
 }
 
-func dispatchNamePoolCapacity() int {
-	return len(nameSizes) * len(nameShapes) * len(nameElectrical)
+func (p dispatchNamePool) capacity() int {
+	return len(p.sizes) * len(p.shapes) * len(p.electrical)
 }
 
-func inDispatchNamePool(name string) bool {
+func (p dispatchNamePool) contains(name string) bool {
 	size, shape, electrical, ok := splitDispatchName(name)
 	if !ok {
 		return false
 	}
-	return slices.Contains(nameSizes, size) && slices.Contains(nameShapes, shape) && slices.Contains(nameElectrical, electrical)
+	return slices.Contains(p.sizes, size) && slices.Contains(p.shapes, shape) && slices.Contains(p.electrical, electrical)
 }
 
 func splitDispatchName(name string) (string, string, string, bool) {
@@ -488,13 +501,13 @@ func shuffleStrings(values []string) error {
 	return nil
 }
 
-func dispatchNamePoolExhaustedError(root string, retention time.Duration) error {
-	retained, active, unreadable, err := classifyDispatchPoolOccupancy(root)
+func dispatchNamePoolExhaustedError(root string, retention time.Duration, pool dispatchNamePool) error {
+	retained, active, unreadable, err := classifyDispatchPoolOccupancy(root, pool)
 	if err != nil {
 		return err
 	}
 	days := int(retention / (24 * time.Hour))
-	capacity := dispatchNamePoolCapacity()
+	capacity := pool.capacity()
 	occupancy := fmt.Sprintf(messages.ConfigDispatchNamePoolExhaustedFmt, retained, active, capacity)
 	if unreadable > 0 {
 		occupancy = fmt.Sprintf(messages.ConfigDispatchNamePoolExhaustedUnreadableFmt, retained, active, unreadable, capacity)
@@ -519,7 +532,7 @@ func dispatchNamePoolExhaustionGuidance(retained, active, unreadable, days int) 
 	return "; " + strings.Join(parts, "; ")
 }
 
-func classifyDispatchPoolOccupancy(root string) (retained int, active int, unreadable int, err error) {
+func classifyDispatchPoolOccupancy(root string, pool dispatchNamePool) (retained int, active int, unreadable int, err error) {
 	entries, err := os.ReadDir(dispatchStatePath(root))
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, 0, nil
@@ -532,7 +545,7 @@ func classifyDispatchPoolOccupancy(root string) (retained int, active int, unrea
 			continue
 		}
 		name := strings.TrimSuffix(entry.Name(), ".json")
-		if !inDispatchNamePool(name) {
+		if !pool.contains(name) {
 			continue
 		}
 		if entry.IsDir() {
@@ -577,15 +590,15 @@ func hydrateSessionMCPServers(root string, session *Session) error {
 	return nil
 }
 
-func persistSession(root string, session Session) error {
+func persistSessionWithWriter(root string, session Session, writeSpec sessionSpecWriter) error {
 	return withSessionLock(root, session.Name, func() error {
-		return publishSessionLocked(root, &session, false)
+		return publishSessionLocked(root, &session, false, writeSpec)
 	})
 }
 
 // publishSessionLocked writes the private definition before the mapping.
 // A reservation claim already loaded the current mapping under this lock.
-func publishSessionLocked(root string, session *Session, reserved bool) error {
+func publishSessionLocked(root string, session *Session, reserved bool, writeSpec sessionSpecWriter) error {
 	path, err := sessionPath(root, session.Name)
 	if err != nil {
 		return err
@@ -609,7 +622,7 @@ func publishSessionLocked(root string, session *Session, reserved bool) error {
 		if pathErr != nil {
 			return pathErr
 		}
-		session.SessionMCPDigest, err = writePrivateSessionMCPServers(spec, session.SessionMCPServers)
+		session.SessionMCPDigest, err = writePrivateSessionMCPServers(spec, session.SessionMCPServers, writeSpec)
 	}
 	if err == nil {
 		err = writeJSONAtomic(path, session)

@@ -48,7 +48,7 @@ func Reserve(opts ReserveOptions) error {
 	if err != nil {
 		return err
 	}
-	session, err := reserveSessionWithMaxDepth(opts.Root, run, retention, depthState.MaxDepth)
+	session, err := reserveSessionWithMaxDepth(opts.Root, run, retention, depthState.MaxDepth, nil)
 	if err != nil {
 		return abandonUnpublishedDispatchRun(run.Dir, err)
 	}
@@ -350,7 +350,7 @@ func startReservation(opts StartOptions, requested targetMeta, promptText string
 		return reportClaimedReservation(record)
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(opts.Root, record.ID)}
-	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir)
+	session, err := claimReservedSession(opts.Root, record.Name, record.ID, target.Name, opts.Model, opts.ReasoningEffort, explicitCap, sessionMCP, allowedSkills, workspaceRoot, workDir, opts.writeSessionSpec)
 	if err != nil {
 		return finishDispatchFailure(dispatchExecution{Root: opts.Root, Run: run, Session: Session{Name: record.Name}}, err)
 	}
@@ -842,7 +842,7 @@ func claimReservation(ctx context.Context, root string, id string, launch func(*
 // claimReservedSession keeps the run locked through the mapping update so a
 // cancelled or fenced reservation cannot reopen its conversation. Acquire the
 // session lock first, matching other session operations that reconcile runs.
-func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string) (Session, error) {
+func claimReservedSession(root string, name string, runID string, agent string, model string, effort string, maxDepth int, sessionMCP []SessionMCPServer, sessionSkills *[]string, originWorkspaceRoot string, originWorkDir string, writeSpec sessionSpecWriter) (Session, error) {
 	var claimed Session
 	err := withSessionLock(root, name, func() error {
 		return withRunLock(filepathForRun(root, runID), func() error {
@@ -876,7 +876,7 @@ func claimReservedSession(root string, name string, runID string, agent string, 
 			session.SessionSkills = cloneSessionSkills(sessionSkills)
 			session.State = sessionStatePending
 			session.LastUsedAt = time.Now().UTC()
-			if err := publishSessionLocked(root, &session, true); err != nil {
+			if err := publishSessionLocked(root, &session, true, writeSpec); err != nil {
 				return err
 			}
 			claimed = session

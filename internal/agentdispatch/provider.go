@@ -280,6 +280,15 @@ func requireSupportedVersion(path string, agent string, lookup func(string, stri
 type sessionOverrides struct {
 	MCP    []SessionMCPServer
 	Skills *[]string
+	// mcpExecutable replaces the running `al` binary as the session MCP wrapper
+	// in tests.
+	mcpExecutable string
+	// maxInlineSkillsBytes replaces codexMaxInlineSkillsConfigBytes in tests.
+	maxInlineSkillsBytes int
+}
+
+func (o sessionOverrides) inlineSkillsLimit() int {
+	return cmp.Or(o.maxInlineSkillsBytes, codexMaxInlineSkillsConfigBytes)
 }
 
 func validateProviderCommandInputs(project *config.ProjectConfig, target targetMeta, prompt []byte, overrides sessionOverrides, run *dispatchRun) error {
@@ -416,7 +425,7 @@ func buildClaudeCommand(command providerCommand, project *config.ProjectConfig, 
 		return providerCommand{}, err
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -563,7 +572,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -572,7 +581,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		}
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		cfgArg, err := codexSessionSkillsConfigArg(workDir, scope)
+		cfgArg, err := codexSessionSkillsConfigArg(workDir, scope, overrides.inlineSkillsLimit())
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -620,7 +629,7 @@ func buildAntigravityCommand(command providerCommand, target targetMeta, project
 	}
 	var staged stagedSessionMCP
 	if len(overrides.MCP) > 0 {
-		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -681,7 +690,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	var staged stagedSessionMCP
 	if len(overrides.MCP) > 0 {
 		var err error
-		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err = stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -727,7 +736,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		command.ObserveMuseApprovals = true
 	}
 	if len(overrides.MCP) > 0 {
-		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides.MCP)
+		staged, err := stageSessionMCPSpec(run.Dir, workDir, command.Env, overrides)
 		if err != nil {
 			return providerCommand{}, err
 		}
@@ -741,7 +750,7 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		}
 	}
 	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), project.Skills, scope)
+		cfgArg, err := museSessionSkillsConfigArg(project.EffectiveWorkspaceRoot(), project.Skills, scope, overrides.inlineSkillsLimit())
 		if err != nil {
 			return providerCommand{}, err
 		}

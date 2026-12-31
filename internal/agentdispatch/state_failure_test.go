@@ -96,7 +96,7 @@ func TestStateHelpersDescribeSafeNameFacts(t *testing.T) {
 	} else if err := parseUUID(id); err != nil {
 		t.Fatalf("generated UUID invalid: %v", err)
 	}
-	if name, err := randomDispatchName(); err != nil || !validDispatchName(name) {
+	if name, err := defaultDispatchNamePool().random(); err != nil || !validDispatchName(name) {
 		t.Fatalf("random name = %q, %v", name, err)
 	}
 }

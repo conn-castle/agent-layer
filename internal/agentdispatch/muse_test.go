@@ -373,9 +373,7 @@ func TestMuseDispatchPreStartFailureRemovesStagedPrompt(t *testing.T) {
 }
 
 func TestMuseObserverReadinessTimeout(t *testing.T) {
-	previous := museObserverReadyTimeout
-	museObserverReadyTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { museObserverReadyTimeout = previous })
+	t.Parallel()
 	root := t.TempDir()
 	providerPath := filepath.Join(root, "fake-muse-silent")
 	// The observer host starts but never answers the initialize handshake.
@@ -386,7 +384,7 @@ func TestMuseObserverReadinessTimeout(t *testing.T) {
 		Provider:             AgentMuse,
 		SessionID:            runtimeSessionID,
 		ObserveMuseApprovals: true,
-	}, root)
+	}, root, 200*time.Millisecond)
 	elapsed := time.Since(started)
 	if err == nil || !strings.Contains(err.Error(), "did not complete initialization") {
 		t.Fatalf("observer error = %v, want readiness timeout", err)

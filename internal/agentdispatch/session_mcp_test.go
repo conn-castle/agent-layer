@@ -212,14 +212,11 @@ func TestValidateSessionMCPServersCollisionsAndPolicyConflicts(t *testing.T) {
 }
 
 func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T) {
-	origExec := sessionMCPExecutable
-	sessionMCPExecutable = func() (string, error) { return "/opt/al-test", nil }
-	t.Cleanup(func() { sessionMCPExecutable = origExec })
-
 	servers := []SessionMCPServer{
 		{Name: "beta-srv", Command: "/bin/beta", Args: []string{"--id", "2"}, Env: map[string]string{"PATH": "/b/bin"}},
 		{Name: "alpha-srv", Command: "/bin/alpha", Args: []string{"--id", "1"}, Env: map[string]string{"TOK": "secret"}},
 	}
+	overrides := sessionOverrides{MCP: servers, mcpExecutable: "/opt/al-test"}
 
 	for _, mode := range []string{config.ApprovalModeNone, config.ApprovalModeCommands, config.ApprovalModeMCP, config.ApprovalModeAll, config.ApprovalModeYOLO} {
 		for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
@@ -240,7 +237,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(claudeRun.Dir) })
-			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, []string{"DISPATCH_CLAUDE_FIXTURE=caller"}, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, claudeRun, io.Discard)
+			claudeCmd, err := buildProviderCommandForSession(claudeTarget, project, root, []string{"DISPATCH_CLAUDE_FIXTURE=caller"}, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, overrides, claudeRun, io.Discard)
 			if err != nil {
 				t.Fatalf("claude %s/%s: %v", mode, dispatchMode, err)
 			}
@@ -294,7 +291,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(codexRun.Dir) })
-			codexCmd, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, codexRun, io.Discard)
+			codexCmd, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, overrides, codexRun, io.Discard)
 			if err != nil {
 				t.Fatalf("codex %s/%s: %v", mode, dispatchMode, err)
 			}
@@ -333,7 +330,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(museRun.Dir) })
-			museCmd, err := buildProviderCommandForSession(museTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, museRun, io.Discard)
+			museCmd, err := buildProviderCommandForSession(museTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, overrides, museRun, io.Discard)
 			if err != nil {
 				t.Fatalf("muse %s/%s: %v", mode, dispatchMode, err)
 			}
@@ -363,7 +360,7 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(acpRun.Dir) })
-				acpCmd, err := buildProviderCommandForSession(acpTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, sessionOverrides{MCP: servers}, acpRun, io.Discard)
+				acpCmd, err := buildProviderCommandForSession(acpTarget, project, root, nil, []byte("hi"), "", "", false, dispatchMode, runtimeSessionID, overrides, acpRun, io.Discard)
 				if err != nil {
 					t.Fatalf("%s %s/%s: %v", acpAgent, mode, dispatchMode, err)
 				}
@@ -679,8 +676,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 
 			var before Session
 			var privateDir string
-			t.Cleanup(func() { writePrivateSessionSpec = fsutil.WriteFileAtomic })
-			writePrivateSessionSpec = func(path string, data []byte, perm os.FileMode) error {
+			opts.writeSessionSpec = func(path string, data []byte, perm os.FileMode) error {
 				before, privateDir = mapping(), filepath.Dir(path)
 				require.NoError(t, fsutil.WriteFileAtomic(path, data, perm))
 				if tc.cancel {
@@ -753,25 +749,23 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 	// Create an executable inside customBin (NOT on process PATH).
 	toolPath := filepath.Join(customBin, "custom-wf-mcp")
 	writeExecutable(t, toolPath, "#!/bin/sh\nexit 0\n")
-	staged, err := stageSessionMCPSpec(runDir, workDir, []string{"AMBIENT_CALLER=kept-through-muse", "AL_SESSION_MCP_LEAK=strip-me"}, []SessionMCPServer{{
+	staged, err := stageSessionMCPSpec(runDir, workDir, []string{"AMBIENT_CALLER=kept-through-muse", "AL_SESSION_MCP_LEAK=strip-me"}, sessionOverrides{MCP: []SessionMCPServer{{
 		Name:    "wf",
 		Command: "custom-wf-mcp",
 		Args:    []string{"--literal", "${KEEP_ME}"},
 		Env:     map[string]string{"PATH": customBin, "CUSTOM_VAR": "val-${LITERAL}"},
-	}})
+	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(runDir) })
 	t.Cleanup(func() { _ = removeSessionMCPArtifacts(runDir) })
 
-	origExec := sessionMCPExec
 	origWD, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		sessionMCPExec = origExec
 		_ = os.Chdir(origWD)
 	})
 
@@ -779,7 +773,7 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 	var gotArgv []string
 	var gotEnv []string
 	var gotWD string
-	sessionMCPExec = func(argv0 string, argv []string, envv []string) error {
+	recordExec := func(argv0 string, argv []string, envv []string) error {
 		gotPath = argv0
 		gotArgv = slices.Clone(argv)
 		gotEnv = slices.Clone(envv)
@@ -788,12 +782,12 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 	}
 
 	// Wrong digest must fail closed without execing.
-	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, "0000000000000000000000000000000000000000000000000000000000000000", false); err == nil {
+	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, "0000000000000000000000000000000000000000000000000000000000000000", false, recordExec); err == nil {
 		t.Fatal("mismatched digest should have failed closed")
 	}
 
-	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, staged.Digest, false); err != nil {
-		t.Fatalf("RunSessionMCPServerWithOptions: %v", err)
+	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, staged.Digest, false, recordExec); err != nil {
+		t.Fatalf("runSessionMCPServer: %v", err)
 	}
 	if gotPath != toolPath {
 		t.Errorf("resolved binary = %q, want %q", gotPath, toolPath)
@@ -828,8 +822,8 @@ func TestRunSessionMCPServerEnvWorkDirAndClosedFence(t *testing.T) {
 
 	// Once fenced closed, wrapper must refuse to exec.
 	called := false
-	sessionMCPExec = func(string, []string, []string) error { called = true; return nil }
-	if err := RunSessionMCPServerWithOptions(runDir, "wf", staged.SpecPath, staged.Digest, false); err == nil || called {
+	markCalled := func(string, []string, []string) error { called = true; return nil }
+	if err := runSessionMCPServer(runDir, "wf", staged.SpecPath, staged.Digest, false, markCalled); err == nil || called {
 		t.Fatalf("fenced wrapper should have refused without execing (err=%v, called=%t)", err, called)
 	}
 }
@@ -1344,10 +1338,6 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 		t.Fatalf("durable store dir %q was not isolated inside test home %q", storeDir, home)
 	}
 
-	origExec := sessionMCPExecutable
-	sessionMCPExecutable = func() (string, error) { return "/opt/al-test", nil }
-	t.Cleanup(func() { sessionMCPExecutable = origExec })
-
 	project := loadApprovalsTestProject(t, root)
 	codexTarget, _ := lookupTarget(AgentCodex)
 	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
@@ -1361,7 +1351,7 @@ func TestSessionMCPTestsIsolateRuntimeAndCacheRoots(t *testing.T) {
 	if sessionMCPTestPathWithinDir(t, rtDir, defaultRoot) {
 		t.Fatalf("test runtime dir %q resolved inside production root %q", rtDir, defaultRoot)
 	}
-	if _, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{MCP: []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}}, run, io.Discard); err != nil {
+	if _, err := buildProviderCommandForSession(codexTarget, project, root, nil, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{MCP: []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}, mcpExecutable: "/opt/al-test"}, run, io.Discard); err != nil {
 		t.Fatalf("buildProviderCommandForSession: %v", err)
 	}
 	if _, err := os.Stat(rtDir); err != nil {
@@ -1401,7 +1391,7 @@ func TestSessionMCPStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
 	dir := t.TempDir()
 	t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(dir) })
 	server := SessionMCPServer{Name: "demo", Command: "/bin/echo", Env: map[string]string{"ANTHROPIC_API_KEY": "explicit"}}
-	staged, err := stageSessionMCPSpec(dir, dir, base, []SessionMCPServer{server})
+	staged, err := stageSessionMCPSpec(dir, dir, base, sessionOverrides{MCP: []SessionMCPServer{server}})
 	mustNoErr(t, err)
 	raw, err := os.ReadFile(staged.SpecPath)
 	mustNoErr(t, err)

@@ -19,8 +19,7 @@ const (
 
 // museObserverReadyTimeout bounds the initialize handshake with `muse serve`.
 // Without it a started-but-silent observer host blocks dispatch start forever.
-// A var so tests can shrink the bound without waiting out the production value.
-var museObserverReadyTimeout = 30 * time.Second
+const museObserverReadyTimeout = 30 * time.Second
 
 type museApprovalObserver struct {
 	cancel context.CancelFunc
@@ -60,7 +59,7 @@ type musePendingRequestIDs struct {
 	approvals map[string]struct{}
 }
 
-func startMuseApprovalObserver(command providerCommand, root string) (*museApprovalObserver, error) {
+func startMuseApprovalObserver(command providerCommand, root string, readyTimeout time.Duration) (*museApprovalObserver, error) {
 	if !command.ObserveMuseApprovals {
 		return nil, nil
 	}
@@ -116,9 +115,9 @@ func startMuseApprovalObserver(command providerCommand, root string) (*museAppro
 			_ = observer.wait()
 			return nil, err
 		}
-	case <-time.After(museObserverReadyTimeout):
+	case <-time.After(readyTimeout):
 		_ = observer.stop()
-		return nil, fmt.Errorf("muse approval observer did not complete initialization within %s", museObserverReadyTimeout)
+		return nil, fmt.Errorf("muse approval observer did not complete initialization within %s", readyTimeout)
 	}
 	return observer, nil
 }

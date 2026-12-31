@@ -245,6 +245,10 @@ type StartOptions struct {
 	LookPath      func(string) (string, error)
 	VersionLookup func(path string, agent string) (string, error)
 	launchWorker  workerLauncher
+	// namePool replaces the default conversation name vocabulary in tests.
+	namePool *dispatchNamePool
+	// writeSessionSpec replaces the private session MCP definition write in tests.
+	writeSessionSpec sessionSpecWriter
 	// beforeProvider holds an optional credential barrier through publication.
 	beforeProvider func(context.Context, string) (func(), error)
 }
