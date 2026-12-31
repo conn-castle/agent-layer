@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
@@ -578,44 +579,46 @@ echo 'Not logged in' >&2; exit 1`
 // Claude holds the prompt back until startup succeeds. A failure before that
 // must leave the same handle free to retry fresh.
 func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
-	server := func(status string) string {
-		return `mcp='{"name":"fixture","status":"` + status + `","error":"spawn failed","config":{"headers":{"Authorization":"project-secret"}}}'` + "\n"
+	const poll = `IFS= read -r line || exit 3
+case "$line" in *'"subtype":"mcp_status"'*) ;; *) echo "$line" >> "$AL_TEST_LOG"; exit 4 ;; esac
+`
+	status := func(name, state string) string {
+		return `echo '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[{"name":"` + name + `","status":"` + state + `","error":"spawn failed","config":{"headers":{"Authorization":"project-secret"}}}]}}}'` + "\n"
 	}
-	// The first mcp_status reply is always pending.
-	thenSettle := func(settled string) string {
-		return server("pending") + `case "$line" in *mcp_status*) if [ -n "${polled:-}" ]; then ` + settled + `fi; polled=1 ;; esac`
-	}
-	const linger = `touch "$AL_RUN_DIR/starting"; while [ -d "$AL_RUN_DIR" ] && [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done`
+	pending := dispatchtest.ClaudeInitialize + poll + status("fixture", "pending") + poll
+	connected := status("fixture", "connected")
+	const linger = `touch "$AL_RUN_DIR/starting"; while [ -d "$AL_RUN_DIR" ] && [ ! -e "$AL_RUN_DIR/cancelled" ]; do sleep 0.01; done
+`
 	for _, tc := range []struct{ name, startup, state, reason string }{
-		{"server failed", thenSettle(server("failed")), dispatchStateFailed, `"fixture" failed to start (status: "failed", error: spawn failed)`},
-		{"server missing", thenSettle(`mcp='{"name":"other","status":"connected"}'` + "\n"), dispatchStateFailed, `"fixture" was not initialized`},
-		{"request rejected", `echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"error","error":"unsupported"}}'; continue`, dispatchStateFailed, `rejected the startup request "initialize" (unsupported)`},
-		{"process exit", "exit 3", dispatchStateFailed, "exited with code 3"},
-		{"input closed", thenSettle(server("connected") + "exec <&-\n"), dispatchStateFailed, "exited with code 3; `al dispatch` exiting 70; last provider error: Claude closed its output while dispatch waited for Claude to accept the prompt"},
-		{"reply unterminated", thenSettle(server("connected") + `printf '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[%s]}}}' "$mcp"; exec >&-` + "\n"), dispatchStateFailed, "closed its output while dispatch waited for session MCP servers fixture"},
-		// The provider outlives the cancellation, so only the handoff step stops the prompt.
-		{"cancelled", linger, dispatchStateCancelled, ""},
-		// The cancelled record says unknown. Only the worker knows nothing was written.
-		{"cancelled at handoff", thenSettle(server("connected") + `exec <&-; trap 'while [ -d "$AL_RUN_DIR" ] && ! grep -q "\"prompt_delivery\":\"unknown\"" "$AL_RUN_DIR/dispatch.json"; do sleep 0.01; done; ` + linger + "' EXIT\n"), dispatchStateCancelled, ""},
+		{"server failed", pending + status("fixture", "failed"), dispatchStateFailed, `"fixture" failed to start (status: "failed", error: spawn failed)`},
+		{"server missing", pending + status("other", "connected"), dispatchStateFailed, `"fixture" was not initialized`},
+		{"request rejected", `read -r line; echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"error","error":"unsupported"}}'` + "\n", dispatchStateFailed, `rejected the startup request "initialize" (unsupported)`},
+		{"process exit", "exit 3\n", dispatchStateFailed, "exited with code 3"},
+		{"input closed", pending + "exec <&-\n" + connected, dispatchStateFailed, "exited with code 3; `al dispatch` exiting 70; last provider error: Claude closed its output while dispatch waited for Claude to accept the prompt"},
+		{"reply unterminated", pending + strings.Replace(connected, "echo", "printf %s", 1) + "exec >&-\n", dispatchStateFailed, "closed its output while dispatch waited for session MCP servers fixture"},
+		{"cancelled", pending + linger + connected, dispatchStateCancelled, ""},
+		{"cancelled at handoff", pending + "exec <&-\n" + connected + `while [ -d "$AL_RUN_DIR" ] && ! grep -q '"prompt_delivery":"unknown"' "$AL_RUN_DIR/dispatch.json"; do sleep 0.01; done
+` + linger, dispatchStateCancelled, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.IsolateUserCacheDir(t)
-			root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
-			log := filepath.Join(root, "calls")
-			t.Setenv("PATH", testPath(bin))
-			t.Setenv("AL_TEST_LOG", log)
-			t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture")
-			t.Setenv("AL_TEST_CLAUDE_STARTUP", tc.startup)
-			writeDispatchProviderStub(t, bin, "claude", `[ -n "$prompt" ] || exit 3
-printf 'PROMPT=%s\n' "$prompt" >> "$AL_TEST_LOG"
-printf '{"type":"system","subtype":"init","mcp_servers":[%s]}\n' "$mcp"
+			root, bin, log := claudeAuthFailureRepo(t)
+			stub := func(startup string) {
+				writeExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
+if [ "$1" = --version ]; then echo `+claudeTestedVersion+`; exit; fi
+echo "$*" >> "$AL_TEST_LOG"
+`+startup+`IFS= read -r line || exit 3
+echo "$line" >> "$AL_TEST_LOG"
+echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status":"connected"}]}'
 `+stubClaudeOK)
+			}
+			stub(tc.startup)
 			launch, wait := trackWorktreeDispatchWorkers(t)
 			first := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Prompt: "first", launchWorker: launch,
 				SessionMCPServers: []SessionMCPServer{{Name: "fixture", Command: "test-command"}}})
 			if tc.state == dispatchStateCancelled {
 				dir := filepathForRun(root, first.InvocationID)
-				require.Eventually(t, func() bool { _, err := os.Stat(filepath.Join(dir, "starting")); return err == nil }, 10*time.Second, 10*time.Millisecond)
+				waitForTestPath(t, filepath.Join(dir, "starting"))
 				_, _, _, err := beginCancellation(root, first.InvocationID, nil)
 				mustNoErr(t, err)
 				writeTestFile(t, filepath.Join(dir, "cancelled"), "", 0o600)
@@ -626,16 +629,16 @@ printf '{"type":"system","subtype":"init","mcp_servers":[%s]}\n' "$mcp"
 			require.Contains(t, got.Error, tc.reason)
 			require.Equal(t, promptNotDelivered, got.PromptDelivery)
 			require.True(t, got.TerminationConfirmed)
-			assertFileDoesNotContain(t, log, "PROMPT=first")
+			assertFileDoesNotContain(t, log, `"content":"first"`)
 
-			t.Setenv("AL_TEST_CLAUDE_STARTUP", thenSettle(server("connected")))
+			stub(pending + connected)
 			second := mustContinue(t, ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "retry", launchWorker: launch})
 			wait()
 			got = mustInspect(t, InspectRequest{Root: root, InvocationID: second.InvocationID})
 			require.Equal(t, dispatchStateCompleted, got.State, got.Error)
 			require.Equal(t, promptDelivered, got.PromptDelivery)
 			require.True(t, got.ResumableSessionConfirmed)
-			assertFileContains(t, log, "PROMPT=retry")
+			assertFileContains(t, log, `"content":"retry"`)
 			assertFileDoesNotContain(t, log, "--resume")
 			for path, data := range testutil.SnapshotEvidence(t, dispatchStatePath(root)) {
 				require.NotContains(t, data, "project-secret", path)

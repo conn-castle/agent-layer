@@ -21,20 +21,21 @@ import (
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-// ClaudeHandshake makes a shell stub answer Claude's startup requests until
-// the prompt arrives in $prompt. It reports $mcp, by default one connected
-// server named fixture. AL_TEST_CLAUDE_STARTUP is run before each reply.
-const ClaudeHandshake = `
-[ -n "${mcp:-}" ] || mcp='{"name":"fixture","status":"connected"}'
-while IFS= read -r line; do
-  case "$line" in
-    *'"type":"control_request"'*)
-      eval "${AL_TEST_CLAUDE_STARTUP:-}"
-      reply=${line#*'"request_id":"'}
-      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[%s]}}}\n' "${reply%%'"'*}" "$mcp" ;;
-    *) prompt=${line#*'"content":"'}; prompt=$(printf '%b' "${prompt%%'","role"'*}"); break ;;
-  esac
-done
+// ClaudeInitialize acknowledges the startup request without reading the prompt.
+const ClaudeInitialize = `
+IFS= read -r line || exit 3
+case "$line" in *'"subtype":"initialize"'*) ;; *) exit 4 ;; esac
+echo '{"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}'
+`
+
+// ClaudeHandshake answers an optional session MCP check and reads $prompt.
+const ClaudeHandshake = ClaudeInitialize + `
+IFS= read -r line || exit 3
+case "$line" in *'"subtype":"mcp_status"'*)
+  echo '{"type":"control_response","response":{"request_id":"mcp_status","subtype":"success","response":{"mcpServers":[{"name":"fixture","status":"connected"}]}}}'
+  IFS= read -r line || exit 3 ;;
+esac
+prompt=${line#*'"content":"'}; prompt=$(printf '%b' "${prompt%%'","role"'*}")
 `
 
 // RepoConfig selects the config values a fixture repository varies.

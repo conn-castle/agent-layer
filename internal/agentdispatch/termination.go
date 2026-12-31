@@ -40,7 +40,7 @@ func (r RunRecord) promptDelivery() string {
 		return promptNotDelivered
 	}
 	if r.PromptDelivery == promptNotDelivered && (r.beforeLaunch() ||
-		(r.ProviderLaunchIntent && (r.usesPromptFence() || r.usesForkHost()))) {
+		(r.ProviderLaunchIntent && (r.Agent == AgentClaude || r.usesPromptFence() || r.usesForkHost()))) {
 		return promptNotDelivered
 	}
 	return statusUnknown
@@ -52,10 +52,10 @@ func (r RunRecord) isEphemeralIsolatedCodex() bool {
 	return r.Agent == AgentCodex && r.Sandbox == SandboxIsolated
 }
 
-// usesPromptFence reports providers whose launch cannot deliver the prompt.
-// The worker revokes a recorded non-delivery before it sends one.
+// usesPromptFence reports providers that record their session and submit the
+// prompt under one fence, so an unrecorded session means no prompt was sent.
 func (r RunRecord) usesPromptFence() bool {
-	return r.Agent == AgentClaude || usesACP(r.Agent) || r.isEphemeralIsolatedCodex()
+	return usesACP(r.Agent) || r.isEphemeralIsolatedCodex()
 }
 
 // Only the durable mapping still bound to this invocation can corroborate
@@ -78,10 +78,9 @@ func (r RunRecord) confirmedSessionID(root string) string {
 	// Older resumes inherited the mapping without copying its ID. Legacy
 	// fresh mappings held unconfirmed IDs and never qualify.
 	legacy := r.PromptDelivery == "" && (r.Mode == dispatchModeResume || r.State == dispatchStateCompleted)
-	// A provider that confirms its session during the turn can lose its worker
-	// after the mapping is published but before the run records it. ACP
-	// records the session when it hands off the prompt.
-	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent && !usesACP(r.Agent)
+	// A direct provider's worker can stop after publishing a validated
+	// session but before recording it.
+	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent && !r.usesPromptFence()
 	if legacy || unrecorded {
 		return r.mappedSessionID(root)
 	}

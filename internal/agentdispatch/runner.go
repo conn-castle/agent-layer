@@ -336,36 +336,23 @@ func (command providerCommand) usesRPC() bool {
 	return command.UseACP || (command.Provider == AgentCodex && command.Isolated != nil)
 }
 
-// fencesPrompt reports whether the prompt goes to stdin only after the provider
-// has started and the launch fence still allows it, rather than at launch.
-func (command providerCommand) fencesPrompt() bool {
-	return command.Provider == AgentClaude || command.usesRPC()
-}
-
 // RPC providers report text only for the active prompt of their own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
 	return (command.Provider == AgentCodex && activity == "turn.started") || (command.usesRPC() && activity == textDeltaActivity)
 }
 
-// authorizeHandoff refuses to hand off a prompt that was already sent or whose
-// run can no longer launch.
-func authorizeHandoff(current RunRecord, loadErr error) error {
-	if loadErr != nil {
-		return loadErr
-	}
-	if current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent {
-		return exitError(ExitUnavailable, "provider prompt handoff is no longer authorized")
-	}
-	return nil
-}
-
-func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous, id string) error {
-	if command.usesRPC() {
-		if err := authorizeHandoff(current, loadErr); err != nil {
-			return err
-		}
-	}
+func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous string, event providerEvent) error {
+	// Claude hands off the prompt before it can confirm a session. RPC
+	// providers do both in the same event.
+	handoff := event.Kind == eventHandoff || command.usesRPC()
+	id := event.SessionID
 	switch {
+	case handoff && loadErr != nil:
+		return loadErr
+	case handoff && (current.LaunchFenced || current.PromptDelivery != promptNotDelivered || !current.ProviderLaunchIntent):
+		return exitError(ExitUnavailable, "provider prompt handoff is no longer authorized")
+	case event.Kind == eventHandoff:
+		return nil
 	case id == "":
 		return errors.New("provider returned an empty session ID")
 	case previous != "" && previous != id:
@@ -397,7 +384,7 @@ func (p *providerPipes) close() {
 
 func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir string, prompt []byte) error {
 	var err error
-	if command.fencesPrompt() {
+	if command.Provider == AgentClaude || command.usesRPC() {
 		p.acpRead, p.acpWrite, err = os.Pipe()
 		if err != nil {
 			return wrapExitError(ExitTargetFailure, "open dispatch provider stdin", err)
@@ -568,7 +555,7 @@ func executeProviderWithTermination(
 	if observerErr != nil {
 		return executionResult{}, wrapExitError(ExitTargetFailure, "start Muse approval observer", observerErr)
 	}
-	if err := startFencedProvider(root, run, cmd, command, !command.fencesPrompt()); err != nil {
+	if err := startFencedProvider(root, run, cmd, command, pipes.acpWrite == nil); err != nil {
 		// A failed isolated launch has already removed the observer's helper
 		// container by run label, so the observer's own exit is not a finding.
 		_ = approvalObserver.stop()
@@ -810,10 +797,14 @@ func (e *providerExecution) consume(event providerEvent) error {
 		}
 	}
 	switch event.Kind {
-	case eventSession:
-		if err := e.command.validateSessionEvent(current, loadErr, e.result.SessionID, event.SessionID); err != nil {
+	case eventSession, eventHandoff:
+		if err := e.command.validateSessionEvent(current, loadErr, e.result.SessionID, event); err != nil {
 			e.semanticErr = err
 			return err
+		}
+		if event.Kind == eventHandoff {
+			run.Record.PromptDelivery = statusUnknown
+			break
 		}
 		if e.command.Provider == AgentClaude {
 			run.Record.PromptDelivery = promptDelivered
@@ -837,12 +828,6 @@ func (e *providerExecution) consume(event providerEvent) error {
 			// revoke non-delivery before any prompt bytes can escape.
 			run.Record.PromptDelivery = statusUnknown
 		}
-	case eventHandoff:
-		if err := authorizeHandoff(current, loadErr); err != nil {
-			e.semanticErr = err
-			return err
-		}
-		run.Record.PromptDelivery = statusUnknown
 	case eventProgress:
 		if e.command.progressProvesDelivery(event.Activity) {
 			run.Record.PromptDelivery = promptDelivered
@@ -949,7 +934,7 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 			if err != nil {
 				return err
 			}
-			defer handoff.close()
+			defer func() { _ = handoff.stdin.Close() }()
 			stream = handoff
 		}
 		return readStructuredEventsWithSessionMCP(stream, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)

@@ -77,7 +77,7 @@ func writeDispatchProviderStub(t *testing.T, binDir, name, body string) {
 	case "agy", "grok", "muse":
 		drain = ""
 	case "claude":
-		drain = dispatchtest.ClaudeHandshake
+		drain = `if [ "$1" = --print ]; then` + dispatchtest.ClaudeHandshake + "fi"
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 if [ "${1:-}" = "--version" ]; then printf '%%s\n' %q; exit 0; fi

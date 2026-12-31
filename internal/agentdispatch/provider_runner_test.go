@@ -29,7 +29,7 @@ import (
 // resumed runs. FRESH: and RESUME: mark arguments present only in that mode.
 func TestProviderCommandArgv(t *testing.T) {
 	templates := map[string]string{
-		AgentClaude:      "--print --input-format stream-json --output-format stream-json --verbose --include-partial-messages FRESH:--session-id RESUME:--resume SESSION --model argv-model --effort argv-effort --dangerously-skip-permissions",
+		AgentClaude:      "--print --output-format stream-json --verbose --include-partial-messages FRESH:--session-id RESUME:--resume SESSION --model argv-model --effort argv-effort --input-format stream-json --dangerously-skip-permissions",
 		AgentCodex:       "exec RESUME:resume --json RESUME:SESSION --model argv-model -c model_reasoning_effort=argv-effort -c approval_policy=never -c sandbox_mode=danger-full-access -c web_search=live -",
 		AgentAntigravity: "acp --stdio --gemini_dir=ROOT/.agy --dangerously-skip-permissions",
 		AgentGrok:        "--no-auto-update agent --no-leader --model argv-model --reasoning-effort argv-effort --always-approve stdio",

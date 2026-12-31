@@ -424,17 +424,16 @@ func setDispatchFailure(record *RunRecord, cause error, recovery string, now tim
 }
 
 // Cancellation may win the run revision after a validated session event
-// updated its mapping or the owner learned whether the prompt was delivered.
-// Merge only that owner's corroborated evidence. An ACP session still before
-// the prompt fence cannot qualify.
-func (request dispatchExecution) retainHandoffEvidence(current *RunRecord) {
+// updated its mapping or the prompt write proved non-delivery. Merge only that
+// owner's corroborated evidence. An ACP session still before the prompt
+// fence cannot qualify.
+func (request dispatchExecution) retainSessionEvidence(current *RunRecord) {
 	owned := request.Run.Record
 	if current.ID != owned.ID || !current.ProviderLaunchIntent || current.PromptDelivery != statusUnknown {
 		return
 	}
-	// The owner revoked non-delivery before the handoff, so it holds this
-	// again only with proof that Claude never received or acted on the prompt.
-	if owned.PromptDelivery == promptNotDelivered {
+	// The worker alone can prove the fenced write sent zero bytes.
+	if owned.Agent == AgentClaude && owned.PromptDelivery == promptNotDelivered {
 		current.PromptDelivery = promptNotDelivered
 		return
 	}
@@ -456,7 +455,7 @@ func persistUnprovenFailure(request dispatchExecution, cause error) error {
 	now := time.Now().UTC()
 	primary := primaryUnprovenError(cause)
 	_, err := updateRunEvidence(request.Run.Dir, func(current *RunRecord) error {
-		request.retainHandoffEvidence(current)
+		request.retainSessionEvidence(current)
 		if request.Run.Record.Usage != nil {
 			current.setUsage(request.Run.Record.Usage)
 		}
@@ -524,7 +523,7 @@ func finishDispatchCancellation(request dispatchExecution, cleanupErr error) err
 		if cleanupErr != nil {
 			record.TerminalReason = strings.TrimSpace(record.TerminalReason + "\n" + cleanupErr.Error())
 		}
-		request.retainHandoffEvidence(record)
+		request.retainSessionEvidence(record)
 		if request.Run.Record.Usage != nil {
 			record.setUsage(request.Run.Record.Usage)
 		}

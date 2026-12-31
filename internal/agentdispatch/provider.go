@@ -176,10 +176,9 @@ const (
 	eventComplete     = "complete"
 	eventFailure      = "failure"
 	eventContinuation = "continuation"
-	// eventHandoff precedes a prompt sent without a confirmed session.
-	eventHandoff    = "handoff"
-	museRootLinked  = "session.run.linked"
-	museSessionRead = "session/read"
+	eventHandoff      = "handoff"
+	museRootLinked    = "session.run.linked"
+	museSessionRead   = "session/read"
 
 	museRecoveredRoot = "session/read_after_launch"
 	museRunStreamKind = "run"
@@ -383,7 +382,7 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	if err != nil {
 		return providerCommand{}, exitError(ExitConfig, err.Error())
 	}
-	args := []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+	args := []string{"--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if lineage {
 		args = append(args, "--forward-subagent-text")
 	}
@@ -399,6 +398,7 @@ func claudeSessionCommand(command providerCommand, project *config.ProjectConfig
 	args = appendFlag(args, "--model", resolvedModel)
 	resolvedEffort := resolveSetting(effort, project.Config.Agents.Claude.ReasoningEffort, !targetPinned && !suppressConfigEffort)
 	args = appendFlag(args, "--effort", resolvedEffort)
+	args = append(args, "--input-format", "stream-json")
 	command.Model = resolvedModel
 	command.Effort = resolvedEffort
 	command.Args = args
@@ -1281,28 +1281,39 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	return events
 }
 
-// claudeSessionMCPFailure explains why a required session server is unusable,
-// or returns an empty string if it is connected.
-func claudeSessionMCPFailure(name string, servers []claudeMCPServerStatus) string {
-	i := slices.IndexFunc(servers, func(s claudeMCPServerStatus) bool { return s.Name == name })
-	if i < 0 {
-		return fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude's MCP servers); check the server command and configuration", name)
+// A missing server may still appear while Claude reports pending connections.
+// By system/init every required server must be connected.
+func checkClaudeSessionMCP(required []string, servers []claudeMCPServerStatus, starting bool) (pending []string, failure string) {
+	byName := make(map[string]claudeMCPServerStatus, len(servers))
+	anyPending := false
+	for _, server := range servers {
+		byName[server.Name] = server
+		anyPending = anyPending || server.Status == "pending"
 	}
-	if servers[i].Status == claudeMCPConnected {
-		return ""
+	for _, name := range required {
+		server, ok := byName[name]
+		switch {
+		case server.Status == "connected":
+		case starting && (server.Status == "pending" || (!ok && anyPending)):
+			pending = append(pending, name)
+		case !ok:
+			return nil, fmt.Sprintf("Claude session MCP server %q was not initialized (missing from Claude's MCP servers); check the server command and configuration", name)
+		default:
+			status := fmt.Sprintf("status: %q", server.Status)
+			if server.Error != "" {
+				status += ", error: " + server.Error
+			}
+			return nil, fmt.Sprintf("Claude session MCP server %q failed to start (%s); check the server command, arguments, and environment", name, status)
+		}
 	}
-	status := fmt.Sprintf("status: %q", servers[i].Status)
-	if servers[i].Error != "" {
-		status += ", error: " + servers[i].Error
-	}
-	return fmt.Sprintf("Claude session MCP server %q failed to start (%s); check the server command, arguments, and environment", name, status)
+	return pending, ""
 }
 
 // claudeSessionMCPTracker enforces no silent degradation for Claude
-// session-scoped MCP servers. claudeHandoff verifies them before the prompt is
-// sent, but Claude keeps running if one then disconnects. This tracker fails
-// the invocation if system/init reports a required server missing or not
-// connected, or if Claude finishes without confirming startup.
+// session-scoped MCP servers. Claude Code continues running even when an
+// --mcp-config server fails to start; this tracker inspects system/init and
+// immediately fails the invocation if any required session server is missing or
+// not connected, or if Claude finishes without confirming startup.
 type claudeSessionMCPTracker struct {
 	expected  []string
 	confirmed bool
@@ -1315,10 +1326,8 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	subtype, _ := record.Fields["subtype"].(string)
 	if eventType == claudeSystemEventType && subtype == "init" {
-		for _, name := range t.expected {
-			if failure := claudeSessionMCPFailure(name, record.Claude.MCPServers); failure != "" {
-				return []providerEvent{{Kind: eventFailure, Reason: failure}}
-			}
+		if _, failure := checkClaudeSessionMCP(t.expected, record.Claude.MCPServers, false); failure != "" {
+			return []providerEvent{{Kind: eventFailure, Reason: failure}}
 		}
 		t.confirmed = true
 		return events

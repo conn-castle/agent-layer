@@ -43,9 +43,9 @@ type claudeToolUseBlock struct {
 }
 
 type claudeMCPServerStatus struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Error  string `json:"error"` // absent from system/init
+	Name   string
+	Status string
+	Error  string // only present in mcp_status replies
 }
 
 // claudePermissionDenial is one entry of a terminal result's permission_denials.
