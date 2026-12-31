@@ -251,21 +251,39 @@ func TestContinueExplainsInterruptedReservedStart(t *testing.T) {
 	requireDispatchExitCode(t, Continue(opts), ExitContinuationAcceptanceUnknown)
 	requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &unconfigured.Name}), ExitContinuationAcceptanceUnknown)
 
-	// Pre-upgrade bare "pending" mappings (no origin or settings saved) also fail closed.
-	for _, sandbox := range []string{"", SandboxIsolated} {
+	// Pre-upgrade bare "pending" mappings (no origin or settings saved) also fail
+	// closed, including when a pre-upgrade `reserve --continue` saved MaxDepth.
+	for _, tc := range []struct {
+		sandbox  string
+		reserved bool
+	}{
+		{sandbox: ""},
+		{sandbox: SandboxIsolated},
+		{sandbox: "", reserved: true},
+	} {
 		legacyRun, err := newDispatchRun(root, AgentClaude, supportedProviderVersions[AgentClaude], dispatchModeFresh)
 		mustNoErr(t, err)
 		legacy, err := reserveSession(root, legacyRun, testDispatchSessionRetention)
 		mustNoErr(t, err)
-		legacyRun.Record.Sandbox = sandbox
+		legacyRun.Record.Sandbox = tc.sandbox
 		legacyRun.Record.PromptDelivery = promptNotDelivered
 		settleRecord(&legacyRun.Record, dispatchStateFailed, recoveryRetrySafe)
 		mustNoErr(t, writeRunRecord(legacyRun.Dir, &legacyRun.Record))
 		legacy.State, legacy.ActiveRunID = sessionStatePending, ""
-		mustNoErr(t, persistSession(root, legacy))
 		cont := testContinueOpts(root, legacy.Name, "Follow-up", refuseWorkerLaunch(t, "legacy bare mapping continued"))
+		if tc.reserved {
+			legacyRes, err := newReservedContinuationRun(root, legacy, legacyRun.Record.ID, dispatchModeFresh, time.Now().UTC().Add(time.Hour))
+			mustNoErr(t, err)
+			legacy.MaxDepth = 2
+			legacy.ContinuationReservationID = legacyRes.Record.ID
+			cont.Handle = ""
+			cont.Reservation = &legacyRes.Record.ID
+		}
+		mustNoErr(t, persistSession(root, legacy))
 		requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)
-		requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &legacy.Name}), ExitContinuationAcceptanceUnknown)
+		if !tc.reserved {
+			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &legacy.Name}), ExitContinuationAcceptanceUnknown)
+		}
 	}
 }
 

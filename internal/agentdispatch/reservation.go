@@ -450,7 +450,10 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 
 // sessionStartUnconfigured reports whether a conversation mapping never
 // persisted its start settings, covering both new unconfigured mappings and
-// pre-fix bare pending mappings left by a failed or interrupted Start.
+// pre-fix bare pending mappings left by a failed or interrupted Start. Every
+// configured direct Start records OriginWorkspaceRoot alongside its sandbox
+// and isolated home, whereas a pre-fix bare mapping does not (even if a later
+// `reserve --continue` tightened MaxDepth).
 func sessionStartUnconfigured(session Session, current RunRecord) bool {
 	if session.State == sessionStateUnconfigured {
 		return true
@@ -458,20 +461,9 @@ func sessionStartUnconfigured(session Session, current RunRecord) bool {
 	if session.State != sessionStatePending || session.ProviderSessionID != "" || current.PreviousRunID != "" || current.LaunchDigest != "" {
 		return false
 	}
-	if current.Sandbox != session.Sandbox || current.IsolatedHomeID != session.IsolatedHomeID {
-		return true
-	}
-	return session.OriginWorkspaceRoot == "" &&
-		session.OriginWorkDir == "" &&
-		session.Model == "" &&
-		session.ReasoningEffort == "" &&
-		!session.TargetPinned &&
-		session.MaxDepth == 0 &&
-		session.SessionSkills == nil &&
-		session.SessionMCPID == "" &&
-		session.SessionMCPDigest == "" &&
-		session.Sandbox == "" &&
-		session.IsolatedHomeID == ""
+	return session.OriginWorkspaceRoot == "" ||
+		current.Sandbox != session.Sandbox ||
+		current.IsolatedHomeID != session.IsolatedHomeID
 }
 
 // A missing reservation record can be cleared. Malformed IDs and unreadable
