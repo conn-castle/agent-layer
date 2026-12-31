@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,13 +15,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/conn-castle/agent-layer/internal/agentoptions"
-	"github.com/conn-castle/agent-layer/internal/alenv"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/doctor"
 	"github.com/conn-castle/agent-layer/internal/messages"
 	"github.com/conn-castle/agent-layer/internal/projection"
 	"github.com/conn-castle/agent-layer/internal/update"
+	"github.com/conn-castle/agent-layer/internal/versiondispatch"
 	"github.com/conn-castle/agent-layer/internal/warnings"
 )
 
@@ -579,10 +580,10 @@ func formatMCPDiscoveryEvent(event warnings.MCPDiscoveryEvent) string {
 
 func checkDoctorUpdate(ctx context.Context) doctor.Result {
 	updateResult := doctor.Result{CheckName: messages.DoctorCheckNameUpdate}
-	if alenv.NoNetwork() {
+	if strings.TrimSpace(os.Getenv(versiondispatch.EnvNoNetwork)) != "" {
 		updateResult.Status = doctor.StatusWarn
-		updateResult.Message = fmt.Sprintf(messages.DoctorUpdateSkippedFmt, alenv.EnvNoNetwork)
-		updateResult.Recommendation = fmt.Sprintf(messages.DoctorUpdateSkippedRecommendFmt, alenv.EnvNoNetwork)
+		updateResult.Message = fmt.Sprintf(messages.DoctorUpdateSkippedFmt, versiondispatch.EnvNoNetwork)
+		updateResult.Recommendation = fmt.Sprintf(messages.DoctorUpdateSkippedRecommendFmt, versiondispatch.EnvNoNetwork)
 	} else {
 		result, err := checkForUpdate(ctx, Version)
 		switch {

@@ -329,7 +329,7 @@ func detectHomebrewInstallation(ctx context.Context, executable string) (*homebr
 		}
 		return nil, nil
 	}
-	if alenv.PathWithin(resolved, executable) && filepath.Clean(executable) != filepath.Clean(resolved) {
+	if alenv.PathWithin(resolved, filepath.Dir(executable)) {
 		return &homebrewInstallation{brew: brew, formulaPrefix: prefix}, nil
 	}
 	if managed {
@@ -375,14 +375,11 @@ func homebrewExecutableFor(executable string) (brew string, managed bool) {
 
 	cellar := strings.TrimSpace(os.Getenv("HOMEBREW_CELLAR"))
 	prefix := strings.TrimSpace(os.Getenv("HOMEBREW_PREFIX"))
-	if cellar != "" {
-		formulaDir := filepath.Join(cellar, agentLayerFormulaName)
-		if alenv.PathWithin(formulaDir, executable) && filepath.Clean(executable) != filepath.Clean(formulaDir) {
-			if prefix == "" {
-				return "", true
-			}
-			return filepath.Join(prefix, installedBinDir, homebrewBinaryName), true
+	if cellar != "" && alenv.PathWithin(filepath.Join(cellar, agentLayerFormulaName), filepath.Dir(executable)) {
+		if prefix == "" {
+			return "", true
 		}
+		return filepath.Join(prefix, installedBinDir, homebrewBinaryName), true
 	}
 	return "", false
 }

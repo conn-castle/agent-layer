@@ -31,7 +31,7 @@ const (
 	// EnvInstalledExecutable carries the installed al entry a generated release
 	// MCP launcher executed, or the entry a pinned re-exec was invoked through,
 	// so regeneration in that process records it again.
-	EnvInstalledExecutable = alenv.EnvInstalledExecutable
+	EnvInstalledExecutable = "AL_INSTALLED_EXECUTABLE"
 
 	// sourceCurrent and sourcePin label the origin of the resolved version.
 	sourceCurrent = "current"

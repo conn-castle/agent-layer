@@ -3,7 +3,10 @@ package projectpaths
 
 //go:generate go run -tags tools ../tools/projectlayout -root ../..
 
-import "github.com/conn-castle/agent-layer/internal/alenv"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Project-relative storage directories.
 const (
@@ -17,5 +20,7 @@ const (
 
 // Contains reports whether a path equals or descends from the specified directory.
 func Contains(dir, path string) bool {
-	return alenv.PathWithin(dir, path)
+	dir = filepath.Clean(dir)
+	path = filepath.Clean(path)
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }

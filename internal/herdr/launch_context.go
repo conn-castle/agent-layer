@@ -101,8 +101,8 @@ func CaptureLaunchForWorkspace(configRoot, workspaceRoot, runDir string, env []s
 		}
 		context.LaunchCWD = cwd
 	}
-	if values[alenv.EnvDevelopmentBypassVersionDispatch] != "" && filepath.IsAbs(values[alenv.EnvDevelopmentExecutable]) {
-		devExecutable, err := filepath.EvalSymlinks(values[alenv.EnvDevelopmentExecutable])
+	if values[EnvDevBypass] != "" && filepath.IsAbs(values[EnvDevExecutable]) {
+		devExecutable, err := filepath.EvalSymlinks(values[EnvDevExecutable])
 		if err != nil {
 			return fmt.Errorf("resolve HerdR development executable: %w", err)
 		}

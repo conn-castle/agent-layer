@@ -24,8 +24,6 @@ const (
 	EnvDevelopmentExecutable = "AL_DEV_EXECUTABLE"
 	// EnvDevelopmentSourceRoot scopes persistent source selection to one configuration root.
 	EnvDevelopmentSourceRoot = "AL_DEV_SOURCE_ROOT"
-	// EnvInstalledExecutable carries the installed al entry recorded by version-dispatch or generated launchers.
-	EnvInstalledExecutable = "AL_INSTALLED_EXECUTABLE"
 	// EnvDispatchActive tracks the current Agent Dispatch nesting depth inside dispatched children.
 	EnvDispatchActive = "AL_DISPATCH_ACTIVE"
 )
@@ -53,15 +51,12 @@ func CacheDirWith(getenv func(string) string, userCacheDir func() (string, error
 	return filepath.Join(base, "agent-layer"), nil
 }
 
-// PathWithin reports whether path equals dir or lies beneath it.
-// Both arguments are cleaned before comparison; empty inputs return false.
+// PathWithin reports whether path equals dir or lies beneath it. Empty inputs
+// return false.
 func PathWithin(dir, path string) bool {
 	if dir == "" || path == "" {
 		return false
 	}
-	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
-	if err != nil {
-		return false
-	}
-	return rel == "." || (!filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

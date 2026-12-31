@@ -1,31 +1,6 @@
 package alenv
 
-import (
-	"errors"
-	"path/filepath"
-	"testing"
-)
-
-func TestNoNetworkAndCacheDir(t *testing.T) {
-	t.Setenv(EnvNoNetwork, " ")
-	if NoNetwork() {
-		t.Fatal("whitespace-only AL_NO_NETWORK should be false")
-	}
-	t.Setenv(EnvNoNetwork, "1")
-	if !NoNetwork() {
-		t.Fatal("non-empty AL_NO_NETWORK should be true")
-	}
-	failCache := func() (string, error) { return "", errors.New("boom") }
-	if got, err := CacheDirWith(func(string) string { return " /custom " }, failCache); err != nil || got != "/custom" {
-		t.Fatalf("override = (%q, %v)", got, err)
-	}
-	if got, err := CacheDirWith(func(string) string { return "" }, func() (string, error) { return "/u/.cache", nil }); err != nil || got != filepath.Join("/u/.cache", "agent-layer") {
-		t.Fatalf("default = (%q, %v)", got, err)
-	}
-	if _, err := CacheDirWith(func(string) string { return "" }, failCache); err == nil {
-		t.Fatal("expected userCacheDir error")
-	}
-}
+import "testing"
 
 func TestPathWithin(t *testing.T) {
 	for _, tc := range []struct {

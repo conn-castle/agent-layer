@@ -23,11 +23,14 @@ import (
 	"github.com/conn-castle/agent-layer/internal/providerhome"
 )
 
-// Environment names supplied by HerdR.
+// Environment names supplied by HerdR or Agent Layer's development launcher.
 const (
 	EnvEnabled            = "HERDR_ENV"
 	EnvSocketPath         = "HERDR_SOCKET_PATH"
 	EnvPaneID             = "HERDR_PANE_ID"
+	EnvDispatch           = alenv.EnvDispatchActive
+	EnvDevExecutable      = alenv.EnvDevelopmentExecutable
+	EnvDevBypass          = alenv.EnvDevelopmentBypassVersionDispatch
 	envRecoveryGeneration = "AL_HERDR_RECOVERY_GENERATION"
 
 	providerClaude  = "claude"
@@ -109,7 +112,7 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 		}
 		return err
 	}
-	if env[alenv.EnvDispatchActive] != "" {
+	if env[EnvDispatch] != "" {
 		return nil
 	}
 	if root != "" && (provider == providerClaude || provider == providerCodex || provider == providerGrok) && (env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "") {
@@ -137,11 +140,11 @@ func HandleForRoot(provider, root string, in io.Reader, out, errOut io.Writer, e
 		}
 		// The launch record is the sole source for a recovery executable. In
 		// particular a release record must not inherit a caller's dev bypass.
-		delete(env, alenv.EnvDevelopmentBypassVersionDispatch)
-		delete(env, alenv.EnvDevelopmentExecutable)
+		delete(env, EnvDevBypass)
+		delete(env, EnvDevExecutable)
 		if launch.DevBypass {
-			env[alenv.EnvDevelopmentBypassVersionDispatch] = "1"
-			env[alenv.EnvDevelopmentExecutable] = launch.DevExecutable
+			env[EnvDevBypass] = "1"
+			env[EnvDevExecutable] = launch.DevExecutable
 		}
 	}
 	if env[EnvEnabled] != "1" || env[EnvSocketPath] == "" || env[EnvPaneID] == "" {
@@ -247,10 +250,10 @@ func handleCodexRooted(root string, spec providerSpec, in io.Reader, env map[str
 		seen[key] = true
 		candidateEnv := maps.Clone(env)
 		candidateEnv[EnvEnabled], candidateEnv[EnvSocketPath], candidateEnv[EnvPaneID] = "1", socketPath, launch.PaneID
-		delete(candidateEnv, alenv.EnvDevelopmentBypassVersionDispatch)
-		delete(candidateEnv, alenv.EnvDevelopmentExecutable)
+		delete(candidateEnv, EnvDevBypass)
+		delete(candidateEnv, EnvDevExecutable)
 		if launch.DevBypass {
-			candidateEnv[alenv.EnvDevelopmentBypassVersionDispatch], candidateEnv[alenv.EnvDevelopmentExecutable] = "1", launch.DevExecutable
+			candidateEnv[EnvDevBypass], candidateEnv[EnvDevExecutable] = "1", launch.DevExecutable
 		}
 		argv, err := resumeArgv(spec, id, candidateEnv)
 		if err == nil {
@@ -418,14 +421,14 @@ func text(payload map[string]any, keys ...string) string {
 func resumeArgv(spec providerSpec, id string, env map[string]string) ([]string, error) {
 	args := spec.resumeArgs(id)
 	argv := append([]string{"al"}, args...)
-	devExecutable := env[alenv.EnvDevelopmentExecutable]
-	if devExecutable == "" || env[alenv.EnvDevelopmentBypassVersionDispatch] == "" {
+	devExecutable := env[EnvDevExecutable]
+	if devExecutable == "" || env[EnvDevBypass] == "" {
 		return argv, nil
 	}
 	if !filepath.IsAbs(devExecutable) {
 		return nil, errors.New("AL_DEV_EXECUTABLE must be absolute for HerdR recovery")
 	}
-	argv = []string{commandEnv, alenv.EnvDevelopmentBypassVersionDispatch + "=1", alenv.EnvDevelopmentExecutable + "=" + devExecutable}
+	argv = []string{commandEnv, EnvDevBypass + "=1", EnvDevExecutable + "=" + devExecutable}
 	argv = append(argv, devExecutable)
 	return append(argv, args...), nil
 }
