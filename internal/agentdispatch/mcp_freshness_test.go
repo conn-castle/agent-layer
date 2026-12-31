@@ -113,7 +113,7 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 	freshnessWrite(t, pin, "v1.2.3\n")
 	tools := newMCPTestTools(root)
 	tools.version = "v1.2.3"
-	tools.start = selectRelease(root, tools.version)
+	tools.start = selectReleaseForRoots(root, root, tools.version)
 	session := newMCPTestSession(t, tools)
 	assertFresh := func(label string) {
 		t.Helper()
@@ -163,7 +163,7 @@ func TestMCPFreshnessReleaseSelection(t *testing.T) {
 	if err := os.Remove(pin); err != nil {
 		t.Fatal(err)
 	}
-	tools.start = selectRelease(root, tools.version)
+	tools.start = selectReleaseForRoots(root, root, tools.version)
 	assertFresh("unpinned")
 	freshnessWrite(t, pin, "1.2.3\n")
 	assertStaleProviderTools(t, session, "unknown")
@@ -367,10 +367,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
 			t.Fatalf("worker after global replacement: %+v", finished)
 		}
-		record, err := loadRunRecord(root, started.InvocationID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		record := mustLoadRun(t, root, started.InvocationID)
 		if record.AgentLayerBuild.SHA256 != hex.EncodeToString(sum[:]) {
 			t.Fatalf("worker did not run the pinned image: %+v", record.AgentLayerBuild)
 		}
@@ -517,10 +514,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 		if finished.State != dispatchStateCompleted {
 			t.Fatalf("worker failed: %+v", finished)
 		}
-		record, err := loadRunRecord(root, result.InvocationID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		record := mustLoadRun(t, root, result.InvocationID)
 		data, err := os.ReadFile(a) // #nosec G304 -- test-built admitted CLI image.
 		if err != nil {
 			t.Fatal(err)
@@ -552,10 +546,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 			if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: next.Handle})); finished.State != dispatchStateCompleted {
 				t.Fatalf("worker after rebuild: %+v", finished)
 			}
-			record, err := loadRunRecord(root, next.InvocationID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			record := mustLoadRun(t, root, next.InvocationID)
 			if record.AgentLayerBuild.SHA256 != hex.EncodeToString(hash[:]) {
 				t.Fatalf("worker used newer build: %+v", record.AgentLayerBuild)
 			}
@@ -652,10 +643,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-11
 				if finished := decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: started.Handle})); finished.State != dispatchStateCompleted {
 					t.Fatalf("restored %s source broke worker: %+v", kind, finished)
 				}
-				record, err := loadRunRecord(root, started.InvocationID)
-				if err != nil {
-					t.Fatal(err)
-				}
+				record := mustLoadRun(t, root, started.InvocationID)
 				if record.AgentLayerBuild.SHA256 != hex.EncodeToString(hash[:]) {
 					t.Fatalf("worker lost snapshot: %+v", record.AgentLayerBuild)
 				}

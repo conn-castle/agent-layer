@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1309,7 +1310,9 @@ esac
 	mustNoErr(t, err)
 	project, err := config.LoadProjectConfig(root)
 	mustNoErr(t, err)
-	img, cred, err := provisionIsolatedRun(root, rec.ID, AgentClaude, "dev", project, root, env, "")
+	img, err := provisionIsolatedImage(root, rec.ID, AgentClaude, "dev", env)
+	mustNoErr(t, err)
+	cred, err := selectIsolatedRunCredential(root, rec.ID, AgentClaude, project, root, env, "")
 	mustNoErr(t, err)
 	prepare := func(t *testing.T, rec RunRecord, mode, sid string) (*dispatchRun, providerCommand) {
 		t.Helper()
@@ -1426,9 +1429,9 @@ esac
 	var cliFork, mcpFork Result
 	var forkWG sync.WaitGroup
 	forkWG.Go(func() {
-		var out bytes.Buffer
-		mustNoErr(t, Fork(ForkOptions{Root: root, Handle: rec.Name, Sandbox: SandboxIsolated, FromInvocationID: &rec.ID, Prompt: "cli", Stdout: &out, Env: env, launchWorker: fakeWorkerLauncher(nil)}))
-		cliFork = decodeResultJSON(t, out.Bytes())
+		cliFork = mustDispatch[Result](t, func(w io.Writer) error {
+			return Fork(ForkOptions{Root: root, Handle: rec.Name, Sandbox: SandboxIsolated, FromInvocationID: &rec.ID, Prompt: "cli", Stdout: w, Env: env, launchWorker: fakeWorkerLauncher(nil)})
+		})
 	})
 	forkWG.Go(func() {
 		mcpFork = decodeToolResult(t, callMCPTool(t, mcpClient, ToolFork, forkInput{Handle: rec.Name, Prompt: "mcp"}))
@@ -1532,9 +1535,7 @@ esac
 	// Cancellation removes the running container and confirms termination.
 	cancel := func(t *testing.T, id string) Result {
 		t.Helper()
-		var out bytes.Buffer
-		mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: id, Stdout: &out, Env: env}))
-		res := decodeResultJSON(t, out.Bytes())
+		res := mustCancel(t, CancelRequest{Root: root, InvocationID: id, Env: env})
 		require.True(t, res.TerminationConfirmed)
 		require.NoFileExists(t, filepath.Join(stateDir, "cid-"+id+".run"))
 		return res
@@ -1912,7 +1913,7 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 
 			cmd, err := buildIsolatedProviderCommand(target, project, root, env, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, isolatedRun, isolatedimage.Image{ImageID: "img"}, providerauth.IsolatedCredential{RelativePath: ".sub/login.json"})
 			require.NoError(t, err)
-			require.Equal(t, tc.apiHost, cmd.Isolated.Proxy.AllowedHost())
+			require.Equal(t, tc.apiHost, reflect.ValueOf(cmd.Isolated.Proxy).Elem().FieldByName("allowedHost").String())
 			require.NotContains(t, strings.Join(cmd.Isolated.CreateArgs, " "), testKey)
 			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, alVar))
 			require.Empty(t, envValues(cmd.Isolated.HostMCPEnv, tc.nativeVar))

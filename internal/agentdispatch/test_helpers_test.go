@@ -1,19 +1,24 @@
 package agentdispatch
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/messages"
-	"github.com/conn-castle/agent-layer/internal/sync"
+	alsync "github.com/conn-castle/agent-layer/internal/sync"
 )
 
 const testDispatchSessionRetention = 30 * 24 * time.Hour
@@ -60,7 +65,7 @@ func executeFreshDispatch(req dispatchExecRequest) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareProjection(context.Background(), project, req.Root, req.Root, sync.PolicyForEnv(env), stderr); err != nil {
+	if err := prepareProjection(context.Background(), project, req.Root, req.Root, alsync.PolicyForEnv(env), stderr); err != nil {
 		return err
 	}
 	projectionRoot, err := prepareTargetProjection(project, req.Root, req.WorkDir, target)
@@ -136,7 +141,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err != nil {
 		return err
 	}
-	if err := prepareProjection(context.Background(), project, req.Root, req.Root, sync.PolicyForEnv(env), stderr); err != nil {
+	if err := prepareProjection(context.Background(), project, req.Root, req.Root, alsync.PolicyForEnv(env), stderr); err != nil {
 		return err
 	}
 	if _, err := prepareTargetProjection(project, req.Root, req.WorkDir, target); err != nil {
@@ -151,7 +156,7 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
 		return err
 	}
-	session, err = claimConversation(req.Root, session.Name, run.Record.ID)
+	session, err = claimConversationWithMaxDepth(req.Root, session.Name, run.Record.ID, "", 0, 0)
 	if err != nil {
 		return finishRejectedResume(run, err, writeRunRecord)
 	}
@@ -166,6 +171,202 @@ func executeContinueDispatch(req dispatchExecRequest, handle string) error {
 		Model: session.Model, Effort: session.ReasoningEffort, TargetPinned: session.TargetPinned,
 		NewCommand: req.NewCommand, VersionLookup: req.VersionLookup,
 	})
+}
+
+// buildProviderCommand builds a command without per-session overrides or a
+// separate workspace root.
+func buildProviderCommand(
+	target targetMeta,
+	project *config.ProjectConfig,
+	env []string,
+	prompt []byte,
+	model string,
+	effort string,
+	targetPinned bool,
+	mode string,
+	sessionID string,
+	run *dispatchRun,
+	diagnostics io.Writer,
+) (providerCommand, error) {
+	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, sessionOverrides{}, run, diagnostics)
+}
+
+// resolveWaitRun returns the current invocation of the conversation handle.
+func resolveWaitRun(root string, handle string) (RunRecord, error) {
+	session, err := loadSession(root, handle)
+	if err != nil {
+		return RunRecord{}, err
+	}
+	return currentSessionRun(root, session)
+}
+
+// mustDispatch runs one dispatch entry point against a private stdout and
+// decodes its JSON response.
+func mustDispatch[T any](t *testing.T, call func(stdout io.Writer) error) T {
+	t.Helper()
+	var stdout bytes.Buffer
+	mustNoErr(t, call(&stdout))
+	var response T
+	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+		t.Fatalf("decode dispatch response %q: %v", stdout.String(), err)
+	}
+	return response
+}
+
+func mustStart(t *testing.T, opts StartOptions) Result {
+	t.Helper()
+	return mustDispatch[Result](t, func(w io.Writer) error { opts.Stdout = w; return Start(opts) })
+}
+
+func mustContinue(t *testing.T, opts ContinueOptions) Result {
+	t.Helper()
+	return mustDispatch[Result](t, func(w io.Writer) error { opts.Stdout = w; return Continue(opts) })
+}
+
+func mustReserve(t *testing.T, opts ReserveOptions) Result {
+	t.Helper()
+	return mustDispatch[Result](t, func(w io.Writer) error { opts.Stdout = w; return Reserve(opts) })
+}
+
+func mustWait(t *testing.T, req WaitRequest) Result {
+	t.Helper()
+	return mustDispatch[Result](t, func(w io.Writer) error { req.Stdout = w; return Wait(req) })
+}
+
+func mustCancel(t *testing.T, req CancelRequest) Result {
+	t.Helper()
+	return mustDispatch[Result](t, func(w io.Writer) error { req.Stdout = w; return Cancel(req) })
+}
+
+func mustInspect(t *testing.T, req InspectRequest) inspectResult {
+	t.Helper()
+	return mustDispatch[inspectResult](t, func(w io.Writer) error { req.Stdout = w; return Inspect(req) })
+}
+
+func mustOutput(t *testing.T, req OutputRequest) outputResult {
+	t.Helper()
+	return mustDispatch[outputResult](t, func(w io.Writer) error { req.Stdout = w; return Output(req) })
+}
+
+func mustLoadRun(t *testing.T, root, runID string) RunRecord {
+	t.Helper()
+	record, err := loadRunRecord(root, runID)
+	if err != nil {
+		t.Fatalf("load run %s: %v", runID, err)
+	}
+	return record
+}
+
+func mustLoadSession(t *testing.T, root, name string) Session {
+	t.Helper()
+	session, err := loadSession(root, name)
+	if err != nil {
+		t.Fatalf("load session %s: %v", name, err)
+	}
+	return session
+}
+
+// gatedWorker stands in for a spawned worker: it reports the test process as
+// the worker and returns the read end of its authorization gate, which the
+// caller must close.
+func gatedWorker() (*os.File, launchedWorker, error) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		return nil, launchedWorker{}, err
+	}
+	return read, launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+}
+
+// drainedWorker is a gatedWorker whose authorization is consumed and discarded.
+func drainedWorker() (launchedWorker, error) {
+	read, worker, err := gatedWorker()
+	if err != nil {
+		return worker, err
+	}
+	go func() {
+		defer func() { _ = read.Close() }()
+		var token [1]byte
+		_, _ = read.Read(token[:])
+	}()
+	return worker, nil
+}
+
+// refuseWorkerLaunch fails the test with reason if a worker is launched.
+func refuseWorkerLaunch(t *testing.T, reason string) workerLauncher {
+	return func(string, string, string) (launchedWorker, error) {
+		t.Fatal(reason)
+		return launchedWorker{}, nil
+	}
+}
+
+// runUnprovenTermination runs command and, once observed reports true for its
+// run record, requests termination against a mismatched process start identity.
+// That deterministically enters abandonUnproven while the provider's pipes are
+// open. A nil observed leaves requesting termination to the runner. It requires
+// the resulting error to report the unproven group without any noise from the
+// forced pipe closure, and reaps the provider when the test ends.
+func runUnprovenTermination(t *testing.T, command providerCommand, prompt []byte, run *dispatchRun, root string, observed func(RunRecord) bool) error {
+	t.Helper()
+	var pid int
+	var timedOut atomic.Bool
+	var trigger sync.WaitGroup
+	stopTrigger := make(chan struct{})
+	t.Cleanup(func() {
+		close(stopTrigger)
+		trigger.Wait()
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			var status syscall.WaitStatus
+			_, _ = syscall.Wait4(pid, &status, 0, nil)
+		}
+	})
+	_, err := executeProviderWithTermination(command, prompt, run, root, nil, func(string) error { return nil },
+		func(_ *exec.Cmd, record RunRecord, _ time.Duration) (*providerTermination, error) {
+			pid = record.PID
+			group := ownedProviderProcessGroup{pid: record.PID, pgid: record.ProcessGroupID, start: record.ProcessStartIdentity + "-unproven"}
+			termination := &providerTermination{group: group, grace: 50 * time.Millisecond, done: make(chan struct{})}
+			if observed == nil {
+				return termination, nil
+			}
+			trigger.Go(func() {
+				deadline := time.Now().Add(5 * time.Second)
+				for !observed(record) {
+					if !time.Now().Before(deadline) {
+						timedOut.Store(true)
+						break
+					}
+					select {
+					case <-stopTrigger:
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				termination.request()
+			})
+			return termination, nil
+		},
+	)
+	trigger.Wait()
+	if timedOut.Load() {
+		t.Fatalf("timed out waiting for provider output before requesting termination: %v", err)
+	}
+	requireDispatchExitCode(t, err, ExitTargetFailure)
+	var unproven *unprovenProviderTerminationError
+	if !errors.As(err, &unproven) || !errors.Is(err, errProviderGroupIdentityMismatch) {
+		t.Fatalf("expected unproven termination caused by %v, got %T: %v", errProviderGroupIdentityMismatch, err, err)
+	}
+	for _, forbidden := range []string{"file already closed", "capture provider stderr", "capture dispatch provider diagnostics", "capture dispatch provider output"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Fatalf("forced pipe close leaked spurious error %q in: %v", forbidden, err)
+		}
+	}
+	return err
+}
+
+// fileContains reports whether the test-owned file at path currently holds want.
+func fileContains(path, want string) bool {
+	data, _ := os.ReadFile(path) // #nosec G304 -- test-owned run directory.
+	return strings.Contains(string(data), want)
 }
 
 func requireDispatchExitCode(t *testing.T, err error, code int) {
@@ -244,10 +445,7 @@ func waitForRunState(t *testing.T, root string, runID string, state string, time
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
-		record, err := loadRunRecord(root, runID)
-		if err != nil {
-			t.Fatalf("load run %s while waiting for %s: %v", runID, state, err)
-		}
+		record := mustLoadRun(t, root, runID)
 		if record.State == state {
 			return
 		}

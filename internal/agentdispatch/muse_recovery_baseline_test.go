@@ -316,9 +316,7 @@ func TestExecuteProviderMuseBaselineRefusalKeepsExitCode(t *testing.T) {
 				t.Fatal(err)
 			}
 			test.refuse(&run.Record)
-			if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 			command := testMuseCommand(path)
 			command.Args, command.RunMode = []string{execSubcommand}, dispatchModeResume
 			_, err = executeProvider(command, nil, run, root, nil, func(string) error { return nil })
@@ -372,9 +370,7 @@ func TestDispatchLaunchRefused(t *testing.T) {
 		t.Fatalf("pending run refused: %v", err)
 	}
 	run.Record.LaunchFenced = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := dispatchLaunchRefused(root, run.Record.ID); err == nil || err.Error() != startFencedProviderError(run.Record, nil).Error() {
 		t.Fatalf("fenced run error = %v", err)
 	}

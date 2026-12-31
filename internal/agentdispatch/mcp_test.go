@@ -54,7 +54,7 @@ func newMCPTestTools(root string, env ...string) *dispatchToolServer {
 		env:         env,
 		waitTimeout: 200 * time.Millisecond,
 		toolTimeout: 30 * time.Second,
-		start:       selectRelease(root, "dev"),
+		start:       selectReleaseForRoots(root, root, "dev"),
 	}
 }
 
@@ -367,10 +367,7 @@ func TestMCPWaitReportsRunningWithoutTouchingTheDispatch(t *testing.T) {
 	if result.Handle != dispatchSession.Name || result.State != dispatchStateRunning {
 		t.Fatalf("dispatch_wait result = %#v, want running handle %q", result, dispatchSession.Name)
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateRunning {
 		t.Fatalf("invocation state = %q, want running", current.State)
 	}
@@ -389,9 +386,7 @@ func TestMCPWaitReturnsTheDurableCompletedResult(t *testing.T) {
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if err := releaseConversation(root, run.Record); err != nil {
 		t.Fatal(err)
 	}
@@ -516,9 +511,7 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	run, dispatchSession := newWaitTestRun(t, root)
 	dispatchSession.ProviderSessionID = runtimeSessionID
 	dispatchSession.State = sessionStateDurable
-	if err := persistSession(root, dispatchSession); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, dispatchSession))
 	if err := os.WriteFile(run.Record.AnswerPath, []byte("first"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -526,9 +519,7 @@ func TestMCPContinueStartsTheNextInvocation(t *testing.T) {
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	if _, err := persistConfirmedTermination(run.Dir, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -642,10 +633,7 @@ func TestMCPRequestCancellationLeavesTheDispatchRunning(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled dispatch_wait did not return")
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateRunning {
 		t.Fatalf("invocation state = %q after MCP request cancellation, want running", current.State)
 	}
@@ -662,10 +650,7 @@ func TestMCPCancelTerminatesTheDispatch(t *testing.T) {
 	if result.State != dispatchStateCancelled || result.Handle != dispatchSession.Name {
 		t.Fatalf("dispatch_cancel result = %#v, want cancelled", result)
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateCancelled {
 		t.Fatalf("invocation state = %q, want cancelled", current.State)
 	}
@@ -680,18 +665,13 @@ func TestMCPCancelRefusesCompletedWork(t *testing.T) {
 	run.Record.State = dispatchStateCompleted
 	run.Record.RecoveryState = recoveryResumeRequired
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session := newMCPTestSession(t, newMCPTestTools(root))
 	result := callMCPTool(t, session, ToolCancel, selectorInput{Handle: dispatchSession.Name})
 	if !result.IsError {
 		t.Fatalf("expected cancelling completed work to fail, got %#v", result.StructuredContent)
 	}
-	current, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateCompleted {
 		t.Fatalf("invocation state = %q, want completed", current.State)
 	}
@@ -806,7 +786,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 			}
 			return "", errors.New("missing")
 		},
-		VersionLookup: func(_, agent string) (string, error) { return supportedProviderVersions[agent], nil },
+		VersionLookup: supportedVersionsLookup,
 	})
 	if err != nil {
 		t.Fatalf("BuildOptions: %v", err)
@@ -838,26 +818,8 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	singleTargetEnv := []string{
 		config.EnvBenchmarkDispatchTargets + `=[{"agent":"codex","model":"gpt-locked","reasoning_effort":"high"}]`,
 	}
-	var resBuf bytes.Buffer
-	if err := Reserve(ReserveOptions{Root: root, Stdout: &resBuf, Env: []string{}}); err != nil {
-		t.Fatalf("Reserve: %v", err)
-	}
-	var reserved Result
-	if err := json.Unmarshal(resBuf.Bytes(), &reserved); err != nil {
-		t.Fatal(err)
-	}
-	launcher := func(string, string, string) (launchedWorker, error) {
-		r, w, err := os.Pipe()
-		if err != nil {
-			return launchedWorker{}, err
-		}
-		go func() {
-			defer func() { _ = r.Close() }()
-			var b [1]byte
-			_, _ = r.Read(b[:])
-		}()
-		return launchedWorker{gate: w, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
-	}
+	reserved := mustReserve(t, ReserveOptions{Root: root, Env: []string{}})
+	launcher := fakeWorkerLauncher(nil)
 	// Disallowed target under benchmark policy fails immediately before opening PromptFile.
 	err = Start(StartOptions{
 		Root: root, WorkDir: root, Agent: "claude", PromptFile: filepath.Join(root, "does-not-exist.txt"),
@@ -872,7 +834,7 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	err = Start(StartOptions{
 		Root: root, WorkDir: root, Agent: "CODEX", Model: "other", Prompt: "hi",
 		Reservation: &reserved.Handle, Env: singleTargetEnv, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
 	})
 	requireDispatchExitCode(t, err, ExitUsage)
@@ -882,16 +844,13 @@ func TestBenchmarkPolicyEnforcedInBuildOptionsAndStart(t *testing.T) {
 	err = Start(StartOptions{
 		Root: root, WorkDir: root, Agent: "CODEX", Prompt: "hi",
 		Reservation: &reserved.Handle, Stdout: &startBuf, Env: singleTargetEnv, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
 	})
 	if err != nil {
 		t.Fatalf("Start reservation under policy: %v", err)
 	}
-	session, err := loadSession(root, reserved.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := mustLoadSession(t, root, reserved.Handle)
 	if session.Model != "gpt-locked" || session.ReasoningEffort != "high" {
 		t.Fatalf("injected reservation defaults = %q/%q, want gpt-locked/high", session.Model, session.ReasoningEffort)
 	}
@@ -982,10 +941,7 @@ func TestMCPHardGuardReleasesAWedgedHandler(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 30*time.Second {
 		t.Fatalf("hard guard took %s to release the caller", elapsed)
 	}
-	current, loadErr := loadRunRecord(root, run.Record.ID)
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
+	current := mustLoadRun(t, root, run.Record.ID)
 	if current.State != dispatchStateRunning {
 		t.Fatalf("invocation state = %q after the hard guard fired, want running", current.State)
 	}
@@ -1036,8 +992,6 @@ func newRunningMCPTestRun(t *testing.T, root string) (*dispatchRun, Session) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	return run, session
 }

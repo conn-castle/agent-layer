@@ -31,17 +31,13 @@ func TestRejectedResumeExposesTerminalPublicationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	active.Record.Name = "short-bright-transistor"
-	if err := writeRunRecord(active.Dir, &active.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(active.Dir, &active.Record))
 	session := Session{
 		Name: active.Record.Name, Agent: AgentCodex, State: sessionStateDurable,
 		ProviderSessionID: runtimeSessionID, RunID: active.Record.ID,
 		ActiveRunID: active.Record.ID, ActiveClaimKnown: true,
 	}
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 
 	attempted, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeResume)
 	if err != nil {
@@ -49,10 +45,8 @@ func TestRejectedResumeExposesTerminalPublicationFailure(t *testing.T) {
 	}
 	attempted.Record.Name = session.Name
 	attempted.Record.PreviousRunID = active.Record.ID
-	if err := writeRunRecord(attempted.Dir, &attempted.Record); err != nil {
-		t.Fatal(err)
-	}
-	_, claimErr := claimConversation(root, session.Name, attempted.Record.ID)
+	mustNoErr(t, writeRunRecord(attempted.Dir, &attempted.Record))
+	_, claimErr := claimConversationWithMaxDepth(root, session.Name, attempted.Record.ID, "", 0, 0)
 	if claimErr == nil {
 		t.Fatal("claim against an active run unexpectedly succeeded")
 	}
@@ -64,17 +58,11 @@ func TestRejectedResumeExposesTerminalPublicationFailure(t *testing.T) {
 	if !errors.Is(err, publicationErr) || strings.Count(err.Error(), "already active in run "+active.Record.ID) != 1 || strings.Count(err.Error(), publicationErr.Error()) != 1 {
 		t.Fatalf("rejected resume error = %v, want claim rejection and publication failure", err)
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if !reflect.DeepEqual(retained, session) {
 		t.Fatalf("publication failure mutated active mapping: before = %#v, after = %#v", session, retained)
 	}
-	durable, err := loadRunRecord(root, attempted.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	durable := mustLoadRun(t, root, attempted.Record.ID)
 	if durable.State != dispatchStatePending {
 		t.Fatalf("failed terminal publication changed attempted record: %#v", durable)
 	}
@@ -87,17 +75,12 @@ func TestRejectedResumePublishesConfirmedPrelaunchTermination(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempted.Record.Name = "short-bright-transistor"
-	if err := writeRunRecord(attempted.Dir, &attempted.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(attempted.Dir, &attempted.Record))
 	claimErr := exitError(ExitUnavailable, "conversation is already active")
 	if err := finishRejectedResume(attempted, claimErr, writeRunRecord); err != claimErr {
 		t.Fatalf("finishRejectedResume error = %v, want claim rejection", err)
 	}
-	durable, err := loadRunRecord(root, attempted.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	durable := mustLoadRun(t, root, attempted.Record.ID)
 	if durable.State != dispatchStateFailed || !durable.LaunchFenced || !durable.TerminationConfirmed || durable.TerminationProof != terminationProofPrelaunchNoIntent {
 		t.Fatalf("rejected resume termination evidence = %#v", durable)
 	}
@@ -116,17 +99,11 @@ func TestExecuteDispatchPreservesFailedFreshRunForRecoveryHistory(t *testing.T) 
 	project := &config.ProjectConfig{Root: root, Config: dispatchTestConfig(AgentCodex)}
 	err = finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: "fresh"}, exitError(ExitTargetFailure, "failed"))
 	requireDispatchExitCode(t, err, ExitTargetFailure)
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatalf("failed fresh run lost its history mapping: %v", err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.ActiveRunID != "" || retained.RunID != run.Record.ID {
 		t.Fatalf("failed fresh mapping = %#v", retained)
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatalf("load failed record: %v", err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.State != dispatchStateFailed || record.RecoveryState != recoveryAcceptanceUnknown || record.TerminalReason != "failed" {
 		t.Fatalf("failed record = %#v", record)
 	}
@@ -144,33 +121,23 @@ func TestUnprovenProviderTerminationRetainsRunAndActiveClaim(t *testing.T) {
 	}
 	run.Record.State = dispatchStateRunning
 	run.Record.RecoveryState = recoveryAcceptanceUnknown
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	cause := &unprovenProviderTerminationError{err: exitError(ExitTargetFailure, "provider process group death was not proven")}
 	// Simulate ownership captured by Start but not yet published, including
 	// a stale revision from a concurrent running-state update.
 	current := run.Record
-	if err := writeRunRecord(run.Dir, &current); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &current))
 	run.Record.PID = os.Getpid()
 	run.Record.ProcessGroupID = os.Getpid()
 	run.Record.ProcessStartIdentity = processStartIdentity(os.Getpid())
 	if err := finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session, Mode: dispatchModeFresh}, cause); !errors.Is(err, cause) {
 		t.Fatalf("finishDispatchFailure error = %v, want unproven termination failure", err)
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.ActiveRunID != run.Record.ID {
 		t.Fatalf("unproven termination released active claim: %#v", retained)
 	}
-	durable, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	durable := mustLoadRun(t, root, run.Record.ID)
 	if durable.State != dispatchStateFailed || durable.TerminationConfirmed || durable.TerminalReason == "" {
 		t.Fatalf("unproven termination evidence = %#v", durable)
 	}
@@ -209,10 +176,7 @@ func TestFailureFinalizationRetainsClaimWhenTerminalWriteFails(t *testing.T) {
 	if !strings.HasPrefix(failure.Error(), "provider failed; ") || !strings.Contains(failure.Error(), "changed concurrently") {
 		t.Fatalf("failed terminal write hid a failure: %v", failure)
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.ActiveRunID != run.Record.ID {
 		t.Fatalf("unconfirmed failed write released the claim: %#v", retained)
 	}
@@ -255,10 +219,7 @@ func TestFailedRunRecordPublicationPreservesCallerRevisionForFailureFinalization
 	if err != nil {
 		t.Fatalf("reserve session: %v", err)
 	}
-	durableBefore, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatalf("load durable record before injected failure: %v", err)
-	}
+	durableBefore := mustLoadRun(t, root, run.Record.ID)
 
 	run.Record.State = dispatchStateStarting
 	publicationErr := errors.New("injected run-record publication failure")
@@ -271,10 +232,7 @@ func TestFailedRunRecordPublicationPreservesCallerRevisionForFailureFinalization
 	if run.Record.Revision != durableBefore.Revision || !run.Record.UpdatedAt.Equal(durableBefore.UpdatedAt) {
 		t.Fatalf("failed publication advanced caller state: caller revision/time = %d/%s, durable = %d/%s", run.Record.Revision, run.Record.UpdatedAt, durableBefore.Revision, durableBefore.UpdatedAt)
 	}
-	durableAfter, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatalf("load durable record after injected failure: %v", err)
-	}
+	durableAfter := mustLoadRun(t, root, run.Record.ID)
 	if durableAfter.Revision != run.Record.Revision || !durableAfter.UpdatedAt.Equal(run.Record.UpdatedAt) {
 		t.Fatalf("caller and durable state diverged after failed publication: caller = %#v, durable = %#v", run.Record, durableAfter)
 	}
@@ -283,10 +241,7 @@ func TestFailedRunRecordPublicationPreservesCallerRevisionForFailureFinalization
 	cause := exitError(ExitTargetFailure, "provider failed after publication error")
 	err = finishDispatchFailure(dispatchExecution{Root: root, Project: project, Run: run, Session: session, Mode: dispatchModeFresh}, cause)
 	requireDispatchExitCode(t, err, ExitTargetFailure)
-	terminal, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatalf("load terminal record: %v", err)
-	}
+	terminal := mustLoadRun(t, root, run.Record.ID)
 	if terminal.State != dispatchStateFailed || terminal.CompletedAt == nil || terminal.TerminalReason != cause.Error() {
 		t.Fatalf("failure finalization did not persist canonical terminal history: %#v", terminal)
 	}
@@ -311,17 +266,11 @@ func TestPreLaunchCancellationAllowsSafeReplacementWithoutProcessIdentity(t *tes
 	if err := Cancel(CancelRequest{Root: root, ID: run.Record.ID}); err != nil {
 		t.Fatalf("Cancel pending run: %v", err)
 	}
-	claimed, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	claimed := mustLoadSession(t, root, session.Name)
 	if claimed.ActiveRunID != "" {
 		t.Fatalf("fenced pre-launch cancellation kept the claim: %#v", claimed)
 	}
-	cancelled, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cancelled := mustLoadRun(t, root, run.Record.ID)
 	if !cancelled.TerminationConfirmed || !cancelled.LaunchFenced {
 		t.Fatalf("pre-launch cancellation without launch intent was not confirmed: %#v", cancelled)
 	}
@@ -329,7 +278,7 @@ func TestPreLaunchCancellationAllowsSafeReplacementWithoutProcessIdentity(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	replaced, err := claimConversation(root, session.Name, replacement.Record.ID)
+	replaced, err := claimConversationWithMaxDepth(root, session.Name, replacement.Record.ID, "", 0, 0)
 	if err != nil {
 		t.Fatalf("replace never-launched cancelled claim: %v", err)
 	}
@@ -351,10 +300,7 @@ func TestPreLaunchCancellationAllowsSafeReplacementWithoutProcessIdentity(t *tes
 	if launches.Load() != 0 {
 		t.Fatalf("provider launches after pre-launch cancellation = %d, want 0", launches.Load())
 	}
-	finalized, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	finalized := mustLoadSession(t, root, session.Name)
 	if finalized.ActiveRunID != replacement.Record.ID || finalized.RunID != replacement.Record.ID {
 		t.Fatalf("old owner finalization released replacement claim: %#v", finalized)
 	}
@@ -380,17 +326,11 @@ func TestNeverLaunchedCancelledClaimRecoveryOperations(t *testing.T) {
 
 	t.Run("orphan reconciliation releases stale claim", func(t *testing.T) {
 		root, run, session := setup(t)
-		record, err := loadRunRecord(root, run.Record.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		record := mustLoadRun(t, root, run.Record.ID)
 		if _, err := tryReconcileOrphan(root, record); err != nil {
 			t.Fatalf("reconcile cancelled run: %v", err)
 		}
-		reconciled, err := loadSession(root, session.Name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		reconciled := mustLoadSession(t, root, session.Name)
 		if reconciled.ActiveRunID != "" {
 			t.Fatalf("reconciliation retained never-launched claim: %#v", reconciled)
 		}
@@ -434,17 +374,11 @@ func TestCancellationRevisionRaceIsFinalizedByOwningExecution(t *testing.T) {
 	if launches.Load() != 0 {
 		t.Fatalf("provider launches after cancellation revision race = %d, want 0", launches.Load())
 	}
-	finalized, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	finalized := mustLoadSession(t, root, session.Name)
 	if finalized.ActiveRunID != "" {
 		t.Fatalf("cancellation revision race left the owner claim stuck: %#v", finalized)
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.State != dispatchStateCancelled {
 		t.Fatalf("cancellation revision race lost terminal evidence: %#v", record)
 	}
@@ -468,33 +402,23 @@ func TestClaimReplacementBlockedByCompatibilityOwnerWithUnprovableOwnership(t *t
 	run.Record.RecoveryState = recoveryAcceptanceUnknown
 	run.Record.PID = os.Getpid()
 	run.Record.ProcessStartIdentity = ""
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	// Compatibility mappings created before explicit active claims use RunID
 	// as their only owner reference.
 	session.ActiveRunID = ""
 	session.ActiveClaimKnown = false
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
-	beforeClaim, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
+	beforeClaim := mustLoadSession(t, root, session.Name)
 	replacement, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeResume)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimConversation(root, session.Name, replacement.Record.ID); err == nil {
+	if _, err := claimConversationWithMaxDepth(root, session.Name, replacement.Record.ID, "", 0, 0); err == nil {
 		t.Fatal("replacement bypassed compatibility owner evidence")
 	} else {
 		requireDispatchExitCode(t, err, ExitUnavailable)
 	}
-	afterClaim, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	afterClaim := mustLoadSession(t, root, session.Name)
 	if !reflect.DeepEqual(afterClaim, beforeClaim) {
 		t.Fatalf("blocked compatibility claim mutated mapping: before = %#v, after = %#v", beforeClaim, afterClaim)
 	}
@@ -516,10 +440,7 @@ func TestPreStartFailureDowngradesUnstartedDurableMapping(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("rejected run announced a session: %q", stderr.String())
 	}
-	retained, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatalf("pre-start failure lost its history mapping: %v", err)
-	}
+	retained := mustLoadSession(t, root, session.Name)
 	if retained.State == sessionStateDurable || retained.ProviderSessionID != "" {
 		t.Fatalf("mapping still advertises an uncreated provider session: %#v", retained)
 	}
@@ -547,9 +468,7 @@ func TestResumeFailureWithUnclearedLaunchIntentIsNotRetrySafe(t *testing.T) {
 	run.Record.State = dispatchStateStarting
 	run.Record.ProviderSessionID = "inherited-provider-id"
 	run.Record.ProviderLaunchIntent = true
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	// This is the evidence and error shape left when cmd.Start and persisting
 	// clearance of its launch intent both fail.
 	cause := errors.Join(

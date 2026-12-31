@@ -78,9 +78,7 @@ func TestRunEvidencePersistsTerminalMetadataOnlyChange(t *testing.T) {
 	now := time.Now().UTC()
 	run.Record.State = dispatchStateFailed
 	run.Record.CompletedAt = &now
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	updated, err := updateRunEvidence(run.Dir, func(record *RunRecord) error {
 		record.RecoveryState = recoveryAcceptanceUnknown
 		record.TerminalReason = "provider termination was not proven"
@@ -90,10 +88,7 @@ func TestRunEvidencePersistsTerminalMetadataOnlyChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	durable, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	durable := mustLoadRun(t, root, run.Record.ID)
 	if durable.Revision != updated.Revision || durable.RecoveryState != recoveryAcceptanceUnknown || durable.TerminalReason != "provider termination was not proven" || durable.TerminalExitCode != ExitTargetFailure {
 		t.Fatalf("terminal metadata was not persisted: %#v", durable)
 	}
@@ -187,10 +182,7 @@ func TestGrokSessionRoundTripsThroughStateStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reserve session: %v", err)
 	}
-	loaded, err := loadSession(root, session.Name)
-	if err != nil {
-		t.Fatalf("load session: %v", err)
-	}
+	loaded := mustLoadSession(t, root, session.Name)
 	if loaded.Agent != AgentGrok || loaded.Name != session.Name {
 		t.Fatalf("loaded session = %#v", loaded)
 	}
@@ -254,9 +246,7 @@ func TestDispatchSessionRetentionPrunesOnlyExpiredInactiveMappings(t *testing.T)
 	cancelledRunID := "22222222-2222-4222-8222-222222222222"
 	cancelled := Session{Name: "short-curved-diode", Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: old, LastUsedAt: old, RunID: cancelledRunID}
 	for _, session := range []Session{expired, current, active, cancelled} {
-		if err := persistSession(root, session); err != nil {
-			t.Fatalf("persist %s: %v", session.Name, err)
-		}
+		mustNoErr(t, persistSession(root, session))
 	}
 	runDir := filepath.Join(dispatchRunPath(root), runtimeSessionID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
@@ -315,9 +305,7 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 			}
 			name := nameSizes[0] + "-" + shape + "-" + electrical
 			names = append(names, name)
-			if err := persistSession(root, Session{Name: name, Agent: AgentCodex, State: sessionStateDurable, ProviderSessionID: runtimeSessionID, CreatedAt: old, LastUsedAt: old}); err != nil {
-				t.Fatalf("persist %s: %v", name, err)
-			}
+			mustNoErr(t, persistSession(root, Session{Name: name, Agent: AgentCodex, State: sessionStateDurable, ProviderSessionID: runtimeSessionID, CreatedAt: old, LastUsedAt: old}))
 		}
 	}
 
@@ -414,9 +402,7 @@ func TestReservationsNeverExposePartialMappingsToRetention(t *testing.T) {
 func TestCreateExclusiveSessionKeepsExistingMapping(t *testing.T) {
 	root := t.TempDir()
 	existing := Session{Name: "tiny-round-capacitor", Agent: AgentClaude, State: sessionStateDurable, ProviderSessionID: runtimeSessionID, CreatedAt: time.Now().UTC(), LastUsedAt: time.Now().UTC()}
-	if err := persistSession(root, existing); err != nil {
-		t.Fatalf("persist existing: %v", err)
-	}
+	mustNoErr(t, persistSession(root, existing))
 	path := filepath.Join(dispatchStatePath(root), existing.Name+".json")
 	before, err := os.ReadFile(path) // #nosec G304 -- path is inside the test-owned temporary state directory.
 	if err != nil {
@@ -575,9 +561,7 @@ func TestConfiguredRetentionPrunesInactiveMappingsEarlierThanThirtyDays(t *testi
 	expired := Session{Name: "tiny-round-capacitor", Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: now.Add(-10 * 24 * time.Hour), LastUsedAt: now.Add(-10 * 24 * time.Hour)}
 	current := Session{Name: "small-bright-resistor", Agent: AgentClaude, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: now.Add(-time.Hour), LastUsedAt: now.Add(-time.Hour)}
 	for _, session := range []Session{expired, current} {
-		if err := persistSession(root, session); err != nil {
-			t.Fatalf("persist %s: %v", session.Name, err)
-		}
+		mustNoErr(t, persistSession(root, session))
 	}
 	if err := pruneDispatchEvidence(root, now, retention); err != nil {
 		t.Fatalf("pruneDispatchEvidence: %v", err)
@@ -646,9 +630,7 @@ func TestReserveSessionReportsClassifiedExhaustionForActiveAndRetainedOccupants(
 	active := Session{Name: "a-x-y", Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: now, LastUsedAt: now, RunID: activeRunID, ActiveRunID: activeRunID, ActiveClaimKnown: true}
 	retained := Session{Name: "b-x-y", Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: now, LastUsedAt: now}
 	for _, session := range []Session{active, retained} {
-		if err := persistSession(root, session); err != nil {
-			t.Fatalf("persist %s: %v", session.Name, err)
-		}
+		mustNoErr(t, persistSession(root, session))
 	}
 	runDir := filepath.Join(dispatchRunPath(root), activeRunID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
@@ -690,9 +672,7 @@ func TestReserveSessionActiveOnlyExhaustionDoesNotRecommendShorteningRetention(t
 	now := time.Now().UTC()
 	activeRunID := runtimeSessionID
 	active := Session{Name: "a-x-y", Agent: AgentCodex, State: "durable", ProviderSessionID: runtimeSessionID, CreatedAt: now, LastUsedAt: now, RunID: activeRunID, ActiveRunID: activeRunID, ActiveClaimKnown: true}
-	if err := persistSession(root, active); err != nil {
-		t.Fatalf("persist active mapping: %v", err)
-	}
+	mustNoErr(t, persistSession(root, active))
 	runDir := filepath.Join(dispatchRunPath(root), activeRunID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatalf("create active run: %v", err)

@@ -840,7 +840,7 @@ func TestDispatchPreservesLiteralRootWhitespace(t *testing.T) {
 		t.Fatalf("server root=%q workDir=%q, want %q", tools.root, tools.workDir, root)
 	}
 	if _, err := buildOptions(OptionsRequest{Root: root, Env: []string{"AL_NO_NETWORK=1"}, LookPath: alwaysFound,
-		VersionLookup: func(_ string, agent string) (string, error) { return supportedProviderVersions[agent], nil }}); err != nil {
+		VersionLookup: supportedVersionsLookup}); err != nil {
 		t.Fatal(err)
 	}
 	if err := runMCPServer(context.Background(), MCPServerOptions{Root: root, Version: "1.2.3"}, io.NopCloser(strings.NewReader("")), io.Discard, io.Discard); err != nil {

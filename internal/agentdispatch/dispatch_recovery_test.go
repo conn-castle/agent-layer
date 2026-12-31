@@ -231,17 +231,13 @@ cat "$2"
 	if !first.Record.TerminationConfirmed {
 		t.Fatal("timeout termination not confirmed")
 	}
-	if err := writeRunRecord(first.Dir, &first.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(first.Dir, &first.Record))
 	second, err := newDispatchRun(root, AgentMuse, "1.4.6", dispatchModeResume)
 	if err != nil {
 		t.Fatal(err)
 	}
 	second.Record.PreviousRunID = first.Record.ID
-	if err := writeRunRecord(second.Dir, &second.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(second.Dir, &second.Record))
 	result, err := executeProvider(providerCommand{Path: provider, Args: []string{execSubcommand, fixture}, Env: os.Environ(), Provider: AgentMuse, SessionID: capturedMuseSession, RunMode: dispatchModeResume}, nil, second, root, nil, func(string) error { return nil })
 	if err != nil || !result.Complete || result.Answer != "sanitized answer" {
 		t.Fatalf("recovery=%#v err=%v", result, err)
@@ -260,9 +256,7 @@ func TestOutputPagesLateFailedEvidence(t *testing.T) {
 	run.Record.CompletedAt = &now
 	run.Record.TerminalReason = "contained timeout"
 	run.Record.TerminalExitCode = ExitTargetFailure
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	content := strings.Repeat("€", maxOutputReadBytes) + "\n" + `{"Kind":"answer","Answer":"late partial answer"}` + "\n" + `{"Kind":"failure","Reason":"late failure"}` + "\n"
 	if err := os.WriteFile(run.Record.EventsPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -270,14 +264,7 @@ func TestOutputPagesLateFailedEvidence(t *testing.T) {
 	var assembled strings.Builder
 	var offset int64
 	for offset < int64(len(content)) {
-		var out bytes.Buffer
-		if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Offset: offset, Stdout: &out}); err != nil {
-			t.Fatal(err)
-		}
-		var page outputResult
-		if err := json.Unmarshal(out.Bytes(), &page); err != nil {
-			t.Fatal(err)
-		}
+		page := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Offset: offset})
 		if page.Offset != offset || page.NextOffset <= offset || len(page.Content) > maxOutputReadBytes || page.State != dispatchStateFailed {
 			t.Fatalf("page=%#v", page)
 		}
@@ -287,14 +274,7 @@ func TestOutputPagesLateFailedEvidence(t *testing.T) {
 	if assembled.String() != content {
 		t.Fatal("pagination lost or duplicated content")
 	}
-	var out bytes.Buffer
-	if err := Output(OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Tail: true, Stdout: &out}); err != nil {
-		t.Fatal(err)
-	}
-	var page outputResult
-	if err := json.Unmarshal(out.Bytes(), &page); err != nil {
-		t.Fatal(err)
-	}
+	page := mustOutput(t, OutputRequest{Root: root, ID: run.Record.ID, Artifact: artifactEvents, Tail: true})
 	if !strings.Contains(page.Content, "late partial answer") || !strings.Contains(page.Content, "late failure") || page.NextOffset != int64(len(content)) || !page.Truncated {
 		t.Fatalf("tail=%#v", page)
 	}
@@ -412,9 +392,7 @@ func TestMuseRecoveryRetainsOwnedRootAcrossMissingViewFold(t *testing.T) {
 			if test.foreign {
 				previous.Record.ProviderSessionID = "foreign"
 			}
-			if err := writeRunRecord(previous.Dir, &previous.Record); err != nil {
-				t.Fatal(err)
-			}
+			mustNoErr(t, writeRunRecord(previous.Dir, &previous.Record))
 			if err := os.WriteFile(previous.Record.StdoutPath, []byte(raw+test.invalidTail), 0o600); err != nil {
 				t.Fatal(err)
 			}

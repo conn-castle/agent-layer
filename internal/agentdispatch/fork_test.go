@@ -49,17 +49,15 @@ printf '{"type":"assistant","session_id":"%s","uuid":"%s","message":{"content":[
 printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s/%s/%s"}\n' "$id" "$branch" "$parent" "$cut"
 `)
 	t.Setenv("PATH", testPath(bin))
-	var out bytes.Buffer
 	limit := 2
-	mustNoErr(t, Start(StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Model: "sonnet", ReasoningEffort: "high", AllowedSkills: skillListPtr(), MaxDepth: &limit,
-		SessionMCPServers: []SessionMCPServer{{Name: "fixture", Command: "test-command"}}, Prompt: "first", Stdout: &out}))
+	initial := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: AgentClaude, Model: "sonnet", ReasoningEffort: "high", AllowedSkills: skillListPtr(), MaxDepth: &limit,
+		SessionMCPServers: []SessionMCPServer{{Name: "fixture", Command: "test-command"}}, Prompt: "first"})
 	done := func(r Result) Session {
 		waitCompleted(t, root, r.InvocationID)
 		s, err := loadSession(root, r.Handle)
 		mustNoErr(t, err)
 		return s
 	}
-	initial := decodeResultJSON(t, out.Bytes())
 	source := done(initial)
 	// Previous releases use strict decoders even for unrelated conversations.
 	for _, path := range []string{filepath.Join(dispatchStatePath(root), source.Name+".json"), filepath.Join(filepathForRun(root, initial.InvocationID), dispatchRunFile)} {

@@ -655,10 +655,6 @@ func persistOwnedSession(root string, name string, runID string, update func(*Se
 	return updated, err
 }
 
-func claimConversation(root string, name string, runID string) (Session, error) {
-	return claimConversationWithMaxDepth(root, name, runID, "", 0, 0)
-}
-
 func claimConversationWithMaxDepth(root string, name string, runID string, expectedPrev string, depth int, maxDepth int) (Session, error) {
 	var claimed Session
 	err := withSessionLock(root, name, func() error {

@@ -20,6 +20,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/providerhome"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 const (
@@ -228,7 +229,7 @@ func codexSessionSkillsConfigArg(workDir string, scope resolvedSessionSkillScope
 					}
 				}
 			}
-			entries = append(entries, fmt.Sprintf("{path=%s,enabled=%t}", encodeTOMLBasicString(best), allowedByReal[key]))
+			entries = append(entries, fmt.Sprintf("{path=%s,enabled=%t}", tomlpatch.FormatValue(best), allowedByReal[key]))
 		}
 	}
 	if len(entries) == 0 {

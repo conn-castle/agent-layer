@@ -2,7 +2,6 @@ package agentdispatch
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +24,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/fsutil"
 	"github.com/conn-castle/agent-layer/internal/musepolicy"
+	"github.com/conn-castle/agent-layer/internal/tomlpatch"
 )
 
 func writeMCPConfigFile(t *testing.T, dir string, name string, content string) string {
@@ -557,10 +557,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reserved Start with --mcp-config: %v", err)
 	}
-	session, err := loadSession(root, reservation.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := mustLoadSession(t, root, reservation.Handle)
 	if err := hydrateSessionMCPServers(root, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -578,9 +575,7 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	session.ActiveClaimKnown = true
 	sessionMCPID := session.SessionMCPID
 	session.SessionMCPID = "" // Saving the mapping again must reuse its published ID.
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 	if _, err := updateRunEvidence(filepathForRun(root, reservation.InvocationID), func(r *RunRecord) error {
 		r.State = dispatchStateFailed
 		r.CompletedAt = &now
@@ -595,18 +590,12 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var contOut bytes.Buffer
-	if err := Continue(ContinueOptions{
+	contRes := mustContinue(t, ContinueOptions{
 		Root: root, WorkDir: root, Handle: reservation.Handle, Prompt: "Retry turn",
-		Stdout: &contOut, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
+		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
 		launchWorker: sessionMCPFakeWorkerLauncher(t),
-	}); err != nil {
-		t.Fatalf("Continue after failure: %v", err)
-	}
-	afterContinue, err := loadSession(root, reservation.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
+	afterContinue := mustLoadSession(t, root, reservation.Handle)
 	if err := hydrateSessionMCPServers(root, &afterContinue); err != nil {
 		t.Fatal(err)
 	}
@@ -628,10 +617,6 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 		t.Fatalf("pruneDispatchEvidence failed after missing private spec: %v", err)
 	}
 	// Mark the continued run terminal so Continue reaches hydrateSessionMCPServers and fails closed.
-	var contRes Result
-	if err := json.Unmarshal(contOut.Bytes(), &contRes); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := updateRunEvidence(filepathForRun(root, contRes.InvocationID), func(r *RunRecord) error {
 		r.State = dispatchStateFailed
 		r.CompletedAt = &now
@@ -665,22 +650,12 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}
 
 	// 6. Parallel conversation in the same checkout gets its own independent servers (or none).
-	var otherOut bytes.Buffer
-	if err := Start(StartOptions{
+	otherResult := mustStart(t, StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Unrelated conversation",
-		Stdout: &otherOut, Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
+		Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup,
 		launchWorker: sessionMCPFakeWorkerLauncher(t),
-	}); err != nil {
-		t.Fatalf("parallel Start without session MCP: %v", err)
-	}
-	var otherResult Result
-	if err := json.Unmarshal(otherOut.Bytes(), &otherResult); err != nil {
-		t.Fatal(err)
-	}
-	otherSession, err := loadSession(root, otherResult.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
+	otherSession := mustLoadSession(t, root, otherResult.Handle)
 	if otherSession.SessionMCPID != "" || otherSession.SessionMCPDigest != "" {
 		t.Fatalf("unrelated parallel session inherited SessionMCP metadata: id=%q digest=%q", otherSession.SessionMCPID, otherSession.SessionMCPDigest)
 	}
@@ -1039,34 +1014,17 @@ func TestTerminationConfirmedWaitsForTrackedSessionMCPProcesses(t *testing.T) {
 	}
 
 	// While sleeper is alive, observeTerminationInDir and Inspect MUST NOT confirm termination!
-	rec, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := mustLoadRun(t, root, run.Record.ID)
 	if confirmed, _, _ := observeTerminationInDir(run.Dir, rec); confirmed {
 		t.Fatal("termination confirmed while session MCP server process was still running")
 	}
-	var inspectOut bytes.Buffer
-	if err := Inspect(InspectRequest{Root: root, InvocationID: run.Record.ID, Stdout: &inspectOut}); err != nil {
-		t.Fatal(err)
-	}
-	var inspected inspectResult
-	if err := json.Unmarshal(inspectOut.Bytes(), &inspected); err != nil {
-		t.Fatal(err)
-	}
+	inspected := mustInspect(t, InspectRequest{Root: root, InvocationID: run.Record.ID})
 	if inspected.TerminationConfirmed {
 		t.Fatalf("Inspect confirmed termination while session MCP server was alive: %#v", inspected)
 	}
 
 	// Cancel must terminate the surviving session MCP process group and confirm termination.
-	var cancelOut bytes.Buffer
-	if err := Cancel(CancelRequest{Root: root, Handle: session.Name, Stdout: &cancelOut}); err != nil {
-		t.Fatalf("Cancel: %v", err)
-	}
-	var cancelled Result
-	if err := json.Unmarshal(cancelOut.Bytes(), &cancelled); err != nil {
-		t.Fatal(err)
-	}
+	cancelled := mustCancel(t, CancelRequest{Root: root, Handle: session.Name})
 	if !cancelled.TerminationConfirmed {
 		t.Fatalf("Cancel did not confirm termination after killing session MCP process: %#v", cancelled)
 	}
@@ -1105,9 +1063,7 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.SessionMCPServers = []SessionMCPServer{{Name: "wf-muse", Command: "/bin/wf"}}
-	if err := persistSession(root, session); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, persistSession(root, session))
 
 	// Pre-start failure (nonexistent command) must write the private Muse grant before launch,
 	// then downgrade the session AND remove the Muse grant + private runtime dir.
@@ -1152,10 +1108,7 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 		t.Fatalf("expected Muse session MCP grant for %s to be removed after pre-start failure, got out=%q err=%v", observedSessionID, afterOut, hErr)
 	}
 	// Verify session was downgraded back to pending with empty ProviderSessionID.
-	reloaded, loadErr := loadSession(root, session.Name)
-	if loadErr != nil {
-		t.Fatalf("loadSession after pre-start failure: %v", loadErr)
-	}
+	reloaded := mustLoadSession(t, root, session.Name)
 	if reloaded.State != sessionStatePending || reloaded.ProviderSessionID != "" {
 		t.Fatalf("session not downgraded: %#v", reloaded)
 	}
@@ -1183,12 +1136,12 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 
 func TestSessionMCPReviewHardeningRegressions(t *testing.T) {
 	// 1. TOML basic string escaping must never emit Go-only \xNN escapes.
-	got := encodeTOMLBasicString("/tmp/a\"b\\c\x01\n日本語")
+	got := tomlpatch.FormatValue("/tmp/a\"b\\c\x01\n日本語")
 	if strings.Contains(got, `\x`) {
-		t.Fatalf("encodeTOMLBasicString emitted invalid TOML escape: %s", got)
+		t.Fatalf("tomlpatch.FormatValue emitted invalid TOML escape: %s", got)
 	}
 	if got != `"/tmp/a\"b\\c\u0001\n日本語"` {
-		t.Fatalf("encodeTOMLBasicString = %s", got)
+		t.Fatalf("tomlpatch.FormatValue = %s", got)
 	}
 
 	// 2. Wrapper must reject path-traversal --server before creating or writing handshake files.
@@ -1388,18 +1341,9 @@ func TestCancelTerminatesSurvivingSessionMCPFromRunningState(t *testing.T) {
 	run.Record.ProcessStartIdentity = deadStart
 	run.Record.SupervisorPID = deadPID
 	run.Record.SupervisorStartIdentity = deadStart
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 
-	var out bytes.Buffer
-	if err := Cancel(CancelRequest{Root: root, ID: session.Name, Stdout: &out}); err != nil {
-		t.Fatalf("Cancel from running with dead provider + live MCP: %v", err)
-	}
-	var res Result
-	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
+	res := mustCancel(t, CancelRequest{Root: root, ID: session.Name})
 	if res.State != dispatchStateCancelled || !res.TerminationConfirmed {
 		t.Fatalf("expected cancelled + termination_confirmed=true, got %+v", res)
 	}

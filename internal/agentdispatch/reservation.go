@@ -671,15 +671,11 @@ func reconcileCurrentSessionRunLocked(root string, session *Session, now time.Ti
 	return current, nil
 }
 
-// claimContinuationReservation is the single linearization point for launching
+// claimContinuationReservationWithMaxDepth is the single linearization point for launching
 // a continuation reservation. It holds the session lock then run lock (matching
 // the global lock order), re-checks expiry and eligibility, transitions the
 // reservation from reserved to pending, and switches the conversation's active
 // claim to it.
-func claimContinuationReservation(root string, name string, id string, launch func(*RunRecord, Session, RunRecord), publishSession func(string, any) error) (RunRecord, Session, bool, error) {
-	return claimContinuationReservationWithMaxDepth(context.Background(), root, name, id, 0, 0, launch, publishSession)
-}
-
 func claimContinuationReservationWithMaxDepth(ctx context.Context, root string, name string, id string, depth int, maxDepth int, launch func(*RunRecord, Session, RunRecord), publishSession func(string, any) error) (RunRecord, Session, bool, error) {
 	var record RunRecord
 	var claimedSession Session

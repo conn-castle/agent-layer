@@ -1,10 +1,15 @@
 package agentdispatch
 
 import (
+	"context"
 	"io"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 )
+
+func loadWorkerProject(root string) (*config.ProjectConfig, error) {
+	return loadWorkerProjectForWorkspace(context.Background(), root, root, nil)
+}
 
 // loadDispatchProject loads the combined skill-source snapshot inside the
 // project lock so `--skill` validation sees imported skills exactly as ordinary

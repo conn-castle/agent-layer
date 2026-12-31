@@ -169,13 +169,3 @@ func completedResultPath(root string, record RunRecord) (string, error) {
 	}
 	return path, nil
 }
-
-// resolveWaitRun remains the single internal resolver used while preparing a
-// continuation. Public callers address conversations only by handle.
-func resolveWaitRun(root string, handle string) (RunRecord, error) {
-	session, err := loadSession(root, handle)
-	if err != nil {
-		return RunRecord{}, err
-	}
-	return currentSessionRun(root, session)
-}

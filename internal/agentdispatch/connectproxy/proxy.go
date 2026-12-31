@@ -61,9 +61,6 @@ func NewWithNetwork(
 	}
 }
 
-// AllowedHost returns the single destination configured for this run.
-func (p *Proxy) AllowedHost() string { return p.allowedHost }
-
 // ServeConn handles one CONNECT request and closes client when the tunnel ends.
 // Concurrent calls share the proxy's tunnel limit.
 func (p *Proxy) ServeConn(ctx context.Context, client net.Conn) {

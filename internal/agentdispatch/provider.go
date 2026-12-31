@@ -285,22 +285,6 @@ type sessionOverrides struct {
 	Skills *[]string
 }
 
-func buildProviderCommand(
-	target targetMeta,
-	project *config.ProjectConfig,
-	env []string,
-	prompt []byte,
-	model string,
-	effort string,
-	targetPinned bool,
-	mode string,
-	sessionID string,
-	run *dispatchRun,
-	diagnostics io.Writer,
-) (providerCommand, error) {
-	return buildProviderCommandForSession(target, project, "", env, prompt, model, effort, targetPinned, mode, sessionID, sessionOverrides{}, run, diagnostics)
-}
-
 func validateProviderCommandInputs(project *config.ProjectConfig, target targetMeta, prompt []byte, overrides sessionOverrides, run *dispatchRun) error {
 	if project == nil || run == nil {
 		return exitError(ExitConfig, "build dispatch provider command without project or run")

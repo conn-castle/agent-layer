@@ -24,32 +24,22 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 
 	var gate *os.File
 	launcher := func(string, string, string) (launchedWorker, error) {
-		read, write, err := os.Pipe()
+		read, worker, err := gatedWorker()
 		if err != nil {
 			return launchedWorker{}, err
 		}
 		gate = read
-		return launchedWorker{gate: write, pid: os.Getpid(), startIdentity: processStartIdentity(os.Getpid())}, nil
+		return worker, nil
 	}
-	var stdout bytes.Buffer
-	if err := Start(StartOptions{
+	response := mustStart(t, StartOptions{
 		Root: root, WorkDir: root, Agent: AgentCodex, Prompt: "Review this",
-		Stdout: &stdout, Env: []string{"PATH=" + testPath(binDir)}, LookPath: alwaysFound,
-		VersionLookup: func(string, string) (string, error) { return supportedProviderVersions[AgentCodex], nil },
+		Env: []string{"PATH=" + testPath(binDir)}, LookPath: alwaysFound,
+		VersionLookup: supportedVersionsLookup,
 		launchWorker:  launcher,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	t.Cleanup(func() { _ = gate.Close() })
 
-	var response Result
-	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
-		t.Fatal(err)
-	}
-	session, err := loadSession(root, response.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := mustLoadSession(t, root, response.Handle)
 	runID := session.RunID
 	if response.InvocationID != runID {
 		t.Fatalf("start invocation ID = %q, want %q", response.InvocationID, runID)
@@ -62,20 +52,14 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 	if err := RunWorker(root, runID, gate, "dev"); err != nil {
 		t.Fatalf("authorized worker failed to execute its published invocation: %v", err)
 	}
-	record, err := loadRunRecord(root, runID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, runID)
 	if record.State != dispatchStateCompleted {
 		t.Fatalf("worker run state = %q, want the invocation to complete", record.State)
 	}
 	if !record.TerminationConfirmed || record.TerminationConfirmedAt == nil || record.TerminationProof != terminationProofGroupDead {
 		t.Fatalf("worker completion did not persist termination proof: %+v", record)
 	}
-	released, err := loadSession(root, response.Handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	released := mustLoadSession(t, root, response.Handle)
 	if released.ActiveRunID != "" {
 		t.Fatalf("completed worker retained its active claim: %+v", released)
 	}
@@ -125,9 +109,7 @@ func TestWorkerRejectsAnInvocationItWasNotPreparedFor(t *testing.T) {
 	run.Record.State = dispatchStateRunning
 	run.Record.SupervisorPID = os.Getpid()
 	run.Record.SupervisorStartIdentity = processStartIdentity(os.Getpid())
-	if err := writeRunRecord(run.Dir, &run.Record); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	request := workerRequest{Root: filepath.Join(root, "other-project"), RunID: run.Record.ID, Prompt: []byte("Review this")}
 	data, err := json.Marshal(request)
 	if err != nil {
@@ -151,10 +133,7 @@ func TestWorkerRejectsAnInvocationItWasNotPreparedFor(t *testing.T) {
 	if err := RunWorker(root, run.Record.ID, gateRead, "dev"); err == nil {
 		t.Fatal("worker executed a request prepared for another project")
 	}
-	record, err := loadRunRecord(root, run.Record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	record := mustLoadRun(t, root, run.Record.ID)
 	if record.State != dispatchStateFailed {
 		t.Fatalf("run state = %q, want the mismatched invocation to fail", record.State)
 	}
