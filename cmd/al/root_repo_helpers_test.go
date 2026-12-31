@@ -3,26 +3,41 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
 )
 
-func writeTestRepo(t *testing.T, root string) {
+type testRepoOption int
+
+const (
+	exceedTokenThreshold testRepoOption = iota
+	quietWarnings
+	launchDiagnostics
+)
+
+func writeTestRepo(t *testing.T, root string, options ...testRepoOption) {
 	t.Helper()
-	// This fixture enables Muse, whose workspace-scoped grants live in native user storage.
+	// Muse's workspace-scoped grants live in native user storage.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	paths := config.DefaultPaths(root)
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
+	for _, dir := range []string{paths.InstructionsDir, paths.SkillsDir, filepath.Join(root, "docs", "agent-layer")} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
 	}
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
+
+	large := slices.Contains(options, exceedTokenThreshold)
+	quiet := slices.Contains(options, quietWarnings)
+	approvals := "all"
+	agents := []string{"antigravity", "claude", "claude_vscode", "codex", "vscode", "copilot_cli", "grok"}
+	if slices.Contains(options, launchDiagnostics) {
+		approvals = "yolo"
+	} else if !large {
+		agents = append(agents, "muse")
 	}
 
 	configToml := `
@@ -31,40 +46,30 @@ selectors = ["00_rules.md"]
 order = 0
 
 [approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = true
-
-[agents.grok]
-enabled = true
-
-[agents.muse]
-enabled = true
+mode = "` + approvals + `"
 `
-	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
+	for _, agent := range agents {
+		configToml += "\n[agents." + agent + "]\nenabled = true\n"
 	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
+	instructions := "base"
+	if large || quiet {
+		configToml += "\n[warnings]\n"
 	}
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte("base"), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
+	if large {
+		configToml += "instruction_token_threshold = 1\n"
+		instructions = strings.Repeat("This is a test instruction that will exceed the low token threshold. ", 50)
+	}
+	if quiet {
+		configToml += "noise_mode = \"quiet\"\n"
+	}
+
+	require.NoError(t, os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600))
+	require.NoError(t, os.WriteFile(paths.EnvPath, nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte(instructions), 0o600))
+	require.NoError(t, os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600))
+	writeGitignoreBlock(t, root)
+	if large {
+		return
 	}
 	command := `---
 name: alpha
@@ -73,16 +78,8 @@ description: test
 
 Do it.`
 	alphaDir := filepath.Join(paths.SkillsDir, "alpha")
-	if err := os.MkdirAll(alphaDir, 0o700); err != nil {
-		t.Fatalf("mkdir skill dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(alphaDir, "SKILL.md"), []byte(command), 0o600); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
-	writeGitignoreBlock(t, root)
+	require.NoError(t, os.MkdirAll(alphaDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(alphaDir, "SKILL.md"), []byte(command), 0o600))
 }
 
 func writeTestRepoInvalidConfig(t *testing.T, root string) {
@@ -99,69 +96,6 @@ func writeTestRepoInvalidConfig(t *testing.T, root string) {
 	}
 }
 
-func writeTestRepoWithWarnings(t *testing.T, root string) {
-	t.Helper()
-	paths := config.DefaultPaths(root)
-	if err := os.MkdirAll(paths.InstructionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir instructions: %v", err)
-	}
-	if err := os.MkdirAll(paths.SkillsDir, 0o700); err != nil {
-		t.Fatalf("mkdir skills: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "docs", "agent-layer"), 0o700); err != nil {
-		t.Fatalf("mkdir docs: %v", err)
-	}
-
-	// Config with very low instruction token threshold to trigger a warning
-	configToml := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "all"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = true
-
-[agents.grok]
-enabled = true
-
-[warnings]
-instruction_token_threshold = 1
-`
-	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := os.WriteFile(paths.EnvPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write env: %v", err)
-	}
-	// Write large instructions to exceed the threshold
-	largeContent := strings.Repeat("This is a test instruction that will exceed the low token threshold. ", 50)
-	if err := os.WriteFile(filepath.Join(paths.InstructionsDir, "00_rules.md"), []byte(largeContent), 0o600); err != nil {
-		t.Fatalf("write instructions: %v", err)
-	}
-	if err := os.WriteFile(paths.CommandsAllow, []byte("git status"), 0o600); err != nil {
-		t.Fatalf("write commands allow: %v", err)
-	}
-	writeGitignoreBlock(t, root)
-}
-
 func writeGitignoreBlock(t *testing.T, root string) {
 	t.Helper()
 	templateBytes, err := templates.Read("gitignore.block")
@@ -174,15 +108,9 @@ func writeGitignoreBlock(t *testing.T, root string) {
 	}
 }
 
-func writeDoctorTestRepo(t *testing.T, root string) {
+func writeDoctorTestRepo(t *testing.T, root string, options ...testRepoOption) {
 	t.Helper()
-	writeTestRepo(t, root)
-	writeDoctorAgyStub(t)
-}
-
-func writeDoctorTestRepoWithWarnings(t *testing.T, root string) {
-	t.Helper()
-	writeTestRepoWithWarnings(t, root)
+	writeTestRepo(t, root, options...)
 	writeDoctorAgyStub(t)
 }
 

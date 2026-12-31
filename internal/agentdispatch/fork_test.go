@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // Use the public MCP surface and detached workers. The provider reports
 // which source and boundary it received in its final answer.
 func TestForkPinsCompletedInvocationAndIsolatesChildren(t *testing.T) {
-	isolateSessionMCPCacheDir(t)
+	testutil.IsolateUserCacheDir(t)
 	root, bin := writeDispatchRepo(t, dispatchRepoConfig{}), t.TempDir()
 	writeExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
 set -eu

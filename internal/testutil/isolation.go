@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
 // IsolateGit prepares a test process before fixtures are created. Same-binary
@@ -88,4 +89,15 @@ candidates:
 		return parent, nil
 	}
 	return "", errors.New("no writable temporary location outside a Git or Agent Layer repository")
+}
+
+// IsolateUserCacheDir points HOME and os.UserCacheDir (XDG_CACHE_HOME on Linux,
+// HOME/Library/Caches on macOS) at a test-owned temporary home, which it returns.
+// Tests that build Go binaries must call it after building.
+func IsolateUserCacheDir(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	return home
 }

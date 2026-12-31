@@ -26,6 +26,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 func TestDispatchCLISessionMCPValidationAndOptions(t *testing.T) {
@@ -110,22 +111,6 @@ func sessionMCPRuntimeDirPathForTest(runDir string) (string, error) {
 	}
 	runKeySum := sha256.Sum256([]byte(filepath.Clean(canonicalRunDir)))
 	return filepath.Join(canonicalTmp, "agent-layer-dispatch-"+strconv.Itoa(os.Getuid()), "runs", hex.EncodeToString(runKeySum[:16])), nil
-}
-
-func isolateSessionMCPCacheDir(t *testing.T, tmp string) {
-	t.Helper()
-	// Isolate os.UserCacheDir (XDG_CACHE_HOME on Linux, HOME/Library/Caches on
-	// macOS) after `go build` so durable session MCP specs are cleaned up with
-	// t.TempDir() instead of accumulating in the user's cache directory.
-	testHome := filepath.Join(tmp, "home")
-	testCache := filepath.Join(tmp, "cache")
-	for _, dir := range []string{testHome, testCache} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("HOME", testHome)
-	t.Setenv("XDG_CACHE_HOME", testCache)
 }
 
 // Match the lowercase UUID format accepted by agentdispatch.
@@ -346,7 +331,7 @@ func TestDispatchSessionMCPWrapperEndToEndWithBuiltBinary(t *testing.T) {
 	tmp := t.TempDir()
 	alBin := filepath.Join(tmp, "al")
 	writeBuiltALBinary(t, alBin)
-	isolateSessionMCPCacheDir(t, tmp)
+	testutil.IsolateUserCacheDir(t)
 
 	// Create a fake stdio MCP server inside customBin (not on PATH) that records
 	// cwd, env, and argv then exits 0.
@@ -898,7 +883,7 @@ func TestDispatchSessionMCPFullLifecycleParallelAndCancel(t *testing.T) {
 	alBin := filepath.Join(tmp, "al")
 	writeBuiltALBinary(t, alBin)
 
-	isolateSessionMCPCacheDir(t, tmp)
+	testutil.IsolateUserCacheDir(t)
 
 	root := newReservationTestRepo(t, "")
 	t.Cleanup(func() { cleanupSessionMCPInvocations(t, root, alBin) })

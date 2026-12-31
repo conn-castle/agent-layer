@@ -199,43 +199,11 @@ func launchCmdNamed(t *testing.T, name string) *cobra.Command {
 func writeClientLaunchDiagnosticRepo(t *testing.T, quiet bool) string {
 	t.Helper()
 	root := t.TempDir()
-	writeTestRepo(t, root)
-	paths := config.DefaultPaths(root)
-	configToml := `
-[[instructions.local]]
-selectors = ["00_rules.md"]
-order = 0
-
-[approvals]
-mode = "yolo"
-
-[agents.antigravity]
-enabled = true
-
-[agents.claude]
-enabled = true
-
-[agents.claude_vscode]
-enabled = true
-
-[agents.codex]
-enabled = true
-
-[agents.vscode]
-enabled = true
-
-[agents.copilot_cli]
-enabled = true
-
-[agents.grok]
-enabled = true
-`
+	options := []testRepoOption{launchDiagnostics}
 	if quiet {
-		configToml += "\n[warnings]\nnoise_mode = \"quiet\"\n"
+		options = append(options, quietWarnings)
 	}
-	if err := os.WriteFile(paths.ConfigPath, []byte(configToml), 0o600); err != nil {
-		t.Fatalf("write diagnostic config fixture: %v", err)
-	}
+	writeTestRepo(t, root, options...)
 
 	binDir := t.TempDir()
 	testutil.WriteStub(t, binDir, "al")
