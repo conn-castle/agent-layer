@@ -75,12 +75,6 @@ type state struct {
 	env map[string]string
 }
 
-// loadState reads configuration, lock state, and every imported directory.
-// Callers must already hold the project lock.
-func loadState(root string, instructions bool) (*state, error) {
-	return loadStateAs(root, instructions, stateView{})
-}
-
 // stateView describes the project a conversion preflight plans against: the
 // state the commit sees after the upgrade's earlier writes in its step.
 type stateView struct {
@@ -90,7 +84,8 @@ type stateView struct {
 	seedConfig []byte
 }
 
-// loadStateAs reads state as view describes it.
+// loadStateAs reads configuration, lock state, and every imported directory as
+// view describes them. Callers must already hold the project lock.
 func loadStateAs(root string, instructions bool, view stateView) (*state, error) {
 	return importScope{instructions: instructions}.loadState(config.DefaultPaths(root), view)
 }

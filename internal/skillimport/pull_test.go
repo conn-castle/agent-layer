@@ -46,10 +46,7 @@ func TestPullImportsResolvesAndProjects(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	if report.Failed() {
 		t.Fatalf("pull failed: %s", report.Render("pull"))
 	}
@@ -108,9 +105,7 @@ func TestPullMergesUpstreamAndLocalChanges(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	// Local edit to the last line only.
 	proj.WriteImportedFile("alpha", "notes.md", "line one\nline two\nlocal three\n")
@@ -119,11 +114,7 @@ func TestPullMergesUpstreamAndLocalChanges(t *testing.T) {
 	source.WriteFile("skills/alpha/added.md", "new upstream file\n", 0o644)
 	advanced := source.Commit("advance alpha")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("second pull: %v\n%s", err, report.Render("pull"))
-	}
-	result := requireOutcome(t, report, "alpha", OutcomeUpdated)
+	result := proj.MustPullOutcome("alpha", OutcomeUpdated)
 	if !strings.Contains(result.Detail, "local modifications retained") {
 		t.Fatalf("update detail = %q, want a note that local modifications were retained", result.Detail)
 	}
@@ -155,9 +146,7 @@ func TestPullConflictPreservesLocalContentAndLock(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	lockedAlpha, _ := proj.Lock().Entry("alpha")
 
 	proj.WriteImportedFile("alpha", "notes.md", "local change\n")
@@ -165,10 +154,7 @@ func TestPullConflictPreservesLocalContentAndLock(t *testing.T) {
 	source.WriteSkill("skills/beta", "beta", "Beta body updated")
 	source.Commit("diverge")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull returned a fatal error for a per-skill conflict: %v", err)
-	}
+	report := proj.MustPull()
 	if !report.Partial() {
 		t.Fatalf("expected partial success, got: %s", report.Render("pull"))
 	}
@@ -196,10 +182,7 @@ func TestPullConflictPreservesLocalContentAndLock(t *testing.T) {
 	source.WriteSkill("skills/beta", "beta", "Beta body updated again")
 	source.WriteSkill("skills/gamma", "gamma", "Gamma body")
 	current := source.Commit("advance beta and add gamma")
-	report, err = proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("second conflicted pull: %v\n%s", err, report.Render("pull"))
-	}
+	report = proj.MustPull()
 	requireOutcome(t, report, "alpha", OutcomeFailed)
 	requireOutcome(t, report, "beta", OutcomeUpdated)
 	requireOutcome(t, report, "gamma", OutcomeImported)
@@ -217,11 +200,7 @@ func TestPullConflictPreservesLocalContentAndLock(t *testing.T) {
 	// The user resolves alpha by restoring its locked base. Its next pull then
 	// converges independently, while the already-current siblings stay put.
 	proj.WriteImportedFile("alpha", "notes.md", "shared\n")
-	report, err = proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("convergence pull: %v\n%s", err, report.Render("pull"))
-	}
-	requireOutcome(t, report, "alpha", OutcomeUpdated)
+	proj.MustPullOutcome("alpha", OutcomeUpdated)
 	for _, name := range []string{"alpha", "beta", "gamma"} {
 		locked, _ := proj.Lock().Entry(name)
 		if locked.Commit != current {
@@ -242,9 +221,7 @@ func TestPullReportsAFileDirectoryCollisionAsAConflict(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	lockedAlpha, _ := proj.Lock().Entry("alpha")
 
 	proj.WriteImportedFile("alpha", "scripts", "local file\n")
@@ -252,10 +229,7 @@ func TestPullReportsAFileDirectoryCollisionAsAConflict(t *testing.T) {
 	source.WriteSkill("skills/beta", "beta", "Beta body updated")
 	advanced := source.Commit("diverge")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull returned a fatal error for a per-skill conflict: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "scripts (file/directory)") || !strings.Contains(failed.Err.Error(), "al skills resolve alpha") {
 		t.Fatalf("conflict error %q does not name the collision and resolution", failed.Err)
@@ -291,19 +265,13 @@ func TestResolveAppliesAConflictedPull(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	locked, _ := proj.Lock().Entry("alpha")
 	proj.WriteImportedFile("alpha", "notes.md", "local\n")
 	source.WriteFile("skills/alpha/notes.md", "upstream\n", 0o644)
 	advanced := source.Commit("conflict")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("conflicted pull: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "al skills resolve alpha") {
 		t.Fatalf("conflict error is not actionable: %v", failed.Err)
 	}
@@ -327,7 +295,7 @@ func TestResolveAppliesAConflictedPull(t *testing.T) {
 	writeProjectFile(t, filepath.Join(workspace, "notes.md"), "resolved\n")
 	runGit(t, workspace, "add", "--", "notes.md")
 
-	report, err = proj.Service().Resolve(context.Background(), "alpha")
+	report, err := proj.Service().Resolve(context.Background(), "alpha")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -356,19 +324,14 @@ func TestPullRetiresCleanAndPreservesModifiedDisappearances(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("beta", "local.md", "work in progress\n")
 
 	source.RemovePath("skills/alpha")
 	source.RemovePath("skills/beta")
 	source.Commit("remove skills upstream")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "alpha", OutcomeRetired)
 	preserved := requireOutcome(t, report, "beta", OutcomeFailed)
 	if !strings.Contains(preserved.Err.Error(), "adopt it as user-managed") {
@@ -390,24 +353,12 @@ func TestPullRetiresCleanAndPreservesModifiedDisappearances(t *testing.T) {
 // directory was deleted is rebuilt from the selected source and reported.
 func TestPullRestoresMissingImportedDirectory(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body")
 	if err := os.RemoveAll(filepath.Join(proj.paths.ImportedSkillsDir, "alpha")); err != nil {
 		t.Fatalf("remove imported directory: %v", err)
 	}
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeRestored)
+	proj.MustPullOutcome("alpha", OutcomeRestored)
 	if !strings.Contains(proj.ImportedFile("alpha", "SKILL.md"), "Alpha body") {
 		t.Fatal("restored skill does not carry its source content")
 	}
@@ -422,15 +373,7 @@ func TestPullRestoresMissingImportedDirectory(t *testing.T) {
 // never recreated.
 func TestPullAdoptionPrunesLockAndSkipsRestoration(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 
 	// Adoption step one: move the skill into the user-managed tier.
 	proj.WriteUserSkill("alpha")
@@ -441,11 +384,7 @@ func TestPullAdoptionPrunesLockAndSkipsRestoration(t *testing.T) {
 	// While the selector still matches, the missing directory must not be
 	// restored on top of the user-managed skill; the incomplete adoption is
 	// reported instead.
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("pull during incomplete adoption: %v", err)
-	}
-	incomplete := requireOutcome(t, report, "alpha", OutcomeFailed)
+	incomplete := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(incomplete.Err.Error(), "narrow the selector") {
 		t.Fatalf("incomplete adoption error %q does not offer the adoption resolution", incomplete.Err)
 	}
@@ -461,10 +400,7 @@ func TestPullAdoptionPrunesLockAndSkipsRestoration(t *testing.T) {
 	// Adoption step two: narrow the import so it no longer matches.
 	writeProjectFile(t, proj.paths.ConfigPath, baseConfigTOML)
 
-	report, err = proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("pull after adoption: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	if report.Failed() {
 		t.Fatalf("completed adoption still reports failure: %s", report.Render("pull"))
 	}
@@ -503,9 +439,7 @@ func TestPullBlocksImportOfAUserManagedName(t *testing.T) {
 			proj.AppendConfig(importBlock(source.URL(), []string{"skills/" + name}))
 			require.NoError(t, os.MkdirAll(proj.paths.ImportedSkillsDir, 0o750))
 			before := testutil.SnapshotEvidence(t, proj.paths.SkillsDir, proj.paths.ImportedSkillsDir)
-			report, err := proj.Service().Pull(context.Background())
-			require.NoError(t, err)
-			blocked := requireOutcome(t, report, name, OutcomeFailed)
+			blocked := proj.MustPullOutcome(name, OutcomeFailed)
 			if kind == "imported case file" {
 				require.ErrorContains(t, blocked.Err, "conflicts with name")
 			} else {
@@ -535,9 +469,7 @@ func TestPullPinnedRefStaysStationaryAndRetargets(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `ref = "v1.0.0"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	entry, _ := proj.Lock().Entry("alpha")
 	if entry.RefKind != skilllock.RefKindTag || entry.Tracking != "pinned" {
 		t.Fatalf("a tag resolved to %+v, want a pinned tag", entry)
@@ -547,11 +479,7 @@ func TestPullPinnedRefStaysStationaryAndRetargets(t *testing.T) {
 	source.Commit("v2")
 	source.Tag("v2.0.0")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("pinned pull: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeUnchanged)
+	proj.MustPullOutcome("alpha", OutcomeUnchanged)
 	pinned, _ := proj.Lock().Entry("alpha")
 	if pinned.Commit != v1 {
 		t.Fatalf("pinned lock moved from %s to %s", v1, pinned.Commit)
@@ -562,11 +490,7 @@ func TestPullPinnedRefStaysStationaryAndRetargets(t *testing.T) {
 	retargeted := strings.Replace(proj.ConfigContent(), `ref = "v1.0.0"`, `ref = "v2.0.0"`, 1)
 	writeProjectFile(t, proj.paths.ConfigPath, retargeted)
 
-	report, err = proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("retarget pull: %v\n%s", err, report.Render("pull"))
-	}
-	requireOutcome(t, report, "alpha", OutcomeUpdated)
+	proj.MustPullOutcome("alpha", OutcomeUpdated)
 	if got := proj.ImportedFile("alpha", "notes.md"); got != "local one\ntwo\nthree\nfour\nupstream five\n" {
 		t.Fatalf("retarget did not reconcile local edits onto the new version: %q", got)
 	}
@@ -587,17 +511,12 @@ func TestPinnedWildcardImportsNewMembershipWithoutMovingExistingPins(t *testing.
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}, `ref = "main"`, `tracking = "pinned"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	source.WriteSkill("skills/alpha", "alpha", "Alpha two")
 	source.WriteSkill("skills/beta", "beta", "Beta one")
 	second := source.Commit("advance alpha and add beta")
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("second pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "alpha", OutcomeUnchanged)
 	requireOutcome(t, report, "beta", OutcomeImported)
 	alpha, _ := proj.Lock().Entry("alpha")
@@ -610,11 +529,7 @@ func TestPinnedWildcardImportsNewMembershipWithoutMovingExistingPins(t *testing.
 	}
 
 	proj.ReplaceInConfig(`selectors = ["skills/*"]`, `selectors = ["skills/*", "!skills/alpha"]`)
-	report, err = proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("pull after excluding an older pin: %v\n%s", err, report.Render("pull"))
-	}
-	requireOutcome(t, report, "alpha", OutcomeRetired)
+	proj.MustPullOutcome("alpha", OutcomeRetired)
 	if proj.ImportedExists("alpha") {
 		t.Fatal("an excluded pinned member remained imported")
 	}
@@ -635,10 +550,7 @@ func TestPullRejectsExplicitTrackedNonBranch(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `ref = "v1.0.0"`, `tracking = "tracked"`))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if len(report.Sources) != 1 {
 		t.Fatalf("expected one source failure: %s", report.Render("pull"))
 	}
@@ -659,10 +571,7 @@ func TestPullContinuesAfterOneSourceFails(t *testing.T) {
 	proj.AppendConfig(importBlock(good.URL(), []string{"skills/alpha"}))
 	proj.AppendConfig(importBlock(filepath.Join(t.TempDir(), "missing-repo"), []string{"skills/beta"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if len(report.Sources) != 1 {
 		t.Fatalf("expected exactly one source failure: %s", report.Render("pull"))
 	}
@@ -690,19 +599,14 @@ func TestPullReportsEveryAlreadyImportedSkillBlockedByASourceFailure(t *testing.
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	// The configured source becomes unreachable after the skills were imported.
 	if err := os.Rename(source.dir, source.dir+"-moved"); err != nil {
 		t.Fatalf("move the source repository: %v", err)
 	}
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if len(report.Sources) != 1 {
 		t.Fatalf("expected one source failure: %s", report.Render("pull"))
 	}
@@ -718,15 +622,7 @@ func TestPullReportsEveryAlreadyImportedSkillBlockedByASourceFailure(t *testing.
 // cannot establish a merge base fails loudly and preserves local content.
 func TestPullFailsOnMalformedLockWithoutTouchingContent(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body")
 	writeProjectFile(t, proj.paths.SkillsLockPath, `{"version":1,"skills":[{"name":"alpha"}]}`)
 
 	if _, err := proj.Service().Pull(context.Background()); err == nil {
@@ -772,10 +668,7 @@ func TestPullRejectsUnsafeUpstreamNodes(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "symbolic link") {
 		t.Fatalf("expected a symlink rejection: %s", report.Render("pull"))
@@ -789,25 +682,13 @@ func TestPullRejectsUnsafeUpstreamNodes(t *testing.T) {
 // default branch on every pull and treats a rename as a retarget.
 func TestPullDefaultBranchRenameIsARetarget(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body")
 
 	source.run("branch", "--move", "main", "trunk")
 	source.WriteSkill("skills/alpha", "alpha", "Alpha renamed")
 	renamed := source.Commit("advance on trunk")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
-	requireOutcome(t, report, "alpha", OutcomeUpdated)
+	proj.MustPullOutcome("alpha", OutcomeUpdated)
 	entry, _ := proj.Lock().Entry("alpha")
 	if entry.ResolvedRef != "trunk" || entry.Commit != renamed {
 		t.Fatalf("lock after default-branch rename = %+v, want trunk @ %s", entry, renamed)
@@ -826,10 +707,7 @@ func TestPullDeduplicatesOnePathMatchedBySeveralSelectors(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha", "skills/*"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	if len(report.Skills) != 1 {
 		t.Fatalf("skills = %+v, want one deduplicated entry", report.Skills)
 	}
@@ -858,10 +736,7 @@ func TestPullExclusionsApplyBeforeValidation(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*", "!skills/broken"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	if report.Failed() {
 		t.Fatalf("an excluded invalid directory failed the block: %s", report.Render("pull"))
 	}
@@ -885,10 +760,7 @@ func TestPullFailsAWildcardMatchWithAnInvalidManifest(t *testing.T) {
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if len(report.Sources) != 0 {
 		t.Fatalf("one invalid skill was promoted to a source failure: %s", report.Render("pull"))
 	}
@@ -923,9 +795,7 @@ func TestPullPreservesAPreviouslyImportedSkillThatBecomesInvalidUpstream(t *test
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	locked, ok := proj.Lock().Entry("beta")
 	if !ok {
 		t.Fatal("beta was not imported")
@@ -935,10 +805,7 @@ func TestPullPreservesAPreviouslyImportedSkillThatBecomesInvalidUpstream(t *test
 	source.WriteSkill("skills/alpha", "alpha", "Alpha advanced")
 	source.Commit("break beta upstream")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "beta", OutcomeFailed)
 	requireOutcome(t, report, "alpha", OutcomeUpdated)
 	if !strings.Contains(proj.ImportedFile("beta", "SKILL.md"), "Beta body") {
@@ -961,9 +828,7 @@ func TestPullImportsNewSelectorMembershipAtCurrentTarget(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	// Upstream advances, and the user adds a selector by hand for a skill that
 	// already existed at the locked commit.
@@ -973,10 +838,7 @@ func TestPullImportsNewSelectorMembershipAtCurrentTarget(t *testing.T) {
 	writeProjectFile(t, proj.paths.ConfigPath,
 		baseConfigTOML+importBlock(source.URL(), []string{"skills/alpha", "skills/beta"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "alpha", OutcomeUpdated)
 	requireOutcome(t, report, "beta", OutcomeImported)
 
@@ -1009,9 +871,7 @@ func TestPullRejectsAMergeResultThatIsNoLongerAValidSkill(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 
 	// The local side deletes the manifest while upstream changes an unrelated
 	// file, so the one-sided deletion merges cleanly into an invalid skill.
@@ -1021,11 +881,7 @@ func TestPullRejectsAMergeResultThatIsNoLongerAValidSkill(t *testing.T) {
 	source.WriteFile("skills/alpha/notes.md", "two\n", 0o644)
 	source.Commit("advance")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if failed.Err == nil {
 		t.Fatal("the failure carries no diagnostic")
 	}
@@ -1048,19 +904,14 @@ func TestPullPreservesALocallyInvalidImportedSkill(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/*"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	locked, _ := proj.Lock().Entry("beta")
 
 	proj.WriteImportedFile("beta", "SKILL.md", "no frontmatter at all\n")
 	source.WriteSkill("skills/alpha", "alpha", "Alpha advanced")
 	source.Commit("advance alpha")
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	requireOutcome(t, report, "beta", OutcomeFailed)
 	requireOutcome(t, report, "alpha", OutcomeUpdated)
 	if got := proj.ImportedFile("beta", "SKILL.md"); got != "no frontmatter at all\n" {
@@ -1084,26 +935,14 @@ func TestPullPreservesALocallyInvalidImportedSkill(t *testing.T) {
 // user has pinned.
 func TestPullRecordsATrackingPolicyChange(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `ref = "main"`, `tracking = "tracked"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("first pull: %v", err)
-	}
+	_, proj := newPulledAlpha(t, "Alpha body", `ref = "main"`, `tracking = "tracked"`)
 	entry, ok := proj.Lock().Entry("alpha")
 	if !ok || entry.Tracking != config.SkillTrackingTracked {
 		t.Fatalf("first pull recorded tracking %q, want tracked", entry.Tracking)
 	}
 
 	proj.ReplaceInConfig(`tracking = "tracked"`, `tracking = "pinned"`)
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("second pull: %v", err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeUnchanged)
+	proj.MustPullOutcome("alpha", OutcomeUnchanged)
 
 	entry, ok = proj.Lock().Entry("alpha")
 	if !ok {
@@ -1136,10 +975,7 @@ func TestPullValidatesAcrossImportBlocks(t *testing.T) {
 	proj.AppendConfig(importBlock(first.URL(), []string{"skills/alpha"}))
 	proj.AppendConfig(importBlock(second.URL(), []string{"vendor/alpha"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if !report.Failed() {
 		t.Fatalf("a cross-block name collision was accepted:\n%s", report.Render("al skills pull"))
 	}
@@ -1173,25 +1009,14 @@ func TestPullValidatesAcrossImportBlocks(t *testing.T) {
 // merely because no synthetic block identity can be assigned to it.
 func TestPullPreservesAnEntryWhoseReplacementSelectorOwnershipIsAmbiguous(t *testing.T) {
 	t.Parallel()
-	source := newGitRepo(t, "main")
-	source.WriteSkill("skills/alpha", "alpha", "Alpha body")
-	source.Commit("add alpha")
-
-	proj := newProject(t)
-	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	source, proj := newPulledAlpha(t, "Alpha body")
 	before, _ := proj.Lock().Entry("alpha")
 	writeProjectFile(t, proj.paths.ConfigPath,
 		baseConfigTOML+
 			importBlock(source.URL(), []string{"skills/*"})+
 			importBlock(source.URL(), []string{"skills/a*"}, `write_policy = "direct"`))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if !report.Failed() {
 		t.Fatalf("ambiguous selector ownership was accepted:\n%s", report.Render("pull"))
 	}
@@ -1205,11 +1030,7 @@ func TestPullPreservesAnEntryWhoseReplacementSelectorOwnershipIsAmbiguous(t *tes
 	// different ref. Pull must keep failing until the user resolves ownership.
 	source.RemovePath("skills/alpha")
 	source.Commit("remove alpha")
-	report, err = proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull after disappearance: %v", err)
-	}
-	failed := requireOutcome(t, report, "alpha", OutcomeFailed)
+	failed := proj.MustPullOutcome("alpha", OutcomeFailed)
 	if !strings.Contains(failed.Err.Error(), "selected by multiple configured blocks") {
 		t.Fatalf("ambiguous disappearance error = %v", failed.Err)
 	}
@@ -1233,9 +1054,7 @@ func TestPullRetiresAnUnconfiguredSkillDespiteASameNamedFailure(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(retiring.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("first pull: %v", err)
-	}
+	proj.MustPull()
 	if _, ok := proj.Lock().Entry("alpha"); !ok {
 		t.Fatal("the first pull recorded no entry")
 	}
@@ -1248,10 +1067,7 @@ func TestPullRetiresAnUnconfiguredSkillDespiteASameNamedFailure(t *testing.T) {
 		"repository = \""+unreachable+"\"")
 	proj.ReplaceInConfig(`selectors = ["skills/alpha"]`, `selectors = ["vendor/alpha"]`)
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("second pull: %v", err)
-	}
+	report := proj.MustPull()
 	if _, ok := proj.Lock().Entry("alpha"); ok {
 		t.Fatalf("the unconfigured entry was not retired:\n%s", report.Render("al skills pull"))
 	}
@@ -1352,11 +1168,7 @@ func TestPullImportsLiteralUnicodeRef(t *testing.T) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, `ref = "`+ref+`"`))
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireOutcome(t, report, "alpha", OutcomeImported)
+	proj.MustPullOutcome("alpha", OutcomeImported)
 	if got := proj.ImportedFile("alpha", "SKILL.md"); !strings.Contains(got, "Literal body") {
 		t.Fatalf("imported the trimmed sibling:\n%s", got)
 	}

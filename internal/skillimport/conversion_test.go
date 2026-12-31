@@ -100,7 +100,7 @@ func TestUpgradeConversionMatchesFreshSetupImports(t *testing.T) {
 	want, err := config.LoadConfigFS(os.DirFS(fresh), fresh, config.DefaultPaths(fresh).ConfigPath)
 	require.NoError(t, err)
 	// Loading instructions must leave the skill imports and paths intact.
-	st, err := loadState(fresh, true)
+	st, err := loadStateAs(fresh, true, stateView{})
 	require.NoError(t, err)
 	paths := config.DefaultPaths(fresh)
 	require.Equal(t, paths, st.paths)

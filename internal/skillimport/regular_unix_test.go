@@ -27,7 +27,7 @@ func TestLoadStateRefusesFIFOConfig(t *testing.T) {
 			}
 			fifo := testutil.MakeFIFO(t, path, linked)
 			for _, instructions := range []bool{false, true} {
-				err := testutil.BoundedFIFO(t, fifo, func() error { _, err := loadState(p.root, instructions); return err })
+				err := testutil.BoundedFIFO(t, fifo, func() error { _, err := loadStateAs(p.root, instructions, stateView{}); return err })
 				if !errors.Is(err, fsutil.ErrNotRegularFile) || !strings.Contains(err.Error(), path) {
 					t.Fatalf("error = %v, want non-regular path %s", err, path)
 				}
@@ -49,7 +49,7 @@ func TestLoadStatePreservesLinkedConfigBytes(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	state, err := loadState(p.root, false)
+	state, err := loadStateAs(p.root, false, stateView{})
 	if err != nil {
 		t.Fatal(err)
 	}

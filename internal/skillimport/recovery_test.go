@@ -1,7 +1,6 @@
 package skillimport
 
 import (
-	"context"
 	"maps"
 	"os"
 	"path/filepath"
@@ -67,9 +66,7 @@ func seedImportedAlpha(t *testing.T, body string) (*project, *gitRepo) {
 
 	proj := newProject(t)
 	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("initial pull: %v", err)
-	}
+	proj.MustPull()
 	return proj, source
 }
 

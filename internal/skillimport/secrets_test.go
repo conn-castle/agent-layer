@@ -1,7 +1,6 @@
 package skillimport
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,11 +20,7 @@ func TestPullResolvesRepositoryPlaceholdersWithoutRecordingThem(t *testing.T) {
 	proj.WriteEnv(map[string]string{"AL_SKILLS_REPOSITORY": source.URL()})
 	proj.AppendConfig(importBlock("${AL_SKILLS_REPOSITORY}", []string{"skills/alpha"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v\n%s", err, report.Render("al skills pull"))
-	}
-	requireOutcome(t, report, "alpha", OutcomeImported)
+	proj.MustPullOutcome("alpha", OutcomeImported)
 	if !strings.Contains(proj.ImportedFile("alpha", "SKILL.md"), "Alpha body") {
 		t.Fatal("the placeholder-backed import produced no content")
 	}
@@ -62,11 +57,7 @@ func TestPullResolvesRepositoryPlaceholdersWithoutRecordingThem(t *testing.T) {
 
 	// A second pull reconciles against the same recorded identity rather than
 	// treating the placeholder as a changed repository.
-	second, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("second Pull: %v", err)
-	}
-	requireOutcome(t, second, "alpha", OutcomeUnchanged)
+	proj.MustPullOutcome("alpha", OutcomeUnchanged)
 }
 
 // TestPullFailsActionablyWhenAPlaceholderIsUndefined proves a referenced value
@@ -78,10 +69,7 @@ func TestPullFailsActionablyWhenAPlaceholderIsUndefined(t *testing.T) {
 	proj.WriteEnv(map[string]string{"AL_UNRELATED": "value"})
 	proj.AppendConfig(importBlock("https://${AL_SKILLS_TOKEN}@example.test/skills.git", []string{"skills/alpha"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if !report.Failed() {
 		t.Fatalf("an undefined placeholder was tolerated:\n%s", report.Render("al skills pull"))
 	}
@@ -112,10 +100,7 @@ func TestPullRedactsResolvedSecretsFromGitFailures(t *testing.T) {
 	proj.WriteEnv(map[string]string{"AL_SKILLS_REPOSITORY": secret})
 	proj.AppendConfig(importBlock("${AL_SKILLS_REPOSITORY}", []string{"skills/alpha"}))
 
-	report, err := proj.Service().Pull(context.Background())
-	if err != nil {
-		t.Fatalf("Pull: %v", err)
-	}
+	report := proj.MustPull()
 	if !report.Failed() {
 		t.Fatalf("an unreachable repository was tolerated:\n%s", report.Render("al skills pull"))
 	}
@@ -180,15 +165,10 @@ func TestPushResolvesPlaceholdersForSourceAndDestination(t *testing.T) {
 	// lock is eligible to advance.
 	proj.AppendConfig(importBlock("${AL_SKILLS_REPOSITORY}", []string{"skills/*"},
 		`write_policy = "direct"`, `push_repository = "${AL_SKILLS_REPOSITORY}"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v\n%s", err, report.Render("al skills push"))
-	}
+	report := proj.MustPush()
 	pushed := requireOutcome(t, report, "alpha", OutcomePushed)
 	if !strings.Contains(pushed.Detail, "lock advanced") {
 		t.Fatalf("a push to the tracked source ref did not advance the lock: %q", pushed.Detail)
@@ -251,15 +231,10 @@ func TestPushRedactsResolvedSecretsFromDestinationFailures(t *testing.T) {
 	})
 	proj.AppendConfig(importBlock("${AL_SKILLS_REPOSITORY}", []string{"skills/alpha"},
 		`write_policy = "direct"`, `push_repository = "${AL_SKILLS_FORK}"`))
-	if _, err := proj.Service().Pull(context.Background()); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
+	proj.MustPull()
 	proj.WriteImportedFile("alpha", "notes.md", "local note\n")
 
-	report, err := proj.Service().Push(context.Background())
-	if err != nil {
-		t.Fatalf("Push: %v", err)
-	}
+	report := proj.MustPush()
 	if !report.Failed() {
 		t.Fatalf("an unreachable destination was tolerated:\n%s", report.Render("al skills push"))
 	}

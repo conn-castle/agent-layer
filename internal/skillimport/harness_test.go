@@ -1,6 +1,7 @@
 package skillimport
 
 import (
+	"context"
 	"maps"
 	"os"
 	"os/exec"
@@ -246,6 +247,21 @@ func newProject(t *testing.T) *project {
 	return &project{t: t, root: root, paths: config.DefaultPaths(root)}
 }
 
+// newPulledAlpha creates a source repository whose main branch holds only the
+// skill skills/alpha, and a project that has already pulled it. The extra lines
+// are added to the project's import block.
+func newPulledAlpha(t *testing.T, body string, extra ...string) (*gitRepo, *project) {
+	t.Helper()
+	source := newGitRepo(t, "main")
+	source.WriteSkill("skills/alpha", "alpha", body)
+	source.Commit("add alpha")
+
+	proj := newProject(t)
+	proj.AppendConfig(importBlock(source.URL(), []string{"skills/alpha"}, extra...))
+	proj.MustPull()
+	return source, proj
+}
+
 func writeProjectFile(t *testing.T, path string, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil { // #nosec G703 -- path is always rooted at a t.TempDir() the test owns.
@@ -255,6 +271,40 @@ func writeProjectFile(t *testing.T, path string, content string) {
 
 // Service returns an import service bound to this project.
 func (p *project) Service() *Service { return New(p.root) }
+
+// MustPull pulls and fails the test on an operation error. Per-skill failures
+// stay in the returned report for the caller to assert on.
+func (p *project) MustPull() *Report {
+	p.t.Helper()
+	report, err := p.Service().Pull(context.Background())
+	if err != nil {
+		p.t.Fatalf("Pull: %v\n%s", err, report.Render("pull"))
+	}
+	return report
+}
+
+// MustPullOutcome pulls and asserts one skill's outcome.
+func (p *project) MustPullOutcome(name string, want Outcome) SkillResult {
+	p.t.Helper()
+	return requireOutcome(p.t, p.MustPull(), name, want)
+}
+
+// MustPush pushes and fails the test on an operation error. Per-skill failures
+// stay in the returned report for the caller to assert on.
+func (p *project) MustPush() *Report {
+	p.t.Helper()
+	report, err := p.Service().Push(context.Background())
+	if err != nil {
+		p.t.Fatalf("Push: %v\n%s", err, report.Render("push"))
+	}
+	return report
+}
+
+// MustPushOutcome pushes and asserts one skill's outcome.
+func (p *project) MustPushOutcome(name string, want Outcome) SkillResult {
+	p.t.Helper()
+	return requireOutcome(p.t, p.MustPush(), name, want)
+}
 
 // AppendConfig appends raw configuration content.
 func (p *project) AppendConfig(content string) {
