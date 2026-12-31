@@ -1,76 +1,49 @@
-// Package stdiorpc is a synchronous, line-delimited JSON-RPC client over
-// streams whose lifecycle the caller owns.
+// Package stdiorpc makes sequential JSON-RPC calls over caller-owned streams.
 package stdiorpc
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
+	"strconv"
 )
 
-// Version2 is the Options.Version value for peers that expect a "jsonrpc" field.
-const Version2 = "2.0"
-
-// Message is one incoming frame.
-type Message struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Result json.RawMessage `json:"result"`
-	Error  *Error          `json:"error"`
-}
-
-// Error is a peer's rejection of a call.
+// Error is a standard RPC rejection with provider-specific data.
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
-	// Raw is the complete error object, including any nonstandard fields.
-	Raw json.RawMessage `json:"-"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-func (e *Error) Error() string {
-	return fmt.Sprintf("JSON-RPC error %d: %s", e.Code, e.Message)
+// Frame decodes the error directly into the caller's protocol type.
+type Frame[E any] struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Result json.RawMessage `json:"result"`
+	Error  *E              `json:"error"`
 }
 
-// UnmarshalJSON decodes the standard fields and retains the raw object.
-func (e *Error) UnmarshalJSON(data []byte) error {
-	type fields Error
-	if err := json.Unmarshal(data, (*fields)(e)); err != nil {
-		return err
-	}
-	e.Raw = bytes.Clone(data)
-	return nil
+// SendError distinguishes request writes from response read failures.
+type SendError struct{ error }
+
+func (e *SendError) Unwrap() error { return e.error }
+
+// Client issues one request at a time. E is Error or the peer's error schema.
+type Client[E any] struct {
+	enc     *json.Encoder
+	dec     *json.Decoder
+	version string
+	lastID  int
+
+	// Handle receives requests, notifications and unrelated responses during a call.
+	// By default these frames are skipped. A handler error ends the call.
+	Handle func(pending string, frame Frame[E]) error
+	// AllowStringIDs also accepts a peer echoing the numeric ID as a string.
+	AllowStringIDs bool
 }
 
-// SendError reports that a call's request could not be written, as opposed to
-// a failure while waiting for its response.
-type SendError struct{ Err error }
-
-func (e *SendError) Error() string { return e.Err.Error() }
-func (e *SendError) Unwrap() error { return e.Err }
-
-// Options configures a Client.
-type Options struct {
-	// Version is sent as the "jsonrpc" field, which is omitted when empty.
-	Version string
-	// Handle receives every frame read during a Call that is not its response:
-	// server requests, notifications, and responses with another ID. An error
-	// ends the Call. Without it, those frames are skipped.
-	Handle func(*Client, Message) error
-}
-
-// Client issues one call at a time. It is not safe for concurrent use.
-type Client struct {
-	encoder *json.Encoder
-	decoder *json.Decoder
-	options Options
-	lastID  int64
-}
-
-// New returns a client that reads frames from r and writes frames to w.
-func New(r io.Reader, w io.Writer, options Options) *Client {
-	return &Client{encoder: json.NewEncoder(w), decoder: json.NewDecoder(r), options: options}
+// New omits the jsonrpc field when version is empty.
+func New[E any](r io.Reader, w io.Writer, version string) *Client[E] {
+	return &Client[E]{enc: json.NewEncoder(w), dec: json.NewDecoder(r), version: version}
 }
 
 type outgoing struct {
@@ -79,46 +52,39 @@ type outgoing struct {
 	Method  string `json:"method,omitempty"`
 	Params  any    `json:"params,omitempty"`
 	Result  any    `json:"result,omitempty"`
+	Error   *Error `json:"error,omitempty"`
 }
 
-// Call sends a request with the next sequential ID, starting at 1, and returns
-// the matching response's result, which is empty if the peer omitted it. A
-// rejection is returned as *Error.
-func (c *Client) Call(method string, params any) (json.RawMessage, error) {
+// Call returns the matching response, including any rejection in Frame.Error.
+func (c *Client[E]) Call(method string, params any) (Frame[E], error) {
 	c.lastID++
-	if err := c.encoder.Encode(outgoing{ID: c.lastID, Version: c.options.Version, Method: method, Params: params}); err != nil {
-		return nil, &SendError{Err: err}
+	if err := c.enc.Encode(outgoing{ID: c.lastID, Version: c.version, Method: method, Params: params}); err != nil {
+		return Frame[E]{}, &SendError{err}
 	}
+	want := strconv.Itoa(c.lastID)
 	for {
-		var message Message
-		if err := c.decoder.Decode(&message); err != nil {
-			return nil, err
+		var frame Frame[E]
+		if err := c.dec.Decode(&frame); err != nil {
+			return Frame[E]{}, err
 		}
-		if message.Method == "" && matchesID(message.ID, c.lastID) {
-			if message.Error != nil {
-				return nil, message.Error
-			}
-			return message.Result, nil
+		id := string(frame.ID)
+		if frame.Method == "" && (id == want || c.AllowStringIDs && id == strconv.Quote(want)) {
+			return frame, nil
 		}
-		if c.options.Handle != nil {
-			if err := c.options.Handle(c, message); err != nil {
-				return nil, err
+		if c.Handle != nil {
+			if err := c.Handle(method, frame); err != nil {
+				return Frame[E]{}, err
 			}
 		}
 	}
 }
 
-// Notify sends a notification. Nil params are omitted.
-func (c *Client) Notify(method string, params any) error {
-	return c.encoder.Encode(outgoing{Version: c.options.Version, Method: method, Params: params})
+// Notify sends a notification, omitting nil params.
+func (c *Client[E]) Notify(method string, params any) error {
+	return c.enc.Encode(outgoing{Version: c.version, Method: method, Params: params})
 }
 
-// Reply answers a server request received by Options.Handle.
-func (c *Client) Reply(id json.RawMessage, result any) error {
-	return c.encoder.Encode(outgoing{ID: id, Version: c.options.Version, Result: result})
-}
-
-func matchesID(raw json.RawMessage, want int64) bool {
-	var id int64
-	return json.Unmarshal(raw, &id) == nil && id == want
+// Reply sends either a result or an error for a server request.
+func (c *Client[E]) Reply(id json.RawMessage, result any, rejection *Error) error {
+	return c.enc.Encode(outgoing{ID: id, Version: c.version, Result: result, Error: rejection})
 }

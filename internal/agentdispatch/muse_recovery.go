@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/conn-castle/agent-layer/internal/stdiorpc"
 )
 
 // The view cursor and turn identity are provider-authoritative, point-in-time
@@ -340,11 +342,11 @@ func singleLineMuseText(text string) string {
 }
 
 func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID string) (*museRecoveryBaseline, error) {
-	client, err := newMuseRPCClient(stdin, stdout)
+	client, err := newMuseRPCClient(stdin, stdout, false)
 	if err != nil {
 		return nil, &museBaselineStepError{step: acpMethodInitialize, err: err}
 	}
-	raw, err := callMuseRPC(client, museSessionRead, map[string]any{jsonSessionIDCamelKey: sessionID, "excludeItems": true})
+	frame, err := callMuseRPC(client, museSessionRead, map[string]any{jsonSessionIDCamelKey: sessionID, "excludeItems": true})
 	if err != nil {
 		return nil, &museBaselineStepError{step: museSessionRead, err: err}
 	}
@@ -359,7 +361,7 @@ func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID stri
 		} `json:"lastTurn"`
 		ViewCursor string `json:"viewCursor"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil {
+	if err := json.Unmarshal(frame.Result, &result); err != nil {
 		return nil, err
 	}
 	if result.Session.ID != sessionID {
@@ -375,6 +377,45 @@ func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID stri
 		id = result.LastTurn.TurnID
 	}
 	return &museRecoveryBaseline{SessionID: sessionID, RootID: id, ViewCursor: result.ViewCursor, ObservedAt: time.Now().UTC(), Source: museSessionRead, ActiveAtRead: result.Session.ActiveTurnID != "", TerminalRootID: result.LastTurn.TurnID, TerminalState: result.LastTurn.Terminal}, nil
+}
+
+func newMuseRPCClient(stdin io.Writer, stdout io.Reader, observer bool) (*museRPCClient, error) {
+	client := stdiorpc.New[museRPCError](stdout, stdin, jsonRPCVersion)
+	client.Handle = func(_ string, frame museRPCFrame) error {
+		if frame.Method != "approval/request" && frame.Method != "userInput/request" {
+			if !observer && frame.Method != "" && len(frame.ID) > 0 {
+				return client.Reply(frame.ID, nil, &stdiorpc.Error{Code: acpRPCMethodNotFound, Message: "Method not found"})
+			}
+			return nil
+		}
+		if len(frame.ID) > 0 {
+			if err := client.Reply(frame.ID, map[string]any{}, nil); err != nil {
+				return err
+			}
+		}
+		if frame.Method == "userInput/request" {
+			return nil
+		}
+		return fmt.Errorf("muse dispatch is waiting for a human: %s", frame.Method)
+	}
+	frame, err := callMuseRPC(client, acpMethodInitialize, map[string]any{
+		jsonClientInfoKey: map[string]any{jsonNameKey: "agent_layer", jsonVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false},
+	})
+	if _, ok := errors.AsType[*stdiorpc.SendError](err); ok {
+		return nil, fmt.Errorf("initialize Muse session observer: %w", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var initialized struct {
+		Schema struct {
+			Version int `json:"version"`
+		} `json:"schema"`
+	}
+	if err := json.Unmarshal(frame.Result, &initialized); err != nil || initialized.Schema.Version != 1 {
+		return nil, errors.New("initialize Muse session observer: unsupported protocol response")
+	}
+	return client, client.Notify(rpcInitializedMethod, map[string]any{})
 }
 
 // The view fold can lag runtime linkage after a crash. Retained root evidence

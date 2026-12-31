@@ -43,6 +43,9 @@ func (err *museRPCError) Error() string {
 	return fmt.Sprintf("MSP error %d: %s", err.Code, err.Message)
 }
 
+type museRPCClient = stdiorpc.Client[museRPCError]
+type museRPCFrame = stdiorpc.Frame[museRPCError]
+
 type musePendingRequests struct {
 	Approvals []struct {
 		ApprovalID string `json:"approvalId"`
@@ -167,7 +170,7 @@ func (observer *museApprovalObserver) stop() error {
 }
 
 func observeMuseApprovals(ctx context.Context, stdin io.Writer, stdout io.Reader, sessionID, mode string, reportReady func(error)) error {
-	client, err := newMuseRPCClient(stdin, stdout)
+	client, err := newMuseRPCClient(stdin, stdout, true)
 	if err != nil {
 		return err
 	}
@@ -232,15 +235,15 @@ func observeMuseApprovals(ctx context.Context, stdin io.Writer, stdout io.Reader
 	}
 }
 
-func queryMusePendingRequests(client *stdiorpc.Client, sessionID string) (musePendingRequests, time.Duration, error) {
+func queryMusePendingRequests(client *museRPCClient, sessionID string) (musePendingRequests, time.Duration, error) {
 	started := time.Now()
-	raw, err := callMuseRPC(client, "approval/listPending", map[string]any{jsonSessionIDCamelKey: sessionID})
+	frame, err := callMuseRPC(client, "approval/listPending", map[string]any{jsonSessionIDCamelKey: sessionID})
 	latency := time.Since(started)
 	if err != nil {
 		return musePendingRequests{}, latency, err
 	}
 	var pending musePendingRequests
-	if err := json.Unmarshal(raw, &pending); err != nil {
+	if err := json.Unmarshal(frame.Result, &pending); err != nil {
 		return musePendingRequests{}, latency, err
 	}
 	if pending.Approvals == nil || pending.UserInputs == nil {
@@ -287,63 +290,13 @@ func waitMuseApprovalPoll(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-// newMuseRPCClient completes the MSP handshake on a `muse serve` host's pipes.
-func newMuseRPCClient(stdin io.Writer, stdout io.Reader) (*stdiorpc.Client, error) {
-	client := stdiorpc.New(stdout, stdin, stdiorpc.Options{Version: stdiorpc.Version2, Handle: handleMuseRPCMessage})
-	raw, err := callMuseRPC(client, acpMethodInitialize, map[string]any{
-		jsonClientInfoKey: map[string]any{jsonNameKey: "agent_layer", jsonVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false},
-	})
-	var sendErr *stdiorpc.SendError
-	if errors.As(err, &sendErr) {
-		return nil, fmt.Errorf("initialize Muse session observer: %w", err)
+func callMuseRPC(client *museRPCClient, method string, params any) (museRPCFrame, error) {
+	frame, err := client.Call(method, params)
+	if frame.Error != nil {
+		return frame, frame.Error
 	}
-	if err != nil {
-		return nil, err
+	if err == nil && len(frame.Result) == 0 {
+		return frame, errors.New("MSP response omitted result")
 	}
-	var initialized struct {
-		Schema struct {
-			Version int `json:"version"`
-		} `json:"schema"`
-	}
-	if err := json.Unmarshal(raw, &initialized); err != nil || initialized.Schema.Version != 1 {
-		return nil, errors.New("initialize Muse session observer: unsupported protocol response")
-	}
-	return client, client.Notify(rpcInitializedMethod, map[string]any{})
-}
-
-// callMuseRPC requires a result and returns rejections as *museRPCError.
-func callMuseRPC(client *stdiorpc.Client, method string, params any) (json.RawMessage, error) {
-	raw, err := client.Call(method, params)
-	var rejection *stdiorpc.Error
-	if errors.As(err, &rejection) {
-		var museErr museRPCError
-		if err := json.Unmarshal(rejection.Raw, &museErr); err != nil {
-			return nil, err
-		}
-		return nil, &museErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, errors.New("MSP response omitted result")
-	}
-	return raw, nil
-}
-
-// handleMuseRPCMessage acknowledges human-input requests and fails on an
-// approval, which no dispatch can answer. Other frames are ignored.
-func handleMuseRPCMessage(client *stdiorpc.Client, message stdiorpc.Message) error {
-	if message.Method != "approval/request" && message.Method != "userInput/request" {
-		return nil
-	}
-	if len(message.ID) > 0 {
-		if err := client.Reply(message.ID, map[string]any{}); err != nil {
-			return err
-		}
-	}
-	if message.Method == "userInput/request" {
-		return nil
-	}
-	return fmt.Errorf("muse dispatch is waiting for a human: %s", message.Method)
+	return frame, err
 }

@@ -133,10 +133,14 @@ func TestMuseRecoverySnapshotContract(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"schema":{"version":1}}}
+{"jsonrpc":"2.0","id":"s","method":"unknown"}
 {"jsonrpc":"2.0","id":2,"result":{"session":{"sessionId":%q,"activeTurnId":%q},"viewCursor":"opaque-view","lastTurn":{"turnId":%q,"terminal":%q}}}
 `, test.session, test.active, capturedRecoveryRoot, test.lastTerminal)
 			var requests bytes.Buffer
 			baseline, err := queryMuseRecoveryBaseline(&requests, strings.NewReader(response), capturedMuseSession)
+			if !strings.Contains(requests.String(), `{"id":"s","jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}`) {
+				t.Fatalf("missing method rejection: %s", &requests)
+			}
 			if test.wantFailure {
 				if err == nil {
 					t.Fatal("foreign baseline accepted")

@@ -541,44 +541,40 @@ func redactDiscoveryError(err error, secrets ...string) error {
 }
 
 func readMuseModels(reader io.Reader, writer io.Writer) ([]string, error) {
-	client := stdiorpc.New(reader, writer, stdiorpc.Options{Version: stdiorpc.Version2})
-	call := func(method string, params any) (json.RawMessage, error) {
-		raw, err := client.Call(method, params)
-		var rejection *stdiorpc.Error
-		if errors.As(err, &rejection) {
-			var detail any
-			if err := json.Unmarshal(rejection.Raw, &detail); err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("muse %s failed: %v", method, detail)
-		}
-		return raw, err
-	}
-	if _, err := call(initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "0.0.0"}}); err != nil {
+	client := stdiorpc.New[any](reader, writer, copilotJSONRPCVersion)
+	client.AllowStringIDs = true
+	init, err := client.Call(initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "0.0.0"}})
+	if err != nil {
 		return nil, err
+	}
+	if init.Error != nil {
+		return nil, fmt.Errorf("muse initialize failed: %v", *init.Error)
 	}
 	if err := client.Notify(initializedMethod, nil); err != nil {
 		return nil, err
 	}
-	raw, err := call("model/list", map[string]any{})
+	reply, err := client.Call("model/list", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
+	if reply.Error != nil {
+		return nil, fmt.Errorf("muse model/list failed: %v", *reply.Error)
+	}
 	var result struct {
-		Models *[]struct {
+		Models []struct {
 			ModelID string `json:"modelId"`
 		} `json:"models"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &result); err != nil {
+	if len(reply.Result) > 0 {
+		if err := json.Unmarshal(reply.Result, &result); err != nil {
 			return nil, err
 		}
 	}
 	if result.Models == nil {
 		return nil, errors.New("muse model/list response omitted result.models")
 	}
-	models := make([]string, 0, len(*result.Models))
-	for _, row := range *result.Models {
+	models := make([]string, 0, len(result.Models))
+	for _, row := range result.Models {
 		models = append(models, row.ModelID)
 	}
 	return models, nil
@@ -650,20 +646,19 @@ func readAntigravityModels(output []byte, configValues bool) ([]string, error) {
 }
 
 func readCodexModels(reader io.Reader, writer io.Writer, apiKey string) ([]string, error) {
-	client := stdiorpc.New(reader, writer, stdiorpc.Options{})
+	client := stdiorpc.New[json.RawMessage](reader, writer, "")
 	call := func(method string, params, result any) error {
-		raw, err := client.Call(method, params)
-		var rejection *stdiorpc.Error
-		var sendErr *stdiorpc.SendError
-		switch {
-		case errors.As(err, &rejection):
-			return fmt.Errorf("harness rejected %s; check Codex authentication and configuration", method)
-		case errors.As(err, &sendErr):
+		msg, err := client.Call(method, params)
+		if _, ok := errors.AsType[*stdiorpc.SendError](err); ok {
 			return err
-		case err != nil:
+		}
+		if err != nil {
 			return fmt.Errorf("read %s response: %w", method, err)
 		}
-		return json.Unmarshal(raw, result)
+		if msg.Error != nil {
+			return fmt.Errorf("harness rejected %s; check Codex authentication and configuration", method)
+		}
+		return json.Unmarshal(msg.Result, result)
 	}
 	var initialized map[string]any
 	if err := call(initializeMethod, map[string]any{"clientInfo": map[string]string{clientNameKey: "agent_layer", "version": "1"}}, &initialized); err != nil {

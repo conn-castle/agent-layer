@@ -354,10 +354,10 @@ func startNativeRenewal(ctx context.Context, cmd *exec.Cmd, stop func()) (func()
 }
 
 var (
-	errRefreshRevoked         = errors.New("native renewal rejected a revoked grant")
-	errRefreshExpired         = errors.New("native renewal rejected an expired grant")
-	errRefreshTransient       = errors.New("native renewal hit a transient verification error")
-	errRefreshRequestRejected = errors.New("native Codex rejected the renewal request")
+	errRefreshRevoked   = errors.New("native renewal rejected a revoked grant")
+	errRefreshExpired   = errors.New("native renewal rejected an expired grant")
+	errRefreshTransient = errors.New("native renewal hit a transient verification error")
+	errRefreshRejected  = errors.New("native Codex rejected the renewal request")
 )
 
 // antigravity runs an agy subcommand that renews the stored login and maps the
@@ -410,31 +410,32 @@ func refreshCodex(ctx context.Context, n *nativeCredential) error {
 	}()
 	stopClose := context.AfterFunc(ctx, func() { _ = stdout.Close(); _ = stdin.Close() })
 	defer stopClose()
-	client := stdiorpc.New(io.LimitReader(stdout, maxPayloadSize), stdin, stdiorpc.Options{})
-	var rejection *stdiorpc.Error
-	if _, err := client.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agent_layer_quota", "version": "1"}}); errors.As(err, &rejection) {
-		return errRefreshRequestRejected
-	} else if err != nil {
+	client := stdiorpc.New[stdiorpc.Error](io.LimitReader(stdout, maxPayloadSize), stdin, "")
+	init, err := client.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "agent_layer_quota", "version": "1"}})
+	if err != nil {
 		return err
+	}
+	if init.Error != nil {
+		return errRefreshRejected
 	}
 	if err := client.Notify("initialized", nil); err != nil {
 		return err
 	}
-	raw, err := client.Call("account/read", map[string]any{"refreshToken": true})
-	if errors.As(err, &rejection) {
-		if verdict := codexRefreshRejection(rejection.Message); verdict != nil {
-			return verdict
-		}
-		return errRefreshRequestRejected
-	}
-	if err != nil || len(raw) == 0 {
+	reply, err := client.Call("account/read", map[string]any{"refreshToken": true})
+	if err != nil {
 		return err
+	}
+	if reply.Error != nil {
+		return codexRefreshRejection(reply.Error.Message)
+	}
+	if len(reply.Result) == 0 {
+		return nil
 	}
 	var result struct {
 		Account            json.RawMessage `json:"account"`
 		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil {
+	if err := json.Unmarshal(reply.Result, &result); err != nil {
 		return err
 	}
 	if result.RequiresOpenAIAuth && rawJSONAbsent(result.Account) {
@@ -452,6 +453,6 @@ func codexRefreshRejection(message string) error {
 		strings.Contains(message, "you have since logged out or signed in to another account"):
 		return errRefreshExpired
 	default:
-		return nil
+		return errRefreshRejected
 	}
 }

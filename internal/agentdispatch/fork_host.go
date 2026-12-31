@@ -183,7 +183,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 }
 
 func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunRecord) (string, error) {
-	client, err := newMuseRPCClient(stdin, stdout)
+	client, err := newMuseRPCClient(stdin, stdout, false)
 	if err != nil {
 		return "", err
 	}
@@ -194,13 +194,13 @@ func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunReco
 	params := map[string]any{
 		"sessionId": source.SessionID, "commandId": commandID, "excludeItems": true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
 	}
-	raw, err := callMuseRPC(client, "session/fork", params)
+	frame, err := callMuseRPC(client, "session/fork", params)
 	var rejection *museRPCError
 	if errors.As(err, &rejection) && rejection.Code == -32023 && rejection.Data.Kind == "forkBoundaryInvalid" && rejection.Data.Reason == "invalid_cut" {
 		// Muse 1.5.1 also returns this for brief contention with the parent.
 		// Retry only the explicit rejection, once with the same cut and key.
 		time.Sleep(350 * time.Millisecond)
-		raw, err = callMuseRPC(client, "session/fork", params)
+		frame, err = callMuseRPC(client, "session/fork", params)
 	}
 	if err != nil {
 		return "", err
@@ -215,7 +215,7 @@ func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunReco
 			} `json:"forkedFrom"`
 		} `json:"session"`
 	}
-	if err = json.Unmarshal(raw, &result); err != nil {
+	if err = json.Unmarshal(frame.Result, &result); err != nil {
 		return "", err
 	}
 	origin := result.Session.Source
@@ -226,31 +226,28 @@ func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunReco
 }
 
 func forkCodex(stdin io.Writer, stdout io.Reader, source *forkSource, cwd string, apiKey string) (string, error) {
-	var pending string
-	client := stdiorpc.New(stdout, stdin, stdiorpc.Options{Version: stdiorpc.Version2, Handle: func(_ *stdiorpc.Client, message stdiorpc.Message) error {
-		if message.Method == "" {
+	client := stdiorpc.New[acpRPCError](stdout, stdin, jsonRPCVersion)
+	client.Handle = func(pending string, frame stdiorpc.Frame[acpRPCError]) error {
+		if frame.Method == "" {
 			return fmt.Errorf("wrong Codex response ID for %s", pending)
 		}
-		if len(message.ID) > 0 {
-			return fmt.Errorf("unexpected Codex request during fork: %s", message.Method)
+		if len(frame.ID) > 0 {
+			return fmt.Errorf("unexpected Codex request during fork: %s", frame.Method)
 		}
 		return nil
-	}})
+	}
 	rpc := func(method string, params any) (json.RawMessage, error) {
-		pending = method
-		raw, err := client.Call(method, params)
-		var rejection *stdiorpc.Error
-		if errors.As(err, &rejection) {
-			// Failure classification recognizes authentication errors by this type.
-			return nil, fmt.Errorf("call Codex %s: %w", method, &acpRPCError{Code: rejection.Code, Message: rejection.Message, Data: rejection.Data})
-		}
+		response, err := client.Call(method, params)
 		if err != nil {
 			return nil, err
 		}
-		if len(raw) == 0 {
+		if response.Error != nil {
+			return nil, fmt.Errorf("call Codex %s: %w", method, response.Error)
+		}
+		if len(response.Result) == 0 {
 			return nil, fmt.Errorf("no result from Codex %s", method)
 		}
-		return raw, nil
+		return response.Result, nil
 	}
 	if _, err := rpc(acpMethodInitialize, map[string]any{jsonClientInfoKey: map[string]string{"name": "agent_layer", jsonVersionKey: "1"}}); err != nil {
 		return "", err
