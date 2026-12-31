@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
@@ -96,9 +98,7 @@ func TestNormalizeVersionsJSON(t *testing.T) {
 		t.Fatalf("normalize: %v", err)
 	}
 
-	if got := readJSON[[]string](t, versionsPath); !slices.Equal(got, retained) {
-		t.Fatalf("unexpected order: %v", got)
-	}
+	require.Equal(t, retained, readJSON[[]string](t, versionsPath))
 
 	for _, v := range dropped {
 		if _, err := os.Stat(filepath.Join(repo, "versioned_docs", "version-"+v)); !os.IsNotExist(err) {
@@ -158,9 +158,7 @@ func TestNormalizeVersionsJSON_EqualCoreStringTieBreak(t *testing.T) {
 			if err := normalizeVersionsJSON(repo); err != nil {
 				t.Fatalf("normalize: %v", err)
 			}
-			if got := readJSON[[]string](t, versionsPath); !slices.Equal(got, []string{"1.2.3", "1.02.3"}) {
-				t.Fatalf("expected equal-core releases in descending string order, got %v", got)
-			}
+			require.Equal(t, []string{"1.2.3", "1.02.3"}, readJSON[[]string](t, versionsPath))
 		})
 	}
 }
@@ -226,9 +224,7 @@ func TestNormalizeVersionsJSON_Idempotent(t *testing.T) {
 	if err := normalizeVersionsJSON(repo); err != nil {
 		t.Fatalf("second normalize: %v", err)
 	}
-	if secondOutput := readFile(t, versionsPath); firstOutput != secondOutput {
-		t.Fatalf("expected idempotent output; first=%q second=%q", firstOutput, secondOutput)
-	}
+	require.Equal(t, firstOutput, readFile(t, versionsPath))
 	if _, err := os.Stat(filepath.Join(repo, "versioned_docs", "version-0.8.3")); !os.IsNotExist(err) {
 		t.Fatalf("expected dropped docs artifact removed after rerun")
 	}
@@ -247,13 +243,11 @@ func TestDocSlugStopsAtWhitespaceDelimitedFrontMatterFence(t *testing.T) {
 
 func TestPruneDroppedVersionArtifacts_RecordsRedirectsBeforeDeleting(t *testing.T) {
 	repo := t.TempDir()
-	latestDocs := filepath.Join(repo, "docs")
-	writeFile(t, filepath.Join(latestDocs, "intro.mdx"), "---\nslug: /\n---\n")
-	writeFile(t, filepath.Join(latestDocs, "nested", "keep.mdx"), "x")
-
 	droppedDocs := filepath.Join(repo, "versioned_docs", "version-1.2.3")
-	writeFile(t, filepath.Join(droppedDocs, "intro.mdx"), "---\nslug: /\n---\n")
-	writeFile(t, filepath.Join(droppedDocs, "nested", "keep.mdx"), "x")
+	for _, dir := range []string{filepath.Join(repo, "docs"), droppedDocs} {
+		writeFile(t, filepath.Join(dir, "intro.mdx"), "---\nslug: /\n---\n")
+		writeFile(t, filepath.Join(dir, "nested", "keep.mdx"), "x")
+	}
 	writeFile(t, filepath.Join(droppedDocs, "gone.mdx"), "x")
 
 	if err := pruneDroppedVersionArtifacts(repo, nil, []string{"1.2.3"}); err != nil {
@@ -270,9 +264,7 @@ func TestPruneDroppedVersionArtifacts_RecordsRedirectsBeforeDeleting(t *testing.
 		{From: "/docs/1.2.3/gone", To: "/docs/"},
 		{From: "/docs/1.2.3/nested/keep", To: "/docs/nested/keep"},
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got redirects %#v, want %#v", got, want)
-	}
+	require.Equal(t, want, got)
 }
 
 func TestPruneDroppedVersionArtifacts_UsesLatestRetainedVersionedDocs(t *testing.T) {
@@ -296,9 +288,7 @@ func TestPruneDroppedVersionArtifacts_UsesLatestRetainedVersionedDocs(t *testing
 		{From: "/docs/0.0.0/agent-dispatch", To: "/docs/"},
 		{From: "/docs/0.0.0/intro", To: "/docs/intro"},
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got redirects %#v, want %#v", got, want)
-	}
+	require.Equal(t, want, got)
 }
 
 func TestPruneDroppedVersionArtifacts_ManifestWriteErrorSkipsPrune(t *testing.T) {
@@ -335,9 +325,7 @@ func TestNormalizeVersionsJSON_WritesBeforePrune(t *testing.T) {
 		t.Fatal("expected normalize error when prune fails")
 	}
 
-	if got := readJSON[[]string](t, versionsPath); !slices.Equal(got, []string{"1.0.4", "1.0.3", "1.0.2", "1.0.1"}) {
-		t.Fatalf("expected versions.json to be written before prune, got %v", got)
-	}
+	require.Equal(t, []string{"1.0.4", "1.0.3", "1.0.2", "1.0.1"}, readJSON[[]string](t, versionsPath))
 }
 
 func TestNormalizeVersionsJSON_WriteErrorSkipsPrune(t *testing.T) {
@@ -384,9 +372,7 @@ func TestEnsureIdempotentVersion(t *testing.T) {
 	if _, err := os.Stat(versionedSidebar); !os.IsNotExist(err) {
 		t.Fatalf("expected versioned sidebar removed")
 	}
-	if got := readJSON[[]string](t, versionsPath); !slices.Equal(got, []string{"0.1.0"}) {
-		t.Fatalf("unexpected versions: %v", got)
-	}
+	require.Equal(t, []string{"0.1.0"}, readJSON[[]string](t, versionsPath))
 }
 
 func TestEnsureIdempotentVersion_NoVersionsJSON(t *testing.T) {
@@ -623,8 +609,9 @@ func TestPublishDeepSWEPlanner_ReplacesOnlyOwnedStaticSubtree(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoB, "static", "deepswe-planner", "stale.txt")); !os.IsNotExist(err) {
 		t.Fatalf("stale planner asset was not removed")
 	}
-	if planner := readFile(t, filepath.Join(repoB, "static", "deepswe-planner", "app", "index.html")); planner != "planner" {
-		t.Fatalf("planner asset = %q", planner)
+	planner, err := os.ReadFile(filepath.Join(repoB, "static", "deepswe-planner", "app", "index.html")) // #nosec G304 -- test-controlled path.
+	if err != nil || string(planner) != "planner" {
+		t.Fatalf("planner asset = %q, %v", string(planner), err)
 	}
 	if _, err := os.Stat(filepath.Join(repoB, "static", "img", "logo.svg")); err != nil {
 		t.Fatalf("unrelated static asset was changed: %v", err)
@@ -640,8 +627,9 @@ func TestPublishAgentDiscoveryFiles_CopiesOnlyOwnedFiles(t *testing.T) {
 	if err := publishAgentDiscoveryFiles(repoA, repoB); err != nil {
 		t.Fatalf("publishAgentDiscoveryFiles: %v", err)
 	}
-	if contents := readFile(t, filepath.Join(repoB, "static", "llms.txt")); contents != "# Agent Layer\n" {
-		t.Fatalf("llms.txt = %q", contents)
+	contents, err := os.ReadFile(filepath.Join(repoB, "static", "llms.txt")) // #nosec G304 -- test-controlled path.
+	if err != nil || string(contents) != "# Agent Layer\n" {
+		t.Fatalf("llms.txt = %q, %v", string(contents), err)
 	}
 	if _, err := os.Stat(filepath.Join(repoB, "static", "robots.txt")); err != nil {
 		t.Fatalf("unrelated static asset was changed: %v", err)
@@ -673,8 +661,9 @@ func TestPublishAgentMarkdownDocs_ReplacesOwnedMirror(t *testing.T) {
 	if err := publishAgentMarkdownDocs(repoA, repoB); err != nil {
 		t.Fatalf("publishAgentMarkdownDocs: %v", err)
 	}
-	if contents := readFile(t, filepath.Join(repoB, "static", "docs", "agent-dispatch.md")); contents != "# Agent Dispatch\n" {
-		t.Fatalf("agent-dispatch.md = %q", contents)
+	contents, err := os.ReadFile(filepath.Join(repoB, "static", "docs", "agent-dispatch.md")) // #nosec G304 -- test-controlled path.
+	if err != nil || string(contents) != "# Agent Dispatch\n" {
+		t.Fatalf("agent-dispatch.md = %q, %v", string(contents), err)
 	}
 	if _, err := os.Stat(filepath.Join(repoB, "static", "docs", "stale.md")); !os.IsNotExist(err) {
 		t.Fatalf("stale agent-readable doc was not removed")
@@ -724,12 +713,14 @@ func TestPublishAgentMarkdownDocs_PreservesSourceLinksInExport(t *testing.T) {
 		"nested/child.md": "[Parent](../reference.md#init)\n",
 		"reference.md":    "# Reference\n\n## Init\n",
 	} {
-		if contents := readFile(t, filepath.Join(repoB, "static", "docs", name)); contents != expected {
-			t.Fatalf("export %s = %q; want %q", name, contents, expected)
+		contents, err := os.ReadFile(filepath.Join(repoB, "static", "docs", name)) // #nosec G304 -- test-controlled path.
+		if err != nil || string(contents) != expected {
+			t.Fatalf("export %s = %q, %v; want %q", name, contents, err, expected)
 		}
 	}
-	if contents := readFile(t, filepath.Join(repoA, "site", "docs", "guide.mdx")); contents != source {
-		t.Fatalf("canonical source changed: %q", contents)
+	contents, err := os.ReadFile(filepath.Join(repoA, "site", "docs", "guide.mdx")) // #nosec G304 -- test-controlled path.
+	if err != nil || string(contents) != source {
+		t.Fatalf("canonical source changed: %q, %v", contents, err)
 	}
 	if _, err := os.Stat(filepath.Join(repoB, "static", "docs", "reference.mdx")); !os.IsNotExist(err) {
 		t.Fatalf("unrenamed export remains: %v", err)
@@ -777,11 +768,13 @@ func TestPublishAgentMarkdownDocs_PreservesContainerCodeExamples(t *testing.T) {
 			if err := publishAgentMarkdownDocs(repoA, repoB); err != nil {
 				t.Fatalf("publishAgentMarkdownDocs: %v", err)
 			}
-			if exported := readFile(t, filepath.Join(repoB, "static", "docs", "guide.md")); exported != tc.want {
-				t.Fatalf("export changed code or non-destination bytes: got %q; want %q", exported, tc.want)
+			exported, err := os.ReadFile(filepath.Join(repoB, "static", "docs", "guide.md")) // #nosec G304 -- test-controlled path.
+			if err != nil || string(exported) != tc.want {
+				t.Fatalf("export changed code or non-destination bytes: got %q, %v; want %q", exported, err, tc.want)
 			}
-			if original := readFile(t, filepath.Join(repoA, "site", "docs", "guide.mdx")); original != tc.source {
-				t.Fatalf("canonical source changed: %q", original)
+			original, err := os.ReadFile(filepath.Join(repoA, "site", "docs", "guide.mdx")) // #nosec G304 -- test-controlled path.
+			if err != nil || string(original) != tc.source {
+				t.Fatalf("canonical source changed: %q, %v", original, err)
 			}
 		})
 	}
@@ -828,23 +821,10 @@ func TestRepoRoot(t *testing.T) {
 		t.Fatalf("mkdir nested: %v", err)
 	}
 
-	testutil.WithWorkingDir(t, nested, func() {
-		got, err := repoRoot()
-		if err != nil {
-			t.Fatalf("repoRoot: %v", err)
-		}
-		gotEval, err := filepath.EvalSymlinks(got)
-		if err != nil {
-			t.Fatalf("eval symlinks: %v", err)
-		}
-		repoEval, err := filepath.EvalSymlinks(repo)
-		if err != nil {
-			t.Fatalf("eval symlinks repo: %v", err)
-		}
-		if gotEval != repoEval {
-			t.Fatalf("expected %q, got %q", repoEval, gotEval)
-		}
-	})
+	t.Chdir(nested)
+	got, err := repoRoot()
+	require.NoError(t, err)
+	require.Equal(t, testutil.PhysicalPath(t, repo), testutil.PhysicalPath(t, got))
 }
 
 func TestNormalizeVersionsJSON_Missing(t *testing.T) {
@@ -865,24 +845,16 @@ func TestRun_RepoRootMissing(t *testing.T) {
 }
 
 func TestRun_MissingRepoAInputs(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		opts    repoAOptions
-		wantErr string
-	}{
-		{"site pages", repoAOptions{withDocs: true, withChangelog: true}, "missing Repo A site pages dir"},
-		{"site docs", repoAOptions{withPages: true, withChangelog: true}, "missing Repo A site docs dir"},
-		{"changelog", repoAOptions{withPages: true, withDocs: true}, "missing Repo A changelog"},
+	for wantErr, opts := range map[string]repoAOptions{
+		"missing Repo A site pages dir": {withDocs: true, withChangelog: true},
+		"missing Repo A site docs dir":  {withPages: true, withChangelog: true},
+		"missing Repo A changelog":      {withPages: true, withDocs: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repoA := setupRepoA(t, tc.opts)
-			repoB := setupRepoB(t)
-
+		t.Run(wantErr, func(t *testing.T) {
+			repoA := setupRepoA(t, opts)
+			setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", setupRepoB(t))
 			testutil.WithWorkingDir(t, repoA, func() {
-				setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-				if err := run(); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("run error = %v, want %q", err, tc.wantErr)
-				}
+				require.ErrorContains(t, run(), wantErr)
 			})
 		})
 	}
@@ -955,9 +927,7 @@ func TestNormalizeVersionsJSON_StableVsPrerelease(t *testing.T) {
 	if err := normalizeVersionsJSON(repo); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if got := readJSON[[]string](t, versionsPath); !slices.Equal(got, []string{"1.0.0"}) {
-		t.Fatalf("expected only stable release retained, got %v", got)
-	}
+	require.Equal(t, []string{"1.0.0"}, readJSON[[]string](t, versionsPath))
 	if _, err := os.Stat(droppedDocs); !os.IsNotExist(err) {
 		t.Fatalf("expected prerelease docs removed")
 	}
@@ -992,9 +962,7 @@ func TestNormalizeVersionsJSON_PrereleasePathTraversalRejected(t *testing.T) {
 		t.Fatalf("expected invalid prerelease error, got %v", err)
 	}
 
-	if got := readJSON[[]string](t, versionsPath); !slices.Equal(got, versions) {
-		t.Fatalf("expected versions.json unchanged on error, got %v", got)
-	}
+	require.Equal(t, versions, readJSON[[]string](t, versionsPath))
 }
 
 func TestRunRejectsInvalidPublicationTargetBeforeMutation(t *testing.T) {
@@ -1005,13 +973,9 @@ func TestRunRejectsInvalidPublicationTargetBeforeMutation(t *testing.T) {
 
 	testutil.WithWorkingDir(t, repoA, func() {
 		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err == nil || !strings.Contains(err.Error(), "missing .git") {
-			t.Fatalf("invalid publication target error = %v", err)
-		}
+		require.ErrorContains(t, run(), "missing .git")
 	})
-	if got := readFile(t, sentinel); got != "preserve" {
-		t.Fatalf("invalid target was mutated: %q", got)
-	}
+	require.Equal(t, "preserve", readFile(t, sentinel))
 }
 
 func TestRunRejectsInvalidArguments(t *testing.T) {
@@ -1026,9 +990,7 @@ func TestRunRejectsInvalidArguments(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			setArgs(t, test.args...)
-			if err := run(); err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("run error = %v, want %q", err, test.wantErr)
-			}
+			require.ErrorContains(t, run(), test.wantErr)
 		})
 	}
 }
@@ -1040,9 +1002,7 @@ func TestRun(t *testing.T) {
 
 	testutil.WithWorkingDir(t, repoA, func() {
 		setArgs(t, "--tag", "v0.1.0", "--repo-b-dir", repoB)
-		if err := run(); err != nil {
-			t.Fatalf("run failed: %v", err)
-		}
+		require.NoError(t, run())
 	})
 
 	if _, err := os.Stat(filepath.Join(repoB, "src", "pages", "index.mdx")); err != nil {
@@ -1060,20 +1020,10 @@ func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
 	}
-	args := os.Args
-	idx := 0
-	for i, arg := range args {
-		if arg == "--" {
-			idx = i + 1
-			break
-		}
-	}
-	if idx == 0 || idx >= len(args) {
+	args := flag.Args()
+	if len(args) < 4 || args[0] != "npx" || args[1] != "docusaurus" || args[2] != "docs:version" {
 		os.Exit(1)
 	}
-
-	cmd := args[idx]
-	cmdArgs := args[idx+1:]
 	if sleep := os.Getenv("HELPER_SLEEP"); sleep != "" {
 		if duration, err := time.ParseDuration(sleep); err == nil {
 			time.Sleep(duration)
@@ -1082,24 +1032,7 @@ func TestHelperProcess(t *testing.T) {
 	if os.Getenv("HELPER_FAIL") == "1" {
 		os.Exit(1)
 	}
-	if cmd != "npx" {
-		os.Exit(1)
-	}
-	if len(cmdArgs) < 2 || cmdArgs[0] != "docusaurus" || cmdArgs[1] != "docs:version" {
-		os.Exit(1)
-	}
-	if len(cmdArgs) < 3 {
-		os.Exit(1)
-	}
-	version := cmdArgs[2]
-
-	data, err := json.Marshal([]string{version})
-	if err != nil {
-		os.Exit(1)
-	}
-	if err := os.WriteFile("versions.json", data, 0o644); err != nil { //nolint:gosec // test helper writing to CWD
-		os.Exit(1)
-	}
+	writeJSON(t, "versions.json", []string{args[3]})
 	os.Exit(0)
 }
 
@@ -1145,47 +1078,35 @@ func setupRepoB(t *testing.T) string {
 		writeFile(t, filepath.Join(repo, name), "{}")
 	}
 	for _, dir := range []string{".git", filepath.Join("src", "pages")} {
-		if err := os.MkdirAll(filepath.Join(repo, dir), 0o700); err != nil {
-			t.Fatalf("mkdir %s: %v", dir, err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, dir), 0o700))
 	}
 	return repo
 }
 
 func writeFile(t *testing.T, path string, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }
 
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path) // #nosec G304 -- test-controlled path.
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	require.NoError(t, err)
 	return string(data)
 }
 
 func writeJSON(t *testing.T, path string, value any) {
 	t.Helper()
 	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal %s: %v", path, err)
-	}
+	require.NoError(t, err, path)
 	writeFile(t, path, string(data))
 }
 
 func readJSON[T any](t *testing.T, path string) T {
 	t.Helper()
 	var value T
-	if err := json.Unmarshal([]byte(readFile(t, path)), &value); err != nil {
-		t.Fatalf("unmarshal %s: %v", path, err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(readFile(t, path)), &value), path)
 	return value
 }
 
@@ -1231,7 +1152,7 @@ func withHelperCommand(t *testing.T, extraEnv ...string) {
 	orig := execCommandContext
 	t.Cleanup(func() { execCommandContext = orig })
 	execCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=TestHelperProcess", "--"}, append([]string{name}, args...)...)...) //nolint:gosec // standard test re-exec pattern
+		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestHelperProcess$", "--", name}, args...)...) //nolint:gosec // standard test re-exec pattern
 		cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
 		cmd.Env = append(cmd.Env, extraEnv...)
 		return cmd
