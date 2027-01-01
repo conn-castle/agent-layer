@@ -467,20 +467,27 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 
 ### Login renewal
 
-If a subscription access token has expired or has two minutes or less left,
-Agent Layer runs the host's Claude, Codex, Antigravity or Grok CLI once and
-checks the login again. Fresher tokens need no host CLI. Launches share the
-renewal lock with `al dispatch quota` and allow up to one minute for renewal,
-including the lock wait. Renewal sends no prompt, rejects a known account
-change and adds no fallback to another login or an API key.
+Agent Layer renews Antigravity, Grok and host-renewable Codex logins with
+five minutes or less left. Claude uses a two-minute cutoff. Codex logins
+managed externally or missing a refresh token must have more than two
+minutes left. Agent Layer runs the host CLI once for renewal and checks
+the login again. Fresher tokens need no host CLI.
+
+Antigravity and Grok reject tokens in their final five minutes even without
+a refresh token. Their host CLIs do not renew earlier, so a login just above
+five minutes can still cross the cutoff during startup.
+
+Launches share the renewal lock with `al dispatch quota` and allow up to one
+minute for renewal, including the lock wait. Renewal sends no prompt, rejects
+a known account change and adds no fallback to another login or an API key.
 
 If the provider refuses the login, the run fails with `auth_required`. Sign in
 again on the host. If renewal cannot finish, check the host CLI and network
 and retry. The error leaves `failure_kind` unset.
 
 Muse 1.5.1 sends the expired access token even with a refresh token on file
-and requests sign-in instead of refreshing it. A known expiry within the
-launch window requires sign-in. Muse's usual file login has no stored expiry
+and requests sign-in instead of refreshing it. A known expiry within two
+minutes requires sign-in. Muse's usual file login has no stored expiry
 or refresh token, so the provider checks it at launch.
 
 ### What the provider can access
