@@ -95,12 +95,6 @@ func rejectLiteralStudyConfigSecrets(configBytes []byte, source string) error {
 		if server.Auth == config.MCPAuthOAuth {
 			server.Auth = ""
 		}
-		// Variables such as HTTPS_PROXY can carry URLs without a URL suffix.
-		for name, value := range server.Env {
-			if err := rejectLiteralStudyURL(fmt.Sprintf("mcp.servers[%d].env.%s", i, name), value); err != nil {
-				return err
-			}
-		}
 		for j, arg := range server.Args {
 			if err := rejectLiteralMCPArgument(fmt.Sprintf("mcp.servers[%d].args[%d]", i, j), arg); err != nil {
 				return err
@@ -125,8 +119,13 @@ func rejectLiteralMCPArgument(path, arg string) error {
 		}
 		return rejectLiteralStudyURL(path, value)
 	}
-	if name, value, ok := strings.Cut(arg, ":"); ok && secretBearingName(name) {
-		return rejectLiteralCredential(path, strings.TrimSpace(name), value)
+	if name, value, ok := strings.Cut(arg, ":"); ok && !strings.ContainsAny(name, "/?#") {
+		if secretBearingName(name) {
+			return rejectLiteralCredential(path, strings.TrimSpace(name), value)
+		}
+		// Strip a header name or URL scheme. In either case the URL
+		// parser still sees the full authority, including any userinfo.
+		arg = value
 	}
 	return rejectLiteralStudyURL(path, arg)
 }
@@ -211,13 +210,15 @@ func rejectLiteralStudyConfigString(path, value string, credentialContext bool) 
 		return rejectLiteralStudyConfigString(path, inlineValue, true)
 	}
 	field := path[strings.LastIndex(path, ".")+1:]
-	if studyURLName(field) {
+	urlField := studyURLName(field)
+	if !urlField && (credentialContext || secretBearingName(field)) {
+		return rejectLiteralCredential(path, field, value)
+	}
+	// Any MCP field can carry a URL, including Referer and HTTPS_PROXY.
+	if urlField || strings.HasPrefix(path, "mcp.servers[") {
 		return rejectLiteralStudyURL(path, value)
 	}
-	if !credentialContext && !secretBearingName(field) {
-		return nil
-	}
-	return rejectLiteralCredential(path, field, value)
+	return nil
 }
 
 func rejectLiteralStudyURL(path, value string) error {
@@ -358,8 +359,9 @@ func credentialNameSegments(name string) []string {
 }
 
 func secretBearingFlag(value string) bool {
-	flag, _, _ := strings.Cut(strings.TrimSpace(value), "=")
-	return strings.HasPrefix(flag, "--") && secretBearingName(strings.TrimLeft(flag, "-"))
+	// Inline assignments already supply their value and don't consume the next argument.
+	flag := strings.TrimSpace(value)
+	return strings.HasPrefix(flag, "-") && !strings.Contains(flag, "=") && secretBearingName(strings.TrimLeft(flag, "-"))
 }
 
 func writeStudyMCPPreflight(path string, contract studyMCPPreflight) error {

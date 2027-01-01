@@ -153,15 +153,21 @@ func TestStudyTreatmentBundleRejectsLiteralMCPCredentials(t *testing.T) {
 		"cookie environment":      stdio + "env.MCP_COOKIE = 'literal'",
 		"credential environment":  stdio + "env.SERVICE_CREDENTIAL = 'literal'",
 		"unused stdio header":     stdio + "headers.Authorization = 'Bearer literal'",
+		"unused referer query":    stdio + "headers.Referer = 'https://example.com/?api_key=literal'",
+		"header URL password":     http + "headers.Location = 'https://${AL_USER}:literal@example.com'",
 		"unused http environment": http + "env.API_TOKEN = 'literal'",
 		"unused proxy password":   http + "env.HTTPS_PROXY = 'https://${AL_USER}:literal@proxy.example'",
 		"unused Docker env":       http + "args = ['run', '-e', 'API_TOKEN=literal', 'image']",
 		"inline proxy assignment": stdio + "args = ['--env=HTTPS_PROXY=https://${AL_USER}:literal@proxy.example']",
 		"unused http arguments":   http + "args = ['--api-key', 'literal']",
+		"unused inline token":     http + "args = ['-token=literal']",
+		"single dash flag":        stdio + "args = ['-token', 'literal']",
 		"unused header argument":  http + "args = ['--header', 'Authorization: Bearer literal']",
+		"referer argument":        http + "args = ['--header', 'Referer: https://literal@example.com/']",
 		"inline header argument":  stdio + "args = ['--header=X-Api-Key: literal']",
 		"unused URL argument":     http + "args = ['https://example.com/mcp?api_key=literal']",
 		"URL userinfo argument":   stdio + "args = ['https://${USER}:literal@example.com/mcp']",
+		"relative URL argument":   http + "args = ['--url=//${USER}:literal@example.com/mcp']",
 		"unused stdio URL":        stdio + "url = 'https://example.com/mcp?api_key=literal'",
 		"unused stdio auth":       stdio + "auth = 'literal'",
 		"disabled server":         "enabled = false\ntransport = 'stdio'\ncommand = 'mcp-tool'\nenv.OAUTH_TOKEN_URL = 'https://example.com?token=literal'",
@@ -849,6 +855,7 @@ transport = "stdio"
 command = "mcp-tool"
 auth = "oauth"
 headers.Cookie = "${AL_COOKIE}"
+headers.Referer = "https://example.com/?api_key=${AL_UNUSED}"
 env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 
 [[mcp.servers]]
@@ -859,7 +866,7 @@ auth = "oauth"
 url = "https://example.com/mcp"
 env.HTTPS_PROXY = "https://${AL_USER}:${AL_PASSWORD}@proxy.example"
 args = ["--header", "Authorization: Bearer ${AL_UNUSED}", "https://example.com?api_key=${AL_UNUSED}",
-        "-e", "API_TOKEN=${AL_UNUSED}", "--env=MODE=test"]
+        "-token=${AL_UNUSED}", "-e", "API_TOKEN=${AL_UNUSED}", "--env=MODE=test"]
 
 [[mcp.servers]]
 id = "disabled"
