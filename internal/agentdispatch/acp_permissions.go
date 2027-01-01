@@ -13,7 +13,9 @@ import (
 )
 
 const (
+	acpRPCInvalidRequest = -32600
 	acpRPCMethodNotFound = -32601
+	acpRPCInvalidParams  = -32602
 	jsonCmdKey           = "cmd"
 	acpKindOther         = "other"
 	acpKindMCP           = "mcp"

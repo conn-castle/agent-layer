@@ -41,10 +41,7 @@ func TestProviderCommandArgv(t *testing.T) {
 				root := t.TempDir()
 				project := &config.ProjectConfig{Root: root}
 				project.Config.Approvals.Mode = config.ApprovalModeYOLO
-				run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], mode)
-				if err != nil {
-					t.Fatal(err)
-				}
+				run := newSkillTestRun(t, root, agent, mode)
 				target, _ := lookupTarget(agent)
 				command, err := buildProviderCommand(target, project, []string{"TEST_ENV=kept"}, []byte("argv-prompt"), "argv-model", "argv-effort", false, mode, runtimeSessionID, run, io.Discard)
 				if err != nil {
@@ -123,10 +120,7 @@ func TestProviderCommandResolvesModelAndEffort(t *testing.T) {
 					agents.Claude.AgentSpecific = map[string]any{"effortLevel": ""}
 					agents.Codex.AgentSpecific = map[string]any{config.CodexModelKey: "", config.CodexReasoningEffortKey: ""}
 				}
-				run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchModeFresh)
-				if err != nil {
-					t.Fatal(err)
-				}
+				run := newSkillTestRun(t, root, agent, dispatchModeFresh)
 				target, _ := lookupTarget(agent)
 				command, err := buildProviderCommand(target, project, nil, []byte("resolution prompt"), row.model, row.effort, row.pinned, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 				if err != nil {
@@ -1259,10 +1253,7 @@ func TestBenchmarkPolicyDisablesProviderWebSearch(t *testing.T) {
 			if !ok {
 				t.Fatalf("unknown target %s", tc.agent)
 			}
-			run, err := newDispatchRun(root, tc.agent, supportedProviderVersions[tc.agent], tc.mode)
-			if err != nil {
-				t.Fatal(err)
-			}
+			run := newSkillTestRun(t, root, tc.agent, tc.mode)
 			cmd, err := buildProviderCommand(target, project, tc.env, []byte("task"), "", "", false, tc.mode, "11111111-1111-4111-8111-111111111111", run, io.Discard)
 			if err != nil {
 				t.Fatal(err)

@@ -41,6 +41,7 @@ func assertStaleProviderTools(t *testing.T, session *mcp.ClientSession, handle s
 		{ToolStart, startInput{Agent: agentdispatch.AgentClaude, Prompt: "fixture"}},
 		{ToolContinue, continueInput{Handle: handle, Prompt: "fixture"}},
 		{ToolFork, forkInput{Handle: handle, Prompt: "fixture"}},
+		{ToolSteer, steerInput{Handle: handle, Prompt: "fixture"}},
 	} {
 		result := callMCPTool(t, session, call.name, call.input)
 		if !result.IsError || !strings.Contains(toolResultText(result), "No provider work was started") || !strings.Contains(toolResultText(result), "Reconnect") {

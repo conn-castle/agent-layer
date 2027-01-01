@@ -639,6 +639,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
+			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[ui]\nfollow_up_behavior = \"steer\"")
 			// The isolated Grok prompt index reads /workspace history from SessionDir and
 			// rejects a symlink planted there, even one that stays inside it.
 			sessions := filepath.Join(launch.SessionDir, "%2Fworkspace")
@@ -1366,6 +1367,16 @@ esac
 		require.True(t, run.Record.TerminationConfirmed)
 		require.Equal(t, tc.delivery, run.Record.promptDelivery(), "%v", err)
 	}
+
+	t.Run("bridge setup fails", func(t *testing.T) {
+		run, cmd := prepare(t, start("never sent"), dispatchModeFresh, runtimeSessionID)
+		cmd.Isolated.Handshake.ProviderPath = "relative"
+		_, err := executeProvider(cmd, []byte("never sent"), run, root, nil, func(string) error { return nil })
+		require.ErrorContains(t, err, "isolated container bridge setup failed")
+		require.ErrorIs(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run, Env: env}, err), err)
+		require.True(t, run.Record.TerminationConfirmed)
+		require.Equal(t, promptNotDelivered, run.Record.promptDelivery())
+	})
 
 	t.Run("Muse prompt file leaves stdin empty", func(t *testing.T) {
 		run, err := newDispatchRun(root, AgentMuse, "1.5.1", dispatchModeFresh)

@@ -89,7 +89,8 @@ func TestMain(m *testing.M) {
 }
 
 func createIsolatedSessionMCPRuntimeRoot() (string, error) {
-	dir, err := os.MkdirTemp("", "agentdispatch-session-mcp-rt-")
+	// A path under TMPDIR can exceed the Unix socket limit on macOS.
+	dir, err := os.MkdirTemp(fsutil.CanonicalTempDir(), "agentdispatch-rt-")
 	if err != nil {
 		return "", fmt.Errorf("create isolated session MCP runtime root: %w", err)
 	}

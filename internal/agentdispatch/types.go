@@ -242,6 +242,8 @@ type ContinueOptions struct {
 	VersionLookup  func(path string, agent string) (string, error)
 	launchWorker   workerLauncher
 	BeforeProvider func(context.Context, string) (func(), error)
+	// predecessor, when set, is the only invocation this may continue.
+	predecessor string
 }
 
 // Result is the provider-agnostic public response shared by every Agent
@@ -265,6 +267,7 @@ type Result struct {
 	ReservationExpiresAt   *time.Time `json:"reservation_expires_at,omitempty"`
 	Usage                  *Usage     `json:"usage,omitempty"`
 
+	Delivery                  string `json:"delivery,omitempty"` // steer only: native or continuation
 	PromptDelivery            string `json:"prompt_delivery"`
 	ResumableSessionConfirmed bool   `json:"resumable_session_confirmed"`
 }

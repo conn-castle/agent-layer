@@ -244,7 +244,7 @@ func grokPromptIndex(command providerCommand, cwd, id string) (int, error) {
 		if home == "" {
 			return 0, fmt.Errorf("invalid Grok home or session ID")
 		}
-		dir := filepath.Join(home, "sessions", url.PathEscape(cwd), id)
+		dir := filepath.Join(home, sessionsDirName, url.PathEscape(cwd), id)
 		file, err = openOwnedRegularFile(dir, "chat_history.jsonl")
 	}
 	if err != nil {

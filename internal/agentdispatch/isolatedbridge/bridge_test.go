@@ -2,12 +2,14 @@ package isolatedbridge
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -174,4 +176,51 @@ func TestServeStopsProviderGroup(t *testing.T) {
 			require.Eventually(t, func() bool { return ownedprocess.ProvenDead(pid, "") }, 5*time.Second, 10*time.Millisecond)
 		})
 	}
+}
+
+// heldWrites delivers what the host writes once the bridge is ready, but
+// reports each write as done only after the session ends.
+type heldWrites struct {
+	net.Conn
+	ready  atomic.Bool
+	closed chan struct{}
+}
+
+func (c *heldWrites) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if bytes.Contains(p[:n], []byte(`"ok":true`)) {
+		c.ready.Store(true)
+	}
+	return n, err
+}
+
+func (c *heldWrites) Write(p []byte) (int, error) {
+	hold := c.ready.Load()
+	n, err := c.Conn.Write(p)
+	if hold {
+		<-c.closed
+	}
+	return n, err
+}
+
+func (c *heldWrites) Close() error {
+	defer close(c.closed)
+	return c.Conn.Close()
+}
+
+// A provider can exit before the host's first write after the handshake returns.
+func TestHostKeepsOutputOfProviderThatExitsAtOnce(t *testing.T) {
+	client, done := serve(t, t.TempDir())
+	output, stdout := io.Pipe()
+	host, err := StartHost(t.Context(), &heldWrites{Conn: client, closed: make(chan struct{})}, HostConfig{
+		Handshake: Handshake{ProviderPath: "/bin/echo", ProviderArgs: []string{"early"}},
+		Stdin:     io.NopCloser(strings.NewReader("")), Stdout: stdout,
+	})
+	require.NoError(t, err)
+	got, _ := io.ReadAll(output)
+	require.Equal(t, "early\n", string(got))
+	require.Equal(t, 0, <-done)
+	drained, err := host.Finish()
+	require.NoError(t, err)
+	require.True(t, drained)
 }

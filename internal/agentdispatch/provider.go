@@ -682,11 +682,10 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	if err != nil {
 		return providerCommand{}, err
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
-		if err != nil {
-			return providerCommand{}, err
-		}
+	scope, _ := resolveSessionSkillScope(project, workDir, overrides.Skills)
+	env, err = stageGrokHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	command.Args = args
 	command.Env = env
@@ -880,7 +879,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	switch fields[jsonTypeKey] {
 	case claudeSystemEventType:
 		switch fields["subtype"] {
-		case "init":
+		case claudeInitSubtype:
 			expected = !t.authFailedSeen
 		case jsonStatusKey:
 			expected = true
@@ -984,6 +983,9 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 					activity = nestedType
 				}
 			}
+			if eventType == claudeSystemEventType && value["subtype"] == claudeInitSubtype {
+				activity = claudeTurnStarted
+			}
 			events = append(events, providerEvent{Kind: eventProgress, Activity: activity})
 		}
 		return events
@@ -1073,7 +1075,7 @@ func (t *claudeTaskTracker) reduce(record structuredRecord, events []providerEve
 	t.pendingTaskFailure = ""
 	t.completionPending = len(t.outstanding) > 0
 	if t.completionPending {
-		events[len(events)-1] = providerEvent{Kind: eventProgress, Activity: "claude_waiting_for_background_tasks"}
+		events[len(events)-1] = providerEvent{Kind: eventProgress, Activity: claudeWaitingForTasks}
 	}
 	return events
 }
@@ -1330,7 +1332,7 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 	}
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	subtype, _ := record.Fields["subtype"].(string)
-	if eventType == claudeSystemEventType && subtype == "init" {
+	if eventType == claudeSystemEventType && subtype == claudeInitSubtype {
 		if _, failure := checkClaudeSessionMCP(t.expected, record.Claude.MCPServers, false); failure != "" {
 			return []providerEvent{{Kind: eventFailure, Reason: failure}}
 		}

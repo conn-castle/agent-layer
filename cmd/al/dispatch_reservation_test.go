@@ -371,6 +371,10 @@ func TestDispatchWaitAndCancelCLIJSONAndExitCodes(t *testing.T) {
 	require.Equal(t, agentdispatch.ExitUnavailable, code)
 	require.Contains(t, stderr, "already completed")
 	require.Empty(t, got)
+	got, stderr, code = runDispatchCLI(t, "steer", id, "--prompt", "late")
+	require.Equal(t, agentdispatch.ExitUnavailable, code)
+	require.Contains(t, stderr, "already ended (completed)")
+	require.Empty(t, got)
 
 	rewriteDispatchJSON(t, filepath.Join(dir, "dispatch.json"), func(record map[string]any) {
 		record["state"] = "failed"

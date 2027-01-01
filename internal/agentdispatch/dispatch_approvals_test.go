@@ -36,10 +36,7 @@ func dispatchCommandForMode(t *testing.T, agent string, mode string, dispatchMod
 	if !ok {
 		t.Fatalf("%s target missing from registry", agent)
 	}
-	run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchMode)
-	if err != nil {
-		t.Fatalf("new run: %v", err)
-	}
+	run := newSkillTestRun(t, root, agent, dispatchMode)
 	command, err := buildProviderCommand(target, project, []string{}, []byte("prompt"), "", "", false, dispatchMode, runtimeSessionID, run, io.Discard)
 	if err != nil {
 		t.Fatalf("build %s command: %v", agent, err)
@@ -270,10 +267,7 @@ func TestGrokDispatchKeepsConfiguredMCPServerIDs(t *testing.T) {
 	if !ok {
 		t.Fatal("Grok target missing from registry")
 	}
-	run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-	if err != nil {
-		t.Fatalf("new run: %v", err)
-	}
+	run := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 	command, err := buildProviderCommand(target, project, []string{}, []byte("prompt"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 	if err != nil {
 		t.Fatalf("build Grok command: %v", err)

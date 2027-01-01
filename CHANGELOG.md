@@ -4,12 +4,14 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Added
+- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Antigravity, and Grok take it in the running turn (`delivery: "native"`). Codex and Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
 - Set `agents.claude.disable_synced_plugins = true` to disable claude.ai plugin and skill sync while keeping marketplace plugins. Scripted `al wizard --answers` selections must include `claude.ai plugins and skills` to keep account sync enabled.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Fixed
 - Host Agent Dispatch now records a warning in the invocation's `worker.log` when an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` overrides `local_config_dir = true`. Other worker diagnostics, such as provider version warnings, are recorded there too.
 - Claude dispatch now sends the prompt only after Claude has started and connected the required session MCP servers. If startup fails, exits or is cancelled first, the invocation reports `prompt_delivery: "not_delivered"` and the same handle can retry fresh, instead of failing with exit 87.
+- Isolated dispatch no longer discards the output and exit status of a provider that exits as soon as it starts, or fails with "session shutdown" instead.
 - Editing a skill import's selectors, or a managed Codex setting, now keeps a comment that follows a multi-line value.
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.

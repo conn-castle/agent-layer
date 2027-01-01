@@ -188,7 +188,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 		{AgentClaude, "claude", stubClaudeOK, "CLAUDE_CONFIG_DIR=" + filepath.Join(mainDir, ".claude-config")},
 		{AgentCodex, "codex", stubCodexOK, "CODEX_HOME=" + filepath.Join(mainDir, ".codex")},
 		{AgentAntigravity, "agy", antigravityStructuredOK, "--gemini_dir=" + filepath.Join(mainDir, ".agy")},
-		{AgentGrok, "grok", antigravityStructuredOK, "GROK_HOME=" + filepath.Join(mainDir, ".grok-config")},
+		{AgentGrok, "grok", antigravityStructuredOK, "/" + sessionSkillsGrokDir},
 		{AgentMuse, "muse", stubMuseOK, "--workspace " + wtDir},
 	}
 

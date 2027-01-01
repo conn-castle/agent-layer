@@ -28,6 +28,12 @@ func EnsureOwnedPrivateDir(path string) error {
 	if err := EnsurePrivateDir(path); err != nil {
 		return err
 	}
+	return VerifyOwnedPrivateDir(path)
+}
+
+// VerifyOwnedPrivateDir requires path to be a real directory with mode exactly
+// 0700 that the current user owns. It creates and changes nothing.
+func VerifyOwnedPrivateDir(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -35,13 +41,13 @@ func EnsureOwnedPrivateDir(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf(messages.FsutilPrivateDirNotDirectoryFmt, path)
 	}
-	if info.Mode().Perm() != privateDirPerm {
-		return fmt.Errorf("private directory %q has mode %o, want 0700", path, info.Mode().Perm())
-	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	uid := os.Getuid()
 	if !ok || uid < 0 || uint64(stat.Uid) != uint64(uid) {
 		return fmt.Errorf("private directory %q is not owned by current user", path)
+	}
+	if info.Mode().Perm() != privateDirPerm {
+		return fmt.Errorf("private directory %q has mode %o, want 0700", path, info.Mode().Perm())
 	}
 	return nil
 }
