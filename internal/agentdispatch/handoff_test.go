@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -566,14 +567,28 @@ IFS= read -r line || exit 3
 case "$line" in *'"expectedTurnId":"turn-1"'*) ;; *) exit 3 ;; esac
 correction=${line#*'"text":"'}; correction=${correction%%'"'*}
 `
+	const muse = dispatchtest.MuseServer + `[ "$prompt" = first ] || { answer "$prompt"; finish; exit; }
+`
+	const museSteered = muse + `receive
+case "$line" in *'"method":"turn/steer"'*'"expectedTurnId":"'"$turn"'"'*) ;; *) exit 3 ;; esac
+correction=$(field text); steer=$(field commandId)
+accept() { reply '"result":{"status":"accepted","turnId":"'"$turn"'"}'; }
+read_steer() { item completed userMessage u ',"commandId":"'"$steer"'"'; answer "$correction"; finish; cat >/dev/null; }
+`
 	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
 		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn without a result", AgentClaude, claude + `steered; result superseded; init; cat >/dev/null`, `"Activity":"assistant"`, "native", "", "without required terminal result"},
 		{"claude stays open after its answer", AgentClaude, claude + `steered; result "$line"; exec sleep 60`, `"Activity":"assistant"`, "native", "", "did not exit and close output streams"},
 		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction", ""},
-		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, codexTurnStarted, "native", "correction", ""},
-		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, codexTurnStarted, "continuation", "correction", ""},
+		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, rpcTurnStarted, "native", "correction", ""},
+		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
+		{"muse same turn", AgentMuse, museSteered + `accept; read_steer`, rpcTurnStarted, "native", "correction", ""},
+		{"muse next turn", AgentMuse, museSteered + `accept; answer superseded; finish; begin "$steer"; read_steer`, rpcTurnStarted, "native", "correction", ""},
+		{"muse drops a prompt it accepted", AgentMuse, museSteered + `accept; answer superseded; finish; receive; take; answer "$prompt"; finish`, rpcTurnStarted, "native", "correction", ""},
+		{"muse background task", AgentMuse, muse + `item started toolCall t; answer waiting; finish; exec sleep 60`, museWaitingForBackground, "continuation", "correction", ""},
+		{"muse turn just ended", AgentMuse, museSteered + `reply '"error":{"code":-32030,"message":"rejected","data":{"reason":"already_terminal"}}'; answer first; finish`, rpcTurnStarted, "", "first", ""},
+		{"muse cannot steer", AgentMuse, museSteered + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, bin, _ := claudeAuthFailureRepo(t)
@@ -587,8 +602,17 @@ correction=${line#*'"text":"'}; correction=${correction%%'"'*}
 				return fileContains(events, tc.ready) && mustLoadRun(t, root, first.InvocationID).PromptDelivery == promptDelivered
 			}, 15*time.Second, 10*time.Millisecond)
 
+			opts := SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", launchWorker: launch}}
+			if tc.delivery == "" {
+				_, err := SteerInvocation(opts)
+				require.ErrorContains(t, err, "finishing its turn")
+				wait()
+				assertFileContains(t, mustWait(t, WaitRequest{Root: root, InvocationID: first.InvocationID}).ResultPath, tc.answer)
+				return
+			}
 			steered := mustDispatch[Result](t, func(w io.Writer) error {
-				return Steer(SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", Stdout: w, launchWorker: launch}})
+				opts.Stdout = w
+				return Steer(opts)
 			})
 			require.Equal(t, tc.delivery, steered.Delivery)
 			require.Equal(t, first.Handle, steered.Handle)
@@ -794,16 +818,33 @@ func TestSteerPrivateSocket(t *testing.T) {
 // the turn closes or cancellation has been recorded.
 func TestSteerRaces(t *testing.T) {
 	t.Parallel()
-	for _, late := range []steerOutcome{steerFinishing, steerCancelled} {
-		t.Run(string(late), func(t *testing.T) {
-			root := t.TempDir()
+	for _, tc := range []struct {
+		agent string
+		late  steerOutcome
+	}{{AgentCodex, steerFinishing}, {AgentCodex, steerCancelled}, {AgentMuse, steerFinishing}, {AgentMuse, steerCancelled}} {
+		t.Run(tc.agent+" "+string(tc.late), func(t *testing.T) {
+			late, root := tc.late, t.TempDir()
 			run, _ := newWaitTestRun(t, root)
 			id := run.Record.ID
 			mustUpdateRun(t, root, id, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
 			var written atomic.Int32
 			started := make(chan struct{})
-			client := &codexClient{threadID: "t", turnID: "u", steers: make(map[int64]chan<- steerReply)}
-			client.steering = &run.steering
+			codex, muse := &codexClient{threadID: "t", turnID: "u"}, &museClient{session: "t", turnID: "u"}
+			client, send := &codex.turnClient, codex.sendSteer
+			codex.turnClient = newTurnClient("test", nil, providerCommand{}, root, run, nil)
+			client.handler = codex
+			if tc.agent == AgentMuse {
+				client, send = &muse.turnClient, muse.sendSteer
+				muse.turnClient = newTurnClient("test", nil, providerCommand{}, root, run, nil)
+				client.handler = muse
+			}
+			answers := make(chan acpJSONRPCMessage, 32)
+			defer close(answers)
+			go func() { // One reader handles every answer, as in a dispatch.
+				for answer := range answers {
+					client.answerSteer(answer)
+				}
+			}()
 			client.stdin = nopCloseWriter{dispatchTestWriter(func(data []byte) (int, error) {
 				if written.Add(1) == 1 {
 					close(started)
@@ -815,10 +856,10 @@ func TestSteerRaces(t *testing.T) {
 				if err := json.Unmarshal(data, &req); err != nil {
 					return 0, err
 				}
-				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"turnId":"u"}`)})
+				answers <- acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"status":"accepted","turnId":"u"}`)}
 				return len(data), nil
 			})}
-			run.steering.open(client.sendSteer)
+			run.steering.open(send)
 			stop, err := run.listenForSteering(root)
 			mustNoErr(t, err)
 			dir, err := sessionRuntime.Dir(run.Dir)
@@ -851,6 +892,9 @@ func TestSteerRaces(t *testing.T) {
 			}
 			stop()
 			require.Equal(t, late, run.steer(root, "late").Outcome)
+			if tc.agent == AgentMuse && late == steerCancelled {
+				require.ErrorContains(t, muse.startTurn(muse.unabsorbedInput()), "cancelled")
+			}
 			require.Equal(t, atEnd, written.Load())
 			require.Equal(t, atEnd, delivered)
 			require.NoDirExists(t, dir)
@@ -860,8 +904,8 @@ func TestSteerRaces(t *testing.T) {
 
 // Outstanding steers can be answered out of order and after turn/completed.
 // A missing reply must never cause automatic redelivery.
-func TestCodexSteerOutcomes(t *testing.T) {
-	const frames = `{"id":1,"result":{}}
+func TestNativeSteerOutcomes(t *testing.T) {
+	const codex = `{"id":1,"result":{}}
 {"id":2,"result":{"thread":{"id":"t"}}}
 {"id":3,"result":{"turn":{"id":"u"}}}
 {"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}
@@ -874,26 +918,50 @@ func TestCodexSteerOutcomes(t *testing.T) {
 {"id":9,"error":{"code":-32600,"message":"private text"}}
 {"id":8,"result":{"turnId":"u"}}
 `
+	const muse = `{"id":1,"result":{"schema":{"version":1}}}
+{"id":2,"result":{"session":{"sessionId":"t"}}}
+{"id":3,"result":{"status":"accepted","turnId":"u"}}
+{"method":"turn/started","params":{"sessionId":"t","turnId":"u"}}
+{"id":5,"result":{"status":"rejected","turnId":"u"}}
+{"id":4,"result":{"status":"accepted","turnId":"other"}}
+{"id":6,"error":{"code":-32602,"message":"private text"}}
+{"id":7,"error":{"code":-32030,"message":"private text","data":{"reason":"private text"}}}
+{"method":"turn/completed","params":{"sessionId":"t","turnId":"u","terminal":"completed"}}
+{"id":9,"error":{"code":-32030,"message":"private text","data":{"reason":"already_terminal"}}}
+{"id":8,"result":{"status":"accepted","turnId":"u"}}
+`
 	want := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
-	for _, tail := range []string{"", "{broken"} {
+	uuidV7 := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
+	for _, tc := range []struct{ agent, frames, tail, wantErr string }{
+		{AgentCodex, codex, "", ""},
+		{AgentCodex, codex, "{broken", "decode ACP JSON-RPC frame"},
+		{AgentMuse, muse, "", errRPCStdoutClosed.Error()}, // while waiting for the turn that reads the prompt
+		{AgentMuse, muse, "{broken", "decode ACP JSON-RPC frame"},
+	} {
+		dispatch, command := runCodexDispatch, providerCommand{}
+		sentSteer := `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`
+		if tc.agent == AgentMuse {
+			dispatch, command = runMuseDispatch, providerCommand{SessionID: "t"}
+			sentSteer = `"method":"turn/steer","params":{"commandId":"v7","expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"sessionId":"t"}`
+		}
 		root := t.TempDir()
 		run, _ := newWaitTestRun(t, root)
 		var sent bytes.Buffer
 		replies := make([]<-chan steerReply, len(want))
-		err := runCodexDispatch(nopCloseWriter{&sent}, strings.NewReader(frames+tail), io.Discard, providerCommand{}, nil, root, run, func(event providerEvent) error {
-			if event.Activity == codexTurnStarted {
+		err := dispatch(nopCloseWriter{&sent}, strings.NewReader(tc.frames+tc.tail), io.Discard, command, nil, root, run, func(event providerEvent) error {
+			if event.Activity == rpcTurnStarted {
 				for i := range replies {
 					_, replies[i] = run.steering.write("correction")
 				}
 			}
 			return nil
 		}, &atomic.Bool{})
-		if tail != "" {
-			require.ErrorContains(t, err, "decode ACP JSON-RPC frame")
-		} else {
+		if tc.wantErr == "" {
 			mustNoErr(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.wantErr)
 		}
-		require.Contains(t, sent.String(), `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`)
+		require.Contains(t, uuidV7.ReplaceAllString(sent.String(), "v7"), sentSteer)
 		for i, reply := range replies {
 			require.Len(t, reply, 1)
 			require.Equal(t, want[i], (<-reply).Outcome)
@@ -1072,6 +1140,9 @@ func claudeAuthFailureRepo(t *testing.T) (root, bin, logPath string) {
 	t.Setenv("PATH", testPath(bin))
 	t.Setenv("AL_TEST_LOG", logPath)
 	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
+	replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
 	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		t.Setenv(key, "")
 	}

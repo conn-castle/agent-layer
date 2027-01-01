@@ -122,6 +122,13 @@ func startMuseApprovalObserver(command providerCommand, root string, readyTimeou
 	return observer, nil
 }
 
+func museApprovalError(approvalID, tool string) error {
+	if tool == "" {
+		return fmt.Errorf("muse dispatch is waiting for human approval %s", approvalID)
+	}
+	return fmt.Errorf("muse dispatch is waiting for human approval %s for tool %s", approvalID, tool)
+}
+
 func (observer *museApprovalObserver) finish(err error) {
 	observer.mu.Lock()
 	observer.err = err
@@ -205,10 +212,7 @@ func observeMuseApprovals(ctx context.Context, stdin io.Writer, stdout io.Reader
 			if _, stale := baseline.approvals[approval.ApprovalID]; stale {
 				continue
 			}
-			if approval.ToolName == "" {
-				return fmt.Errorf("muse dispatch is waiting for human approval %s", approval.ApprovalID)
-			}
-			return fmt.Errorf("muse dispatch is waiting for human approval %s for tool %s", approval.ApprovalID, approval.ToolName)
+			return museApprovalError(approval.ApprovalID, approval.ToolName)
 		}
 	}
 }

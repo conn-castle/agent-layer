@@ -706,13 +706,8 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 		Version: supportedProviderVersions[AgentMuse], Prompt: []byte("hi"),
 		Mode: dispatchModeFresh, Run: run, Session: session,
 		Stdout: io.Discard, Stderr: io.Discard, Env: []string{}, Depth: 1,
-		NewCommand: func(_ string, args ...string) *exec.Cmd {
-			for i := 0; i+1 < len(args); i++ {
-				if args[i] == "--session-id" {
-					observedSessionID = args[i+1]
-					break
-				}
-			}
+		NewCommand: func(string, ...string) *exec.Cmd {
+			observedSessionID = mustLoadSession(t, root, session.Name).ProviderSessionID
 			if observedSessionID != "" {
 				if out, hErr := evalMuseMCP(observedSessionID); hErr == nil {
 					grantDecisionAtLaunch = out
@@ -725,7 +720,7 @@ func TestMuseExecuteDispatchWritesAndCleansSessionMCPGrant(t *testing.T) {
 		t.Fatal("expected pre-start failure, got nil")
 	}
 	if observedSessionID == "" {
-		t.Fatal("Muse command did not pass provisional --session-id")
+		t.Fatal("Muse session has no provisional ID at launch")
 	}
 	if !strings.Contains(grantDecisionAtLaunch, `"allow"`) {
 		t.Fatalf("expected private Muse session MCP grant for %s to allow mcp__wf_muse__ping at launch, got %q", observedSessionID, grantDecisionAtLaunch)

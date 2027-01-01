@@ -329,16 +329,16 @@ func executeProvider(
 	return executeProviderWithTermination(command, prompt, run, root, newCommand, persist, newStartedProviderTermination)
 }
 
-// usesRPC reports whether the provider is driven over stdin by ACP or the
-// Codex app-server. Both exchange only setup messages until the prompt
+// usesRPC reports whether the provider is driven over stdin by ACP, the Codex
+// app-server or Muse serve. All exchange only setup messages until the prompt
 // request is fenced.
 func (command providerCommand) usesRPC() bool {
-	return command.UseACP || command.Provider == AgentCodex
+	return command.UseACP || command.Provider == AgentCodex || command.UseMSP
 }
 
 // RPC providers report text only for the active prompt of their own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
-	return command.usesRPC() && (activity == codexTurnStarted || activity == textDeltaActivity)
+	return command.usesRPC() && (activity == rpcTurnStarted || activity == textDeltaActivity)
 }
 
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous string, event providerEvent) error {
@@ -390,12 +390,6 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand) error {
 			return wrapExitError(ExitTargetFailure, "open dispatch provider stdin", err)
 		}
 		p.childIn = p.acpRead
-	} else if command.Isolated == nil {
-		// Muse gets its entire prompt through --prompt-file.
-		p.childIn, err = os.Open(os.DevNull)
-		if err != nil {
-			return wrapExitError(ExitConfig, "open dispatch provider stdin", err)
-		}
 	}
 	// Own the output pipes so cmd.Wait cannot close them before the readers drain.
 	p.stdout, p.stdoutWrite, err = os.Pipe()
@@ -422,7 +416,10 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand) error {
 		}
 		p.transport = &isolatedbridge.Stdio{ReadCloser: reader, WriteCloser: writer}
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = p.childIn, p.childOut, p.stderrWrite
+	cmd.Stdout, cmd.Stderr = p.childOut, p.stderrWrite
+	if p.childIn != nil { // A nil input reads the null device.
+		cmd.Stdin = p.childIn
+	}
 	return nil
 }
 
@@ -432,7 +429,8 @@ func (p *providerPipes) startMux(
 	launch := command.Isolated
 	cfg := isolatedbridge.HostConfig{
 		Handshake: launch.Handshake, Proxy: launch.Proxy,
-		// Every provider except Muse replaces this empty input with its fenced stdin.
+		// Every provider except Muse, which reads a prompt file, replaces this
+		// empty input with its fenced stdin.
 		Stdin: io.NopCloser(bytes.NewReader(nil)), Stdout: p.stdoutWrite,
 		RequestStop: requestStop, OutputError: setFailure,
 	}
@@ -779,8 +777,9 @@ func (e *providerExecution) consume(event providerEvent) error {
 	}
 	now := time.Now().UTC()
 	run.Record.LastActivityAt = &now
-	delivery := run.Record.PromptDelivery
-	if e.command.Provider == AgentMuse && event.Kind == eventSession && event.RootID != "" {
+	delivery, museRoot := run.Record.PromptDelivery, run.Record.MuseRootID
+	// Muse serve names its session before the prompt, and each turn as it starts.
+	if e.command.Provider == AgentMuse && event.RootID != "" && (event.Kind == eventSession || event.Activity == rpcTurnStarted) {
 		run.Record.PromptDelivery = promptDelivered
 		run.Record.MuseRootID = event.RootID
 		run.Record.MuseRootCursor = event.Cursor
@@ -825,7 +824,7 @@ func (e *providerExecution) consume(event providerEvent) error {
 		if e.command.progressProvesDelivery(event.Activity) {
 			run.Record.PromptDelivery = promptDelivered
 		}
-		if event.Activity == "muse_waiting_for_background_answer" || event.Activity == claudeWaitingForTasks {
+		if event.Activity == museWaitingForBackground || event.Activity == claudeWaitingForTasks {
 			e.pendingWorkflow = true
 		}
 		if event.Reason != "" {
@@ -858,8 +857,8 @@ func (e *providerExecution) consume(event providerEvent) error {
 		e.semanticErr = withFailureKind(errors.New(event.Reason), event.failureKind)
 		return e.semanticErr
 	}
-	// Never leave new delivery evidence only in memory.
-	if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && now.Sub(e.lastPersisted) < progressActivityPersistInterval {
+	// Never leave new delivery or turn evidence only in memory.
+	if event.Kind == eventProgress && run.Record.PromptDelivery == delivery && run.Record.MuseRootID == museRoot && now.Sub(e.lastPersisted) < progressActivityPersistInterval {
 		return nil
 	}
 	e.mu.Unlock()
@@ -918,8 +917,12 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	switch {
 	case command.UseACP:
 		return runACPDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
-	case command.Provider == AgentCodex:
-		err := runCodexDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+	case command.Provider == AgentCodex, command.UseMSP:
+		dispatch := runCodexDispatch
+		if command.UseMSP {
+			dispatch = runMuseDispatch
+		}
+		err := dispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 		if errors.Is(err, errRPCStdoutClosed) {
 			return nil // Report the exit status and last diagnostic, or missing terminal evidence.
 		}

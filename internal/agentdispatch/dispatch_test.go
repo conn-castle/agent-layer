@@ -679,6 +679,8 @@ fi`
 	case "codex":
 		drainStdin = dispatchtest.CodexServer + `[ -z "${AL_TEST_PROMPT:-}" ] || printf '%s' "$prompt" > "$AL_TEST_PROMPT"`
 		outputScript += "\nfinish"
+	case "muse":
+		drainStdin = dispatchtest.MuseServer
 	case "claude":
 		drainStdin = dispatchtest.ClaudeHandshake + `[ -z "${AL_TEST_PROMPT:-}" ] || printf '%s' "$prompt" > "$AL_TEST_PROMPT"`
 	}

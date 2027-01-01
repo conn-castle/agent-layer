@@ -348,3 +348,8 @@ Record otherwise-lost rationale that materially constrains future work. Current 
     Decision: Run every host Codex turn through `codex app-server --stdio`, with no `codex exec` fallback.
     Reason: `codex exec` cannot take a prompt mid-turn. In 0.180.0 it runs the same app server in process, and both gave the same model context. A second transport would double the behavior to keep in step.
     Tradeoffs: A Codex release can change the protocol, so recheck start, resume, and steering when raising the supported version. Open steering on `turn/started`, because 0.144.1 rejects prompts sent after the `turn/start` response but before that event.
+
+- Decision 2027-01-01 muse-serve-dispatch: Host Muse dispatch uses `muse serve`; isolated Muse keeps `muse exec`
+    Decision: Run every host Muse turn through `muse serve` (MSP v1), with no `muse exec` fallback. Send a steering prompt again as a new turn when Muse accepted it but no turn read it.
+    Reason: `muse exec` cannot take a prompt mid-turn. Isolation depends on `exec` flags that `serve` lacks (`--disable-web-tools`, `--disable-reminders`, `--no-foreign-personal-context`). Muse 1.3.0 and 1.5.5 both lose a prompt accepted between the last message and `turn/completed`, although they report it accepted.
+    Tradeoffs: On 1.3.0, `serve` cannot return an answer over 64 KiB and loses a session's view after about 6 MB of output from one command; `exec` had neither limit. Muse announces no follow-up turn, so dispatch waits one second for one after a turn that used tools (measured delays were under 250 ms). Recheck these when raising the supported version.

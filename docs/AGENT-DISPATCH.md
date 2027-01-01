@@ -586,12 +586,16 @@ conversation or prompt delivery evidence.
 
 Muse dispatch remains available in every approvals mode. Outside `yolo`, it
 retains native approvals and disables the approval judge. Sync projects the
-selected command and MCP grants; unmatched actions retain native prompting. A read-only
-`muse serve` observer checks `approval/listPending`; pending tool approval
-fails the invocation and triggers provider termination. Ordinary tool progress
-does not imply a blocked run. Muse receives `--user-input-auto-resolve`; native
-Muse cancels user-input requests and continues with that tool result. The observer
-does not race native auto-resolution.
+selected command and MCP grants; unmatched actions retain native prompting. A
+new approval request, including one from a subagent, fails the invocation and
+triggers provider termination. Host dispatch reads these requests from its own
+`muse serve` session. Isolated Muse runs `muse exec`, so a read-only `muse serve`
+observer checks `approval/listPending` for it. Ordinary tool progress does not
+imply a blocked run.
+
+No one can answer a question from a dispatched run. Host Muse is not offered its
+`request_user_input` tool. Isolated Muse receives `--user-input-auto-resolve`,
+which cancels such a request and continues.
 
 Only one invocation may run for a conversation at a time. Concurrent
 `continue` calls cannot start duplicate work: one may succeed and the others
@@ -757,10 +761,10 @@ an error rather than as completed.
 
 When a failure comes from a structured, deterministic provider authentication
 check — ACP JSON-RPC `-32000`, HTTP 401 RPC errors, or interactive-only auth
-negotiation, Codex `unauthorized` or HTTP 401 turn errors, pre-launch
-fresh-login checks on Codex/Claude/Muse, or Claude's structured
-`"error": "authentication_failed"` stream event — the run record persists
-`failure_kind: "auth_required"` and `wait`, `inspect`, `output` (when an output
+negotiation, Codex `unauthorized` or HTTP 401 turn errors, host Muse
+`authRequired` turn errors, pre-launch fresh-login checks on Codex/Claude/Muse,
+or Claude's structured `"error": "authentication_failed"` stream event — the run
+record persists `failure_kind: "auth_required"` and `wait`, `inspect`, `output` (when an output
 artifact is available), CLI JSON, and MCP responses all report the same field.
 Non-authentication failures and non-failed states omit `failure_kind`.
 
@@ -831,12 +835,11 @@ Failure to prove termination retains the active claim rather than permitting
 overlapping work. The group-termination grace and proof windows are separate
 from the process/I/O shutdown deadline.
 
-Muse can complete a turn with empty text while a background workflow is still
-running. Dispatch waits for Muse's background continuation in the same session
-and accepts its final answer; the empty turn does not start the shutdown grace.
-An empty answer at end of stream still fails the invocation. A subsequent run
-must be announced by Muse's `muse-runtime-background-terminal` client before
-its run linkage is accepted.
+Muse can complete a turn while a background command, workflow or subagent is
+still running, then start another turn to report the result. Dispatch waits for
+that turn in the same session and takes its answer. An empty final answer fails
+the invocation. Muse does not announce the next turn, so host dispatch also waits
+up to one second after a turn that used tools or ended without an answer.
 
 Claude can report a successful result while a task it started, such as a
 background command or subagent, is still running. Dispatch records that answer
@@ -889,7 +892,7 @@ The response keeps the `handle` and includes the usual `state` and
 answer. The JSON field `delivery` tells you which invocation received the prompt.
 
 - `native` keeps the invocation ID. Claude accepts a write to the open turn.
-  Codex, Antigravity and Grok have up to 30 seconds to acknowledge the prompt.
+  Codex, Antigravity, Grok and Muse have up to 30 seconds to acknowledge the prompt.
 - `continuation` returns a new invocation ID. Dispatch cancels the old invocation,
   waits up to 30 seconds for confirmed termination, then continues with the same
   settings in the old invocation's directory. Unfinished work stops and existing
@@ -901,10 +904,10 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
 | Antigravity | Native. The newest prompt owns the answer. |
 | Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
 | Codex | Native on the host, through app-server `turn/steer`. Isolated Codex cannot be steered because it takes no mid-turn prompts and cannot resume. |
-| Muse | Continuation. |
+| Muse | Native on the host, through `muse serve` `turn/steer`, until only background work remains. Steering then stops that work and continues. A prompt that arrives while Muse writes its answer runs as another turn, whose answer replaces the first. Isolated Muse always uses a continuation. |
 
 A prompt that the provider refuses as invalid, or that was never written, also
-uses a continuation. Codex refuses only a prompt that is too long, which a
+uses a continuation. Codex and Muse refuse only a prompt that is too long, which a
 continuation could not deliver either, so steering fails and the run keeps going.
 After any other provider error, delivery is uncertain and the run is left alone.
 Dispatch stops a run only after confirming its original prompt
@@ -1403,7 +1406,25 @@ client timeouts.
 
 ## Provider lifecycle and Muse recovery
 
-Muse root ownership comes from a same-session `session.run.linked` event whose
+Host Muse runs as one `muse serve` process that Agent Layer drives over standard
+input and output. Model, reasoning effort and approval mode are set on the session,
+because a resumed session otherwise keeps its saved ones. Each `turn/started`
+event supplies the turn ID, view cursor and sequence that the invocation records.
+The invocation completes only when the last turn has ended and no tool, workflow,
+subagent or unanswered steering prompt can start another one. If Muse accepts a
+steering prompt but ends its turn without reading it, dispatch sends that prompt
+again as a new turn and says so in `worker.log`.
+
+Muse reports at most 64 KiB of an answer in its events. Dispatch reads the rest
+from Muse 1.5.5. Muse 1.3.0 cannot supply it, so a longer answer fails the
+invocation; continue the conversation and ask for a shorter one. Muse 1.3.0 also
+stops reporting a session permanently after one command prints about 6 MB. The
+invocation then fails, and so does every continuation until Muse is updated.
+
+Isolated Muse runs `muse exec`, which takes no mid-turn prompts. The ownership
+rules below describe its event stream.
+
+Its root ownership comes from a same-session `session.run.linked` event whose
 command and run IDs agree. A second root requires an accepted `turn.submit`
 from `muse-runtime-background-terminal` after the preceding root terminal.
 A text-bearing terminal is provider-turn completion; an authenticated background
@@ -1418,8 +1439,8 @@ Before a Muse resume launches, a separate bounded MSP host makes read-only
 `session/read` with `excludeItems: true`. The expected session and available
 view/turn cursor establish its starting baseline. If the view fold is missing
 after a crash, a confirmed stopped, failed invocation's persisted root linkage
-supplies ownership; older captures are replayed through the same lineage
-validator. Completed historical snapshots alone cannot seed an unlinked terminal.
+supplies ownership; `muse exec` captures without it are replayed through the same
+lineage validator. Completed historical snapshots alone cannot seed an unlinked terminal.
 
 A resumed exec can also submit a new root yet omit its announcement/linkage from
 stdout. In that case an earlier same-session task link must nominate that exact

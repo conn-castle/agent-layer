@@ -91,10 +91,12 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 }
 
 func TestStateHelpersDescribeSafeNameFacts(t *testing.T) {
-	if id, err := dispatchcontract.NewUUID(); err != nil {
-		t.Fatalf("NewUUID: %v", err)
-	} else if err := dispatchcontract.ValidateUUID(id); err != nil {
-		t.Fatalf("generated UUID invalid: %v", err)
+	for version, generate := range map[byte]func() (string, error){'4': dispatchcontract.NewUUID, '7': dispatchcontract.NewUUIDv7} {
+		if id, err := generate(); err != nil || id[14] != version {
+			t.Fatalf("version %c UUID = %q, %v", version, id, err)
+		} else if err := dispatchcontract.ValidateUUID(id); err != nil {
+			t.Fatalf("generated UUID invalid: %v", err)
+		}
 	}
 	if name, err := defaultDispatchNamePool().random(); err != nil || !validDispatchName(name) {
 		t.Fatalf("random name = %q, %v", name, err)

@@ -1392,10 +1392,10 @@ esac
 		mustNoErr(t, err)
 		cmd.ObserveMuseApprovals = false
 		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "muse-file")
-		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n[ \"$(wc -c)\" -eq 0 ] || exit 42\n"+stubMuseOK)
+		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n[ \"$(wc -c)\" -eq 0 ] || exit 42\ncat <<'EOF'\n"+museLinked+"\n"+museAnswered+"\nEOF\n")
 		result, err := executeProvider(cmd, prompt, run, root, nil, func(string) error { return nil })
 		mustNoErr(t, err)
-		require.Equal(t, "ok", result.Answer)
+		require.Equal(t, "final", result.Answer)
 	})
 
 	// Continue rejects mismatched SandboxHost and succeeds inheriting SandboxIsolated.

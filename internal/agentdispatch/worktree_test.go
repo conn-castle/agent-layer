@@ -81,16 +81,6 @@ func writeDispatchProviderStub(t *testing.T, binDir, name, body string) {
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 if [ "${1:-}" = "--version" ]; then printf '%%s\n' %q; exit 0; fi
-if [ %q = "muse" ] && [ "${1:-}" = "serve" ]; then
-  while IFS= read -r line; do
-    id="$(printf '%%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
-    case "$line" in
-      *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%%s,"result":{"schema":{"version":1}}}\n' "$id" ;;
-      *'"id":'*) printf '{"jsonrpc":"2.0","id":%%s,"result":{"approvals":[],"userInputs":[]}}\n' "$id" ;;
-    esac
-  done
-  exit 0
-fi
 if [ -n "${AL_TEST_LOG:-}" ]; then
   {
     printf 'ARGS=%%s\nPWD=%%s\nAL_REPO_ROOT=%%s\nAL_WORKSPACE_ROOT=%%s\nSECRET=%%s\nCLAUDE_CONFIG_DIR=%%s\nCODEX_HOME=%%s\nGROK_HOME=%%s\n' \
@@ -99,7 +89,7 @@ if [ -n "${AL_TEST_LOG:-}" ]; then
 fi
 %s
 %s
-`, version, name, drain, body)
+`, version, drain, body)
 	writeExecutable(t, filepath.Join(binDir, name), script)
 }
 
@@ -111,12 +101,7 @@ done
 `
 	stubClaudeOK = stubClaudeSession + `printf '{"type":"result","session_id":"%s","result":"ok","is_error":false}\n' "$session"`
 	stubCodexOK  = dispatchtest.CodexServer + `answer ok; finish`
-	stubMuseOK   = `session=""; prev=""; for a in "$@"; do
-  if [ "$prev" = "s" ]; then session="$a"; prev=""; continue; fi
-  case "$a" in --session-id) prev="s" ;; esac
-done
-printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"session.run.linked","payload":{"command_id":"931263cf-2570-4977-a443-e7ec7b6fd2fa","run_stream":{"id":"931263cf-2570-4977-a443-e7ec7b6fd2fa","kind":"run"}}}\n' "$session"
-printf '{"schema_version":1,"stream":{"kind":"session","id":"%s"},"payload_type":"run.terminal.completed","payload":{"command_id":"931263cf-2570-4977-a443-e7ec7b6fd2fa","run_stream":{"id":"931263cf-2570-4977-a443-e7ec7b6fd2fa","kind":"run"},"terminal":"completed","text":"ok"}}\n' "$session"`
+	stubMuseOK   = dispatchtest.MuseServer + `answer ok; finish`
 )
 
 func testWorktreeEnv(binDir, homeDir, xdgDir, logPath string, extra ...string) []string {
@@ -186,7 +171,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 		{AgentCodex, "codex", stubCodexOK, "CODEX_HOME=" + filepath.Join(mainDir, ".codex")},
 		{AgentAntigravity, "agy", antigravityStructuredOK, "--gemini_dir=" + filepath.Join(mainDir, ".agy")},
 		{AgentGrok, "grok", antigravityStructuredOK, "/" + sessionSkillsGrokDir},
-		{AgentMuse, "muse", stubMuseOK, "--workspace " + wtDir},
+		{AgentMuse, "muse", stubMuseOK, `"workspaceRoot":"` + wtDir + `"`},
 	}
 
 	var handles []string

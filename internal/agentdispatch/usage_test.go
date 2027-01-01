@@ -241,21 +241,13 @@ func TestDispatchACPUsageSurvivesMalformedTelemetryAndFailure(t *testing.T) {
 	require.Empty(t, usage.CostKind)
 }
 
-const museUsageStub = `
-while [ "$#" -gt 0 ]; do
-  case "$1" in --session-id) session="$2"; shift ;; esac
-  shift
-done
-emit() { printf '{"schema_version":1,"stream":{"kind":"%s","id":"%s"},"payload_type":"%s","payload":%s}\n' "$1" "$session" "$2" "$3"; }
-run() { printf '"command_id":"%s","run_stream":{"kind":"run","id":"%s"}' "$1" "$1"; }
-`
-
 func TestDispatchMuseUsageCountsOnlyInvocationRuns(t *testing.T) {
-	req, session := runUsageFixture(t, AgentMuse, "muse", museUsageStub+`
-emit session session.run.linked "{$(run root)}"
-emit exec.usage run.usage "{$(run prior),\"models\":[{\"model\":\"muse-wonder-1.0\",\"input_tokens\":900,\"output_tokens\":900}]}"
-emit exec.usage run.usage "{$(run root),\"calls\":1,\"models\":[{\"model\":\"muse-wonder-1.0\",\"input_tokens\":100,\"cached_tokens\":40,\"output_tokens\":12,\"reasoning_tokens\":3}]}"
-emit session run.terminal.completed "{$(run root),\"terminal\":\"completed\",\"text\":\"done\"}"
+	// Muse reports each model call. Another session's calls are not this run's.
+	req, session := runUsageFixture(t, AgentMuse, "muse", `
+(session=other; usage muse-wonder-1.0 '{"inputTokens":900,"outputTokens":900}')
+usage muse-wonder-1.0 '{"inputTokens":60,"cachedTokens":30,"outputTokens":4,"reasoningTokens":1}'
+usage muse-wonder-1.0 '{"inputTokens":40,"cachedTokens":10,"outputTokens":8,"reasoningTokens":2}'
+answer done; finish
 `, "")
 	usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
 	require.Equal(t, "muse-wonder-1.0", usage.Model)
@@ -264,13 +256,14 @@ emit session run.terminal.completed "{$(run root),\"terminal\":\"completed\",\"t
 	require.Equal(t, new(40), usage.CachedInputTokens)
 	require.Equal(t, new(12), usage.OutputTokens)
 	require.Equal(t, new(3), usage.ThinkingTokens)
-	require.Equal(t, new(0.000488), usage.EstimatedCostUSD)
+	require.NotNil(t, usage.EstimatedCostUSD)
+	require.InDelta(t, 0.000488, *usage.EstimatedCostUSD, 1e-12)
 	require.Equal(t, usage.EstimatedCostUSD, usage.CostUSD)
 	require.Equal(t, CostEstimatedAPIEquivalent, usage.CostKind)
 }
 
 func TestDispatchMuseUsageAcrossBackgroundRuns(t *testing.T) {
-	const firstUsage = `emit exec.usage run.usage "{$(run first),\"models\":[{\"model\":\"muse\",\"input_tokens\":10,\"output_tokens\":2}]}"
+	const firstUsage = `turn=$first; usage muse '{"inputTokens":10,"outputTokens":2}'; turn=second
 `
 	for _, tc := range []struct {
 		name, first string
@@ -279,13 +272,9 @@ func TestDispatchMuseUsageAcrossBackgroundRuns(t *testing.T) {
 		{"a run without usage leaves the totals unknown", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req, session := runUsageFixture(t, AgentMuse, "muse", museUsageStub+`
-emit session session.run.linked "{$(run first)}"
-emit session run.terminal.completed "{$(run first),\"terminal\":\"completed\",\"text\":\"\"}"
-emit session runtime.command.accepted '{"client_id":"muse-runtime-background-terminal","command_kind":"turn.submit","command_id":"second"}'
-emit session session.run.linked "{$(run second)}"
-emit exec.usage run.usage "{$(run second),\"models\":[{\"model\":\"muse\",\"input_tokens\":20,\"output_tokens\":3}]}"
-`+tc.first+`emit session run.terminal.failed "{$(run second),\"terminal\":\"failed\",\"reason\":\"tool failed\"}"
+			req, session := runUsageFixture(t, AgentMuse, "muse", `
+first=$turn; finish; begin second; usage muse '{"inputTokens":20,"outputTokens":3}'
+`+tc.first+`fail '{"message":"tool failed"}'
 `, "tool failed")
 			usage := dispatchUsage(t, req.Root, session.RunID, dispatchStateFailed)
 			if tc.first == "" {

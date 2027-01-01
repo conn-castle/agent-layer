@@ -758,8 +758,8 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 }
 
 // retainedStructuredPath is the allowlist for fields consumed by the Claude
-// and Muse reducers in provider.go and event_helpers.go, and for oversized
-// Codex items, whose fields handleNotification reads. Reducer contract
+// and Muse reducers in provider.go and event_helpers.go, and for oversized Codex
+// and Muse items, whose fields each handleNotification reads. Reducer contract
 // samples in TestStructuredEventsRejectChangedProviderContracts exercise this
 // parser boundary so a missing retained path fails with a behavior-level test.
 func retainedStructuredPath(path []string) bool {
@@ -776,14 +776,14 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == jsonPayloadKey && (path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
 			(path[0] == jsonUsageKey && (path[1] == usageInputTokenKey || path[1] == usageOutputTokenKey || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
 			(path[0] == jsonEventKey && path[1] == jsonTypeKey) ||
-			(path[0] == jsonParamsKey && (path[1] == jsonThreadIDKey || path[1] == "turnId")) ||
+			(path[0] == jsonParamsKey && (path[1] == jsonThreadIDKey || path[1] == jsonSessionIDCamelKey || path[1] == "turnId")) ||
 			(path[0] == jsonErrorKey && (path[1] == jsonMessageKey || path[1] == jsonReasonKey)) ||
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
 	}
 	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == museModelsKey && path[2] == modelParameter {
 		return true
 	}
-	return (len(path) == 3 && path[0] == jsonParamsKey && path[1] == codexItemKey && (path[2] == jsonTypeKey || path[2] == jsonTextKey)) ||
+	return (len(path) == 3 && path[0] == jsonParamsKey && path[1] == rpcItemKey && (path[2] == jsonTypeKey || path[2] == jsonTextKey || path[2] == jsonKindKey || path[2] == "itemId" || path[2] == "turnId")) ||
 		(len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "run_stream" && (path[2] == jsonKindKey || path[2] == "id")) ||
 		(len(path) == 3 && path[0] == jsonEventKey && path[1] == "delta" && (path[2] == jsonTypeKey || path[2] == jsonTextKey))
 }

@@ -5,11 +5,13 @@ package dispatchcontract
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Dispatch run lifecycle states persisted in RunRecord JSON files.
@@ -99,10 +101,25 @@ func NewUUID() (string, error) {
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	buf[6] = (buf[6] & 0x0f) | 0x40
+	return formatUUID(buf, 4), nil
+}
+
+// NewUUIDv7 returns a version 7 UUID, which starts with the current time in
+// milliseconds. Muse requires this version for its session and command IDs.
+func NewUUIDv7() (string, error) {
+	buf := binary.BigEndian.AppendUint64(nil, uint64(time.Now().UnixMilli())<<16) // #nosec G115 -- the clock is past 1970.
+	buf = append(buf, make([]byte, 8)...)
+	if _, err := rand.Read(buf[6:]); err != nil {
+		return "", err
+	}
+	return formatUUID(buf, 7), nil
+}
+
+func formatUUID(buf []byte, version byte) string {
+	buf[6] = (buf[6] & 0x0f) | version<<4
 	buf[8] = (buf[8] & 0x3f) | 0x80
 	encoded := hex.EncodeToString(buf)
-	return fmt.Sprintf("%s-%s-%s-%s-%s", encoded[:8], encoded[8:12], encoded[12:16], encoded[16:20], encoded[20:]), nil
+	return fmt.Sprintf("%s-%s-%s-%s-%s", encoded[:8], encoded[8:12], encoded[12:16], encoded[16:20], encoded[20:])
 }
 
 // ValidateUUID requires the canonical lowercase form used by dispatch

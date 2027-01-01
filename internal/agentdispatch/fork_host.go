@@ -193,7 +193,7 @@ func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunReco
 	stamp := run.StartedAt.UnixMilli()
 	commandID := fmt.Sprintf("%08x-%04x-7%s", stamp>>16, stamp&0xffff, run.ID[15:])
 	params := map[string]any{
-		"sessionId": source.SessionID, "commandId": commandID, "excludeItems": true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
+		"sessionId": source.SessionID, "commandId": commandID, museExcludeItems: true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
 	}
 	frame, err := callMuseRPC(client, "session/fork", params)
 	var rejection *museRPCError

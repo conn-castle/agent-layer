@@ -108,7 +108,7 @@ func executeDispatch(request dispatchExecution) error {
 			id, err = materializeFork(request, isolatedImg)
 			request.Mode = dispatchModeResume
 		} else {
-			id, err = dispatchcontract.NewUUID()
+			id, err = newProviderSessionID(request.Target.Name)
 		}
 		if err != nil {
 			return finishDispatchFailure(request, wrapExitError(ExitTargetFailure, fmt.Sprintf("prepare %s dispatch session", request.Target.Name), err))
@@ -183,7 +183,7 @@ func executeDispatch(request dispatchExecution) error {
 		}
 		if assignID && attempt == 2 {
 			previousSessionID := session.ProviderSessionID
-			id, err := dispatchcontract.NewUUID()
+			id, err := newProviderSessionID(request.Target.Name)
 			if err != nil {
 				return wrapExitError(ExitTargetFailure, fmt.Sprintf("generate retry %s session ID", request.Target.Name), err)
 			}
@@ -275,7 +275,7 @@ func executeDispatch(request dispatchExecution) error {
 		request.Run.Record.setUsage(summarizeUsage(result.Usage))
 		if err != nil {
 			if attempt == 1 && isSafePreStartFailure(request.Run.Record, err) {
-				if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {
+				if cleanupErr := removeSessionMCPArtifacts(request.Run.Dir); cleanupErr != nil {
 					return recordDispatchFailure(request, errors.Join(err, cleanupErr))
 				}
 				if cleanupErr := clearPreStartCaptures(request.Run.Record); cleanupErr != nil {
@@ -291,34 +291,23 @@ func executeDispatch(request dispatchExecution) error {
 	return finishDispatchFailure(request, exitError(ExitTargetFailure, "dispatch retry exhausted"))
 }
 
-// removeDispatchPrompt also covers command construction failing after staging,
-// before buildProviderCommandForSession returns a usable command.
-func removeDispatchPrompt(request dispatchExecution) error {
-	var errs []error
-	if request.Run != nil {
-		if err := removeSessionMCPArtifacts(request.Run.Dir); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if request.Target.Name == AgentMuse {
-		path := filepath.Join(request.Run.Dir, "prompt.txt")
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, wrapExitError(ExitConfig, fmt.Sprintf("remove dispatch prompt file %s; private prompt may remain; remove it after correcting filesystem permissions", path), err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
 func callerAssignsSessionID(agent string) bool {
 	return agent == AgentClaude || agent == AgentMuse
+}
+
+func newProviderSessionID(agent string) (string, error) {
+	if agent == AgentMuse {
+		return dispatchcontract.NewUUIDv7()
+	}
+	return dispatchcontract.NewUUID()
 }
 
 func completeDispatchSuccess(request dispatchExecution, result executionResult, session Session) error {
 	if err := publishBytes(request.Run.Record.AnswerPath, []byte(result.Answer), os.Rename); err != nil {
 		return finishDispatchFailure(request, wrapExitError(ExitConfig, "publish dispatch terminal answer", err))
 	}
-	// Keep the validated answer even if removing the private staged prompt fails.
-	if err := removeDispatchPrompt(request); err != nil {
+	// Keep the validated answer even if removing private session files fails.
+	if err := removeSessionMCPArtifacts(request.Run.Dir); err != nil {
 		return recordDispatchFailure(request, fmt.Errorf("%w; validated answer retained at %s", err, request.Run.Record.AnswerPath))
 	}
 
@@ -357,7 +346,7 @@ func completeDispatchSuccess(request dispatchExecution, result executionResult, 
 }
 
 func finishDispatchFailure(request dispatchExecution, cause error) error {
-	if cleanupErr := removeDispatchPrompt(request); cleanupErr != nil {
+	if cleanupErr := removeSessionMCPArtifacts(request.Run.Dir); cleanupErr != nil {
 		cause = errors.Join(cause, cleanupErr)
 	}
 	return recordDispatchFailure(request, cause)
@@ -517,7 +506,7 @@ func retainUnprovenProviderOwnership(request dispatchExecution) error {
 // to record and report with the cancellation.
 func finishDispatchCancellation(request dispatchExecution, cleanupErr error) error {
 	cancelled := exitError(ExitTargetFailure, fmt.Sprintf("dispatch run %s was cancelled", request.Run.Record.ID))
-	cleanupErr = redactError(errors.Join(cleanupErr, removeDispatchPrompt(request)), request.redactSecrets...)
+	cleanupErr = redactError(errors.Join(cleanupErr, removeSessionMCPArtifacts(request.Run.Dir)), request.redactSecrets...)
 	now := time.Now().UTC()
 	updated, err := updateRunEvidence(request.Run.Dir, func(record *RunRecord) error {
 		if cleanupErr != nil {

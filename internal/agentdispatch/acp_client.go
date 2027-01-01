@@ -111,7 +111,10 @@ type acpConfigError struct{ *ExitError }
 
 func (e *acpConfigError) Unwrap() error { return e.ExitError }
 
-var errRPCStdoutClosed = errors.New("stdout closed")
+var (
+	errRPCStdoutClosed = errors.New("stdout closed")
+	errRPCTimeout      = errors.New("timed out")
+)
 
 type acpIncomingFrame struct {
 	msg acpJSONRPCMessage
@@ -501,7 +504,7 @@ func (c *acpClient) call(method string, params any, timeout time.Duration) (json
 	return c.awaitResponse("ACP", method, id, timeout, c.dispatchFrame)
 }
 
-// ACP and Codex app-server share framing, deadlines, and cancellation, but
+// ACP, Codex app-server and Muse serve share framing, deadlines, and cancellation, but
 // differ in message validation and how they signal turn completion.
 func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout time.Duration, dispatch func(acpJSONRPCMessage, int64) (bool, json.RawMessage, error)) (json.RawMessage, error) {
 	var deadline <-chan time.Time
@@ -530,7 +533,7 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 				return nil, errors.New("dispatch was cancelled")
 			}
 		case <-deadline:
-			return nil, fmt.Errorf("timed out waiting for %s response after %s", method, timeout)
+			return nil, fmt.Errorf("%w waiting for %s response after %s", errRPCTimeout, method, timeout)
 		}
 	}
 }

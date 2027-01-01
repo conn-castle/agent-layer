@@ -33,7 +33,7 @@ func TestProviderCommandArgv(t *testing.T) {
 		AgentCodex:       "app-server --stdio -c web_search=live",
 		AgentAntigravity: "acp --stdio --gemini_dir=ROOT/.agy --dangerously-skip-permissions",
 		AgentGrok:        "--no-auto-update agent --no-leader --model argv-model --reasoning-effort argv-effort --always-approve stdio",
-		AgentMuse:        "exec --json --prompt-file PROMPT --workspace ROOT --trust-workspace --session-id SESSION --user-input-auto-resolve --model argv-model --reasoning-effort argv-effort --yolo",
+		AgentMuse:        "serve --trust-workspace --disable-sandbox",
 	}
 	for agent, template := range templates {
 		for _, mode := range []string{dispatchModeFresh, dispatchModeResume} {
@@ -47,7 +47,7 @@ func TestProviderCommandArgv(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				placeholders := strings.NewReplacer("ROOT", root, "SESSION", runtimeSessionID, "PROMPT", filepath.Join(run.Dir, "prompt.txt"), "LOG", filepath.Join(run.Dir, "antigravity.log"))
+				placeholders := strings.NewReplacer("ROOT", root, "SESSION", runtimeSessionID, "LOG", filepath.Join(run.Dir, "antigravity.log"))
 				var want []string
 				for _, arg := range strings.Fields(template) {
 					if rest, ok := strings.CutPrefix(arg, "FRESH:"); ok {
@@ -70,6 +70,9 @@ func TestProviderCommandArgv(t *testing.T) {
 				wantACP := agent == AgentAntigravity || agent == AgentGrok
 				if command.Path != target.Binary || command.Provider != agent || command.RunMode != mode || command.SessionID != runtimeSessionID || command.LogPath != "" || command.UseACP != wantACP || (wantACP && command.ACP == nil) || command.ClaudeLineage || command.ObserveMuseApprovals {
 					t.Fatalf("command metadata = %#v", command)
+				}
+				if agent == AgentMuse {
+					require.Equal(t, []string{root, "allowAll"}, []string{command.MuseWorkspace, command.MuseApprovalMode})
 				}
 				if agent == AgentCodex {
 					require.Equal(t, map[string]any{
@@ -138,7 +141,7 @@ func TestProviderCommandResolvesModelAndEffort(t *testing.T) {
 				if agent == AgentCodex {
 					got, _ := command.CodexThread["model"].(string)
 					require.Equal(t, want.model, got)
-				} else if agent != AgentAntigravity && slices.Contains(command.Args, "--model") != (want.model != "") {
+				} else if agent != AgentAntigravity && agent != AgentMuse && slices.Contains(command.Args, "--model") != (want.model != "") {
 					t.Fatalf("argv %q does not match resolved model %q", command.Args, want.model)
 				}
 			})

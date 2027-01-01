@@ -55,7 +55,7 @@ func (r RunRecord) isEphemeralIsolatedCodex() bool {
 // usesPromptFence reports providers that record their session and submit the
 // prompt under one fence, so an unrecorded session means no prompt was sent.
 func (r RunRecord) usesPromptFence() bool {
-	return usesACP(r.Agent) || r.Agent == AgentCodex
+	return usesACP(r.Agent) || r.Agent == AgentCodex || (r.Agent == AgentMuse && r.Sandbox != SandboxIsolated)
 }
 
 // Only the durable mapping still bound to this invocation can corroborate

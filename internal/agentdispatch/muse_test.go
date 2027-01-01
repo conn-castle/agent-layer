@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -150,6 +154,81 @@ while :; do sleep 1; done
 	}
 	if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 		t.Fatalf("provider process group %d remained live after approval failure", run.Record.ProcessGroupID)
+	}
+}
+
+func TestMuseServeDispatch(t *testing.T) {
+	t.Parallel()
+	const (
+		oversized = `printf '{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"kind":"toolCall","itemId":"t","turnId":"%s","output":"' "$turn"
+head -c 17000000 /dev/zero | tr '\0' x; printf '"},"sessionId":"%s"}}\n' "$session"; `
+		workflow = `item started workflow w; answer waiting; finish; `
+		long     = `long() { item completed agentMessage a ",\"text\":\"fi\",\"truncated\":true$1"; finish; }
+page() { receive; case "$line" in *'"itemId":"a"'*'"offsetBytes":'"$1,"*) ;; *) exit 3 ;; esac
+reply "\"result\":{\"content\":\"$2\",\"byteLen\":5,\"eof\":$3}"; }
+`
+	)
+	for _, tc := range []struct {
+		name, mode, opened, script string
+		wantAnswer, wantErr        string
+		wantKind, wantDelivery     string
+	}{
+		{name: "start", script: `answer final; finish`},
+		{name: "resume leaves earlier requests and turns alone", mode: dispatchModeResume, opened: `,"pendingRequests":[{"approvalId":"old"},{"userInputId":"question"}]`,
+			script: `mine=$turn; turn=earlier; fail '{"message":"stale"}'; turn=$mine
+note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/requested '"userInputId":"question"'; answer final; finish`},
+		{name: "subagent on its own session", script: `main=$session; session=child; answer nested; fail '{}'; session=$main; answer final; finish`},
+		{name: "progress before the answer", script: `answer progress; item started toolCall t; item completed toolCall t; answer final; finish`},
+		{name: "approval notification", script: `note approval/requested '"approvalId":"new","toolName":"write"'; sleep 30`, wantErr: "waiting for human approval new for tool write"},
+		{name: "subagent approval request", script: `echo '{"jsonrpc":"2.0","id":9,"method":"approval/request","params":{"sessionId":"child","approvalId":"new","toolName":"bash"}}'; sleep 30`, wantErr: "waiting for human approval new for tool bash"},
+		{name: "question for the user", script: `note userInput/requested '"userInputId":"question"'; sleep 30`, wantErr: "waiting for human input question"},
+		{name: "rejected login", script: `fail '{"kind":"authRequired","message":"signed out"}'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
+		{name: "oversized item", script: oversized + `answer final; finish`},
+		{name: "background workflow", script: workflow + `item completed workflow w; begin second; answer final; finish`},
+		{name: "background turn fails", script: workflow + `begin second; fail '{"message":"workflow failed"}'`, wantErr: "workflow failed"},
+		{name: "no answer", script: `finish`, wantErr: "muse completed without a final answer"},
+		{name: "exit before the turn ends", script: `answer partial; exit 1`, wantErr: "muse exited with code 1"},
+		{name: "long answer", script: long + `long ',"outputRef":{"id":"ref"}'; page 0 fi€ false; page 5 nal true`, wantAnswer: "fi€nal"},
+		{name: "long answer that Muse cannot return", script: long + `long`, wantErr: "longer than the 64 KiB"},
+		{name: "view lost during the turn", script: `note session/viewHealthChanged '"health":"unavailable"'; sleep 30`, wantErr: errMuseViewLost.Error()},
+		{name: "view lost before the prompt", mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: `answer final; finish`, wantErr: errMuseViewLost.Error(), wantDelivery: promptNotDelivered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			mode := cmp.Or(tc.mode, dispatchModeFresh)
+			run := newSkillTestRun(t, root, AgentMuse, mode)
+			log := filepath.Join(root, "calls")
+			provider := filepath.Join(root, "fake-muse")
+			writeExecutable(t, provider, "#!/bin/sh\nopened='"+tc.opened+"'"+dispatchtest.MuseServer+tc.script+"\ncat >/dev/null")
+			result, err := executeProvider(providerCommand{
+				Path: provider, Env: append(os.Environ(), "AL_TEST_LOG="+log),
+				Provider: AgentMuse, UseMSP: true, SessionID: runtimeSessionID, RunMode: mode,
+				MuseWorkspace: "/workspace", MuseApprovalMode: "promptUnmatched", Model: "test-model", Effort: "high",
+			}, []byte("prompt"), run, root, nil, func(string) error { return nil })
+			record := mustLoadRun(t, root, run.Record.ID)
+			require.Equal(t, cmp.Or(tc.wantDelivery, promptDelivered), record.PromptDelivery)
+			if tc.wantErr != "" {
+				requireDispatchExitCode(t, err, ExitTargetFailure)
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.wantKind, failureKindFromError(err))
+				require.True(t, ownedprocess.GroupDead(run.Record.ProcessGroupID))
+				return
+			}
+			mustNoErr(t, err)
+			require.Equal(t, cmp.Or(tc.wantAnswer, "final"), result.Answer)
+			calls := []string{`"approvalMode":"promptUnmatched",`, `"modelId":"test-model"`, `"workspaceRoot":"/workspace"`, `"reasoningEffort":"high"`}
+			if mode == dispatchModeResume {
+				calls = []string{`"method":"session/resume"`, `"mode":"promptUnmatched"`, `"model":{"modelId":"test-model"}`, `"reasoningEffort":"high"`}
+			}
+			for _, call := range calls {
+				assertFileContains(t, log, call)
+			}
+			// The last turn is the one that recovery looks for.
+			require.NotEmpty(t, record.MuseRootID)
+			require.Equal(t, []string{"cursor-" + record.MuseRootID, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
+			require.Equal(t, tc.name == "background workflow", fileContains(run.Record.EventsPath, museWaitingForBackground))
+		})
 	}
 }
 
@@ -330,7 +409,7 @@ func TestMuseApprovalPollDelayBounds(t *testing.T) {
 	}
 }
 
-func TestMuseDispatchPreStartFailureRemovesStagedPrompt(t *testing.T) {
+func TestMuseDispatchCreatesHerdrBoundary(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project := loadApprovalsTestProject(t, root)
 	project.Config.Approvals.Mode = config.ApprovalModeYOLO
@@ -343,19 +422,11 @@ func TestMuseDispatchPreStartFailureRemovesStagedPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, _ := lookupTarget(AgentMuse)
-	promptPath := filepath.Join(run.Dir, "prompt.txt")
 	err = executeDispatch(dispatchExecution{Root: root, Project: project, Target: target, Version: supportedProviderVersions[AgentMuse], Mode: dispatchModeFresh, Run: run, Session: session, Prompt: []byte("private prompt"), Stdout: io.Discard, Stderr: io.Discard, NewCommand: func(string, ...string) *exec.Cmd {
-		data, err := os.ReadFile(promptPath) // #nosec G304 -- path is contained in this test-owned temporary fixture.
-		if err != nil || string(data) != "private prompt" {
-			t.Fatalf("prompt not staged: %q %v", data, err)
-		}
 		return exec.Command(filepath.Join(root, "missing-provider"))
 	}})
 	if err == nil {
 		t.Fatal("expected pre-start failure")
-	}
-	if _, err := os.Stat(promptPath); !os.IsNotExist(err) {
-		t.Fatalf("staged prompt survived: %v", err)
 	}
 	entries, err := os.ReadDir(run.Dir)
 	if err != nil {

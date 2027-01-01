@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -140,6 +139,9 @@ type providerCommand struct {
 	CodexThread          map[string]any // host thread settings; see openThread
 	CodexNeverAsk        bool           // outside YOLO, decline approvals that need a human
 	CodexAPIKey          string         // sent on stdin, because app-server ignores the variable
+	UseMSP               bool           // host Muse, driven by museClient
+	MuseWorkspace        string
+	MuseApprovalMode     string
 }
 
 type providerEvent struct {
@@ -348,7 +350,7 @@ func buildProviderCommandForSession(
 	case AgentGrok:
 		command, err = buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentMuse:
-		command, err = buildMuseCommand(command, project, effectiveWorkDir, prompt, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
+		command, err = buildMuseCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))
 	}
@@ -712,7 +714,7 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	return command, nil
 }
 
-func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir string, prompt []byte, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
+func buildMuseCommand(command providerCommand, project *config.ProjectConfig, workDir, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, diagnostics io.Writer) (providerCommand, error) {
 	if err := requireFreshSessionID("Muse", mode, sessionID); err != nil {
 		return providerCommand{}, err
 	}
@@ -721,20 +723,16 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		return providerCommand{}, wrapExitError(ExitConfig, "configure Muse environment", err)
 	}
 	command.Env = env
-	promptPath, err := writeDispatchPromptFile(run, prompt, "Muse")
-	if err != nil {
-		return providerCommand{}, err
-	}
-	args := []string{execSubcommand, jsonFlag, promptFileFlag, promptPath, "--workspace", project.EffectiveWorkspaceRoot(), "--trust-workspace", "--session-id", sessionID, "--user-input-auto-resolve"}
-	resolvedModel := resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
-	args = appendFlag(args, "--model", resolvedModel)
-	resolvedEffort := resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)
-	args = appendFlag(args, "--reasoning-effort", resolvedEffort)
+	args := []string{"serve", "--trust-workspace"}
+	command.UseMSP, command.MuseWorkspace = true, project.EffectiveWorkspaceRoot()
+	// These match what `muse exec` selects for --yolo and for --approval-mode
+	// untrusted with --approval-judge off. serve has no flag for the judge.
 	if project.Config.Approvals.Mode == config.ApprovalModeYOLO {
-		args = append(args, "--yolo")
+		args = append(args, "--disable-sandbox")
+		command.MuseApprovalMode = "allowAll"
 	} else {
-		args = append(args, "--approval-mode", "untrusted", "--approval-judge", "off")
-		command.ObserveMuseApprovals = true
+		command.MuseApprovalMode = "promptUnmatched"
+		command.Env = clients.SetUniqueEnv(command.Env, "MUSE_DISABLE_APPROVAL_JUDGE", "1")
 	}
 	if len(overrides.MCP) > 0 {
 		staged, err := sessionruntime.Root.Stage(run.Dir, workDir, command.Env, overrides.MCP)
@@ -759,8 +757,8 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 	}
 	command.Args = args
 	command.SessionID = sessionID
-	command.Model = resolvedModel
-	command.Effort = resolvedEffort
+	command.Model = resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
+	command.Effort = resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)
 	return command, nil
 }
 
@@ -784,14 +782,6 @@ func requireFreshSessionID(provider string, mode, sessionID string) error {
 		return exitError(ExitConfig, "new "+provider+" dispatch requires a caller-assigned session ID")
 	}
 	return nil
-}
-
-func writeDispatchPromptFile(run *dispatchRun, prompt []byte, provider string) (string, error) {
-	path := filepath.Join(run.Dir, "prompt.txt")
-	if err := os.WriteFile(path, prompt, 0o600); err != nil {
-		return "", wrapExitError(ExitConfig, "write "+provider+" dispatch prompt", err)
-	}
-	return path, nil
 }
 
 func antigravitySlugEffort(model string) (string, bool) {
@@ -1115,31 +1105,12 @@ type museReducer struct {
 	recovery           *museRecoveryBaseline
 	lineageSource      string
 	candidateRunID     string
-	// rootRuns lists every root run of this invocation. usageByRun holds the
-	// latest run.usage snapshot for each run in the stream.
-	rootRuns   []string
-	usageByRun map[string]*Usage
+	usage              museRootUsage // from the latest run.usage of each run
 }
 
 func (m *museReducer) setRoot(runID string) {
 	m.rootRunID = runID
-	if !slices.Contains(m.rootRuns, runID) {
-		m.rootRuns = append(m.rootRuns, runID)
-	}
-}
-
-// usage totals the invocation's root runs. A run without telemetry leaves
-// the totals unknown, which an empty Usage reports.
-func (m *museReducer) usage() *Usage {
-	var total *Usage
-	for _, id := range m.rootRuns {
-		run := m.usageByRun[id]
-		if run == nil {
-			return &Usage{}
-		}
-		total = addUsage(total, run)
-	}
-	return total
+	m.usage.addRoot(runID)
 }
 
 func (m *museReducer) reduce(value map[string]any) []providerEvent {
@@ -1159,11 +1130,8 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
 	if payloadType == "run.usage" && streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID {
-		if m.usageByRun == nil {
-			m.usageByRun = make(map[string]*Usage)
-		}
-		m.usageByRun[runID] = museUsage(payload)
-		return []providerEvent{{Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
+		m.usage.set(runID, museUsage(payload))
+		return []providerEvent{{Kind: eventProgress, Activity: payloadType, Usage: m.usage.total()}}
 	}
 	// A text-bearing terminal closes a provider turn, but an authenticated
 	// background command can still continue the workflow in this invocation.
@@ -1194,7 +1162,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		m.setRoot(runID)
 		m.lineageSource = museRootLinked
-		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
+		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType, Usage: m.usage.total()}}
 	}
 	if payloadType == "task.stream.linked" && m.rootRunID == "" && m.candidateRunID == "" && streamKind == eventSession && streamID == m.expectedSession && commandID != "" && commandID == runID && runKind == museRunStreamKind {
 		m.candidateRunID = runID
@@ -1232,7 +1200,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	if m.lineageSource == museRecoveredRoot && terminal != m.recovery.TerminalState {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse terminal conflicts with authoritative recovered state"}}
 	}
-	usage := m.usage()
+	usage := m.usage.total()
 	if payloadType != "run.terminal.completed" || terminal != "completed" {
 		reason, _ := payload[jsonReasonKey].(string)
 		if reason == "" {
@@ -1245,7 +1213,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		// This is turn completion, not invocation completion. Do not trigger
 		// termination or the provider shutdown deadline while its workflow runs.
 		m.awaitingBackground = true
-		return []providerEvent{{Kind: eventProgress, Activity: "muse_waiting_for_background_answer", Usage: usage}}
+		return []providerEvent{{Kind: eventProgress, Activity: museWaitingForBackground, Usage: usage}}
 	}
 	events := []providerEvent{{Kind: eventAnswer, Answer: answer, Usage: usage}, {Kind: eventComplete}}
 	if m.recovery != nil && m.lineageSource != museRootLinked {

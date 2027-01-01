@@ -607,7 +607,7 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
         state["requested"].clear()
         nested_output = run(native_command, nested, env, case / "subdirectory", timeout=90)
         require(all(MARKER + ":" + tag in nested_output for tag in ("stdio", "http")), "Subdirectory launch lost MCP grants")
-        # Exercise the real dispatch worker and pending-approval observer too.
+        # Exercise the real dispatch worker and its MSP session too.
         state["requested"].clear()
         dispatched = json.loads(run([str(al), "dispatch", "start", "--agent", "muse",
                                      "--model", "fixture-model", "--prompt", "Run the fixture"],
@@ -621,7 +621,26 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
                                     "--prompt", "Continue the fixture"], work, env, case / "continue"))
         continuation = continued["invocation_id"]
         wait_for_dispatch(al, continuation, work, env, case, "continue")
-        for run_id in (invocation, continuation):
+        # Steer while the model request for the next tool is held open. The
+        # prompt must join that turn and reach the model's following request.
+        state["requested"].clear()
+        steered = threading.Event()
+        state["before_command"] = lambda: steered.wait(60)
+        live = json.loads(run([str(al), "dispatch", "continue", dispatched["handle"],
+                               "--prompt", "Steer the fixture"], work, env, case / "steered"))["invocation_id"]
+        try:
+            deadline = time.monotonic() + 30
+            while json.loads((work / RUNS / live / "dispatch.json").read_text()).get("prompt_delivery") != "delivered":
+                require(time.monotonic() < deadline, "Muse never confirmed the prompt to steer")
+                time.sleep(0.1)
+            steer = json.loads(run([str(al), "dispatch", "steer", live, "--prompt", "NATIVE_MUSE_CORRECTION"],
+                                   work, env, case / "steer"))
+        finally:
+            steered.set()
+            wait_for_dispatch(al, live, work, env, case, "steered")
+        require((steer["delivery"], steer["invocation_id"]) == ("native", live), f"Steering was not native: {steer}")
+        require("NATIVE_MUSE_CORRECTION" in state["model_inputs"][-1], "Steering prompt never reached the model")
+        for run_id in (invocation, continuation, live):
             run_dir = work / RUNS / run_id
             require((run_dir / "result.md").is_file(), "Dispatch answer missing")
             require(not (run_dir / "prompt.txt").exists(), "Private dispatch prompt was retained")
@@ -717,7 +736,7 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
         report = {"version": version, "platform": platform.platform(), "case": label,
                   "status": "passed", "catalog": sorted(state["catalog"]), "starts": lines}
         (case / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(f"PASS {label}: native grants, live revocation, compound commands, user denials, dispatch/resume; evidence {case}", flush=True)
+        print(f"PASS {label}: native grants, live revocation, compound commands, user denials, dispatch/resume/steer; evidence {case}", flush=True)
     finally:
         api.shutdown()
         api.server_close()
