@@ -1354,8 +1354,10 @@ esac
 	} {
 		run, cmd := prepare(t, start("early exit"), dispatchModeFresh, runtimeSessionID)
 		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "early-exit")
-		if tc.script != "" { // An empty script exits before the prompt write.
-			tc.script = dispatchtest.ClaudeInitialize + tc.script
+		if tc.script != "" {
+			// Wait for the prompt's opening brace so the exit interrupts the
+			// write instead of racing it. The empty script exits before startup.
+			tc.script = dispatchtest.ClaudeInitialize + `[ "$(head -c 1)" = "{" ] || exit 5` + "\n" + tc.script
 		}
 		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n"+tc.script)
 		_, err := executeProvider(cmd, bytes.Repeat([]byte("x"), 2<<20), run, root, nil, func(string) error { return nil })
