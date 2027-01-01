@@ -988,6 +988,11 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		}
 		return events
 	}
+	// On resume Claude can report an interrupted task before running the
+	// prompt. Keep its usage on a progress event without accepting an answer.
+	if claude.OriginKind.Value == "task-notification" && claude.NumTurns.Value == "0" && !claudeResultIsError(value) {
+		return append(events, providerEvent{Kind: eventProgress, Activity: claude.OriginKind.Value})
+	}
 	c.acceptedResult = false
 	if claudeResultIsError(value) {
 		reason, _ := value[jsonResultKey].(string)

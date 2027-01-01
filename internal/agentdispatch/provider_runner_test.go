@@ -865,6 +865,24 @@ func TestClaudeResultWaitsForOutstandingTasksBeforeCompleting(t *testing.T) {
 		wantWaiting int
 	}{
 		{
+			name: "resume after an interrupted background task",
+			stream: `{"type":"system","subtype":"task_notification"}
+{"type":"system","subtype":"init"}
+{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"},"stop_reason":null}
+` + result("resumed"),
+			want: []string{"answer:resumed", "complete"},
+		},
+		{
+			name:   "empty terminal result",
+			stream: result(""),
+			want:   []string{"failure:Claude terminal result did not contain a final answer"},
+		},
+		{
+			name:   "task notification error",
+			stream: `{"type":"result","is_error":true,"num_turns":0,"origin":{"kind":"task-notification"},"result":"boom"}` + "\n",
+			want:   []string{"failure:boom"},
+		},
+		{
 			name:        "background bash completes before the final result",
 			stream:      started("bash", "local_bash") + result("ci is running in the background") + notified("bash") + result("ci passed"),
 			want:        []string{"answer:ci is running in the background", "answer:ci passed", "complete"},
