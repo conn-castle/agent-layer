@@ -118,6 +118,18 @@ func (req IsolatedCredentialRequest) now() time.Time {
 	return req.Now
 }
 
+func (req IsolatedCredentialRequest) freshness() isolatedFreshness {
+	remaining := req.MinRemaining
+	switch req.Agent {
+	case agentAntigravity, agentCodex, agentGrok:
+		// These clients reject or try to refresh tokens five minutes early.
+		// Isolated clients have no refresh token, so renew on the host.
+		remaining = max(remaining, 5*time.Minute)
+	}
+	now := req.now().UTC()
+	return isolatedFreshness{now: now, deadline: now.Add(remaining)}
+}
+
 func (h credentialHost) renewIsolatedLogin(ctx context.Context, req IsolatedCredentialRequest) Failure {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute) // Includes waiting for the renewal lock.
 	defer cancel()
@@ -131,7 +143,7 @@ func (h credentialHost) renewIsolatedLogin(ctx context.Context, req IsolatedCred
 	}
 	// Another caller may have renewed it. Apply the launch margin only to
 	// the access token, since the refresh grant need only be valid now.
-	deadline := req.now().Add(req.MinRemaining)
+	deadline := req.freshness().deadline
 	if exp := jwtExpiry(auth.token); auth.Expired(deadline) || exp != nil && !exp.After(deadline) {
 		_, fail = h.renew(ctx, authReq, auth, req.now)
 	}
@@ -148,8 +160,7 @@ func (h credentialHost) selectIsolatedOnce(ctx context.Context, req IsolatedCred
 	if config.UsesAPIKeyAuth(req.Project.Config, req.Agent) {
 		return IsolatedCredential{}, nonSubscription(ReasonAPIKey)
 	}
-	now := req.now()
-	check := isolatedFreshness{now: now.UTC(), deadline: now.Add(req.MinRemaining)}
+	check := req.freshness()
 	s := h.launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.Model)
 	switch req.Agent {
 	case agentClaude:
