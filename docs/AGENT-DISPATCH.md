@@ -335,12 +335,16 @@ existing project-configured MCP servers. Per-invocation staged server specs,
 wrapper tracking files, and handshake proofs live in an owner-verified private
 temporary directory so workspace-sandboxed providers cannot tamper with them
 and read-only provider sandboxes remain compatible. Per-invocation staged specs
-are removed once the provider exits or fails, runtime tracking directories are
-removed once termination is confirmed (or during retention pruning), and
-per-session definitions are pruned when the conversation expires under
-`dispatch.session_retention_days`. If a start fails before its conversation
-mapping is saved, its new definition is removed immediately, and the reported
-failure says so if that removal fails. Concurrent conversations in the same checkout
+are removed once the provider exits or fails. Runtime tracking directories are
+removed once termination is confirmed or during retention pruning.
+
+When a conversation expires under `dispatch.session_retention_days`, retention
+removes its definition only if the private store identifies the owning repository
+and conversation. Older definitions without ownership records remain in the
+cache because a mapping can be copied between checkouts.
+If a start fails before saving its conversation mapping, dispatch immediately
+tries to remove the new definition and reports any cleanup failure.
+Concurrent conversations in the same checkout
 are isolated from each other, interactive sessions, and nested dispatches; the
 repository working tree is never modified.
 

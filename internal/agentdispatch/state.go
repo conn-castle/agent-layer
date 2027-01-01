@@ -27,9 +27,10 @@ import (
 )
 
 const (
-	dispatchStateDir = "dispatch"
-	dispatchRunFile  = "dispatch.json"
-	dispatchRunLock  = ".record.lock"
+	dispatchStateDir     = "dispatch"
+	dispatchRunFile      = "dispatch.json"
+	dispatchRunLock      = ".record.lock"
+	expiredSessionSuffix = ".expired"
 )
 
 const (
@@ -596,6 +597,11 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 		if pathErr != nil {
 			return pathErr
 		}
+		if allocated {
+			if err := sessionmcp.RecordOwner(root, session.Name, session.SessionMCPID); err != nil {
+				return wrapExitError(ExitConfig, "record session MCP ownership", err)
+			}
+		}
 		session.SessionMCPDigest, err = sessionmcp.WriteDefinition(spec, session.SessionMCPServers, writeSpec)
 	}
 	if err == nil {
@@ -833,15 +839,20 @@ func loadSession(root string, name string) (Session, error) {
 	return session, nil
 }
 
+// Private cleanup is retried on the next retention pass. A failure must
+// not prevent an unrelated start or reservation from proceeding.
+func warnSessionCleanup(err error) {
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "warning: dispatch session cleanup will retry: %v\n", err)
+	}
+}
+
 // pruneExpiredSessions removes inactive, valid mappings whose last use is
 // older than the retention window. Corrupt mappings are preserved so normal
 // diagnostics can report them instead of silently erasing state.
 func pruneExpiredSessions(root string, now time.Time, retention time.Duration, preserveSession string) error {
 	entries, err := os.ReadDir(dispatchStatePath(root))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return wrapExitError(ExitConfig, "list dispatch sessions for retention", err)
 	}
 	cutoff := now.UTC().Add(-retention)
@@ -858,6 +869,7 @@ func pruneExpiredSessions(root string, now time.Time, retention time.Duration, p
 			errs = append(errs, err)
 		}
 	}
+	warnSessionCleanup(cleanupExpiredSessions(root))
 	return errors.Join(errs...)
 }
 
@@ -982,6 +994,63 @@ func pruneLegacyFanoutState(root string) error {
 	return nil
 }
 
+// Retired mappings track isolated homes that still need cleanup. Private
+// MCP definitions have their own retry records outside the workspace.
+func cleanupExpiredSessions(root string) error {
+	dir := dispatchStatePath(root)
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	synced := false
+	var errs []error
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), expiredSessionSuffix)
+		if !ok || dispatchcontract.ValidateUUID(id) != nil || !entry.Type().IsRegular() {
+			continue
+		}
+		// The rename must survive a crash before removing the isolated home.
+		if !synced {
+			if err := fsutil.SyncDir(dir); err != nil {
+				return err
+			}
+			synced = true
+		}
+		path := filepath.Join(dir, entry.Name())
+		var s Session
+		if err := readJSON(path, &s); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := removeIsolatedSessionDir(root, s.IsolatedHomeID); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	err = sessionmcp.PruneDefinitions(root, func(name, id string) (bool, error) {
+		unused := false
+		_, err := tryWithSessionLock(root, name, func() error {
+			session, err := loadSession(root, name)
+			if err != nil && !errors.Is(err, errDispatchSessionNotFound) {
+				return err
+			}
+			unused = session.SessionMCPID != id
+			if unused {
+				// A concurrent pass may have just retired this mapping.
+				return fsutil.SyncDir(dir)
+			}
+			return nil
+		})
+		return unused, err
+	})
+	return errors.Join(err, errors.Join(errs...))
+}
+
 func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 	return withSessionLock(root, name, func() error {
 		session, err := loadSession(root, name)
@@ -1025,14 +1094,17 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Keep the isolated home ID for retries without reserving the handle.
+		if session.IsolatedHomeID != "" {
+			id, err := dispatchcontract.NewUUID()
+			if err != nil {
+				return err
+			}
+			if err := os.Rename(path, filepath.Join(dispatchStatePath(root), id+expiredSessionSuffix)); err != nil {
+				return wrapExitError(ExitConfig, "retire expired dispatch mapping", err)
+			}
+		} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return wrapExitError(ExitConfig, "prune expired dispatch mapping", err)
-		}
-		if session.SessionMCPID != "" && dispatchcontract.ValidateUUID(session.SessionMCPID) == nil {
-			_ = sessionmcp.RemoveDefinition(root, session.SessionMCPID)
-		}
-		if session.IsolatedHomeID != "" && dispatchcontract.ValidateUUID(session.IsolatedHomeID) == nil {
-			_ = removeIsolatedSessionDir(root, session.IsolatedHomeID)
 		}
 		if session.Agent == AgentMuse && session.ProviderSessionID != "" {
 			if err := musepolicy.RemoveSessionMCPGrant(root, session.ProviderSessionID); err != nil {

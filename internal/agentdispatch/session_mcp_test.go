@@ -379,6 +379,108 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}
 }
 
+func TestSessionMCPRetentionRetriesFailedRemoval(t *testing.T) {
+	testutil.IsolateUserCacheDir(t)
+	root := t.TempDir()
+	s := Session{Name: "tiny-round-capacitor", Agent: AgentCodex, CreatedAt: time.Now(), SessionMCPServers: []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}}
+	require.NoError(t, persistSession(root, s))
+	path, err := sessionmcp.DefinitionPath(root, mustLoadSession(t, root, s.Name).SessionMCPID)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path)) // A non-empty directory cannot be unlinked.
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "child"), 0o700))
+	// A cleanup failure must not fail the pass and block unrelated dispatch.
+	prune := func() { require.NoError(t, pruneExpiredSessions(root, time.Now().Add(48*time.Hour), 24*time.Hour, "")) }
+	prune()
+	_, err = loadSession(root, s.Name)
+	require.ErrorIs(t, err, errDispatchSessionNotFound)
+	// Reusing the handle must not lose the old cleanup or affect the new session.
+	s.CreatedAt = time.Now().Add(72 * time.Hour)
+	require.NoError(t, persistSession(root, s))
+	require.NoError(t, os.Remove(filepath.Join(path, "child")))
+	prune()
+	require.NoDirExists(t, path)
+	current := mustLoadSession(t, root, s.Name)
+	require.NoError(t, hydrateSessionMCPServers(root, &current))
+}
+
+func TestSessionMCPRetentionAfterInterruptedPublish(t *testing.T) {
+	testutil.IsolateUserCacheDir(t)
+	root, other := t.TempDir(), t.TempDir()
+	s := Session{Name: "tiny-round-capacitor", Agent: AgentCodex, CreatedAt: time.Now(), SessionMCPServers: []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}}
+	require.NoError(t, persistSession(other, s))
+	foreign := mustLoadSession(t, other, s.Name)
+	definition, err := sessionmcp.DefinitionPath(other, foreign.SessionMCPID)
+	require.NoError(t, err)
+	// A copy of the completed mapping cannot retire its owner's definition.
+	copied := foreign
+	copied.CreatedAt = time.Now().Add(-24 * time.Hour)
+	require.NoError(t, persistSession(root, copied))
+	require.NoError(t, pruneExpiredSessions(root, time.Now(), time.Hour, ""))
+	require.FileExists(t, definition)
+	prune := func(root string) { require.NoError(t, pruneExpiredSessions(root, time.Now(), time.Hour, "")) }
+	for _, suffix := range []string{"", ".tmp-12345"} {
+		var orphan string
+		require.PanicsWithValue(t, "interrupted", func() {
+			_ = persistSessionWithWriter(root, s, func(path string, data []byte, mode os.FileMode) error {
+				orphan = path + suffix
+				require.NoError(t, os.WriteFile(orphan, data, mode))
+				// A copied workspace marker must not authorize another checkout to unlink this ID.
+				id := strings.TrimSuffix(filepath.Base(path), ".json")
+				require.NoError(t, os.WriteFile(filepath.Join(dispatchStatePath(other), s.Name+".mcp-pending."+id), nil, 0o600))
+				prune(other)
+				prune(root) // The publish is still in flight.
+				require.FileExists(t, orphan)
+				panic("interrupted")
+			})
+		})
+		prune(other)
+		require.FileExists(t, orphan)
+		prune(root)
+		require.NoFileExists(t, orphan)
+	}
+	require.NoError(t, hydrateSessionMCPServers(other, &foreign))
+	require.NoError(t, pruneExpiredSessions(other, time.Now().Add(24*time.Hour), time.Hour, ""))
+	require.NoFileExists(t, definition)
+	// No ownership records remain after interrupted and completed publishes expire.
+	entries, err := os.ReadDir(filepath.Dir(filepath.Dir(definition)))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "sessions", entries[0].Name())
+}
+
+func TestSessionMCPRetentionPreservesCopiedLegacyDefinition(t *testing.T) {
+	testutil.IsolateUserCacheDir(t)
+	owner, root := t.TempDir(), t.TempDir()
+	path, err := sessionmcp.DefinitionPath(owner, runtimeSessionID)
+	require.NoError(t, err)
+	digest, err := sessionmcp.WriteDefinition(path, []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}, nil)
+	require.NoError(t, err)
+	legacy := Session{
+		Name: "legacy", Agent: AgentCodex, CreatedAt: time.Now(), Sandbox: SandboxIsolated,
+		IsolatedHomeID: runtimeSessionID, SessionMCPID: runtimeSessionID, SessionMCPDigest: digest,
+	}
+	require.NoError(t, persistSession(owner, legacy))
+	require.NoError(t, persistSession(root, mustLoadSession(t, owner, legacy.Name)))
+	require.NoError(t, persistSession(root, Session{Name: "malformed", Agent: AgentCodex, CreatedAt: time.Now(), SessionMCPID: "bad-id"}))
+	// A blocked isolated home must not leave a resumable, partly cleaned session.
+	home, err := isolatedSessionDirPath(root, runtimeSessionID)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Dir(home), nil, 0o600))
+	prune := func() { require.NoError(t, pruneExpiredSessions(root, time.Now().Add(48*time.Hour), time.Hour, "")) }
+	prune()
+	sessions, err := listSessions(root)
+	require.NoError(t, err)
+	require.Empty(t, sessions)
+	require.NoError(t, os.Remove(filepath.Dir(home)))
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	prune()
+	require.NoDirExists(t, home)
+	// Expiring the copy must leave the original conversation usable.
+	current := mustLoadSession(t, owner, legacy.Name)
+	require.NoError(t, hydrateSessionMCPServers(owner, &current))
+	require.Len(t, current.SessionMCPServers, 1)
+}
+
 func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reserved, reusedID, failMapping, failRollback, cancel bool
