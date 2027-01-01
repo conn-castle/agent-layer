@@ -860,6 +860,12 @@ func pruneDispatchEvidence(root string, now time.Time, retention time.Duration) 
 }
 
 func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns ...string) error {
+	return withPruneLock(root, func() error {
+		return pruneDispatchEvidenceLocked(root, now, retention, preserveSession, preserveRuns)
+	})
+}
+
+func pruneDispatchEvidenceLocked(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns []string) error {
 	if err := pruneExpiredSessions(root, now, retention, preserveSession); err != nil {
 		return err
 	}
@@ -942,7 +948,14 @@ func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Dura
 			if err := os.Remove(filepath.Join(dir, forkCheckpointFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
-			if err := os.RemoveAll(dir); err != nil {
+			// A start or continue retrying this old reservation may recreate the
+			// run's lock file during removal. Each such command can do so only
+			// once, because the record is already gone, so removing again settles.
+			err := os.RemoveAll(dir)
+			for retries := 0; errors.Is(err, unix.ENOTEMPTY) && retries < 10; retries++ {
+				err = os.RemoveAll(dir)
+			}
+			if err != nil {
 				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
 		}
@@ -1048,6 +1061,20 @@ func dispatchSessionActivity(root string, session Session) (active bool, retired
 		}
 	}
 	return false, time.Time{}, false
+}
+
+// withPruneLock serializes whole retention passes. A run's lock file lives in
+// the directory a pass removes, so run locks cannot coordinate two passes: one
+// would recreate the lock file while the other removes its directory. Callers
+// must not hold a session or run lock, because a pass acquires both.
+func withPruneLock(root string, fn func() error) error {
+	dir := dispatchStatePath(root)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return wrapExitError(ExitConfig, "create dispatch state directory", err)
+	}
+	// Dispatch names cannot contain a dot, so this never collides with a session lock.
+	_, err := flockAndRun(filepath.Join(dir, ".prune.lock"), unix.LOCK_EX, "open dispatch prune lock", "lock dispatch prune", fn)
+	return err
 }
 
 func withSessionLock(root string, name string, fn func() error) error {

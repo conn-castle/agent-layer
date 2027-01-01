@@ -290,7 +290,7 @@ func TestDispatchSessionRetentionPrunesOnlyExpiredInactiveMappings(t *testing.T)
 	}
 }
 
-func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
+func TestConcurrentRetentionPassesShareExpiredState(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-testDispatchSessionRetention - time.Hour)
@@ -307,7 +307,17 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 		}
 	}
 
-	// Every pass lists the same expired mappings before the others remove them.
+	var runIDs []string
+	for range 40 {
+		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+		mustNoErr(t, err)
+		run.Record.State, run.Record.RecoveryState, run.Record.CompletedAt = dispatchStateCompleted, recoveryResumeRequired, &old
+		run.Record.LaunchFenced, run.Record.TerminationConfirmed, run.Record.TerminationConfirmedAt = true, true, &old
+		mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record))
+		runIDs = append(runIDs, run.Record.ID)
+	}
+
+	// Every pass starts while the same expired mappings and runs still exist.
 	errs := make([]error, 8)
 	var wg sync.WaitGroup
 	for i := range errs {
@@ -316,6 +326,20 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 			defer wg.Done()
 			errs[i] = pruneDispatchEvidence(root, now, testDispatchSessionRetention)
 		}()
+	}
+	// Retried starts and continues keep locking their old reservation until it
+	// is gone, in the same name order as the passes, and must not fail a pass.
+	slices.Sort(runIDs)
+	for range 4 {
+		wg.Go(func() {
+			for _, id := range runIDs {
+				for range 1000 {
+					if _, err := retireExpiredReservation(root, id, now); err != nil {
+						break
+					}
+				}
+			}
+		})
 	}
 	wg.Wait()
 	for i, err := range errs {
@@ -326,6 +350,11 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 	for _, name := range names {
 		if _, err := os.Stat(filepath.Join(dispatchStatePath(root), name+".json")); !os.IsNotExist(err) {
 			t.Fatalf("expired mapping %s remains: %v", name, err)
+		}
+	}
+	for _, id := range runIDs {
+		if _, err := loadRunRecord(root, id); !errors.Is(err, errDispatchRunNotFound) {
+			t.Fatalf("expired run %s remains: %v", id, err)
 		}
 	}
 }
