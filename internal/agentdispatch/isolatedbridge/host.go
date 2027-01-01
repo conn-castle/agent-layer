@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -53,13 +55,22 @@ func readMuxHeaderLine(r io.Reader, maxBytes int) ([]byte, error) {
 // pipe. A helper that keeps stdout open must not hold the error indefinitely.
 type isolatedMuxTransport struct {
 	io.ReadWriteCloser
-	readsEnded chan struct{}
-	endReads   func()
+	readsEnded    chan struct{}
+	endReads      func()
+	writeReady    chan struct{}
+	drainTimedOut atomic.Bool
 }
 
 func newIsolatedMuxTransport(transport io.ReadWriteCloser) *isolatedMuxTransport {
 	ended := make(chan struct{})
-	return &isolatedMuxTransport{transport, ended, sync.OnceFunc(func() { close(ended) })}
+	t := &isolatedMuxTransport{
+		ReadWriteCloser: transport,
+		readsEnded:      ended,
+		endReads:        sync.OnceFunc(func() { close(ended) }),
+		writeReady:      make(chan struct{}, 1),
+	}
+	t.writeReady <- struct{}{}
+	return t
 }
 
 func (t *isolatedMuxTransport) Read(p []byte) (int, error) {
@@ -71,18 +82,40 @@ func (t *isolatedMuxTransport) Read(p []byte) (int, error) {
 }
 
 func (t *isolatedMuxTransport) Write(p []byte) (int, error) {
+	if _, ok := <-t.writeReady; !ok {
+		return 0, yamux.ErrSessionShutdown
+	}
+	defer func() { t.writeReady <- struct{}{} }()
 	n, err := t.ReadWriteCloser.Write(p)
 	if err != nil {
 		select {
 		case <-t.readsEnded:
 		case <-time.After(drainGrace):
+			t.drainTimedOut.Store(true)
+		}
+		// A read can write a window update. Only ErrSessionShutdown tells
+		// yamux to keep returning buffered data if that update fails.
+		if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
+			err = yamux.ErrSessionShutdown
 		}
 	}
 	return n, err
 }
 
+// stopWrites lets an in-flight write finish its drain before Session.Close
+// wakes idle yamux readers. Bound even a write stuck in the underlying pipe.
+func (t *isolatedMuxTransport) stopWrites() {
+	select {
+	case _, ok := <-t.writeReady:
+		if ok {
+			close(t.writeReady)
+		}
+	case <-time.After(drainGrace):
+	}
+}
+
 func (t *isolatedMuxTransport) Close() error {
-	defer t.endReads()
+	t.endReads()
 	return t.ReadWriteCloser.Close()
 }
 
@@ -105,7 +138,8 @@ type HostConfig struct {
 // Host owns one host-side mux session until Finish joins its goroutines.
 type Host struct {
 	session   *yamux.Session
-	control   *yamux.Stream
+	transport *isolatedMuxTransport
+	drained   func() bool
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	inputDone chan struct{}
@@ -121,7 +155,8 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 		_ = cfg.Stdout.Close()
 		close(outputDone)
 	})
-	session, err := yamux.Client(newIsolatedMuxTransport(transport), newMuxConfig())
+	conn := newIsolatedMuxTransport(transport)
+	session, err := yamux.Client(conn, newMuxConfig())
 	if err != nil {
 		closeInput()
 		closeOutput()
@@ -129,11 +164,11 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 		return nil, fmt.Errorf("start isolated mux client: %w", err)
 	}
 	muxCtx, cancel := context.WithCancel(ctx)
-	host := &Host{session: session, cancel: cancel, inputDone: make(chan struct{})}
+	host := &Host{session: session, transport: conn, cancel: cancel, inputDone: make(chan struct{})}
 	host.wg.Go(func() {
 		<-muxCtx.Done()
 		closeInput()
-		_ = session.Close()
+		host.closeSession()
 		// Cleanup can cancel a successful run while the reader is behind.
 		// Yamux still serves buffered bytes after Close. Bound a stalled writer.
 		select {
@@ -179,9 +214,8 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 		}
 		// Transport errors may include the failed write's contents.
 		host.inputErr = fmt.Errorf("isolated provider input transfer failed after %d bytes", n)
-		// A broken pipe can precede yamux reporting session shutdown.
-		disconnected := errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrSessionShutdown) ||
-			errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe)
+		// The transport reports a broken pipe as session shutdown.
+		disconnected := errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrSessionShutdown)
 		if !disconnected && cfg.RequestStop != nil {
 			cfg.RequestStop()
 		}
@@ -190,6 +224,11 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 	host.wg.Go(func() {
 		defer closeOutput()
 		_, err := io.Copy(cfg.Stdout, providerStream)
+		// A helper may keep the pipe open even after a complete response.
+		// Without the receipt, a forced cutoff must not look like clean EOF.
+		if err == nil && conn.drainTimedOut.Load() && !host.drained() {
+			err = errors.New("timed out draining isolated provider output")
+		}
 		if err != nil && !errors.Is(err, io.EOF) && muxCtx.Err() == nil && cfg.OutputError != nil {
 			cfg.OutputError(fmt.Errorf("isolated provider stream closed unexpectedly: %w", err))
 		}
@@ -228,7 +267,12 @@ func (h *Host) performHandshake(handshake Handshake) error {
 		}
 		return fmt.Errorf("isolated container bridge setup failed: %s", reason)
 	}
-	h.control = control
+	h.drained = sync.OnceValue(func() bool {
+		_ = control.SetReadDeadline(time.Now().Add(drainGrace))
+		var receipt [len(outputDrained)]byte
+		_, err := io.ReadFull(control, receipt[:])
+		return err == nil && string(receipt[:]) == outputDrained
+	})
 	return nil
 }
 
@@ -258,18 +302,21 @@ func (cfg *HostConfig) handleContainerStream(ctx context.Context, stream *yamux.
 	}
 }
 
+func (h *Host) closeSession() {
+	h.transport.stopWrites()
+	_ = h.session.Close()
+}
+
 // Finish runs once after provider exit and the caller has closed the input
 // writer and finished reading output. Only the bridge's explicit receipt
 // confirms a complete drain. Local EOF can also mean transport failure.
 func (h *Host) Finish() (drained bool, inputErr error) {
-	_ = h.control.SetReadDeadline(time.Now().Add(drainGrace))
-	var receipt [len(outputDrained)]byte
-	_, err := io.ReadFull(h.control, receipt[:])
+	drained = h.drained()
 	// Unblock pending writes and join input reporting before cancellation
 	// so the final failed write is not mistaken for an explicit stop.
-	_ = h.session.Close()
+	h.closeSession()
 	<-h.inputDone
 	h.cancel()
 	h.wg.Wait()
-	return err == nil && string(receipt[:]) == outputDrained, h.inputErr
+	return drained, h.inputErr
 }

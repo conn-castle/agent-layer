@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -61,6 +62,75 @@ func TestInputFailureRequestsStopWithoutExposingCause(t *testing.T) {
 	require.True(t, stopped)
 	require.EqualError(t, err, "isolated provider input transfer failed after 0 bytes")
 	<-done
+}
+
+func TestCloseDuringFailedPromptWrite(t *testing.T) {
+	for name, pending := range map[string]bool{"pending": true, "failed": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bridgeIn, hostOut := io.Pipe()
+				hostIn, bridgeOut := io.Pipe()
+				transport := newIsolatedMuxTransport(&Stdio{hostIn, hostOut})
+				go func() {
+					_, _ = io.WriteString(bridgeOut, "provider error")
+					_ = bridgeOut.Close()
+				}()
+				if !pending {
+					_ = bridgeIn.Close()
+				}
+				go func() { _, _ = io.WriteString(transport, "late prompt") }()
+				synctest.Wait()
+				go func() {
+					transport.stopWrites()
+					_ = transport.Close()
+				}()
+				synctest.Wait()
+				_ = bridgeIn.Close()
+				synctest.Wait()
+				got, _ := io.ReadAll(transport)
+				require.Equal(t, "provider error", string(got))
+			})
+		})
+	}
+}
+
+func TestHostDrainsAfterFailedWindowUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command Handshake
+		exit    int
+	}{
+		{"confirmed", Handshake{ProviderPath: "/bin/cat"}, 0},
+		{"no receipt", Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "cat; kill -KILL $$"}}, 137},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, done := serve(t, t.TempDir())
+			// Hold EOF open after the bridge exits so the window update hits a
+			// broken pipe before yamux notices the disconnect on its read side.
+			hostIn, relay := io.Pipe()
+			go func() { _, _ = io.Copy(relay, client) }()
+			output, stdout := io.Pipe()
+			want := strings.Repeat("x", 128<<10) + "final\n"
+			var outputErr error
+			host, err := StartHost(t.Context(), &Stdio{hostIn, client}, HostConfig{
+				Handshake: tc.command, Stdin: io.NopCloser(strings.NewReader(want)),
+				Stdout: stdout, OutputError: func(err error) { outputErr = err },
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.exit, <-done)
+			got, _ := io.ReadAll(output)
+			drained, err := host.Finish()
+			require.NoError(t, err)
+			require.Equal(t, tc.exit == 0, drained)
+			require.True(t, want == string(got), "got %d of %d bytes", len(got), len(want))
+			if drained {
+				require.NoError(t, outputErr)
+			} else {
+				require.ErrorContains(t, outputErr, "timed out")
+			}
+		})
+	}
 }
 
 func TestServeStopsProviderGroup(t *testing.T) {
