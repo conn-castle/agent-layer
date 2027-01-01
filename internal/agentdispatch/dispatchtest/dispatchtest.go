@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // ClaudeInitialize acknowledges the startup request without reading the prompt.
@@ -79,6 +80,7 @@ type RepoConfig struct {
 func WriteRepo(t *testing.T, repoConfig RepoConfig) string {
 	t.Helper()
 	root := t.TempDir()
+	testutil.RunGit(t, root, "init", "--quiet") // Codex dispatch needs a Git repository.
 	paths := config.DefaultPaths(root)
 	localConfigLine := ""
 	if repoConfig.ClaudeLocalConfigDir {

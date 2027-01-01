@@ -67,6 +67,8 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 	assertFileContains(t, logPath, `cli_auth_credentials_store="ephemeral"`)
 	assertFileContains(t, logPath, `"method":"account/login/start","params":{"apiKey":"inherited-key","type":"apiKey"}`)
 	assertFileContains(t, logPath, `"method":"turn/start","params":{"approvalPolicy":"never",`)
+	// Sending cwd here would make Codex save the project as trusted.
+	assertFileContains(t, logPath, `"method":"thread/start","params":{"sandbox":"workspace-write"}`)
 	assertFileContains(t, logPath, `"method":"thread/resume","params":{"cwd":"`+workDir+`","excludeTurns":true,"sandbox":"workspace-write","threadId":"11111111-1111-4111-8111-111111111111"}`)
 
 	resumed := mustLoadSession(t, root, name)

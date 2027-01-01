@@ -534,7 +534,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 
 func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{codexAppServerSubcommand, stdioFlag}
-	thread := map[string]any{jsonCWDKey: workDir} // A resumed thread otherwise keeps its saved directory.
+	thread := make(map[string]any)
 	pinned := func(key string) bool {
 		return config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, key)
 	}

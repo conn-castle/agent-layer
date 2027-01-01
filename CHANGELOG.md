@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Changed
-- Host Codex dispatch now runs `codex app-server --stdio` instead of `codex exec`. Existing conversations still continue and fork. A turn that Codex reports as unauthorized now sets `failure_kind: "auth_required"`, and dispatch no longer fails in a folder that is neither a Git repository nor trusted by Codex. New dispatched sessions have the source `vscode` instead of `exec`, so they can appear in the interactive Codex resume list.
+- Host Codex dispatch now runs `codex app-server --stdio` instead of `codex exec`. Existing conversations still continue and fork. A turn that Codex reports as unauthorized now sets `failure_kind: "auth_required"`. Codex dispatch still needs a Git repository, and now says so before it starts a run. New dispatched sessions have the source `vscode` instead of `exec`, so they can appear in the interactive Codex resume list.
 
 ### Fixed
 - Host Agent Dispatch now records a warning in the invocation's `worker.log` when an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` overrides `local_config_dir = true`. Other worker diagnostics, such as provider version warnings, are recorded there too.

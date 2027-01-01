@@ -628,6 +628,7 @@ func TestDispatchSessionMCPFullLifecycleParallelAndCancel(t *testing.T) {
 	testutil.IsolateUserCacheDir(t)
 
 	root := newReservationTestRepo(t, "")
+	testutil.RunGit(t, root, "init", "--quiet") // Codex dispatch needs a Git repository.
 	t.Cleanup(func() { cleanupSessionMCPInvocations(t, root, alBin) })
 	fakeBin := filepath.Join(tmp, "fake-bin")
 	customBin := filepath.Join(tmp, "custom-bin")

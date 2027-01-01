@@ -141,6 +141,9 @@ func (c *codexClient) openThread(command providerCommand) error {
 	} else if command.RunMode == dispatchModeResume {
 		method = "thread/resume"
 		thread[jsonThreadIDKey], thread["excludeTurns"] = command.SessionID, true
+		// A resumed thread otherwise keeps its saved directory. A new one uses
+		// the process directory; naming it would mark the project as trusted.
+		thread[jsonCWDKey] = command.WorkDir
 	}
 
 	initialize := map[string]any{

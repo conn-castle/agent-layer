@@ -299,6 +299,18 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 	})
 	requireDispatchExitCode(t, err, ExitConfig)
 
+	// Like codex exec, Codex dispatch refuses a folder outside Git, even a trusted one.
+	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
+	mustNoErr(t, os.RemoveAll(filepath.Join(nonGit, ".git")))
+	writeTestFile(t, filepath.Join(extCodex, "config.toml"), fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", testutil.PhysicalPath(t, nonGit)), 0o600)
+	err = Start(StartOptions{
+		Context: context.Background(), Root: nonGit, WorkDir: nonGit,
+		Agent: AgentCodex, Prompt: "hello", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
+		Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", "CODEX_HOME="+extCodex), launchWorker: launchWorker,
+	})
+	requireDispatchExitCode(t, err, ExitConfig)
+	require.ErrorContains(t, err, "must run inside a Git repository")
+
 	// Start in worktree, continue from main stays anchored to original worktree.
 	logPath := filepath.Join(t.TempDir(), "claude.log")
 	t.Setenv("AL_TEST_LOG", logPath)
@@ -531,5 +543,6 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 
 	// Without Git there are no linked worktrees to trust.
 	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
+	mustNoErr(t, os.RemoveAll(filepath.Join(nonGit, ".git")))
 	check(nonGit, nonGit, "")
 }
