@@ -764,7 +764,7 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "thread_id", "threadId", "id", jsonMessageKey, jsonTextKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "is_error", "isApiErrorMessage", "subtype", jsonStatusKey:
+		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "id", jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "is_error", "isApiErrorMessage", "subtype", jsonStatusKey:
 			return true
 		}
 	}
@@ -776,7 +776,6 @@ func retainedStructuredPath(path []string) bool {
 			(path[0] == jsonUsageKey && (path[1] == usageInputTokenKey || path[1] == usageOutputTokenKey || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
 			(path[0] == jsonEventKey && path[1] == jsonTypeKey) ||
 			(path[0] == jsonErrorKey && (path[1] == jsonMessageKey || path[1] == jsonReasonKey)) ||
-			(path[0] == "item" && (path[1] == jsonTypeKey || path[1] == jsonMessageKey || path[1] == jsonTextKey)) ||
 			(path[0] == "delta" && (path[1] == jsonTypeKey || path[1] == jsonTextKey))
 	}
 	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == museModelsKey && path[2] == modelParameter {

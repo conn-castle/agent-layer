@@ -511,7 +511,7 @@ func TestSessionSkillsRealWorkersConcurrencyAndContinue(t *testing.T) {
 	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "beta")
 
 	binDir, gateFile := t.TempDir(), filepath.Join(t.TempDir(), "release.gate")
-	codexStub := "printf '%s\\n' \"$*\" > \"$AL_RUN_DIR/observed-args.txt\"\nwhile [ ! -f \"" + gateFile + "\" ]; do sleep 0.05; done\nprintf '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}\\n{\"type\":\"turn.completed\"}\\n'"
+	codexStub := "printf '%s\\n' \"$*\" > \"$AL_RUN_DIR/observed-args.txt\"\nwhile [ ! -f \"" + gateFile + "\" ]; do sleep 0.05; done\nanswer ok"
 	writeDispatchStub(t, binDir, "codex", codexStub)
 	t.Setenv("PATH", testPath(binDir))
 	t.Setenv("AL_TEST_LOG", filepath.Join(t.TempDir(), "codex.log"))
@@ -579,9 +579,7 @@ func TestSessionSkillsRealWorkersConcurrencyAndContinue(t *testing.T) {
 	rc := decodeResultJSON(t, contBuf.Bytes())
 	t.Cleanup(func() { reapRun(rc.InvocationID) })
 	waitCompleted(t, root, rc.InvocationID)
-	assertObserved("resumed worker", rc.InvocationID, "exec resume --json "+runtimeSessionID,
-		`{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`,
-	)
+	assertObserved("resumed worker", rc.InvocationID, `{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`)
 }
 
 func TestSessionSkillsWithUserConfig(t *testing.T) {

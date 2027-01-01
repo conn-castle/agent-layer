@@ -180,9 +180,6 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatalf("codex %s/%s wrote session-mcp-spec.json inside workspace run dir", mode, dispatchMode)
 			}
 			checkOverrides(AgentCodex, "mcp_servers.", codexCmd.Args, `required=true`, `default_tools_approval_mode="approve"`, `"--digest"`)
-			if codexCmd.Args[len(codexCmd.Args)-1] != "-" {
-				t.Errorf("codex %s/%s trailing arg = %q, want '-'", mode, dispatchMode, codexCmd.Args[len(codexCmd.Args)-1])
-			}
 			if strings.Contains(strings.Join(codexCmd.Args, " "), "secret") {
 				t.Errorf("codex %s/%s leaked caller env secret on argv: %v", mode, dispatchMode, codexCmd.Args)
 			}

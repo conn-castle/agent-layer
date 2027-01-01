@@ -4,9 +4,12 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Added
-- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Antigravity, and Grok take it in the running turn (`delivery: "native"`). Codex and Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
+- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Codex, Antigravity, and Grok take it in the running turn (`delivery: "native"`). Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
 - Set `agents.claude.disable_synced_plugins = true` to disable claude.ai plugin and skill sync while keeping marketplace plugins. Scripted `al wizard --answers` selections must include `claude.ai plugins and skills` to keep account sync enabled.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
+
+### Changed
+- Host Codex dispatch now runs `codex app-server --stdio` instead of `codex exec`. Existing conversations still continue and fork. A turn that Codex reports as unauthorized now sets `failure_kind: "auth_required"`, and dispatch no longer fails in a folder that is neither a Git repository nor trusted by Codex. New dispatched sessions have the source `vscode` instead of `exec`, so they can appear in the interactive Codex resume list.
 
 ### Fixed
 - Host Agent Dispatch now records a warning in the invocation's `worker.log` when an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` overrides `local_config_dir = true`. Other worker diagnostics, such as provider version warnings, are recorded there too.

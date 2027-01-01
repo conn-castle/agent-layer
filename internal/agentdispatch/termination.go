@@ -55,7 +55,7 @@ func (r RunRecord) isEphemeralIsolatedCodex() bool {
 // usesPromptFence reports providers that record their session and submit the
 // prompt under one fence, so an unrecorded session means no prompt was sent.
 func (r RunRecord) usesPromptFence() bool {
-	return usesACP(r.Agent) || r.isEphemeralIsolatedCodex()
+	return usesACP(r.Agent) || r.Agent == AgentCodex
 }
 
 // Only the durable mapping still bound to this invocation can corroborate
@@ -78,9 +78,9 @@ func (r RunRecord) confirmedSessionID(root string) string {
 	// Older resumes inherited the mapping without copying its ID. Legacy
 	// fresh mappings held unconfirmed IDs and never qualify.
 	legacy := r.PromptDelivery == "" && (r.Mode == dispatchModeResume || r.State == dispatchStateCompleted)
-	// A direct provider's worker can stop after publishing a validated
-	// session but before recording it.
-	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent && !r.usesPromptFence()
+	// A worker can stop after publishing a validated session but before
+	// recording it. A prompt fence that wrote "unknown" also recorded the ID.
+	unrecorded := r.PromptDelivery == statusUnknown && r.ProviderLaunchIntent
 	if legacy || unrecorded {
 		return r.mappedSessionID(root)
 	}

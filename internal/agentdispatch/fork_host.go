@@ -257,7 +257,7 @@ func forkCodex(stdin io.Writer, stdout io.Reader, source *forkSource, cwd string
 		return "", err
 	}
 	if apiKey != "" {
-		if _, err := rpc("account/login/start", map[string]any{"type": "apiKey", "apiKey": apiKey}); err != nil {
+		if _, err := rpc(codexLogin, codexAPIKeyLogin(apiKey)); err != nil {
 			return "", err
 		}
 	}

@@ -77,7 +77,7 @@ func writeDispatchProviderStub(t *testing.T, binDir, name, body string) {
 	version := supportedProviderVersions[agent]
 	drain := "cat >/dev/null"
 	switch name {
-	case "agy", "grok", "muse":
+	case "agy", "grok", "muse", "codex":
 		drain = ""
 	case "claude":
 		drain = `if [ "$1" = --print ]; then` + dispatchtest.ClaudeHandshake + "fi"
@@ -113,7 +113,7 @@ const (
 done
 `
 	stubClaudeOK = stubClaudeSession + `printf '{"type":"result","session_id":"%s","result":"ok","is_error":false}\n' "$session"`
-	stubCodexOK  = `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}\n'`
+	stubCodexOK  = dispatchtest.CodexServer + `answer ok; finish`
 	stubMuseOK   = `session=""; prev=""; for a in "$@"; do
   if [ "$prev" = "s" ]; then session="$a"; prev=""; continue; fi
   case "$a" in --session-id) prev="s" ;; esac

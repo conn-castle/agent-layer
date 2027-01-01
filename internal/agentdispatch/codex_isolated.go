@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/codextools"
@@ -19,7 +17,6 @@ import (
 )
 
 const (
-	codexTurnCompleted            = "turn/completed"
 	codexIsolatedBaseInstructions = "You are running in an isolated sandbox without built-in tools or filesystem access. Use only the tools explicitly provided in this session."
 	codexIsolatedConfigTOML       = "[analytics]\nenabled = false\n"
 	codexIsolatedMCPCallTimeout   = 5 * time.Minute
@@ -50,53 +47,23 @@ type codexAppServerTokens struct {
 	ReasoningOutputTokens *int `json:"reasoningOutputTokens"`
 }
 
-// codexIsolatedClient speaks the Codex app-server protocol over acpClient's
-// newline-delimited JSON-RPC writer, event emission, and cancellation polling.
-type codexIsolatedClient struct {
-	acpClient
-	tools       codextools.Set
-	threadID    string
-	turnID      string
-	turnSent    bool
-	turnDone    bool
-	finalAnswer string
-	usage       codexUsageAccumulator
+type codexAppServerUsage struct {
+	Total *codexAppServerTokens `json:"total"`
+	Last  *codexAppServerTokens `json:"last"`
 }
 
-func runCodexIsolatedDispatch(
-	stdin io.WriteCloser, stdout io.Reader, rawWriter io.Writer, command providerCommand,
-	prompt []byte, root string, run *dispatchRun, consume func(providerEvent) error, pipesForceClosed *atomic.Bool,
-) error {
-	frames := make(chan acpIncomingFrame, 64)
-	client := &codexIsolatedClient{
-		acpClient: acpClient{stdin: stdin, frames: frames, root: root, runID: run.Record.ID, consume: consume, model: command.Model},
-		usage:     newCodexUsageAccumulator(nil),
-	}
-	defer client.tools.Close()
-	stopReader := make(chan struct{})
-	readerDone := make(chan struct{})
-	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
-	defer func() {
-		_ = stdin.Close()
-		close(stopReader)
-	}()
+// openIsolatedThread starts the ephemeral thread whose only tools are the
+// session MCP tools that Agent Layer serves from the host.
+func (c *codexClient) openIsolatedThread(command providerCommand) error {
 	// The app-server is already running. A setup failure closes its stdin
-	// through the defer above and records why.
-	dynamicTools, err := client.tools.Connect(command.Isolated.mcpCommand, command.SessionMCPServers)
+	// when the dispatch returns and records why.
+	dynamicTools, err := c.tools.Connect(command.Isolated.mcpCommand, command.SessionMCPServers)
 	if err != nil {
-		_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
+		_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
 		return err
 	}
-
-	initialize := map[string]any{
-		jsonClientInfoKey: map[string]string{jsonNameKey: acpClientName, jsonVersionKey: acpClientVersion},
-		"capabilities":    map[string]bool{"experimentalApi": true},
-	}
-	if err := client.call(acpMethodInitialize, initialize, nil); err != nil {
+	if err := c.initialize(); err != nil {
 		return err
-	}
-	if err := client.sendMessage(map[string]any{jsonMethodKey: rpcInitializedMethod, jsonParamsKey: struct{}{}}); err != nil {
-		return fmt.Errorf("codex app-server initialized notification failed: %w", err)
 	}
 	var started struct {
 		IsolatedDynamicTools bool   `json:"isolatedDynamicTools"`
@@ -108,123 +75,34 @@ func runCodexIsolatedDispatch(
 	}
 	thread := map[string]any{
 		jsonCWDKey: isolatedbridge.WorkspaceDir, "ephemeral": true, "isolatedDynamicTools": true,
-		"environments": []string{}, "approvalPolicy": "never", "dynamicTools": dynamicTools,
+		"environments": []string{}, codexApprovalPolicyParameter: codexApprovalNever, "dynamicTools": dynamicTools,
 		"baseInstructions": codexIsolatedBaseInstructions, "developerInstructions": command.Isolated.CodexInstructions,
 	}
 	if command.Model != "" {
 		thread[modelParameter] = command.Model
 	}
-	if err := client.call("thread/start", thread, &started); err != nil {
+	if err := c.call(codexThreadStart, thread, acpHandshakeTimeout, &started); err != nil {
 		return err
 	}
 	if !started.IsolatedDynamicTools || !started.Thread.Ephemeral || started.Thread.ID == "" {
 		return errors.New("codex app-server did not acknowledge an ephemeral isolatedDynamicTools thread (upgrade Codex CLI to a version supporting isolatedDynamicTools); refusing to send prompt")
 	}
-	client.threadID = started.Thread.ID
-	client.model = cmp.Or(started.Model, client.model)
-
-	if client.checkCancelled() {
-		return errors.New("dispatch was cancelled")
-	}
-	// As with ACP, the session event fences prompt delivery before turn/start.
-	if err := client.emit(providerEvent{Kind: eventSession, SessionID: client.threadID}); err != nil {
-		return err
-	}
-	if err := client.runTurn(command, prompt); err != nil {
-		if !client.cancelled && !isForcedPipeClose(err, pipesForceClosed) {
-			_ = client.emit(providerEvent{Kind: eventFailure, Reason: err.Error(), failureKind: failureKindFromError(err)})
-		}
-		return err
-	}
-	return drainACPFrames(stdin, frames, readerDone, "codex app-server")
-}
-
-// call sends one request and decodes its response into result when non-nil.
-func (c *codexIsolatedClient) call(method string, params any, result any) error {
-	c.nextID++
-	if err := c.sendMessage(map[string]any{"id": c.nextID, jsonMethodKey: method, jsonParamsKey: params}); err != nil {
-		return fmt.Errorf("codex app-server %s failed: %w", method, err)
-	}
-	raw, err := c.awaitResponse("codex app-server", method, c.nextID, acpHandshakeTimeout, c.dispatchFrame)
-	if err == nil && result != nil {
-		err = json.Unmarshal(raw, result)
-	}
-	if err != nil {
-		return fmt.Errorf("codex app-server %s failed: %w", method, err)
-	}
+	c.threadID = started.Thread.ID
+	c.model = cmp.Or(started.Model, c.model)
 	return nil
 }
 
-// Codex omits the JSON-RPC version. After turn/start the terminal frame
-// is a notification, so no response ID is pending.
-func (c *codexIsolatedClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool, json.RawMessage, error) {
-	switch {
-	case msg.Method != "" && len(msg.ID) != 0 && string(msg.ID) != "null":
-		return false, nil, c.handleServerRequest(msg)
-	case msg.Method != "":
-		err := c.handleNotification(msg)
-		return pendingID == 0 && c.turnDone, nil, err
-	case pendingID != 0 && matchRPCID(msg.ID, pendingID):
-		if msg.Error != nil {
-			return true, nil, msg.Error
-		}
-		return true, msg.Result, nil
+func (c *codexClient) recordUsage(reported codexAppServerUsage) error {
+	total, last := (*pricing.CodexTokens)(reported.Total), (*pricing.CodexTokens)(reported.Last)
+	if !c.usage.record(c.model, total, last) {
+		return nil
 	}
-	return false, nil, nil
-}
-
-// runTurn sends the prompt and serves the turn until Codex completes it.
-func (c *codexIsolatedClient) runTurn(command providerCommand, prompt []byte) error {
-	var started struct {
-		Turn struct {
-			ID string `json:"id"`
-		} `json:"turn"`
-	}
-	turn := map[string]any{
-		jsonThreadIDKey: c.threadID, "environments": []string{},
-		"input": []map[string]string{{jsonTypeKey: jsonTextKey, jsonTextKey: string(prompt)}},
-	}
-	if command.Model != "" {
-		turn[modelParameter] = command.Model
-	}
-	if command.Effort != "" {
-		turn["effort"] = command.Effort
-	}
-	c.turnSent = true
-	if err := c.call("turn/start", turn, &started); err != nil {
-		return err
-	}
-	if !c.authorizedTurn(c.threadID, started.Turn.ID) {
-		return fmt.Errorf("codex app-server turn/start returned turn id %q, which is empty or not the turn already reported", started.Turn.ID)
-	}
-	if !c.turnDone {
-		if _, err := c.awaitResponse("codex app-server", codexTurnCompleted, 0, 0, c.dispatchFrame); err != nil {
-			return err
-		}
-	}
-	if c.finalAnswer == "" {
-		return errors.New("codex isolated turn completed without a final answer")
-	}
-	if err := c.emit(providerEvent{Kind: eventAnswer, Answer: c.finalAnswer}); err != nil {
-		return err
-	}
-	return c.emit(providerEvent{Kind: eventComplete})
-}
-
-// authorizedTurn reports whether a frame belongs to the one turn this client
-// started. Codex can report that turn before answering turn/start, so the
-// first turn ID seen on the thread after the request binds it.
-func (c *codexIsolatedClient) authorizedTurn(threadID, turnID string) bool {
-	if !c.turnSent || threadID != c.threadID || turnID == "" {
-		return false
-	}
-	c.turnID = cmp.Or(c.turnID, turnID)
-	return turnID == c.turnID
+	return c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: c.usage.usage(*total, c.model)})
 }
 
 // callTool runs a host MCP tool while polling for cancellation, which the
 // frame loop cannot do while it waits here. It reports false when cancelled.
-func (c *codexIsolatedClient) callTool(name string, arguments json.RawMessage) (codextools.Result, bool) {
+func (c *codexClient) callTool(name string, arguments json.RawMessage) (codextools.Result, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), codexIsolatedMCPCallTimeout)
 	defer cancel()
 	done := make(chan codextools.Result, 1)
@@ -243,9 +121,9 @@ func (c *codexIsolatedClient) callTool(name string, arguments json.RawMessage) (
 	}
 }
 
-// handleServerRequest serves a dynamic tool call for the authorized turn and
+// handleToolCall serves a dynamic tool call for the authorized turn and
 // fails closed on every other server request.
-func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
+func (c *codexClient) handleToolCall(msg acpJSONRPCMessage) error {
 	if msg.Method != "item/tool/call" {
 		return fmt.Errorf("codex isolated dispatch received unexpected server request %q", msg.Method)
 	}
@@ -271,97 +149,5 @@ func (c *codexIsolatedClient) handleServerRequest(msg acpJSONRPCMessage) error {
 	if err := c.emit(providerEvent{Kind: eventProgress, Activity: "dynamic_tool_call"}); err != nil {
 		return err
 	}
-	return c.sendMessage(map[string]any{"id": msg.ID, jsonResultKey: result})
-}
-
-func (c *codexIsolatedClient) handleNotification(msg acpJSONRPCMessage) error {
-	var params struct {
-		ThreadID string `json:"threadId"`
-		TurnID   string `json:"turnId"`
-		Item     struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"item"`
-		Turn struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-			Error  struct {
-				Message        string `json:"message"`
-				CodexErrorInfo any    `json:"codexErrorInfo"`
-			} `json:"error"`
-		} `json:"turn"`
-		TokenUsage struct {
-			Total *codexAppServerTokens `json:"total"`
-			Last  *codexAppServerTokens `json:"last"`
-		} `json:"tokenUsage"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	err := json.Unmarshal(msg.Params, &params)
-	if msg.Method == "item/completed" || msg.Method == codexTurnCompleted {
-		if err != nil {
-			return fmt.Errorf("decode codex %s notification: %w", msg.Method, err)
-		}
-		id := params.TurnID
-		if msg.Method == codexTurnCompleted {
-			id = params.Turn.ID
-		}
-		if !c.authorizedTurn(params.ThreadID, id) {
-			return fmt.Errorf("codex received %s for thread %q turn %q outside the authorized turn", msg.Method, params.ThreadID, id)
-		}
-	} else if c.threadID != "" && params.ThreadID != "" && params.ThreadID != c.threadID {
-		return nil
-	}
-	activity := msg.Method
-	switch msg.Method {
-	case "turn/started":
-		activity = "turn.started"
-	case "item/agentMessage/delta":
-		activity = textDeltaActivity
-	case "item/completed":
-		// Codex can follow its answer with a blank message.
-		if params.Item.Type == "agentMessage" && strings.TrimSpace(params.Item.Text) != "" {
-			c.finalAnswer = params.Item.Text
-		}
-	case "thread/tokenUsage/updated":
-		total, last := (*pricing.CodexTokens)(params.TokenUsage.Total), (*pricing.CodexTokens)(params.TokenUsage.Last)
-		if !c.usage.record(c.model, total, last) {
-			return nil
-		}
-		return c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: c.usage.usage(*total, c.model)})
-	case codexTurnCompleted:
-		if params.Turn.Status != dispatchStateCompleted {
-			reason := params.Turn.Error.Message
-			if strings.TrimSpace(reason) == "" {
-				reason = fmt.Sprintf("Codex isolated turn ended with status %q", params.Turn.Status)
-			}
-			if codexErrorInfoIsUnauthorized(params.Turn.Error.CodexErrorInfo) {
-				return withFailureKind(errors.New(reason), FailureKindAuthRequired)
-			}
-			return errors.New(reason)
-		}
-		c.turnDone = true
-		return nil
-	}
-	return c.emit(providerEvent{Kind: eventProgress, Activity: activity, Reason: params.Error.Message})
-}
-
-func codexErrorInfoIsUnauthorized(info any) bool {
-	if s, ok := info.(string); ok {
-		return s == "unauthorized"
-	}
-	m, ok := info.(map[string]any)
-	if !ok {
-		return false
-	}
-	if status, ok := m["httpStatusCode"].(float64); ok && status == 401 {
-		return true
-	}
-	for _, value := range m {
-		if codexErrorInfoIsUnauthorized(value) {
-			return true
-		}
-	}
-	return false
+	return c.sendResponse(msg.ID, result)
 }

@@ -30,7 +30,7 @@ import (
 func TestProviderCommandArgv(t *testing.T) {
 	templates := map[string]string{
 		AgentClaude:      "--print --output-format stream-json --verbose --include-partial-messages FRESH:--session-id RESUME:--resume SESSION --model argv-model --effort argv-effort --input-format stream-json --dangerously-skip-permissions",
-		AgentCodex:       "exec RESUME:resume --json RESUME:SESSION --model argv-model -c model_reasoning_effort=argv-effort -c approval_policy=never -c sandbox_mode=danger-full-access -c web_search=live -",
+		AgentCodex:       "app-server --stdio -c web_search=live",
 		AgentAntigravity: "acp --stdio --gemini_dir=ROOT/.agy --dangerously-skip-permissions",
 		AgentGrok:        "--no-auto-update agent --no-leader --model argv-model --reasoning-effort argv-effort --always-approve stdio",
 		AgentMuse:        "exec --json --prompt-file PROMPT --workspace ROOT --trust-workspace --session-id SESSION --user-input-auto-resolve --model argv-model --reasoning-effort argv-effort --yolo",
@@ -70,6 +70,12 @@ func TestProviderCommandArgv(t *testing.T) {
 				wantACP := agent == AgentAntigravity || agent == AgentGrok
 				if command.Path != target.Binary || command.Provider != agent || command.RunMode != mode || command.SessionID != runtimeSessionID || command.LogPath != "" || command.UseACP != wantACP || (wantACP && command.ACP == nil) || command.ClaudeLineage || command.ObserveMuseApprovals {
 					t.Fatalf("command metadata = %#v", command)
+				}
+				if agent == AgentCodex {
+					require.Equal(t, map[string]any{
+						"model": "argv-model", "config": map[string]string{"model_reasoning_effort": "argv-effort"},
+						"approvalPolicy": "never", "sandbox": "danger-full-access",
+					}, command.CodexThread)
 				}
 			})
 		}
@@ -129,7 +135,11 @@ func TestProviderCommandResolvesModelAndEffort(t *testing.T) {
 				if command.Model != want.model || command.Effort != want.effort {
 					t.Fatalf("resolved model %q effort %q, want %q %q", command.Model, command.Effort, want.model, want.effort)
 				}
-				if agent != AgentAntigravity && slices.Contains(command.Args, "--model") != (want.model != "") {
+				if agent == AgentCodex {
+					if got, _ := command.CodexThread["model"].(string); got != want.model {
+						t.Fatalf("thread settings %v do not match resolved model %q", command.CodexThread, want.model)
+					}
+				} else if agent != AgentAntigravity && slices.Contains(command.Args, "--model") != (want.model != "") {
 					t.Fatalf("argv %q does not match resolved model %q", command.Args, want.model)
 				}
 			})
@@ -391,51 +401,23 @@ func TestStructuredEventsRejectChangedProviderContracts(t *testing.T) {
 	if err != nil || len(claudeEvents) != 1 || claudeEvents[0].Kind != eventFailure {
 		t.Fatalf("Claude events = %#v, %v", claudeEvents, err)
 	}
-	codexEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"item.completed","item":{"type":"agent_message","text":"final answer"}}`))
-	if err != nil || len(codexEvents) != 1 || codexEvents[0].Answer != "final answer" {
-		t.Fatalf("Codex events = %#v, %v", codexEvents, err)
-	}
-	progressEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"item.completed","item":{"type":"command_execution","command":"pwd"}}`))
-	if err != nil || len(progressEvents) != 1 || progressEvents[0].Kind != eventProgress || progressEvents[0].Activity != "item.completed" {
-		t.Fatalf("Codex non-agent item.completed events = %#v, %v", progressEvents, err)
-	}
-	flatEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"agent_message","message":"compatible answer"}`))
-	if err != nil || len(flatEvents) != 1 || flatEvents[0].Answer != "compatible answer" {
-		t.Fatalf("Codex flat compatibility events = %#v, %v", flatEvents, err)
-	}
-	escapedSlashEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"agent_message","message":"https:\/\/example.com\/answer"}`))
-	if err != nil || len(escapedSlashEvents) != 1 || escapedSlashEvents[0].Answer != "https://example.com/answer" {
-		t.Fatalf("Codex escaped-slash events = %#v, %v", escapedSlashEvents, err)
-	}
-	failureEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"turn.failed","error":{"message":"model quota exhausted"}}`))
-	if err != nil || len(failureEvents) != 1 || failureEvents[0].Kind != eventFailure || failureEvents[0].Reason != "model quota exhausted" {
-		t.Fatalf("Codex nested failure events = %#v, %v", failureEvents, err)
-	}
-	stringFailureEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"turn.failed","error":"quota exhausted"}`))
-	if err != nil || len(stringFailureEvents) != 1 || stringFailureEvents[0].Kind != eventFailure || stringFailureEvents[0].Reason != "quota exhausted" {
-		t.Fatalf("Codex string failure events = %#v, %v", stringFailureEvents, err)
-	}
-	diagnosticEvents, err := reduceStructuredTestEvent(AgentCodex, "", []byte(`{"type":"error","error":{"message":"Reconnecting... 2/5 (request timed out)"}}`))
-	if err != nil || len(diagnosticEvents) != 1 || diagnosticEvents[0].Kind != eventProgress || diagnosticEvents[0].Activity != jsonErrorKey || diagnosticEvents[0].Reason != "Reconnecting... 2/5 (request timed out)" {
-		t.Fatalf("Codex error diagnostic events = %#v, %v", diagnosticEvents, err)
-	}
 	var raw bytes.Buffer
 	var recovered []providerEvent
-	invalidThenValid := "not-json\n" + `{"type":"turn.completed"}` + "\n"
-	if err := readStructuredEventsWithLineage(strings.NewReader(invalidThenValid), &raw, AgentCodex, "", false, func(event providerEvent) error {
+	invalidThenValid := "not-json\n" + `{"type":"result","session_id":"s","is_error":false,"result":"ok"}` + "\n"
+	if err := readStructuredEventsWithLineage(strings.NewReader(invalidThenValid), &raw, AgentClaude, "s", false, func(event providerEvent) error {
 		recovered = append(recovered, event)
 		return nil
 	}, nil); err != nil {
 		t.Fatalf("invalid provider JSON prevented later record recovery: %v", err)
 	}
-	if len(recovered) != 2 || recovered[0].Kind != eventProgress || recovered[0].Activity != "invalid_structured_event" || recovered[1].Kind != eventComplete {
+	if len(recovered) != 4 || recovered[0].Kind != eventProgress || recovered[0].Activity != "invalid_structured_event" || recovered[3].Kind != eventComplete {
 		t.Fatalf("recovered events = %#v", recovered)
 	}
 	if raw.String() != invalidThenValid {
 		t.Fatalf("raw evidence = %q", raw.String())
 	}
 	raw.Reset()
-	if err := readStructuredEventsWithLineage(strings.NewReader("\n  \n"), &raw, AgentCodex, "", false, func(providerEvent) error { return nil }, nil); err != nil {
+	if err := readStructuredEventsWithLineage(strings.NewReader("\n  \n"), &raw, AgentClaude, "s", false, func(providerEvent) error { return nil }, nil); err != nil {
 		t.Fatalf("blank provider lines failed: %v", err)
 	}
 	if raw.String() != "\n  \n" {
@@ -444,7 +426,7 @@ func TestStructuredEventsRejectChangedProviderContracts(t *testing.T) {
 	raw.Reset()
 	const skippedOutputBytes = 16 * 1024 * 1024
 	largeEvent := io.MultiReader(
-		strings.NewReader(`{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"`),
+		strings.NewReader(`{"type":"user","tool_use_result":{"stdout":"`),
 		io.LimitReader(repeatingByteReader('x'), skippedOutputBytes),
 		strings.NewReader(`"}}`+"\n"),
 	)
@@ -453,17 +435,17 @@ func TestStructuredEventsRejectChangedProviderContracts(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	var largeEvents []providerEvent
 	retainedBytes := int64(0)
-	if err := readStructuredEventsWithLineage(largeEvent, countingWriter{count: &retainedBytes}, AgentCodex, "", false, func(event providerEvent) error {
+	if err := readStructuredEventsWithLineage(largeEvent, countingWriter{count: &retainedBytes}, AgentClaude, "", false, func(event providerEvent) error {
 		largeEvents = append(largeEvents, event)
 		return nil
 	}, nil); err != nil {
 		t.Fatalf("large valid provider event failed: %v", err)
 	}
 	runtime.ReadMemStats(&after)
-	if len(largeEvents) != 1 || largeEvents[0].Kind != eventProgress || largeEvents[0].Activity != codexItemCompletedType {
+	if len(largeEvents) != 1 || largeEvents[0].Kind != eventProgress || largeEvents[0].Activity != "user" {
 		t.Fatalf("large provider events = %#v", largeEvents)
 	}
-	wantRetained := int64(skippedOutputBytes + len(`{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"`+`"}}`+"\n"))
+	wantRetained := int64(skippedOutputBytes + len(`{"type":"user","tool_use_result":{"stdout":"`+`"}}`+"\n"))
 	if retainedBytes != wantRetained {
 		t.Fatalf("large raw evidence retained %d bytes, want %d", retainedBytes, wantRetained)
 	}
@@ -475,16 +457,16 @@ func TestStructuredEventsRejectChangedProviderContracts(t *testing.T) {
 func TestStructuredProviderStreamBoundsNestingAndRecovers(t *testing.T) {
 	depth := structuredJSONMaxDepth + 8
 	tooDeep := `{"message":` + strings.Repeat(`{"message":`, depth) + `"deep"` + strings.Repeat(`}`, depth+1)
-	stream := tooDeep + "\n" + `{"type":"turn.completed"}` + "\n"
+	stream := tooDeep + "\n" + `{"type":"result","session_id":"s","is_error":false,"result":"ok"}` + "\n"
 	var raw bytes.Buffer
 	var events []providerEvent
-	if err := readStructuredEventsWithLineage(strings.NewReader(stream), &raw, AgentCodex, "", false, func(event providerEvent) error {
+	if err := readStructuredEventsWithLineage(strings.NewReader(stream), &raw, AgentClaude, "s", false, func(event providerEvent) error {
 		events = append(events, event)
 		return nil
 	}, nil); err != nil {
 		t.Fatalf("read provider stream: %v", err)
 	}
-	if len(events) != 2 || events[0].Kind != eventProgress || events[0].Activity != "invalid_structured_event" || events[1].Kind != eventComplete {
+	if len(events) != 4 || events[0].Kind != eventProgress || events[0].Activity != "invalid_structured_event" || events[3].Kind != eventComplete {
 		t.Fatalf("bounded stream events = %#v", events)
 	}
 	if raw.String() != stream {
@@ -666,14 +648,13 @@ func TestClaudeStructuredProjectionRejectsDuplicateAndCrossPairedBlocks(t *testi
 func TestSelectiveJSONReaderTruncatesRetainedAnswerAndConsumesRecord(t *testing.T) {
 	parser := newSelectiveJSONReader()
 	parser.retainedStringBytes = 8
-	parser.reset(strings.NewReader(`{"type":"agent_message","message":"abcdefghijk","ignored":"complete"}`))
+	parser.reset(strings.NewReader(`{"type":"result","result":"abcdefghijk","ignored":"complete"}`))
 	value, err := parser.next()
 	if err != nil {
 		t.Fatalf("parse oversized retained answer: %v", err)
 	}
-	events := reduceCodexEvent(value.Fields)
-	if len(events) != 1 || events[0].Answer != "abcdefgh"+truncatedAnswerNotice {
-		t.Fatalf("truncated structured answer events = %#v", events)
+	if value.Fields[jsonResultKey] != "abcdefgh"+truncatedAnswerNotice {
+		t.Fatalf("truncated structured answer = %#v", value.Fields)
 	}
 	if _, err := parser.next(); err != io.EOF {
 		t.Fatalf("parser did not consume complete oversized record: %v", err)
@@ -683,14 +664,13 @@ func TestSelectiveJSONReaderTruncatesRetainedAnswerAndConsumesRecord(t *testing.
 func TestRetainedAnswerTruncationDropsIncompleteUTF8Rune(t *testing.T) {
 	parser := newSelectiveJSONReader()
 	parser.retainedStringBytes = 1
-	parser.reset(strings.NewReader(`{"type":"agent_message","message":"éx"}`))
+	parser.reset(strings.NewReader(`{"type":"result","result":"éx"}`))
 	value, err := parser.next()
 	if err != nil {
 		t.Fatalf("parse UTF-8 answer at boundary: %v", err)
 	}
-	events := reduceCodexEvent(value.Fields)
-	if len(events) != 1 || events[0].Answer != truncatedAnswerNotice {
-		t.Fatalf("UTF-8 structured truncation events = %#v", events)
+	if value.Fields[jsonResultKey] != truncatedAnswerNotice {
+		t.Fatalf("UTF-8 structured truncation = %#v", value.Fields)
 	}
 }
 
@@ -721,7 +701,7 @@ func TestRunnerBuffersOnlyCompletedAnswer(t *testing.T) {
 	var persisted string
 	result, err := executeProvider(providerCommand{
 		Path:      "/bin/sh",
-		Args:      []string{"-c", `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"agent_message","message":"answer"}\n{"type":"turn.completed"}\n'`},
+		Args:      []string{"-c", dispatchtest.CodexServer + `answer answer; finish`},
 		Env:       os.Environ(),
 		Provider:  AgentCodex,
 		SessionID: runtimeSessionID,
@@ -745,7 +725,7 @@ func TestRunnerBuffersOnlyCompletedAnswer(t *testing.T) {
 	}
 	_, err = executeProvider(providerCommand{
 		Path:      "/bin/sh",
-		Args:      []string{"-c", `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"agent_message","message":"partial"}\n'`},
+		Args:      []string{"-c", dispatchtest.CodexServer + `answer partial`},
 		Env:       os.Environ(),
 		Provider:  AgentCodex,
 		SessionID: runtimeSessionID,
@@ -771,7 +751,7 @@ func TestRunnerDerivesMissingEventsPath(t *testing.T) {
 
 	result, err := executeProvider(providerCommand{
 		Path:      "/bin/sh",
-		Args:      []string{"-c", `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"agent_message","message":"answer"}\n{"type":"turn.completed"}\n'`},
+		Args:      []string{"-c", dispatchtest.CodexServer + `answer answer; finish`},
 		Env:       os.Environ(),
 		Provider:  AgentCodex,
 		SessionID: runtimeSessionID,
@@ -1082,17 +1062,14 @@ func TestRunnerThrottlesProgressRecordWritesForTokenStreams(t *testing.T) {
 	}
 	startRevision := run.Record.Revision
 	const chunks = 5000
-	fixture := `{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}` + "\n" +
-		strings.Repeat(`{"type":"progress"}`+"\n", chunks) +
-		`{"type":"agent_message","message":"done"}` + "\n" +
-		`{"type":"turn.completed"}` + "\n"
+	fixture := strings.Repeat(`{"method":"item/agentMessage/delta","params":{"threadId":"`+runtimeSessionID+`","delta":"x"}}`+"\n", chunks)
 	fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
 	if err := os.WriteFile(fixturePath, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	result, err := executeProvider(providerCommand{
 		Path:      "/bin/sh",
-		Args:      []string{"-c", `cat "$1"`, "sh", fixturePath},
+		Args:      []string{"-c", dispatchtest.CodexServer + `cat "$1"; answer done; finish`, "sh", fixturePath},
 		Env:       os.Environ(),
 		Provider:  AgentCodex,
 		SessionID: runtimeSessionID,
@@ -1361,7 +1338,7 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 
 	proj, err := config.LoadProjectConfigForWorkspace(repo, repo)
 	mustNoErr(t, err)
-	codexHome := t.TempDir()
+	codexHome, rpcLog := t.TempDir(), filepath.Join(t.TempDir(), "rpc")
 	execute := func(name, script string, apiKey bool) (*dispatchRun, error) {
 		t.Helper()
 		project := *proj
@@ -1379,7 +1356,7 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 		err = executeDispatch(dispatchExecution{
 			Root: repo, WorkDir: repo, Project: &project, Target: targetMeta{Name: AgentCodex, Binary: stub},
 			Version: supportedProviderVersions[AgentCodex], Prompt: []byte("hi"), Mode: dispatchModeFresh, Run: run, Session: session,
-			Stdout: io.Discard, Stderr: io.Discard, Env: []string{"PATH=" + os.Getenv("PATH"), "CODEX_HOME=" + codexHome, "AL_CODEX_API_KEY=" + testKey, "AL_CLAUDE_API_KEY=other-fixture-key"},
+			Stdout: io.Discard, Stderr: io.Discard, Env: []string{"PATH=" + os.Getenv("PATH"), "CODEX_HOME=" + codexHome, "AL_TEST_LOG=" + rpcLog, "AL_CODEX_API_KEY=" + testKey, "AL_CLAUDE_API_KEY=other-fixture-key"},
 		})
 		for _, data := range testutil.SnapshotEvidence(t, run.Dir, filepath.Join(dispatchStatePath(repo), name+".json")) {
 			for _, secret := range []string{testKey, urlEscapedKey, jsonEscapedKey, "other-fixture-key"} {
@@ -1389,11 +1366,13 @@ func TestAPIKeyDispatchRedaction(t *testing.T) {
 		return run, err
 	}
 	run, err := execute("rejected", `
-[ "$CODEX_API_KEY" = "$AL_CODEX_API_KEY" ] || exit 2
-printf '{"type":"turn.failed","error":{"message":"rejected %s url=%s"}}\n' 'fixture+key=987\"slash\\1' 'fixture%2Bkey%3D987%22slash%5C1'
-printf 'stderr leak %s url=%s\n' "$CODEX_API_KEY" 'fixture%2Bkey%3D987%22slash%5C1' >&2
+[ -z "${CODEX_API_KEY:-}" ] || exit 2
+printf 'stderr leak %s url=%s\n' "$AL_CODEX_API_KEY" 'fixture%2Bkey%3D987%22slash%5C1' >&2
+`+dispatchtest.CodexServer+`
+fail '{"message":"rejected fixture+key=987\"slash\\1 url=fixture%2Bkey%3D987%22slash%5C1"}'
 exit 1`, true)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "rejected [REDACTED]")
+	assertFileContains(t, rpcLog, `"method":"account/login/start","params":{"apiKey":"`+jsonEscapedKey+`","type":"apiKey"}`)
 	require.NotContains(t, err.Error(), testKey)
 	require.NotContains(t, err.Error(), urlEscapedKey)
 	var inspectBuf, outputBuf bytes.Buffer
@@ -1414,19 +1393,14 @@ exit 1`, true)
 		`{"type":"turn_context","payload":{"model":"model-other-fixture-key"}}`+"\n"+
 			`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5,"output_tokens":2}}}}`+"\n",
 	), 0o600))
-	subRun, err := execute("sub-redaction", `
-echo '{"type":"thread.started","thread_id":"`+runtimeSessionID+`"}'
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"leaked other-fixture-key"}}'
-echo '{"type":"turn.completed"}'`, false)
+	subRun, err := execute("sub-redaction", dispatchtest.CodexServer+`answer 'leaked other-fixture-key'; finish`, false)
 	require.NoError(t, err)
 	require.NotNil(t, subRun.Record.Usage)
 	require.Equal(t, "model-[REDACTED]", subRun.Record.Usage.Model)
 	ev := providerEvent{Usage: &Usage{Model: "claude-" + testKey}}
 	require.NoError(t, ev.sanitize(config.CollectAPIKeySecrets([]string{"AL_CODEX_API_KEY=" + testKey}, nil)))
 	require.Equal(t, "claude-[REDACTED]", ev.Usage.Model)
-	_, err = execute("bad-id", `
-echo '{"type":"thread.started","thread_id":"tid-other-fixture-key"}'
-echo '{"type":"turn.completed"}'`, false)
+	_, err = execute("bad-id", "thread=tid-other-fixture-key"+dispatchtest.CodexServer+"finish", false)
 	require.ErrorContains(t, err, "identifier")
 }
 

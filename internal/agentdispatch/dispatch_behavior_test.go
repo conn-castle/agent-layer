@@ -198,7 +198,7 @@ func TestNewerProviderVersionsRemainDispatchable(t *testing.T) {
 func TestNewerProviderVersionDispatchWarnsOnStderrOnly(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := t.TempDir()
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'`)
+	writeDispatchStub(t, binDir, "codex", `answer done`)
 	newerVersion := "999.0.0"
 	var stdout, stderr bytes.Buffer
 	err := executeFreshDispatch(dispatchExecRequest{

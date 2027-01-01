@@ -53,7 +53,7 @@ func TestRunnerRequiresProviderTerminalEvidence(t *testing.T) {
 	}
 	_, err = executeProvider(providerCommand{
 		Path:      "/bin/sh",
-		Args:      []string{"-c", `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"agent_message","message":"partial"}\n'`},
+		Args:      []string{"-c", dispatchtest.CodexServer + `answer partial`},
 		Env:       os.Environ(),
 		Provider:  AgentCodex,
 		SessionID: runtimeSessionID,
@@ -85,7 +85,7 @@ func TestPreStartRetryCleansOnlyPrivateCaptures(t *testing.T) {
 			if attempts == 1 {
 				return exec.Command(filepath.Join(root, "missing-provider")) // #nosec G204 -- test-only missing executable.
 			}
-			return exec.Command("/bin/sh", "-c", `cat >/dev/null; printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"agent_message","message":"retried"}\n{"type":"turn.completed"}\n'`) // #nosec G204 -- fixed test shell command.
+			return exec.Command("/bin/sh", "-c", dispatchtest.CodexServer+`answer retried; finish`) // #nosec G204 -- fixed test shell command.
 		},
 	})
 	if err != nil {

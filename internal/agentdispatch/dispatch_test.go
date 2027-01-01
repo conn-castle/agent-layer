@@ -49,7 +49,7 @@ func TestProviderAssignedSessionPreservesResolvedSettings(t *testing.T) {
 	}{
 		{
 			agent: AgentCodex, executable: "codex",
-			response: `printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'`,
+			response: `answer done`,
 			model:    "gpt-5.4", effort: "high",
 			repoConfig: dispatchRepoConfig{CodexModel: "gpt-5.4", CodexReasoningEffort: "high"},
 		},
@@ -118,7 +118,7 @@ func TestRunUsesSuppliedRepositoryRootWithoutCreatingWorktree(t *testing.T) {
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
 	writeDispatchStub(t, binDir, "codex", `printf 'PWD=%s\n' "$PWD" >> "$AL_TEST_LOG"
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'`)
+answer done`)
 	if err := executeFreshDispatch(dispatchExecRequest{
 		Root:     root,
 		Agent:    AgentCodex,
@@ -145,7 +145,7 @@ func TestRunLaunchesProviderWithSkillsInSuppliedWorkingDirectory(t *testing.T) {
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
 	writeDispatchStub(t, binDir, "codex", `printf 'PWD=%s\n' "$PWD" >> "$AL_TEST_LOG"
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'`)
+answer done`)
 
 	req := dispatchExecRequest{
 		Root:     root,
@@ -306,7 +306,7 @@ func TestDispatchAllowsNestedDispatchWithinDepth(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: tc.maxDepth})
 			binDir := t.TempDir()
 			logPath := filepath.Join(t.TempDir(), "codex.log")
-			writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"codex ok"}\n'`)
+			writeDispatchStub(t, binDir, "codex", `answer 'codex ok'`)
 			var stdout bytes.Buffer
 			mustNoErr(t, executeFreshDispatch(dispatchExecRequest{
 				Root: root, Agent: AgentCodex, Prompt: "Review", Stdout: &stdout, LookPath: mockLookPath(binDir),
@@ -601,17 +601,17 @@ func TestCodexDownstreamRejectsCustomOverrideSuppressesProviderStderr(t *testing
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
-	// The stub looks for --model bogus-rejected-model on argv and exits
+	// The stub looks for the bogus-rejected-model thread setting and exits
 	// non-zero with a recognizable stderr message; any other invocation
 	// succeeds. This mimics the contract documented in spec § CLI:
 	// "If the downstream CLI rejects a custom override value, dispatch
 	// exits 70 and preserves the target error text on stderr."
 	stub := `
-if printf '%s\n' "$@" | grep -qx "bogus-rejected-model"; then
+if grep -q '"model":"bogus-rejected-model"' "$AL_TEST_LOG"; then
   printf 'codex: model bogus-rejected-model is not recognized\n' >&2
   exit 2
 fi
-printf '{"type":"agent_message","message":"ok"}\n'
+answer ok
 `
 	writeDispatchStub(t, binDir, "codex", stub)
 	env := []string{
@@ -676,6 +676,9 @@ fi`
 	switch name {
 	case "agy", "grok":
 		drainStdin = ""
+	case "codex":
+		drainStdin = dispatchtest.CodexServer + `[ -z "${AL_TEST_PROMPT:-}" ] || printf '%s' "$prompt" > "$AL_TEST_PROMPT"`
+		outputScript += "\nfinish"
 	case "claude":
 		drainStdin = dispatchtest.ClaudeHandshake + `[ -z "${AL_TEST_PROMPT:-}" ] || printf '%s' "$prompt" > "$AL_TEST_PROMPT"`
 	}
@@ -697,9 +700,6 @@ esac
   env | grep -E '^(AL_|CODEX_HOME|CLAUDE_CONFIG_DIR|CLAUDE_CODE_|AGY_CLI|GROK_)' | sort || true
 } >> "$AL_TEST_LOG"
 %s
-if [ %q = "codex" ]; then
-  printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n'
-fi
 %s
 if [ %q = "claude" ]; then
   session=""
@@ -717,10 +717,7 @@ if [ %q = "claude" ]; then
   done
   printf '{"type":"result","session_id":"%%s","result":"ok","is_error":false}\n' "$session"
 fi
-if [ %q = "codex" ]; then
-  printf '{"type":"turn.completed"}\n'
-fi
-`, version, drainStdin, name, outputScript, name, name)
+`, version, drainStdin, outputScript, name)
 	writeExecutable(t, path, content)
 }
 

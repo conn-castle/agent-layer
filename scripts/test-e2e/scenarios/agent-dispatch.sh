@@ -32,11 +32,17 @@ fi
   env | grep -E '^(AL_DISPATCH|CODEX_HOME)' | sort || true
   echo "---END---"
 } >> "$MOCK_DISPATCH_CODEX_LOG"
-cat > "$MOCK_DISPATCH_CODEX_PROMPT"
+thread=11111111-1111-4111-8111-111111111111
+while IFS= read -r request; do
+  echo "RPC=$request" >> "$MOCK_DISPATCH_CODEX_LOG"
+  [[ "$request" =~ \"id\":([0-9]+) ]] || continue
+  printf '{"id":%s,"result":{"thread":{"id":"%s"},"turn":{"id":"turn-1"}}}\n' "${BASH_REMATCH[1]}" "$thread"
+  [[ "$request" != *'"method":"turn/start"'* ]] || break
+done
+printf '%s\n' "$request" > "$MOCK_DISPATCH_CODEX_PROMPT"
 sleep "${MOCK_DISPATCH_DELAY_SECONDS:-0}"
-printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n'
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"codex-dispatch-ok"}}\n'
-printf '{"type":"turn.completed"}\n'
+printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"turn-1","item":{"type":"agentMessage","text":"codex-dispatch-ok"}}}\n' "$thread"
+printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-1","status":"completed"}}}\n' "$thread"
 MOCK_EOF
 
   chmod +x "$mock_bin/codex"
@@ -461,9 +467,9 @@ SKILL
     fail "dispatch start accepts omitted overrides (exit code: $start_rc)"
     dispatch_show_stderr "$stderr_file"
   fi
-  assert_file_not_contains "$MOCK_DISPATCH_CODEX_LOG" "--model" \
+  assert_file_not_contains "$MOCK_DISPATCH_CODEX_LOG" '"model":' \
     "start omits an unconfigured model override"
-  assert_file_not_contains "$MOCK_DISPATCH_CODEX_LOG" "model_reasoning_effort=" \
+  assert_file_not_contains "$MOCK_DISPATCH_CODEX_LOG" "model_reasoning_effort" \
     "start omits an unconfigured reasoning override"
 
   : > "$MOCK_DISPATCH_CODEX_LOG"
@@ -490,7 +496,7 @@ SKILL
     dispatch_show_stderr "$stderr_file"
   fi
   assert_file_contains "$result_path" "codex-dispatch-ok" "completed Markdown contains the answer"
-  assert_file_contains "$MOCK_DISPATCH_CODEX_LOG" "ARG_0=exec" "start invokes codex exec"
+  assert_file_contains "$MOCK_DISPATCH_CODEX_LOG" "ARG_0=app-server" "start invokes codex app-server"
   assert_file_contains "$MOCK_DISPATCH_CODEX_LOG" "CODEX_HOME=$repo_dir/.codex" "worker receives repo CODEX_HOME"
   assert_file_contains "$MOCK_DISPATCH_CODEX_LOG" "AL_DISPATCH_ACTIVE=1" "worker receives depth marker"
   assert_file_contains "$MOCK_DISPATCH_CODEX_PROMPT" "Return ok" "start passes prompt"
@@ -509,7 +515,7 @@ SKILL
     fail "dispatch continue starts the next invocation (exit code: $continue_rc)"
     dispatch_show_stderr "$stderr_file"
   fi
-  assert_file_contains "$MOCK_DISPATCH_CODEX_LOG" "ARG_1=resume" "continue resumes the provider conversation"
+  assert_file_contains "$MOCK_DISPATCH_CODEX_LOG" '"method":"thread/resume"' "continue resumes the provider conversation"
   assert_file_contains "$MOCK_DISPATCH_CODEX_PROMPT" "Continue" "continue passes its prompt"
 
   : > "$MOCK_DISPATCH_CODEX_PROMPT"

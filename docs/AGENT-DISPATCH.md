@@ -757,7 +757,7 @@ an error rather than as completed.
 
 When a failure comes from a structured, deterministic provider authentication
 check — ACP JSON-RPC `-32000`, HTTP 401 RPC errors, or interactive-only auth
-negotiation, Codex isolated `unauthorized` or HTTP 401 turn errors, pre-launch
+negotiation, Codex `unauthorized` or HTTP 401 turn errors, pre-launch
 fresh-login checks on Codex/Claude/Muse, or Claude's structured
 `"error": "authentication_failed"` stream event — the run record persists
 `failure_kind: "auth_required"` and `wait`, `inspect`, `output` (when an output
@@ -889,7 +889,7 @@ The response keeps the `handle` and includes the usual `state` and
 answer. The JSON field `delivery` tells you which invocation received the prompt.
 
 - `native` keeps the invocation ID. Claude accepts a write to the open turn.
-  Antigravity and Grok have up to 30 seconds to acknowledge the prompt.
+  Codex, Antigravity and Grok have up to 30 seconds to acknowledge the prompt.
 - `continuation` returns a new invocation ID. Dispatch cancels the old invocation,
   waits up to 30 seconds for confirmed termination, then continues with the same
   settings in the old invocation's directory. Unfinished work stops and existing
@@ -900,7 +900,8 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
 | Claude | Native until only background tasks remain. Steering then stops those tasks and continues. A prompt that just misses the turn runs as another turn, whose answer replaces the first. |
 | Antigravity | Native. The newest prompt owns the answer. |
 | Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
-| Codex, Muse | Continuation. Isolated Codex cannot resume. |
+| Codex | Native on the host, through app-server `turn/steer`. Isolated Codex cannot be steered because it takes no mid-turn prompts and cannot resume. |
+| Muse | Continuation. |
 
 A prompt that the provider refuses as invalid, or that was never written, also
 uses a continuation. After any other provider error, delivery is uncertain and the

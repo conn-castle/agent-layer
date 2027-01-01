@@ -1038,7 +1038,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			wantSignIn:    true,
 			wantKind:      FailureKindAuthRequired,
 			wantRPCs:      []string{acpMethodInitialize, acpMethodAuthenticate},
-			wantErrorText: `authentication method "xai.api_key" rejected: ACP error -32000: Authentication required`,
+			wantErrorText: `authentication method "xai.api_key" rejected: RPC error -32000: Authentication required`,
 		},
 		{
 			name:          "rpc_internal_error",
@@ -1046,7 +1046,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			authResponse:  `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Internal error"}}`,
 			wantCode:      ExitTargetFailure,
 			wantRPCs:      []string{acpMethodInitialize, acpMethodAuthenticate},
-			wantErrorText: "ACP error -32603: Internal error",
+			wantErrorText: "RPC error -32603: Internal error",
 		},
 		{
 			name:          "transport_closed",

@@ -76,6 +76,16 @@ func (g *steerGate) start(prompt string, send steerSend) (int, error) {
 	return n, err
 }
 
+// open admits corrections once the provider reports a turn it can steer, unless
+// that turn has already ended.
+func (g *steerGate) open(send steerSend) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.finished {
+		g.send = send
+	}
+}
+
 // close stops further steering and reports whether any prompt was sent. An
 // unfinished turn can still be stopped and continued.
 func (g *steerGate) close(finished bool) bool {

@@ -92,7 +92,7 @@ func (e *acpRPCError) Error() string {
 		return ""
 	}
 	if e.Code != 0 {
-		return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message)
+		return fmt.Sprintf("RPC error %d: %s", e.Code, e.Message)
 	}
 	return e.Message
 }
@@ -110,6 +110,8 @@ func acpRPCErrorIsAuthRequired(rpcErr *acpRPCError) bool {
 type acpConfigError struct{ *ExitError }
 
 func (e *acpConfigError) Unwrap() error { return e.ExitError }
+
+var errRPCStdoutClosed = errors.New("stdout closed")
 
 type acpIncomingFrame struct {
 	msg acpJSONRPCMessage
@@ -517,7 +519,7 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 		select {
 		case frame, ok := <-c.frames:
 			if !ok {
-				return nil, fmt.Errorf("%s stdout closed while awaiting %s response", protocol, method)
+				return nil, fmt.Errorf("%s %w while awaiting %s response", protocol, errRPCStdoutClosed, method)
 			}
 			if frame.err != nil {
 				return nil, frame.err

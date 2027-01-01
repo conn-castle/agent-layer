@@ -16,7 +16,7 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"first answer"}\n'`)
+	writeDispatchStub(t, binDir, "codex", `answer 'first answer'`)
 	env := []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath}
 
 	var freshOut bytes.Buffer
@@ -59,10 +59,7 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 	if !strings.Contains(resumeErr.String(), "["+name+"] codex · resumed · durable") {
 		t.Fatalf("resume identity = %q", resumeErr.String())
 	}
-	assertFileContains(t, logPath, "ARG_0=exec")
-	assertFileContains(t, logPath, "ARG_1=resume")
-	assertFileContains(t, logPath, "ARG_2=--json")
-	assertFileContains(t, logPath, "ARG_3=11111111-1111-4111-8111-111111111111")
+	assertFileContains(t, logPath, `"method":"thread/resume","params":{"excludeTurns":true,"sandbox":"workspace-write","threadId":"11111111-1111-4111-8111-111111111111"}`)
 
 	resumed := mustLoadSession(t, root, name)
 	if resumed.ProviderSessionID != "11111111-1111-4111-8111-111111111111" || resumed.State != "durable" {
@@ -370,21 +367,5 @@ func TestSupportedVersionFixturesReduceOnlyRequiredEvents(t *testing.T) {
 	}
 	if len(claudeEvents) != 4 || claudeEvents[0].Kind != eventProgress || claudeEvents[1].Kind != eventSession || claudeEvents[2].Answer != "Claude final answer." || claudeEvents[3].Kind != eventComplete {
 		t.Fatalf("Claude events = %#v", claudeEvents)
-	}
-
-	codexData, err := os.ReadFile(filepath.Join("testdata", "codex", "v0.13-0.144.1.jsonl"))
-	if err != nil {
-		t.Fatalf("read Codex fixture: %v", err)
-	}
-	var codexRaw bytes.Buffer
-	var codexEvents []providerEvent
-	if err := readStructuredEventsWithLineage(bytes.NewReader(codexData), &codexRaw, AgentCodex, "", false, func(event providerEvent) error {
-		codexEvents = append(codexEvents, event)
-		return nil
-	}, nil); err != nil {
-		t.Fatalf("reduce Codex fixture: %v", err)
-	}
-	if len(codexEvents) != 3 || codexEvents[0].SessionID != "22222222-2222-4222-8222-222222222222" || codexEvents[1].Answer != "Codex final answer." || codexEvents[2].Kind != eventComplete {
-		t.Fatalf("Codex events = %#v", codexEvents)
 	}
 }

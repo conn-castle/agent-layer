@@ -304,9 +304,9 @@ func TestMCPFreshnessRealImages(t *testing.T) {
 		freshnessWrite(t, pin, "1.2.3\n")
 		stub := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "--version" ]; then printf '%%s\n' %q; exit 0; fi
-cat >/dev/null
-printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}' '{"type":"item.completed","item":{"type":"agent_message","text":"pinned image"}}' '{"type":"turn.completed"}'
-`, codexVersion)
+%s
+answer 'pinned image'; finish
+`, codexVersion, dispatchtest.CodexServer)
 		dispatchtest.WriteExecutable(t, filepath.Join(bin, agentdispatch.AgentCodex), stub)
 		session := connect(t, root, image, bin, "AL_CACHE_DIR="+cache)
 		data, err := os.ReadFile(a) // #nosec G304 -- test-built CLI image.
@@ -434,9 +434,9 @@ if [ "$1" = "--version" ]; then
  printf '%%s\n' %q
  exit 0
 fi
-cat >/dev/null
-printf '%%s\n' '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}' '{"type":"item.completed","item":{"type":"agent_message","text":"same image"}}' '{"type":"turn.completed"}'
-`, codexVersion)
+%s
+answer 'same image'; finish
+`, codexVersion, dispatchtest.CodexServer)
 		dispatchtest.WriteExecutable(t, filepath.Join(bin, agentdispatch.AgentCodex), stub)
 		// Let initial options discovery finish, then re-arm the version barrier
 		// so the later start is still admitted before replacement.

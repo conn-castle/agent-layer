@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -56,7 +58,7 @@ func dispatchArgsForMode(t *testing.T, agent string, mode string, dispatchMode s
 
 // TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved pins the headless
 // capability contract for every approvals mode. Both providers deny writes by
-// default in their headless entry points (`codex exec` starts read-only, and
+// default in their headless entry points (Codex starts read-only, and
 // `claude -p` denies Edit/Write), so without an explicit setting an approved
 // command runs and then fails on its first write.
 func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) {
@@ -75,14 +77,8 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 	}
 	for _, testCase := range cases {
 		for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
-			codexArgs := dispatchArgsForMode(t, AgentCodex, testCase.mode, dispatchMode)
-			wantCodex := "-c " + config.CodexSandboxModeKey + "=" + testCase.codexSandbox
-			if !strings.Contains(codexArgs, wantCodex) {
-				t.Errorf("Codex %s/%s args %q omitted %q", testCase.mode, dispatchMode, codexArgs, wantCodex)
-			}
-			if strings.Contains(codexArgs, config.CodexSandboxDangerFullAccess) {
-				t.Errorf("Codex %s/%s args %q escalated to full access", testCase.mode, dispatchMode, codexArgs)
-			}
+			codexThread := dispatchCommandForMode(t, AgentCodex, testCase.mode, dispatchMode).CodexThread
+			require.Equal(t, map[string]any{"sandbox": testCase.codexSandbox}, codexThread, "Codex %s/%s", testCase.mode, dispatchMode)
 
 			claudeArgs := dispatchArgsForMode(t, AgentClaude, testCase.mode, dispatchMode)
 			wantClaude := "--permission-mode " + testCase.claudePermMode
@@ -126,15 +122,9 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 func TestYOLODispatchKeepsFullBypassWithoutSandboxDowngrade(t *testing.T) {
 	t.Parallel()
 	for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
-		codexArgs := dispatchArgsForMode(t, AgentCodex, config.ApprovalModeYOLO, dispatchMode)
-		for _, want := range []string{"approval_policy=never", config.CodexSandboxModeKey + "=" + config.CodexSandboxDangerFullAccess, "web_search=live"} {
-			if !strings.Contains(codexArgs, want) {
-				t.Errorf("Codex yolo/%s args %q omitted %q", dispatchMode, codexArgs, want)
-			}
-		}
-		if strings.Contains(codexArgs, config.CodexSandboxWorkspaceWrite) {
-			t.Errorf("Codex yolo/%s args %q downgraded the sandbox", dispatchMode, codexArgs)
-		}
+		codex := dispatchCommandForMode(t, AgentCodex, config.ApprovalModeYOLO, dispatchMode)
+		require.Equal(t, map[string]any{"approvalPolicy": "never", "sandbox": config.CodexSandboxDangerFullAccess}, codex.CodexThread)
+		require.Contains(t, codex.Args, "web_search=live")
 
 		claudeArgs := dispatchArgsForMode(t, AgentClaude, config.ApprovalModeYOLO, dispatchMode)
 		if !strings.Contains(claudeArgs, "--dangerously-skip-permissions") {
@@ -301,9 +291,7 @@ func TestDispatchRespectsExplicitProviderPermissionPins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build Codex command: %v", err)
 	}
-	if strings.Contains(strings.Join(codexCommand.Args, " "), config.CodexSandboxModeKey+"=") {
-		t.Errorf("Codex args %v overrode a pinned sandbox_mode", codexCommand.Args)
-	}
+	require.Empty(t, codexCommand.CodexThread, "overrode a pinned sandbox_mode")
 
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	claudeCommand, err := buildProviderCommand(claudeTarget, project, []string{}, []byte("prompt"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)

@@ -895,6 +895,7 @@ done
 {"id":2,"result":%s}
 {"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"userMessage"}}}
 {"id":3,"result":{"turn":{"id":"u1"}}}
+{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}
 {"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping"}}
 {"id":99,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"shell"}}
 {"method":"thread/tokenUsage/updated","params":{"threadId":"t1","tokenUsage":{"total":{"outputTokens":7}}}}
@@ -914,9 +915,10 @@ done
 		var answer string
 		var usage *Usage
 		input := strings.NewReader(fmt.Sprintf(frames, tc.thread))
-		err := runCodexIsolatedDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+		err := runCodexDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 			if event.Kind == eventAnswer {
 				answer = event.Answer
+				require.Equal(t, steerUnavailable, run.steer(root, "correction").Outcome)
 			}
 			if event.Usage != nil {
 				usage = event.Usage
@@ -953,7 +955,7 @@ done
 	now := time.Now().UTC()
 	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateCancelled, &now, terminalReasonCancelledByCaller
 	time.AfterFunc(500*time.Millisecond, func() { _ = writeRunRecord(run.Dir, &run.Record) })
-	err = runCodexIsolatedDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
+	err = runCodexDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
 	require.ErrorContains(t, err, "dispatch was cancelled")
 	require.Less(t, time.Since(now), 2*time.Second)
 
@@ -962,7 +964,7 @@ done
 	mustNoErr(t, err)
 	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
 	var failure string
-	err = runCodexIsolatedDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+	err = runCodexDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 		failure += event.Reason
 		return nil
 	}, &atomic.Bool{})
@@ -1870,7 +1872,12 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 			host, err := buildProviderCommand(target, project, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 			require.NoError(t, err)
 			require.NotContains(t, strings.Join(host.Args, " "), testKey)
-			require.Equal(t, []string{testKey}, envValues(host.Env, tc.nativeVar))
+			if tc.agent == AgentCodex { // Its app-server takes the key on stdin.
+				require.Equal(t, testKey, host.CodexAPIKey)
+				require.Empty(t, envValues(host.Env, tc.nativeVar))
+			} else {
+				require.Equal(t, []string{testKey}, envValues(host.Env, tc.nativeVar))
+			}
 			if tc.conflict != "" {
 				require.Empty(t, envValues(host.Env, tc.conflict))
 			}

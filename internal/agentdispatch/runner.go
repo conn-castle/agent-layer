@@ -330,15 +330,15 @@ func executeProvider(
 }
 
 // usesRPC reports whether the provider is driven over stdin by ACP or the
-// isolated Codex app-server. Both exchange only setup messages until the
-// prompt request is fenced.
+// Codex app-server. Both exchange only setup messages until the prompt
+// request is fenced.
 func (command providerCommand) usesRPC() bool {
-	return command.UseACP || (command.Provider == AgentCodex && command.Isolated != nil)
+	return command.UseACP || command.Provider == AgentCodex
 }
 
 // RPC providers report text only for the active prompt of their own session.
 func (command providerCommand) progressProvesDelivery(activity string) bool {
-	return (command.Provider == AgentCodex && activity == "turn.started") || (command.usesRPC() && activity == textDeltaActivity)
+	return command.usesRPC() && (activity == codexTurnStarted || activity == textDeltaActivity)
 }
 
 func (command providerCommand) validateSessionEvent(current RunRecord, loadErr error, previous string, event providerEvent) error {
@@ -382,7 +382,7 @@ func (p *providerPipes) close() {
 	}
 }
 
-func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir string, prompt []byte) error {
+func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand) error {
 	var err error
 	if command.Provider == AgentClaude || command.usesRPC() {
 		p.acpRead, p.acpWrite, err = os.Pipe()
@@ -391,20 +391,10 @@ func (p *providerPipes) open(cmd *exec.Cmd, command providerCommand, runDir stri
 		}
 		p.childIn = p.acpRead
 	} else if command.Isolated == nil {
-		// An unlinked file avoids an exec copy goroutine that can outlive
-		// the leader when a descendant inherits an unread pipe.
-		p.childIn, err = os.CreateTemp(runDir, "provider-stdin-*")
+		// Muse gets its entire prompt through --prompt-file.
+		p.childIn, err = os.Open(os.DevNull)
 		if err != nil {
-			return wrapExitError(ExitConfig, "create dispatch provider stdin", err)
-		}
-		if err := os.Remove(p.childIn.Name()); err != nil {
-			return wrapExitError(ExitConfig, "unlink dispatch provider stdin", err)
-		}
-		if _, err := p.childIn.Write(prompt); err != nil {
-			return wrapExitError(ExitConfig, "write dispatch provider stdin", err)
-		}
-		if _, err := p.childIn.Seek(0, io.SeekStart); err != nil {
-			return wrapExitError(ExitConfig, "rewind dispatch provider stdin", err)
+			return wrapExitError(ExitConfig, "open dispatch provider stdin", err)
 		}
 	}
 	// Own the output pipes so cmd.Wait cannot close them before the readers drain.
@@ -442,8 +432,7 @@ func (p *providerPipes) startMux(
 	launch := command.Isolated
 	cfg := isolatedbridge.HostConfig{
 		Handshake: launch.Handshake, Proxy: launch.Proxy,
-		// Muse gets its entire prompt through --prompt-file. All other isolated
-		// providers replace this empty input with their fenced stdin.
+		// Every provider except Muse replaces this empty input with its fenced stdin.
 		Stdin: io.NopCloser(bytes.NewReader(nil)), Stdout: p.stdoutWrite,
 		RequestStop: requestStop, OutputError: setFailure,
 	}
@@ -537,7 +526,7 @@ func executeProviderWithTermination(
 	cmd.Env = command.Env
 	var pipes providerPipes
 	defer pipes.close()
-	if err := pipes.open(cmd, command, run.Dir, prompt); err != nil {
+	if err := pipes.open(cmd, command); err != nil {
 		return executionResult{}, err
 	}
 	stdoutPipe, stderrPipe := pipes.stdout, pipes.stderr
@@ -930,7 +919,7 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	case command.UseACP:
 		return runACPDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 	case command.usesRPC():
-		return runCodexIsolatedDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+		return runCodexDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 	default:
 		if command.Provider == AgentClaude {
 			// An isolated run cannot finish until this input closes.
