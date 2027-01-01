@@ -154,6 +154,9 @@ func TestStudyTreatmentBundleRejectsLiteralMCPCredentials(t *testing.T) {
 		"credential environment":  stdio + "env.SERVICE_CREDENTIAL = 'literal'",
 		"unused stdio header":     stdio + "headers.Authorization = 'Bearer literal'",
 		"unused http environment": http + "env.API_TOKEN = 'literal'",
+		"unused proxy password":   http + "env.HTTPS_PROXY = 'https://${AL_USER}:literal@proxy.example'",
+		"unused Docker env":       http + "args = ['run', '-e', 'API_TOKEN=literal', 'image']",
+		"inline proxy assignment": stdio + "args = ['--env=HTTPS_PROXY=https://${AL_USER}:literal@proxy.example']",
 		"unused http arguments":   http + "args = ['--api-key', 'literal']",
 		"unused header argument":  http + "args = ['--header', 'Authorization: Bearer literal']",
 		"inline header argument":  stdio + "args = ['--header=X-Api-Key: literal']",
@@ -854,7 +857,9 @@ enabled = true
 transport = "http"
 auth = "oauth"
 url = "https://example.com/mcp"
-args = ["--header", "Authorization: Bearer ${AL_UNUSED}", "https://example.com?api_key=${AL_UNUSED}"]
+env.HTTPS_PROXY = "https://${AL_USER}:${AL_PASSWORD}@proxy.example"
+args = ["--header", "Authorization: Bearer ${AL_UNUSED}", "https://example.com?api_key=${AL_UNUSED}",
+        "-e", "API_TOKEN=${AL_UNUSED}", "--env=MODE=test"]
 
 [[mcp.servers]]
 id = "disabled"

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -94,6 +95,12 @@ func rejectLiteralStudyConfigSecrets(configBytes []byte, source string) error {
 		if server.Auth == config.MCPAuthOAuth {
 			server.Auth = ""
 		}
+		// Variables such as HTTPS_PROXY can carry URLs without a URL suffix.
+		for name, value := range server.Env {
+			if err := rejectLiteralStudyURL(fmt.Sprintf("mcp.servers[%d].env.%s", i, name), value); err != nil {
+				return err
+			}
+		}
 		for j, arg := range server.Args {
 			if err := rejectLiteralMCPArgument(fmt.Sprintf("mcp.servers[%d].args[%d]", i, j), arg); err != nil {
 				return err
@@ -103,12 +110,20 @@ func rejectLiteralStudyConfigSecrets(configBytes []byte, source string) error {
 	return walkStudyConfigValue(reflect.ValueOf(*cfg), "", false)
 }
 
-// MCP launchers can take a URL or a header as a positional or --option=value
-// argument. Keep argument contents out of diagnostics.
+var mcpEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// MCP launchers can take a URL, header or environment assignment as a
+// positional or --option=value argument. Keep argument contents out of errors.
 func rejectLiteralMCPArgument(path, arg string) error {
 	arg = strings.TrimSpace(arg)
 	if flag, value, ok := strings.Cut(arg, "="); ok && strings.HasPrefix(flag, "-") && !strings.ContainsAny(flag, ": ") {
 		arg = strings.TrimSpace(value)
+	}
+	if name, value, ok := strings.Cut(arg, "="); ok && mcpEnvName.MatchString(name) {
+		if secretBearingName(name) && !studyURLName(name) {
+			return rejectLiteralCredential(path, name, value)
+		}
+		return rejectLiteralStudyURL(path, value)
 	}
 	if name, value, ok := strings.Cut(arg, ":"); ok && secretBearingName(name) {
 		return rejectLiteralCredential(path, strings.TrimSpace(name), value)
