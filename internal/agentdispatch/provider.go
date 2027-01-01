@@ -988,6 +988,7 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		}
 		return events
 	}
+	previouslyAccepted := c.acceptedResult
 	c.acceptedResult = false
 	if claudeResultIsError(value) {
 		reason, _ := value[jsonResultKey].(string)
@@ -1013,6 +1014,13 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		return append(events, claudeDenialFailure(unmatched.tool))
 	}
 	events = tolerated
+	// A resumed task notification can omit the session ID, but it cannot
+	// contradict it. Its text belongs to the task, not the submitted prompt.
+	notification := claude.OriginKind.Value == "task-notification" && claude.NumTurns.Value == "0"
+	if notification && (id == "" || id == c.expectedSession) {
+		c.acceptedResult = previouslyAccepted
+		return append(events, providerEvent{Kind: eventProgress, Activity: claude.OriginKind.Value})
+	}
 	if id == "" || id != c.expectedSession {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not return the caller-assigned session ID"})
 	}

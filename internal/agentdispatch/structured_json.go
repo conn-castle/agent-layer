@@ -61,6 +61,7 @@ type claudeStructuredProjection struct {
 	TaskType        structuredScalar
 	HookEvent       structuredScalar
 	NumTurns        structuredScalar
+	OriginKind      structuredScalar
 	ToolName        structuredScalar
 	ReasonType      structuredScalar
 	UsageReported   bool
@@ -485,6 +486,9 @@ func (p *selectiveJSONReader) invalidateClaude(reason string) {
 }
 
 func (p *selectiveJSONReader) claudeMetadataString(path []string, depth int) *structuredScalar {
+	if p.record != nil && depth == 3 && len(path) == 2 && path[0] == "origin" && path[1] == jsonKindKey {
+		return &p.record.Claude.OriginKind
+	}
 	if p.record != nil && depth == 2 && len(path) == 1 {
 		switch path[0] {
 		case "hook_event":
