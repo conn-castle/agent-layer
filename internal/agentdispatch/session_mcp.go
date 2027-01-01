@@ -6,10 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
+	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 // validateSessionMCPServersForProject checks target's session MCP capability
@@ -29,6 +32,56 @@ func validateSessionMCPServersForProject(project *config.ProjectConfig, target t
 // wrapper for one server staged by the invocation in runDir.
 func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath string, digest string, verifyHandshake bool) error {
 	return sessionruntime.Root.RunServer(runDir, serverName, specPath, digest, verifyHandshake)
+}
+
+// Record ownership before even the atomic temp file can contain secrets.
+// Each write has its own marker so a retry cannot hide an earlier interruption.
+func markPendingDefinition(root, name, id string) (string, error) {
+	dir, prefix, err := sessionmcp.PendingPrefix(root)
+	if err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(dir, prefix+name+"."+id+".*")
+	if err != nil {
+		return "", wrapExitError(ExitConfig, "record pending session MCP definition", err)
+	}
+	if err := file.Close(); err != nil {
+		return "", wrapExitError(ExitConfig, "close pending session MCP marker", err)
+	}
+	return file.Name(), nil
+}
+
+// Recheck the mapping under the publish lock. A busy writer will either
+// commit the mapping or leave its marker for the next retention pass.
+func prunePendingDefinitions(root string, cutoff time.Time) error {
+	dir, prefix, err := sessionmcp.PendingPrefix(root)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		rest, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || !entry.Type().IsRegular() {
+			continue
+		}
+		name, rest, _ := strings.Cut(rest, ".")
+		id, suffix, _ := strings.Cut(rest, ".")
+		if !validDispatchName(name) || dispatchcontract.ValidateUUID(id) != nil || suffix == "" {
+			continue
+		}
+		_, err := tryWithSessionLock(root, name, func() error {
+			session, err := loadSession(root, name)
+			if err != nil && !errors.Is(err, errDispatchSessionNotFound) {
+				return err
+			}
+			return sessionmcp.PruneUnpublished(root, id, session.SessionMCPID, filepath.Join(dir, entry.Name()), cutoff)
+		})
+		warnSessionCleanup(err)
+	}
+	return nil
 }
 
 // withRunLockIfDirExists serializes private session MCP runtime cleanup with

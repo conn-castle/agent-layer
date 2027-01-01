@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/mcpprocs"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -162,6 +163,20 @@ func newNonce() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
+// PendingPrefix identifies this repository's publish markers in the private
+// store. Legacy files with no marker cannot be attributed from age alone.
+func PendingPrefix(root string) (dir, prefix string, err error) {
+	dir, err = durableStoreDir(root)
+	if err != nil {
+		return "", "", err
+	}
+	canonical, err := fsutil.ResolveThroughExistingAncestors(root)
+	if err != nil {
+		return "", "", err
+	}
+	return dir, "pending-" + sha256Hex([]byte(canonical)) + ".", nil
+}
+
 // DefinitionPath returns the out-of-workspace path for one conversation's
 // retained server definitions, creating the store if needed.
 func DefinitionPath(root string, sessionMCPID string) (string, error) {
@@ -267,6 +282,49 @@ func RemoveDefinition(root string, sessionMCPID string) error {
 		return wrapExitError(dispatchcontract.ExitConfig, "remove private session MCP servers", err)
 	}
 	return nil
+}
+
+// PruneUnpublished removes only expired files from a known publish while
+// the caller holds the conversation lock. A crash after the mapping rename
+// leaves a marker too, so the mapped definition must survive.
+func PruneUnpublished(root, id, mappedID, marker string, cutoff time.Time) error {
+	path, err := DefinitionPath(root, id)
+	if err != nil {
+		return err
+	}
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	keepMarker := false
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == base && id == mappedID {
+			continue
+		}
+		if name != base {
+			suffix, ok := strings.CutPrefix(name, base+".tmp-")
+			if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+				continue
+			}
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			keepMarker = true
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	if keepMarker {
+		return nil
+	}
+	return os.Remove(marker)
 }
 
 // Stage writes the private per-invocation server specification outside the

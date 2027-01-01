@@ -382,6 +382,60 @@ func TestStartReservationAndContinuePersistSessionMCPServers(t *testing.T) {
 	}
 }
 
+func TestSessionMCPRetentionRetriesFailedRemoval(t *testing.T) {
+	testutil.IsolateUserCacheDir(t)
+	root := writeDispatchRepo(t, dispatchRepoConfig{DispatchSessionRetentionDays: 1})
+	s := Session{
+		Name: "tiny-round-capacitor", Agent: AgentCodex, CreatedAt: time.Now().Add(-48 * time.Hour),
+		SessionMCPServers: []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}},
+	}
+	require.NoError(t, persistSession(root, s))
+	id := mustLoadSession(t, root, s.Name).SessionMCPID
+	path, err := sessionmcp.DefinitionPath(root, id)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(path, path+".aside"))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "child"), 0o700))
+
+	reserveInTest(t, root) // Cleanup failure must not block unrelated dispatch.
+	require.Equal(t, id, mustLoadSession(t, root, s.Name).SessionMCPID)
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.Rename(path+".aside", path))
+	reserveInTest(t, root)
+	require.NoFileExists(t, path)
+	_, err = loadSession(root, s.Name)
+	require.ErrorIs(t, err, errDispatchSessionNotFound)
+}
+
+func TestSessionMCPRetentionAfterInterruptedPublish(t *testing.T) {
+	testutil.IsolateUserCacheDir(t)
+	root, other := t.TempDir(), t.TempDir()
+	s := Session{Name: "tiny-round-capacitor", Agent: AgentCodex, CreatedAt: time.Now()}
+	require.NoError(t, persistSession(root, s))
+	s.SessionMCPServers = []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}
+	require.NoError(t, persistSession(other, s))
+	foreign := mustLoadSession(t, other, s.Name)
+	later := time.Now().Add(48 * time.Hour)
+	for _, suffix := range []string{"", ".tmp-12345"} {
+		var orphan string
+		require.PanicsWithValue(t, "interrupted", func() {
+			_ = persistSessionWithWriter(root, s, func(path string, data []byte, mode os.FileMode) error {
+				orphan = path + suffix
+				require.NoError(t, os.WriteFile(orphan, data, mode))
+				require.NoError(t, pruneExpiredSessions(root, later, 24*time.Hour, s.Name))
+				require.FileExists(t, orphan)
+				panic("interrupted")
+			})
+		})
+		require.NoError(t, pruneExpiredSessions(root, time.Now(), 24*time.Hour, ""))
+		require.FileExists(t, orphan)
+		require.NoError(t, pruneExpiredSessions(other, later, 24*time.Hour, s.Name))
+		require.FileExists(t, orphan)
+		require.NoError(t, pruneExpiredSessions(root, later, 24*time.Hour, s.Name))
+		require.NoFileExists(t, orphan)
+		require.NoError(t, hydrateSessionMCPServers(other, &foreign))
+	}
+}
+
 func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reserved, reusedID, failMapping, failRollback, cancel bool
