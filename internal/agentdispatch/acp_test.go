@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -493,6 +495,76 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 			t.Fatalf("expected denied-tool failure error, got %v", err)
 		}
 	})
+}
+
+// Each steering prompt is a second request in a live turn. The providers differ
+// in which of the two responses carries the final answer.
+func TestACPSteeringAnswerOwnership(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, agent, answer, wantErr string
+		respond                      func(s *acpFakeServer, end func(json.RawMessage, string), original, steered json.RawMessage)
+	}{
+		{"antigravity supersedes the original", AgentAntigravity, "final", "", func(s *acpFakeServer, end func(json.RawMessage, string), original, steered json.RawMessage) {
+			end(original, "end_turn")
+			s.chunk("final")
+			end(steered, "end_turn")
+		}},
+		{"grok cancels the absorbed prompt", AgentGrok, "draft\n\nfinal", "", func(s *acpFakeServer, end func(json.RawMessage, string), original, steered json.RawMessage) {
+			end(steered, "cancelled")
+			s.chunk("final")
+			end(original, "end_turn")
+		}},
+		{"grok turn ends before the prompt", AgentGrok, "final", "", func(s *acpFakeServer, end func(json.RawMessage, string), original, steered json.RawMessage) {
+			end(original, "end_turn")
+			s.chunk("final")
+			end(steered, "end_turn")
+		}},
+		{"rejected prompt", AgentAntigravity, "", "busy", func(s *acpFakeServer, _ func(json.RawMessage, string), _, steered json.RawMessage) {
+			s.send(map[string]any{"id": steered, "error": map[string]any{"code": -32603, "message": "busy"}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run := newSkillTestRun(t, root, tc.agent, dispatchModeFresh)
+			server := &acpFakeServer{}
+			var original json.RawMessage
+			reply := make(chan steerReply, 1)
+			server.prompt = func(id json.RawMessage) {
+				if original == nil {
+					original = id
+					server.chunk("draft")
+					go func() {
+						got := run.steering.steer("correction")
+						for ; got.Outcome == steerUnavailable; got = run.steering.steer("correction") {
+							time.Sleep(time.Millisecond) // The prompt write has not returned yet.
+						}
+						reply <- got
+					}()
+					return
+				}
+				tc.respond(server, func(id json.RawMessage, reason string) {
+					server.respond(id, map[string]any{"stopReason": reason, "usage": map[string]any{"outputTokens": 10}})
+				}, original, id)
+			}
+			events, err := server.dispatch(t, root, run, providerCommand{Provider: tc.agent, ACP: &acpLaunchConfig{}})
+			require.Equal(t, steerDelivered, (<-reply).Outcome)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			var answer string
+			var usage *Usage
+			for _, event := range events {
+				answer, usage = answer+event.Answer, latestUsage(usage, dispatchModeFresh, event)
+			}
+			require.Equal(t, tc.answer, answer)
+			require.Equal(t, new(20), usage.OutputTokens)
+			require.Equal(t, steerFinishing, run.steering.steer("late").Outcome)
+		})
+	}
 }
 
 func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {

@@ -338,6 +338,9 @@ type CancelRequest struct {
 	InvocationID string
 	Stdout       io.Writer
 	Env          []string
+	// runningOnly refuses an invocation that has already ended, so steering
+	// never continues one that another caller cancelled.
+	runningOnly bool
 }
 
 // OptionsRequest configures an Agent Dispatch options response.

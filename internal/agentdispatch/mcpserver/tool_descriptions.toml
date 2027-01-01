@@ -44,6 +44,15 @@ from_invocation_id = "Completed UUID to pin. Defaults to latest completed."
 prompt = "Text. Supply this or prompt_file."
 prompt_file = "File path. Supply this or prompt."
 
+[tools.dispatch_steer]
+description = "Prompt running work. delivery=native keeps invocation_id; delivery=continuation stopped it and returns a new one."
+
+[tools.dispatch_steer.parameters]
+handle = "Handle or invocation_id, never both."
+invocation_id = "Exact UUID. Never follows continuations."
+prompt = "Text. Supply this or prompt_file."
+prompt_file = "File path. Supply this or prompt."
+
 [tools.dispatch_cancel]
 description = "Stop provider work for one invocation. Cancelled is not termination proof; inspect termination_confirmed. Repeated cancel retries an unconfirmed stop."
 

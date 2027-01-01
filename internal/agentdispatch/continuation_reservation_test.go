@@ -766,7 +766,7 @@ func TestFreshContinuationInterruptedBeforeProviderIntentStaysContinuable(t *tes
 					r.LauncherStartIdentity = "gone"
 				})
 			case tc.skipCancellationCleanup:
-				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil); err != nil {
+				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil, false); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := persistConfirmedTermination(filepathForRun(root, reserved.InvocationID), nil); err != nil {
@@ -1038,7 +1038,7 @@ func TestContinuationReservationRetirementSurvivesPruningBeforeSlotCleanup(t *te
 			dir := filepathForRun(root, reserved.InvocationID)
 			var record RunRecord
 			if outcome == "cancelled" {
-				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil); err != nil {
+				if _, _, _, err := beginCancellation(root, reserved.InvocationID, nil, false); err != nil {
 					t.Fatal(err)
 				}
 				record, err = persistConfirmedTermination(dir, nil)

@@ -427,7 +427,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 				before, privateDir = mapping(), filepath.Dir(path)
 				require.NoError(t, fsutil.WriteFileAtomic(path, data, perm))
 				if tc.cancel {
-					_, _, _, err := beginCancellation(root, before.RunID, nil)
+					_, _, _, err := beginCancellation(root, before.RunID, nil, false)
 					require.NoError(t, err)
 				}
 				if tc.failRollback { // A non-empty directory cannot be unlinked.
@@ -778,8 +778,7 @@ func TestGrokDisableMemoryAppliesToACPLaunch(t *testing.T) {
 	project := loadApprovalsTestProject(t, root)
 	project.Config.Agents.Grok.DisableMemory = boolPtr(true)
 	target, _ := lookupTarget(AgentGrok)
-	run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-	mustNoErr(t, err)
+	run := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 	cmd, err := buildProviderCommandForSession(target, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", sessionOverrides{}, run, io.Discard)
 	mustNoErr(t, err)
 	require.Contains(t, cmd.Args, "--no-memory")

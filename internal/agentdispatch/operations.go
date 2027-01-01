@@ -180,28 +180,11 @@ func Cancel(request CancelRequest) error {
 // CancelInvocation is Cancel returning its result. A non-nil result can
 // accompany an error when termination could not be confirmed.
 func CancelInvocation(request CancelRequest) (*Result, error) {
-	depthState, err := checkDispatchOperationAllowed(request.Root, request.Env)
+	record, err := resolveControlledInvocation(request.Root, request.Env, request.ID, request.Handle, request.InvocationID)
 	if err != nil {
 		return nil, err
 	}
-	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
-	if err != nil {
-		return nil, err
-	}
-	// Depth 0 is never blocked by a positive depth cap, so avoid letting a
-	// corrupt session mapping block top-level cancellation; nested callers
-	// (depth > 0) must fail closed on unreadable session state so a stored cap
-	// cannot be bypassed.
-	if depthState.Depth > 0 && record.Name != "" {
-		if session, loadErr := loadSession(request.Root, record.Name); loadErr == nil {
-			if err := checkDispatchStateAllowed(request.Root, depthState, session.MaxDepth); err != nil {
-				return nil, err
-			}
-		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-			return nil, loadErr
-		}
-	}
-	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, record.ID, request.Env)
+	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, record.ID, request.Env, request.runningOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -263,11 +246,38 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 	return &result, nil
 }
 
+// resolveControlledInvocation selects one invocation and checks that the
+// caller's dispatch depth may change it.
+func resolveControlledInvocation(root string, env []string, id, handle, invocationID string) (RunRecord, error) {
+	depthState, err := checkDispatchOperationAllowed(root, env)
+	if err != nil {
+		return RunRecord{}, err
+	}
+	record, err := resolveInvocationSelector(root, id, handle, invocationID)
+	if err != nil {
+		return RunRecord{}, err
+	}
+	// Depth 0 is never blocked by a positive depth cap, so avoid letting a
+	// corrupt session mapping block top-level control; nested callers
+	// (depth > 0) must fail closed on unreadable session state so a stored cap
+	// cannot be bypassed.
+	if depthState.Depth > 0 && record.Name != "" {
+		if session, loadErr := loadSession(root, record.Name); loadErr == nil {
+			if err := checkDispatchStateAllowed(root, depthState, session.MaxDepth); err != nil {
+				return RunRecord{}, err
+			}
+		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
+			return RunRecord{}, loadErr
+		}
+	}
+	return record, nil
+}
+
 // beginCancellation publishes cancellation while holding the run lock. The
 // worker can update process identity at the same time as a caller cancels, so
 // a separate read followed by writeRunRecord would expose that routine race as
 // an unavailable dispatch command instead of a cancellation result.
-func beginCancellation(root string, id string, env []string) (RunRecord, *ownedprocess.Group, bool, error) {
+func beginCancellation(root string, id string, env []string, runningOnly bool) (RunRecord, *ownedprocess.Group, bool, error) {
 	var record RunRecord
 	var ownedGroup *ownedprocess.Group
 	alreadyConfirmedCancelled := false
@@ -293,8 +303,8 @@ func beginCancellation(root string, id string, env []string) (RunRecord, *ownedp
 		}
 		record = current
 		if terminalDispatchState(current.State) {
-			if current.TerminationConfirmed {
-				if current.State == dispatchStateCancelled {
+			if current.TerminationConfirmed || runningOnly {
+				if current.State == dispatchStateCancelled && !runningOnly {
 					alreadyConfirmedCancelled = true
 					return nil
 				}

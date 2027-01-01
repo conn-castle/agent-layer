@@ -486,7 +486,7 @@ func TestTerminalStateUpdatesKeepCollectedUsage(t *testing.T) {
 			root := t.TempDir()
 			run, _ := newWaitTestRun(t, root)
 			if state == dispatchStateCancelled {
-				_, _, _, err := beginCancellation(root, run.Record.ID, nil)
+				_, _, _, err := beginCancellation(root, run.Record.ID, nil, false)
 				require.NoError(t, err)
 			}
 			run.Record.setUsage(summarizeUsage(&Usage{Model: "test-model", ProviderCostUSD: new(0.05)}))

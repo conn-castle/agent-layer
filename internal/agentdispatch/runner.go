@@ -756,6 +756,7 @@ func (e *providerExecution) setFailure(err error) {
 	if err == nil {
 		return
 	}
+	e.run.steering.close(true)
 	e.mu.Lock()
 	e.preExecutionRejection = false
 	if e.semanticErr == nil {
@@ -769,6 +770,9 @@ func (e *providerExecution) setFailure(err error) {
 func (e *providerExecution) consume(event providerEvent) error {
 	run := e.run
 	current, loadErr := loadRunRecord(e.root, run.Record.ID)
+	if event.Kind == eventComplete || event.Kind == eventContinuation {
+		run.steering.close(event.Kind == eventComplete)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.usage = latestUsage(e.usage, e.command.RunMode, event)
@@ -832,7 +836,7 @@ func (e *providerExecution) consume(event providerEvent) error {
 		if e.command.progressProvesDelivery(event.Activity) {
 			run.Record.PromptDelivery = promptDelivered
 		}
-		if event.Activity == "muse_waiting_for_background_answer" || event.Activity == "claude_waiting_for_background_tasks" {
+		if event.Activity == "muse_waiting_for_background_answer" || event.Activity == claudeWaitingForTasks {
 			e.pendingWorkflow = true
 		}
 		if event.Reason != "" {
@@ -928,7 +932,6 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	case command.usesRPC():
 		return runCodexIsolatedDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 	default:
-		var stream io.Reader = stdoutPipe
 		if command.Provider == AgentClaude {
 			// An isolated run cannot finish until this input closes.
 			defer func() { _ = e.pipes.acpWrite.Close() }()
@@ -936,10 +939,18 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 			if err != nil {
 				return err
 			}
-			stream = handoff
+			if err := e.readStructuredProviderEvents(handoff, handoff.consumeEvent); err != nil || !handoff.completionHeld {
+				return err
+			}
+			return e.consumeProviderEvent(providerEvent{Kind: eventComplete, ReceivedAt: time.Now().UTC()})
 		}
-		return readStructuredEventsWithSessionMCP(stream, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, e.consumeProviderEvent, e.consumeClaudeLineage, command.MuseBaseline)
+		return e.readStructuredProviderEvents(stdoutPipe, e.consumeProviderEvent)
 	}
+}
+
+func (e *providerExecution) readStructuredProviderEvents(stream io.Reader, consume func(providerEvent) error) error {
+	command := e.command
+	return readStructuredEventsWithSessionMCP(stream, e.stdout, command.Provider, command.SessionID, command.ClaudeLineage, command.ClaudeYOLO, command.SessionMCPServers, consume, e.consumeClaudeLineage, command.MuseBaseline)
 }
 
 // startReaders drains provider stdout and stderr, reporting each reader's

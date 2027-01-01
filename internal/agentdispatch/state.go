@@ -150,6 +150,7 @@ type RunRecord struct {
 
 type dispatchRun struct {
 	checkpoint string
+	steering   steerGate
 	Record     RunRecord
 	Dir        string
 }

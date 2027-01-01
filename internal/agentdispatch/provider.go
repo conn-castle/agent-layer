@@ -682,11 +682,10 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	if err != nil {
 		return providerCommand{}, err
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
-		if err != nil {
-			return providerCommand{}, err
-		}
+	scope, _ := resolveSessionSkillScope(project, workDir, overrides.Skills)
+	env, err = stageGrokHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	command.Args = args
 	command.Env = env
@@ -1017,6 +1016,11 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not return the caller-assigned session ID"})
 	}
 	answer, _ := value[jsonResultKey].(string)
+	if answer == "" && claude.NumTurns.Value == "0" {
+		// Resuming a session stopped during a background task reports that task
+		// in a result of its own before the prompt's turn.
+		return append(events, providerEvent{Kind: eventProgress, Activity: jsonResultKey})
+	}
 	if answer == "" {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not contain a final answer"})
 	}
@@ -1065,7 +1069,7 @@ func (t *claudeTaskTracker) reduce(record structuredRecord, events []providerEve
 	t.pendingTaskFailure = ""
 	t.completionPending = len(t.outstanding) > 0
 	if t.completionPending {
-		events[len(events)-1] = providerEvent{Kind: eventProgress, Activity: "claude_waiting_for_background_tasks"}
+		events[len(events)-1] = providerEvent{Kind: eventProgress, Activity: claudeWaitingForTasks}
 	}
 	return events
 }

@@ -802,11 +802,18 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 			return failWorkerBeforeExecution(root, runID, &preStartFailure{err: err})
 		}
 	}
+	run := &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}
+	if stop, err := run.listenForSteering(); err != nil {
+		// Steering then falls back to a continuation.
+		appendWorkerLog(run.Dir, "dispatch: cannot accept steering prompts: "+err.Error())
+	} else {
+		defer stop()
+	}
 	maxDepth := minPositive(request.MaxDepth, session.MaxDepth)
 	return executeDispatch(dispatchExecution{
 		Root: root, WorkDir: workDir, Project: project, Target: target,
 		Version: record.ProviderVersion, ALVersion: alVersion, Prompt: request.Prompt, Mode: request.Mode,
-		Run: &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}, Session: session,
+		Run: run, Session: session,
 		// launchDetachedWorker redirects this process's stderr to worker.log.
 		Stdout: io.Discard, Stderr: os.Stderr, Env: workerEnv, Depth: request.Depth, MaxDepth: maxDepth,
 		Model: request.Model, Effort: request.Effort, TargetPinned: request.TargetPinned, Skill: request.Skill,

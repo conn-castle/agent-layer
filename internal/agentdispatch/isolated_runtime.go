@@ -73,6 +73,7 @@ const (
 		"[managed_mcps]\nenabled = false\ngateway_tools_enabled = false\n" +
 		"[subagents]\nenabled = false\n" +
 		"[memory]\nenabled = false\n" +
+		"[ui]\nfollow_up_behavior = \"steer\"\n" +
 		"[telemetry]\ntrace_upload = false\notel_enabled = false\n" +
 		"[compat.claude]\n" + isolatedGrokCompatOff +
 		"[compat.codex]\n" + isolatedGrokCompatOff +

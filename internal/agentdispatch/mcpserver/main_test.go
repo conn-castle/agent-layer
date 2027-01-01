@@ -119,8 +119,8 @@ if [ "$1" = --version ]; then echo `+codexVersion+`; exit; fi
 if [ "$*" = "login status" ]; then exit; fi
 echo "$*" > "$AL_RUN_DIR/observed-args.txt"
 prompt=$(cat)
-case "$prompt" in *"follow up"*) exec sleep 60;; esac
 echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'
+case "$prompt" in *"follow up"*) echo '{"type":"turn.started"}'; exec sleep 60;; esac
 case "$prompt" in *refuse*) echo '{"type":"turn.failed","message":"provider refused"}'; exit;; esac
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
 echo '{"type":"turn.completed"}'

@@ -698,6 +698,7 @@ if [ "$prompt" = "fail-once" ]; then
   exit 1
 fi
 if [ "$prompt" = "hang-mcp" ]; then
+  printf '{"type":"turn.started"}\n'
   sleep 60
   exit 0
 fi
@@ -780,6 +781,13 @@ printf '{"type":"turn.completed"}\n'
 	runDispatch("continue", handle, "--prompt", "hang-mcp")
 	runDispatch("cancel", handle)
 	continueTurn("after-cancel", "completed")
+	hung := runDispatch("continue", handle, "--prompt", "hang-mcp")
+	for deadline := time.Now().Add(15 * time.Second); hung.PromptDelivery != "delivered" && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		hung = runDispatch("inspect", hung.InvocationID)
+	}
+	require.NotEqual(t, hung.InvocationID, runDispatch("steer", handle, "--prompt", "after-steer").InvocationID)
+	requireTurn(handle, "after-steer", "completed")
 
 	// Verify deterministic ordering (wf-a before wf-b) and identical specs across invocations.
 	perPrompt := map[string][]string{}
@@ -788,7 +796,7 @@ printf '{"type":"turn.completed"}\n'
 			perPrompt[prompt] = append(perPrompt[prompt], arg)
 		}
 	}
-	for _, prompt := range []string{"start", "continue-ok", "fail-once", "after-fail", "after-cancel"} {
+	for _, prompt := range []string{"start", "continue-ok", "fail-once", "after-fail", "after-cancel", "after-steer"} {
 		got := perPrompt[prompt]
 		if len(got) != 2 {
 			t.Fatalf("prompt %q received %d mcp_servers flags, want 2: %v", prompt, len(got), got)

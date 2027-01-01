@@ -4,7 +4,7 @@ description: >-
   Use a named external agent (e.g., Codex, Claude) or Agent Dispatch when a
   skill requires it. Use built-in subagents for generic or fresh-context work.
 compatibility: Requires the built-in `agent-layer` MCP server and a configured provider.
-allowed-tools: mcp__agent-layer__dispatch_options mcp__agent-layer__dispatch_start mcp__agent-layer__dispatch_wait mcp__agent-layer__dispatch_continue mcp__agent-layer__dispatch_fork mcp__agent-layer__dispatch_cancel mcp__agent-layer__dispatch_inspect mcp__agent-layer__dispatch_output
+allowed-tools: mcp__agent-layer__dispatch_options mcp__agent-layer__dispatch_start mcp__agent-layer__dispatch_wait mcp__agent-layer__dispatch_continue mcp__agent-layer__dispatch_fork mcp__agent-layer__dispatch_steer mcp__agent-layer__dispatch_cancel mcp__agent-layer__dispatch_inspect mcp__agent-layer__dispatch_output
 ---
 
 <!-- agent-layer-catalog-skill: dispatch-agent -->
@@ -54,6 +54,15 @@ again.
 Use `dispatch_start` when fresh context is required, not `dispatch_continue`.
 Do not continue while `termination_confirmed` is false for the active
 invocation.
+
+## Steering running work
+
+Use `dispatch_steer` to correct or redirect an invocation that is still
+running. Pass exactly one of `handle` or `invocation_id` and one prompt source,
+then wait on the returned `invocation_id`. With `delivery: "native"` the
+invocation is unchanged. With `delivery: "continuation"` it was stopped and a
+new one continues with the prompt, so state any unfinished work that still
+matters. If steering is refused, follow the error; do not start replacement work.
 
 ## Cancelling a conversation
 

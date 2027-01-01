@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -577,6 +580,167 @@ echo 'Not logged in' >&2; exit 1`
 	}
 }
 
+// Steer a live worker through the public boundary. Providers and states that
+// cannot take a prompt mid-turn stop and continue with it instead.
+func TestSteerThroughWorker(t *testing.T) {
+	const claude = stubClaudeSession + `
+result() { printf '{"type":"result","session_id":"%s","result":"%s","is_error":false,"num_turns":%s}\n' "$session" "$1" "$2"; }
+steered() { IFS= read -r line || exit 3; line=${line#*'"content":"'}; line=${line%%'"'*}; }
+case "$*" in *--resume*) result "" 0; result "$prompt" 1; exit ;; esac
+printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"tool_use","name":"Bash","id":"t"}]}}\n' "$session"
+`
+	const claudeTask = `printf '{"type":"system","subtype":"task_started","session_id":"%s","task_id":"b","tool_use_id":"t","task_type":"local_bash"}\n' "$session"
+result waiting 1; exec sleep 60`
+	const codex = `case "$*" in *resume*) ` + stubCodexOK + `; exit ;; esac
+echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'; echo '{"type":"turn.started"}'; exec sleep 60`
+	for _, tc := range []struct{ name, agent, body, ready, delivery, answer string }{
+		{"claude same turn", AgentClaude, claude + `steered; result "$line" 1; cat >/dev/null`, `"Activity":"assistant"`, SteerDeliveryNative, "correction"},
+		{"claude next turn", AgentClaude, claude + `steered; result superseded 1; result "$line" 1; cat >/dev/null`, `"Activity":"assistant"`, SteerDeliveryNative, "correction"},
+		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, SteerDeliveryContinuation, "correction"},
+		{"codex", AgentCodex, codex, "turn.started", SteerDeliveryContinuation, "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, bin, _ := claudeAuthFailureRepo(t)
+			writeDispatchProviderStub(t, bin, tc.agent, tc.body)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+			first := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: tc.agent, Prompt: "first", launchWorker: launch})
+			events := filepath.Join(filepathForRun(root, first.InvocationID), "provider.events")
+			require.Eventually(t, func() bool {
+				return fileContains(events, tc.ready) && mustLoadRun(t, root, first.InvocationID).PromptDelivery == promptDelivered
+			}, 15*time.Second, 10*time.Millisecond)
+
+			steered := mustDispatch[SteerResult](t, func(w io.Writer) error {
+				return Steer(SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", Stdout: w, launchWorker: launch}})
+			})
+			require.Equal(t, tc.delivery, steered.Delivery)
+			require.Equal(t, first.Handle, steered.Handle)
+			require.False(t, steered.TerminationConfirmed)
+			wantRuns := 1
+			if tc.delivery == SteerDeliveryNative {
+				require.Equal(t, first.InvocationID, steered.InvocationID)
+			} else {
+				wantRuns = 2
+				stopped := mustLoadRun(t, root, first.InvocationID)
+				require.Equal(t, dispatchStateCancelled, stopped.State)
+				require.True(t, stopped.TerminationConfirmed)
+				require.Equal(t, first.InvocationID, mustLoadRun(t, root, steered.InvocationID).PreviousRunID)
+				// Another request that was about to stop the same run starts nothing.
+				_, err := SteerOptions{ContinueOptions: ContinueOptions{Context: t.Context(), Root: root, WorkDir: root, Prompt: "raced"}}.stopAndContinue(first.InvocationID, nil)
+				require.ErrorContains(t, err, "already cancelled")
+			}
+			wait()
+			done := mustWait(t, WaitRequest{Root: root, InvocationID: steered.InvocationID})
+			require.Equal(t, dispatchStateCompleted, done.State)
+			assertFileContains(t, done.ResultPath, tc.answer)
+			runs, err := os.ReadDir(dispatchRunPath(root))
+			mustNoErr(t, err)
+			require.Len(t, runs, wantRuns)
+		})
+	}
+}
+
+// A refused steering request starts nothing, and stops the run only once a
+// continuation was possible.
+func TestSteerRefusals(t *testing.T) {
+	timeout := steerTerminationTimeout
+	steerTerminationTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { steerTerminationTimeout = timeout })
+	for _, tc := range []struct {
+		name, want, state string
+		code              int
+		change            func(*RunRecord)
+		listen            func(*steerGate) // non-nil serves the control socket
+	}{
+		{"completed", "already ended (completed)", dispatchStateCompleted, ExitUnavailable, func(r *RunRecord) { settleRecord(r, dispatchStateCompleted, recoveryResumeRequired) }, nil},
+		{"isolated Codex", "cannot be steered", dispatchStateRunning, ExitUnavailable, func(r *RunRecord) { r.Sandbox = SandboxIsolated }, nil},
+		{"prompt not confirmed", "retry shortly", dispatchStateRunning, ExitUnavailable, func(r *RunRecord) { r.PromptDelivery = statusUnknown }, nil},
+		{"session not confirmed", "retry shortly", dispatchStateRunning, ExitUnavailable, func(r *RunRecord) { r.ProviderSessionID = "" }, nil},
+		{"turn just ended", "finishing its turn", dispatchStateRunning, ExitUnavailable, nil, func(g *steerGate) { g.close(true) }},
+		{"provider input closed", "broken pipe", dispatchStateRunning, ExitTargetFailure, nil, func(g *steerGate) { g.open(func(string) error { return errors.New("broken pipe") }) }},
+		{"worker does not exit", "wait for its worker to exit", dispatchStateCancelled, ExitTargetFailure, nil, func(*steerGate) {}},
+		{"termination not confirmed", "termination is not confirmed", dispatchStateCancelled, ExitTargetFailure, func(r *RunRecord) { r.ProviderLaunchIntent = true }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			run, session := newWaitTestRun(t, root)
+			mustUpdateRun(t, root, run.Record.ID, func(r *RunRecord) {
+				r.State, r.PromptDelivery, r.ProviderSessionID = dispatchStateRunning, promptDelivered, runtimeSessionID
+				r.SupervisorPID, r.SupervisorStartIdentity = os.Getpid(), ownedprocess.StartIdentity(os.Getpid())
+				if tc.change != nil {
+					tc.change(r)
+				}
+			})
+			if tc.listen != nil {
+				stop, err := run.listenForSteering()
+				mustNoErr(t, err)
+				t.Cleanup(stop)
+				tc.listen(&run.steering)
+			}
+			_, err := SteerInvocation(SteerOptions{ContinueOptions: ContinueOptions{
+				Root: root, WorkDir: root, Handle: session.Name, Prompt: "correction", launchWorker: refuseWorkerLaunch(t, "a refused steer launched a worker"),
+			}})
+			require.ErrorContains(t, err, tc.want)
+			requireDispatchExitCode(t, err, tc.code)
+			require.Equal(t, tc.state, mustLoadRun(t, root, run.Record.ID).State)
+			runs, err := os.ReadDir(dispatchRunPath(root))
+			mustNoErr(t, err)
+			require.Len(t, runs, 1)
+		})
+	}
+}
+
+// Requests racing the end of the turn are either written before it or refused.
+func TestSteerRacesTurnEnd(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	run := newSkillTestRun(t, root, AgentClaude, dispatchModeFresh)
+	stop, err := run.listenForSteering()
+	mustNoErr(t, err)
+	dir, err := sessionRuntime.Dir(run.Dir)
+	mustNoErr(t, err)
+	info, err := os.Stat(filepath.Join(dir, steerSocketFile))
+	mustNoErr(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	written, started := 0, make(chan struct{})
+	run.steering.open(func(string) error {
+		if written++; written == 1 {
+			close(started)
+		}
+		return nil
+	})
+	var delivered atomic.Int64
+	var answered, ended sync.WaitGroup
+	for range 16 {
+		answered.Add(1)
+		ended.Go(func() {
+			worker, reply, err := requestSteer(t.Context(), run.Dir, "correction")
+			answered.Done()
+			if err != nil || (reply.Outcome != steerDelivered && reply.Outcome != steerFinishing) {
+				t.Errorf("steer reply = %+v, %v", reply, err)
+				return
+			}
+			defer func() { _ = worker.Close() }()
+			if reply.Outcome == steerDelivered {
+				delivered.Add(1)
+			}
+			// The connection ends only when the worker stops.
+			if _, err := worker.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Errorf("control connection ended with %v", err)
+			}
+		})
+	}
+	<-started
+	run.steering.close(true)
+	atEnd := written
+	answered.Wait()
+	stop()
+	ended.Wait()
+	require.Equal(t, atEnd, written)
+	require.Equal(t, int64(atEnd), delivered.Load())
+	require.NoDirExists(t, dir)
+}
+
 // Claude holds the prompt back until startup succeeds. A failure before that
 // must leave the same handle free to retry fresh.
 func TestClaudeStartupFailureWithholdsPrompt(t *testing.T) {
@@ -626,7 +790,7 @@ echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status
 			if tc.state == dispatchStateCancelled {
 				dir := filepathForRun(root, first.InvocationID)
 				waitForTestPath(t, filepath.Join(dir, "starting"))
-				_, _, _, err := beginCancellation(root, first.InvocationID, nil)
+				_, _, _, err := beginCancellation(root, first.InvocationID, nil, false)
 				mustNoErr(t, err)
 				writeTestFile(t, filepath.Join(dir, "cancelled"), "", 0o600)
 			}

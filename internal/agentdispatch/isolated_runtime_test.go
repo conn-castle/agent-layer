@@ -639,6 +639,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
+			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[ui]\nfollow_up_behavior = \"steer\"")
 			// The isolated Grok prompt index reads /workspace history from SessionDir and
 			// rejects a symlink planted there, even one that stays inside it.
 			sessions := filepath.Join(launch.SessionDir, "%2Fworkspace")

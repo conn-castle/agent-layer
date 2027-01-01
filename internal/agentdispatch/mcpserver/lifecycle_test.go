@@ -113,7 +113,7 @@ func TestMCPLifecycleRealTransport(t *testing.T) {
 			}
 			defer func() { _ = client.Close() }()
 			listed, err := client.ListTools(clientCtx, nil)
-			if err != nil || len(listed.Tools) != 8 {
+			if err != nil || len(listed.Tools) != 9 {
 				t.Fatalf("discovery: %v %v", listed, err)
 			}
 			result, err := client.CallTool(clientCtx, &mcp.CallToolParams{Name: ToolStart, Arguments: startInput{Agent: "private-provider-canary", Prompt: "private-prompt-canary"}})

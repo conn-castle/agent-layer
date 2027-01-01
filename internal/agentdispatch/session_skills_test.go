@@ -17,6 +17,8 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -230,7 +232,7 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	grokLocal := true
 	project.Config.Agents.Grok.LocalConfigDir = &grokLocal
 
-	// Omitted (nil) emits zero extra skill flags or overlays on any provider.
+	// Omitted (nil) emits zero extra skill flags or settings on any provider.
 	for _, agent := range []string{AgentCodex, AgentClaude, AgentMuse, AgentAntigravity, AgentGrok} {
 		cmd := buildSkillCmd(t, agent, project, root, []string{}, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, newSkillTestRun(t, root, agent, dispatchModeFresh))
 		joined := strings.Join(cmd.Args, " ")
@@ -241,9 +243,11 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 			t.Fatalf("antigravity omitted changed --gemini_dir: %v", cmd.Args)
 		}
 		if agent == AgentGrok {
-			if got, _ := clients.GetEnv(cmd.Env, grok.EnvHome); got != grokHome {
-				t.Fatalf("grok omitted GROK_HOME = %q, want %q", got, grokHome)
-			}
+			staged, _ := clients.GetEnv(cmd.Env, grok.EnvHome)
+			var got, want map[string]any
+			mustNoErr(t, toml.Unmarshal([]byte(readTestFile(t, filepath.Join(staged, "config.toml"))), &got))
+			mustNoErr(t, toml.Unmarshal([]byte(origGrokCfg+"[ui]\nfollow_up_behavior = \"steer\"\n"), &want))
+			require.Equal(t, want, got)
 		}
 	}
 

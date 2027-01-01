@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ const (
 	acpClientName             = "agent-layer"
 	acpClientVersion          = "1.0"
 	acpStopReasonEndTurn      = dispatchcontract.ACPStopReasonEndTurn
+	acpStopReasonCancelled    = "cancelled"
 	acpMethodInitialize       = "initialize"
 	acpMethodAuthenticate     = "authenticate"
 	acpRPCAuthRequired        = -32000
@@ -154,6 +156,9 @@ type acpClient struct {
 	sessionID        string
 	promptActive     bool
 	cancelled        bool
+	steering         *steerGate
+	prompts          []int64 // unanswered prompt requests, oldest first; guarded by steering
+	usage            *Usage  // total across answered prompts
 }
 
 type acpCachedToolEntry struct {
@@ -208,6 +213,7 @@ func runACPDispatch(
 		toolCalls:     make(map[string]*list.Element),
 		toolCallOrder: list.New(),
 		grokMCPReady:  make(map[string]acpGrokMCPStatus),
+		steering:      &run.steering,
 	}
 
 	defer func() {
@@ -516,12 +522,76 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 	}
 	c.promptActive = true
 	defer func() { c.promptActive = false }()
-	return c.call(acpMethodSessionPrompt, map[string]any{
-		jsonSessionIDCamelKey: sessionID,
-		jsonPromptKey: []map[string]any{
-			{"type": jsonTextKey, jsonTextKey: prompt},
-		},
-	}, acpPromptTimeout)
+	send := func(prompt string) error {
+		id, err := c.sendRequest(acpMethodSessionPrompt, map[string]any{
+			jsonSessionIDCamelKey: sessionID,
+			jsonPromptKey: []map[string]any{
+				{"type": jsonTextKey, jsonTextKey: prompt},
+			},
+		})
+		if err == nil {
+			c.prompts = append(c.prompts, id)
+		}
+		return err
+	}
+	if err := send(prompt); err != nil {
+		return nil, err
+	}
+	c.steering.open(send)
+	return c.awaitResponse("ACP", acpMethodSessionPrompt, 0, acpPromptTimeout, c.dispatchPromptFrame)
+}
+
+// dispatchPromptFrame ends the turn on the response that owns the final answer.
+// Each steering prompt is its own request:
+//   - Antigravity ends the running turn at once and answers in a new turn, so
+//     the newest request owns the answer.
+//   - Grok adds the prompt to the running turn and cancels its request, so the
+//     request left over owns the answer. That is the steering prompt itself if
+//     the turn ended first.
+func (c *acpClient) dispatchPromptFrame(msg acpJSONRPCMessage, _ int64) (bool, json.RawMessage, error) {
+	var id int64
+	if msg.Method == "" {
+		c.steering.mu.Lock()
+		if i := slices.IndexFunc(c.prompts, func(sent int64) bool { return matchRPCID(msg.ID, sent) }); i >= 0 {
+			id = c.prompts[i]
+		}
+		c.steering.mu.Unlock()
+	}
+	matched, raw, err := c.dispatchFrame(msg, id)
+	if !matched || err != nil {
+		return matched, raw, err
+	}
+	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return true, nil, fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
+	}
+	if c.answerPrompt(id) {
+		return true, raw, nil
+	}
+	if err := c.recordPromptUsage(resp); err != nil {
+		return true, nil, err
+	}
+	if c.provider == AgentGrok && resp.StopReason == acpStopReasonCancelled {
+		c.sawToolSinceText = true // Separate the text before and after the prompt.
+		return false, nil, nil
+	}
+	c.answer.Reset()
+	c.answerTruncated = false
+	return false, nil, nil
+}
+
+// answerPrompt reports whether the response to id ends the turn. If so, it stops
+// accepting steering prompts in the same step.
+func (c *acpClient) answerPrompt(id int64) bool {
+	c.steering.mu.Lock()
+	defer c.steering.mu.Unlock()
+	newest := c.prompts[len(c.prompts)-1] == id
+	c.prompts = slices.DeleteFunc(c.prompts, func(sent int64) bool { return sent == id })
+	if len(c.prompts) > 0 && (c.provider != AgentAntigravity || !newest) {
+		return false
+	}
+	c.steering.send, c.steering.finished = nil, true
+	return true
 }
 
 func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool, json.RawMessage, error) {
@@ -1164,26 +1234,35 @@ func appendRetainedTextLimit(builder *strings.Builder, chunk string, limit int) 
 	return truncated
 }
 
+// recordPromptUsage adds one answered prompt's usage to the turn's total.
+func (c *acpClient) recordPromptUsage(resp dispatchcontract.ACPPromptResult[json.RawMessage]) error {
+	// Antigravity reports usage on the result and Grok under _meta.
+	rawUsage := resp.Usage
+	if len(rawUsage) == 0 {
+		rawUsage = resp.Meta.Usage
+	}
+	if len(rawUsage) == 0 {
+		return nil
+	}
+	var reported pricing.ACPUsage
+	if err := json.Unmarshal(rawUsage, &reported); err != nil {
+		appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
+	} else if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
+		c.usage = addUsage(c.usage, usage)
+		return c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: c.usage})
+	}
+	return nil
+}
+
 func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}
-	// Antigravity reports usage on the result and Grok under _meta. Record it
-	// before validating the stop reason, because a failed turn still has usage.
-	rawUsage := resp.Usage
-	if len(rawUsage) == 0 {
-		rawUsage = resp.Meta.Usage
-	}
-	if len(rawUsage) > 0 {
-		var reported pricing.ACPUsage
-		if err := json.Unmarshal(rawUsage, &reported); err != nil {
-			appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
-		} else if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
-			if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
-				return err
-			}
-		}
+	// Record usage before validating the stop reason, because a failed turn
+	// still has usage.
+	if err := c.recordPromptUsage(resp); err != nil {
+		return err
 	}
 	if msg := strings.TrimSpace(c.executorErr.String()); msg != "" {
 		err := errors.New(msg)

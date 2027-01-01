@@ -23,7 +23,7 @@ func TestCancelledReservationCannotReopenSession(t *testing.T) {
 			}
 			if cleanup {
 				mustCancel(t, CancelRequest{Root: root, InvocationID: reservation.InvocationID})
-			} else if _, _, _, err := beginCancellation(root, reservation.InvocationID, nil); err != nil {
+			} else if _, _, _, err := beginCancellation(root, reservation.InvocationID, nil, false); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := claimReservedSession(runOptions{Root: root}, reservation.Handle, reservation.InvocationID, AgentCodex, 3, nil); err == nil {

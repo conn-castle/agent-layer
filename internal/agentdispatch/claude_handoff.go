@@ -16,6 +16,9 @@ const (
 	claudeMCPStatus      = "mcp_status"
 	claudeUserEventType  = "user"
 	claudeSuccessSubtype = "success"
+
+	claudeWaitingForTasks = "claude_waiting_for_background_tasks"
+	claudeWaitingForExit  = "claude_waiting_for_exit"
 )
 
 // claudeHandoff consumes startup replies before the stdout capture sees them.
@@ -33,6 +36,8 @@ type claudeHandoff struct {
 	partial   bool   // unread ends partway through a line
 	request   string // one request at a time, empty after handoff
 	awaiting  string
+	// completionHeld delays completion of a steered run until Claude exits.
+	completionHeld bool
 }
 
 func (e *providerExecution) startClaudeHandoff(prompt []byte) (*claudeHandoff, error) {
@@ -143,20 +148,44 @@ func (h *claudeHandoff) sendPrompt() error {
 	// Durably revoke non-delivery before writing any prompt bytes.
 	err := h.emit(providerEvent{Kind: eventHandoff})
 	if err == nil {
-		written, err = h.writeMessage(map[string]any{
-			jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: string(h.prompt)},
-		})
+		written, err = h.writeUser(string(h.prompt))
 		err = claudeInputError(err)
 	}
-	_ = h.stdin.Close()
 	if written == 0 {
+		_ = h.stdin.Close()
 		// This restores the proof even if saving the handoff failed or
 		// cancellation won the run revision.
 		h.execution.run.Record.PromptDelivery = promptNotDelivered
 		return err
 	}
 	h.request = ""
+	h.execution.run.steering.open(func(prompt string) error {
+		_, err := h.writeUser(prompt)
+		return err
+	})
 	return err
+}
+
+func (h *claudeHandoff) writeUser(prompt string) (int, error) {
+	return h.writeMessage(map[string]any{
+		jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: prompt},
+	})
+}
+
+// consumeEvent closes Claude's input at the first result, because Claude waits
+// for more messages while its input is open. A steering prompt that missed the
+// turn then runs as another one, so a steered run completes only at exit.
+func (h *claudeHandoff) consumeEvent(event providerEvent) error {
+	if event.Kind == eventComplete || event.Kind == eventFailure || event.Activity == claudeWaitingForTasks {
+		// A run waiting for background tasks can still be stopped and continued.
+		steered := h.execution.run.steering.close(event.Activity != claudeWaitingForTasks)
+		_ = h.stdin.Close()
+		if steered && event.Kind == eventComplete {
+			h.completionHeld = true
+			event.Kind, event.Activity = eventProgress, claudeWaitingForExit
+		}
+	}
+	return h.execution.consumeProviderEvent(event)
 }
 
 func (h *claudeHandoff) fail(reason string) error {
