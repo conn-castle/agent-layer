@@ -145,8 +145,8 @@ order = 10
 }
 
 func TestStudyTreatmentBundleRejectsLiteralMCPCredentials(t *testing.T) {
-	const stdio = "transport = 'stdio'\ncommand = 'mcp-tool'\n"
-	const http = "transport = 'http'\nurl = 'https://example.com/mcp'\n"
+	const stdio = "enabled = true\ntransport = 'stdio'\ncommand = 'mcp-tool'\n"
+	const http = "enabled = true\ntransport = 'http'\nurl = 'https://example.com/mcp'\n"
 	for name, server := range map[string]string{
 		"cookie header":           http + "headers.Cookie = 'session=literal'",
 		"credential header":       http + "headers.X-Credential = 'literal'",
@@ -155,17 +155,25 @@ func TestStudyTreatmentBundleRejectsLiteralMCPCredentials(t *testing.T) {
 		"unused stdio header":     stdio + "headers.Authorization = 'Bearer literal'",
 		"unused http environment": http + "env.API_TOKEN = 'literal'",
 		"unused http arguments":   http + "args = ['--api-key', 'literal']",
+		"unused header argument":  http + "args = ['--header', 'Authorization: Bearer literal']",
+		"inline header argument":  stdio + "args = ['--header=X-Api-Key: literal']",
+		"unused URL argument":     http + "args = ['https://example.com/mcp?api_key=literal']",
+		"URL userinfo argument":   stdio + "args = ['https://${USER}:literal@example.com/mcp']",
+		"unused stdio URL":        stdio + "url = 'https://example.com/mcp?api_key=literal'",
+		"unused stdio auth":       stdio + "auth = 'literal'",
+		"disabled server":         "enabled = false\ntransport = 'stdio'\ncommand = 'mcp-tool'\nenv.OAUTH_TOKEN_URL = 'https://example.com?token=literal'",
+		"endpoint key":            http + "env.ENDPOINT_API_KEY = 'literal'",
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, "config.toml")
-			body := studyTreatmentConfig + "\n[[mcp.servers]]\nid = 'service'\nenabled = true\n" + server
+			body := studyTreatmentConfig + "\n[[mcp.servers]]\nid = 'service'\n" + server
 			mustWriteFile(t, path, []byte(body), 0o600)
 			_, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
 				studyExperiment: studyExperiment{Config: "config.toml"},
 				inputs:          studyExperimentInputs{Config: path},
 			})
-			require.ErrorContains(t, err, "literal credential-bearing")
+			require.ErrorContains(t, err, "use ${NAME}")
 		})
 	}
 }
@@ -193,6 +201,7 @@ func TestStudyMCPContractRejectsLiteralProviderNativeCredentials(t *testing.T) {
 		body string
 	}{
 		{"api key", "\n[agents.codex.agent_specific.provider]\napi-key = \"literal\"\n"},
+		{"endpoint API key", "\n[agents.codex.agent_specific.provider]\nendpoint_api_key = \"literal\"\n"},
 		{"authorization header", "\n[agents.codex.agent_specific.provider.headers]\nAuthorization = \"Bearer literal\"\n"},
 		{"endpoint query", "\n[agents.codex.agent_specific.provider]\nendpoint = \"https://provider.example/mcp?access_token=literal\"\n"},
 		{"disabled agent", "\n[agents.claude.agent_specific.provider]\napi_key = \"literal\"\n"},
@@ -835,8 +844,25 @@ id = "stdio-service"
 enabled = true
 transport = "stdio"
 command = "mcp-tool"
+auth = "oauth"
 headers.Cookie = "${AL_COOKIE}"
 env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
+
+[[mcp.servers]]
+id = "http-service"
+enabled = true
+transport = "http"
+auth = "oauth"
+url = "https://example.com/mcp"
+args = ["--header", "Authorization: Bearer ${AL_UNUSED}", "https://example.com?api_key=${AL_UNUSED}"]
+
+[[mcp.servers]]
+id = "disabled"
+enabled = false
+transport = "stdio"
+command = "mcp-tool"
+env.OAUTH_TOKEN_URL = "https://idp.example/oauth/token"
+env.AUTHORIZATION_ENDPOINT = "${AL_IDP}/authorize"
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- configPath is the test-owned fixture path.
 	model, effort := mustParseModel(t, "luna:low")

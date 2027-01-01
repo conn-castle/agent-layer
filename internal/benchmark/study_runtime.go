@@ -81,22 +81,39 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	return contract, slices.Sorted(maps.Keys(credentials)), nil
 }
 
-// A study stages the source TOML, including disabled servers and unused
-// transport fields that ParseConfig clears. Scan it before normalization.
+// Scan the decoded fields as written. The staged TOML includes disabled
+// servers and unused transport fields that ParseConfig clears.
 func rejectLiteralStudyConfigSecrets(configBytes []byte, source string) error {
 	cfg, err := config.ParseConfigLenient(configBytes, source)
 	if err != nil {
 		return err
 	}
-	if err := walkStudyConfigValue(reflect.ValueOf(*cfg), "", false); err != nil {
-		return err
-	}
-	for _, server := range cfg.MCP.Servers {
-		if err := rejectLiteralMCPSecrets(server); err != nil {
-			return fmt.Errorf("mcp server %q: %w", server.ID, err)
+	for i := range cfg.MCP.Servers {
+		server := &cfg.MCP.Servers[i]
+		// This enum selects the authentication flow and carries no credential.
+		if server.Auth == config.MCPAuthOAuth {
+			server.Auth = ""
+		}
+		for j, arg := range server.Args {
+			if err := rejectLiteralMCPArgument(fmt.Sprintf("mcp.servers[%d].args[%d]", i, j), arg); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	return walkStudyConfigValue(reflect.ValueOf(*cfg), "", false)
+}
+
+// MCP launchers can take a URL or a header as a positional or --option=value
+// argument. Keep argument contents out of diagnostics.
+func rejectLiteralMCPArgument(path, arg string) error {
+	arg = strings.TrimSpace(arg)
+	if flag, value, ok := strings.Cut(arg, "="); ok && strings.HasPrefix(flag, "-") && !strings.ContainsAny(flag, ": ") {
+		arg = strings.TrimSpace(value)
+	}
+	if name, value, ok := strings.Cut(arg, ":"); ok && secretBearingName(name) {
+		return rejectLiteralCredential(path, strings.TrimSpace(name), value)
+	}
+	return rejectLiteralStudyURL(path, arg)
 }
 
 // walkStudyConfigValue retains credential context while descending raw
@@ -179,27 +196,33 @@ func rejectLiteralStudyConfigString(path, value string, credentialContext bool) 
 		return rejectLiteralStudyConfigString(path, inlineValue, true)
 	}
 	field := path[strings.LastIndex(path, ".")+1:]
-	urlBearing := studyURLName(field)
-	if urlBearing {
-		if key, found := envref.LiteralSecretQueryKey(value); found {
-			return fmt.Errorf("%s contains literal credential-bearing URL query %q; use ${NAME}", path, key)
-		}
-		if parsed, err := url.Parse(strings.TrimSpace(value)); err == nil && parsed.User != nil {
-			if username := parsed.User.Username(); username != "" && !envref.IsEntirelyPlaceholders(username) {
-				return fmt.Errorf("%s contains a literal URL username; use ${NAME}", path)
-			}
-			if password, found := parsed.User.Password(); found && !envref.IsEntirelyPlaceholders(password) {
-				return fmt.Errorf("%s contains a literal URL password; use ${NAME}", path)
-			}
-		}
-		// OAuth token_endpoint, authorization_endpoint, and ordinary service
-		// URLs are names, not secret values. Their query/userinfo checks above
-		// are the only credential rule that applies to URL-bearing fields.
-		return nil
+	if studyURLName(field) {
+		return rejectLiteralStudyURL(path, value)
 	}
 	if !credentialContext && !secretBearingName(field) {
 		return nil
 	}
+	return rejectLiteralCredential(path, field, value)
+}
+
+func rejectLiteralStudyURL(path, value string) error {
+	if key, found := envref.LiteralSecretQueryKey(value); found {
+		return fmt.Errorf("%s contains literal credential-bearing URL query %q; use ${NAME}", path, key)
+	}
+	// A placeholder in the authority can make url.Parse reject the whole URL.
+	literal := envref.Pattern.ReplaceAllString(strings.TrimSpace(value), "")
+	if parsed, err := url.Parse(literal); err == nil && parsed.User != nil {
+		if parsed.User.Username() != "" {
+			return fmt.Errorf("%s contains a literal URL username; use ${NAME}", path)
+		}
+		if password, found := parsed.User.Password(); found && password != "" {
+			return fmt.Errorf("%s contains a literal URL password; use ${NAME}", path)
+		}
+	}
+	return nil
+}
+
+func rejectLiteralCredential(path, field, value string) error {
 	residual := strings.TrimSpace(envref.Pattern.ReplaceAllString(value, ""))
 	if residual == "" || (strings.EqualFold(field, "authorization") && strings.EqualFold(residual, "Bearer")) {
 		return nil
@@ -249,24 +272,6 @@ func mapValues(values map[string]string) []string {
 	return result
 }
 
-func rejectLiteralMCPSecrets(server config.MCPServer) error {
-	if key, found := envref.LiteralSecretQueryKey(server.URL); found {
-		return fmt.Errorf("literal credential-bearing URL query %q is forbidden; use ${NAME}", key)
-	}
-	for key, value := range server.Headers {
-		residual := strings.TrimSpace(envref.Pattern.ReplaceAllString(value, ""))
-		if secretBearingName(key) && residual != "" && !strings.EqualFold(residual, "Bearer") {
-			return fmt.Errorf("literal credential-bearing header %q is forbidden; use ${NAME}", key)
-		}
-	}
-	for key, value := range server.Env {
-		if secretBearingName(key) && !envref.IsEntirelyPlaceholders(strings.TrimSpace(value)) {
-			return fmt.Errorf("literal credential-bearing environment %q is forbidden; use ${NAME}", key)
-		}
-	}
-	return nil
-}
-
 func secretBearingName(name string) bool {
 	segments := credentialNameSegments(name)
 	if len(segments) == 0 {
@@ -293,10 +298,14 @@ func secretBearingName(name string) bool {
 }
 
 func studyURLName(name string) bool {
-	for _, segment := range credentialNameSegments(name) {
+	segments := credentialNameSegments(name)
+	for i, segment := range segments {
 		switch segment {
 		case "url", "uri", "endpoint":
-			return true
+			// A token_endpoint names a URL, but an endpoint_api_key names a secret.
+			if i == len(segments)-1 || !secretBearingName(name) {
+				return true
+			}
 		}
 	}
 	return false
