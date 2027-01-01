@@ -73,7 +73,7 @@ func TestProviderCommandArgv(t *testing.T) {
 				}
 				if agent == AgentCodex {
 					require.Equal(t, map[string]any{
-						"model": "argv-model", "config": map[string]string{"model_reasoning_effort": "argv-effort"},
+						"model": "argv-model", "config": map[string]any{"model_reasoning_effort": "argv-effort"},
 						"approvalPolicy": "never", "sandbox": "danger-full-access",
 					}, command.CodexThread)
 				}

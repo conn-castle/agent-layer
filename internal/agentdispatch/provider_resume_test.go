@@ -82,6 +82,17 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 		Root: root, Prompt: "reviewed", Env: append(env, "AL_TEST_REVIEWER=auto_review"), LookPath: mockLookPath(binDir),
 	}, name))
 	assertFileContains(t, logPath, `"method":"turn/start","params":{"input"`)
+
+	// Permissions pinned after the first turn replace the saved ones.
+	replaceDispatchConfigText(t, root, "\n[agents.vscode]", `
+[agents.codex.agent_specific]
+approval_policy = "on-request"
+approvals_reviewer = "user"
+sandbox_mode = "read-only"
+
+[agents.vscode]`)
+	mustNoErr(t, executeContinueDispatch(dispatchExecRequest{Root: root, Prompt: "pinned", Env: env, LookPath: mockLookPath(binDir)}, name))
+	assertFileContains(t, logPath, `"method":"thread/resume","params":{"config":{"approval_policy":"on-request","approvals_reviewer":"user","sandbox_mode":"read-only"},`)
 }
 
 func TestClaudeResumeKeepsFreshTargetAfterConfigurationChanges(t *testing.T) {

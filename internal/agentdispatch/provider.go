@@ -543,8 +543,19 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		thread[modelParameter] = command.Model
 	}
 	command.Effort = resolveSetting(effort, project.Config.Agents.Codex.ReasoningEffort, !targetPinned && !pinned(config.CodexReasoningEffortKey))
+	settings := make(map[string]any)
 	if command.Effort != "" {
-		thread["config"] = map[string]string{config.CodexReasoningEffortKey: command.Effort}
+		settings[config.CodexReasoningEffortKey] = command.Effort
+	}
+	// Codex otherwise ignores these pins in an untrusted project, and a resumed
+	// thread keeps its saved permissions.
+	for _, key := range []string{config.CodexApprovalPolicyKey, config.CodexSandboxModeKey, "approvals_reviewer"} {
+		if pinned(key) {
+			settings[key] = project.Config.Agents.Codex.AgentSpecific[key]
+		}
+	}
+	if len(settings) > 0 {
+		thread["config"] = settings
 	}
 	sandbox := config.CodexSandboxDangerFullAccess
 	if project.Config.Approvals.Mode == config.ApprovalModeYOLO {
