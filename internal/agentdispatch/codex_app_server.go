@@ -75,7 +75,10 @@ func runCodexDispatch(
 		}
 		return err
 	}
-	return drainACPFrames(stdin, frames, readerDone, codexProtocol)
+	if err := drainACPFrames(stdin, frames, readerDone, codexProtocol); err != nil {
+		return err
+	}
+	return client.readErr // settleSteers may have received it before the drain.
 }
 
 // reduceOversizedCodexItem streams an item notification that is too long to
@@ -429,7 +432,9 @@ func (c *codexClient) settleSteers() {
 	if settled() {
 		return
 	}
-	// A prompt left unanswered is reported as unknown by endSteering.
+	// The turn is already complete, so no error changes its result here.
+	// endSteering reports an unanswered prompt as unknown, and runCodexDispatch
+	// returns a reader error.
 	_, _ = c.awaitResponse(codexProtocol, "turn/steer", 0, providerShutdownGrace, func(msg acpJSONRPCMessage, _ int64) (bool, json.RawMessage, error) {
 		if msg.Method == "" {
 			c.answerSteer(msg)

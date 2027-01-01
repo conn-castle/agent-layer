@@ -153,6 +153,7 @@ type acpClient struct {
 	stdin            io.WriteCloser
 	writeMu          sync.Mutex
 	frames           <-chan acpIncomingFrame
+	readErr          error // the reader reports an error once, then closes frames
 	nextID           int64
 	model            string
 	provider         string
@@ -539,6 +540,7 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 				return nil, fmt.Errorf("%s %w while awaiting %s response", protocol, errRPCStdoutClosed, method)
 			}
 			if frame.err != nil {
+				c.readErr = frame.err
 				return nil, frame.err
 			}
 			if matched, result, err := dispatch(frame.msg, id); matched || err != nil {

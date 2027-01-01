@@ -864,15 +864,17 @@ func TestCodexSteerOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name, response string
 		want           steerOutcome
+		wantErr        string
 	}{
-		{"accepted", `reply '"result":{"turnId":"turn-1"}'`, steerDelivered},
-		{"another turn", `reply '"result":{"turnId":"turn-2"}'`, steerUnknown},
-		{"no turn", `reply '"result":null'`, steerUnknown},
-		{"invalid prompt", refuse("-32602"), steerUnavailable},
-		{"no active turn", refuse("-32600"), steerFinishing},
-		{"internal error", refuse("-32603"), steerUnknown},
-		{"never answered", ":", steerUnknown},
-		{"cancelled first", ":", steerCancelled},
+		{"accepted", `reply '"result":{"turnId":"turn-1"}'`, steerDelivered, ""},
+		{"another turn", `reply '"result":{"turnId":"turn-2"}'`, steerUnknown, ""},
+		{"no turn", `reply '"result":null'`, steerUnknown, ""},
+		{"invalid prompt", refuse("-32602"), steerUnavailable, ""},
+		{"no active turn", refuse("-32600"), steerFinishing, ""},
+		{"internal error", refuse("-32603"), steerUnknown, ""},
+		{"never answered", ":", steerUnknown, ""},
+		{"never answered, then unreadable output", `answer final; finish; echo '{broken'`, steerUnknown, "decode ACP JSON-RPC frame"},
+		{"cancelled first", ":", steerCancelled, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -902,6 +904,10 @@ echo "$line" > "$SENT"; ` + tc.response + `; answer final; finish`
 			if tc.want == steerCancelled {
 				require.Error(t, got.err)
 				require.NoFileExists(t, log)
+				return
+			}
+			if tc.wantErr != "" {
+				require.ErrorContains(t, got.err, tc.wantErr)
 				return
 			}
 			mustNoErr(t, got.err)
