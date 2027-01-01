@@ -1366,6 +1366,16 @@ esac
 		require.Equal(t, tc.delivery, run.Record.promptDelivery(), "%v", err)
 	}
 
+	t.Run("bridge setup fails", func(t *testing.T) {
+		run, cmd := prepare(t, start("never sent"), dispatchModeFresh, runtimeSessionID)
+		cmd.Isolated.Handshake.ProviderPath = "relative"
+		_, err := executeProvider(cmd, []byte("never sent"), run, root, nil, func(string) error { return nil })
+		require.ErrorContains(t, err, "isolated container bridge setup failed")
+		require.ErrorIs(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run, Env: env}, err), err)
+		require.True(t, run.Record.TerminationConfirmed)
+		require.Equal(t, promptNotDelivered, run.Record.promptDelivery())
+	})
+
 	t.Run("Muse prompt file leaves stdin empty", func(t *testing.T) {
 		run, err := newDispatchRun(root, AgentMuse, "1.5.1", dispatchModeFresh)
 		mustNoErr(t, err)

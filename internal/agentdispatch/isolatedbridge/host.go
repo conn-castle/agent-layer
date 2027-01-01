@@ -153,19 +153,23 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 		}
 	})
 
-	if err := host.performHandshake(cfg.Handshake); err != nil {
-		closeOutput()
-		cancel()
-		host.wg.Wait()
-		return nil, err
+	var providerStream *yamux.Stream
+	control, err := session.OpenStream()
+	if err == nil {
+		// Open this before the handshake, which lets the provider start. One
+		// that exits at once can end the session before a later open returns.
+		providerStream, err = session.OpenStream()
 	}
-
-	providerStream, err := session.OpenStream()
+	if err != nil {
+		err = fmt.Errorf("open isolated container streams: %w", err)
+	} else {
+		err = host.performHandshake(control, cfg.Handshake)
+	}
 	if err != nil {
 		closeOutput()
 		cancel()
 		host.wg.Wait()
-		return nil, fmt.Errorf("open isolated provider stream: %w", err)
+		return nil, err
 	}
 
 	host.wg.Go(func() {
@@ -198,11 +202,7 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 	return host, nil
 }
 
-func (h *Host) performHandshake(handshake Handshake) error {
-	control, err := h.session.OpenStream()
-	if err != nil {
-		return fmt.Errorf("open isolated control stream: %w", err)
-	}
+func (h *Host) performHandshake(control *yamux.Stream, handshake Handshake) error {
 	_ = control.SetDeadline(time.Now().Add(handshakeTimeout))
 	if err := json.NewEncoder(control).Encode(handshake); err != nil {
 		_ = control.Close()

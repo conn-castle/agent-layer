@@ -574,14 +574,14 @@ func executeProviderWithTermination(
 			wrapExitError(ExitTargetFailure, "verify dispatch provider process-group ownership", err),
 			"verify dispatch provider process-group ownership and prove group death")
 	}
+	// The stdout reader updates run.Record, so read it before that starts.
+	containers := isolatedRunContainers(command.Env, run.Record)
 	// Install cancellation before starting the handshake.
 	muxCtx, cancelMux := context.WithCancel(context.Background())
 	defer cancelMux()
 	if command.Isolated != nil {
 		termination.onBeforeStop = cancelMux
-		termination.onStop = func() error {
-			return isolatedRunContainers(command.Env, run.Record).Remove()
-		}
+		termination.onStop = containers.Remove
 	}
 	caughtSignal, stopForwarder := installProviderSignalForwarder(termination.request)
 	defer stopForwarder()
@@ -643,7 +643,7 @@ func executeProviderWithTermination(
 		e.setFailure(err)
 	}
 	if command.Isolated != nil {
-		if rmErr := isolatedRunContainers(command.Env, run.Record).Remove(); rmErr != nil {
+		if rmErr := containers.Remove(); rmErr != nil {
 			terminationErr = errors.Join(terminationErr, rmErr)
 		}
 	}
