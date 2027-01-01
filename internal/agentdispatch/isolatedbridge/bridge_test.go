@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -61,6 +62,51 @@ func TestInputFailureRequestsStopWithoutExposingCause(t *testing.T) {
 	require.True(t, stopped)
 	require.EqualError(t, err, "isolated provider input transfer failed after 0 bytes")
 	<-done
+}
+
+func TestCloseDuringFailedPromptWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bridgeIn, hostOut := io.Pipe()
+		hostIn, bridgeOut := io.Pipe()
+		transport := newIsolatedMuxTransport(&Stdio{hostIn, hostOut})
+		require.NoError(t, bridgeIn.Close())
+		go func() {
+			_, _ = io.WriteString(bridgeOut, "provider error")
+			_ = bridgeOut.Close()
+		}()
+		go func() { _, _ = io.WriteString(transport, "late prompt") }()
+		synctest.Wait() // The write failed, but the receive loop is behind.
+		go func() { _ = transport.Close() }()
+		synctest.Wait()
+		got, err := io.ReadAll(transport)
+		require.NoError(t, err)
+		require.Equal(t, "provider error", string(got))
+	})
+}
+
+func TestHostDrainsAfterFailedWindowUpdate(t *testing.T) {
+	client, done := serve(t, t.TempDir())
+	// Hold EOF open after the bridge exits so the window update hits a
+	// broken pipe before yamux notices the disconnect on its read side.
+	hostIn, relay := io.Pipe()
+	defer func() { _ = relay.Close() }()
+	go func() { _, _ = io.Copy(relay, client) }()
+	output, stdout := io.Pipe()
+	want := strings.Repeat("x", 128<<10) + "final\n"
+	host, err := StartHost(t.Context(), &Stdio{hostIn, client}, HostConfig{
+		Handshake: Handshake{ProviderPath: "/bin/cat"},
+		Stdin:     io.NopCloser(strings.NewReader(want)), Stdout: stdout,
+		OutputError: func(err error) { t.Error(err) },
+	})
+	require.NoError(t, err)
+	require.Zero(t, <-done)
+	got, err := io.ReadAll(output)
+	require.NoError(t, err)
+	drained, err := host.Finish()
+	require.NoError(t, err)
+	require.True(t, drained)
+	require.Equal(t, len(want), len(got))
+	require.Equal(t, want, string(got))
 }
 
 func TestServeStopsProviderGroup(t *testing.T) {
