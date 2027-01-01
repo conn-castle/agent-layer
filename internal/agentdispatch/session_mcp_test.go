@@ -468,6 +468,10 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 			require.NotContains(t, failure.Error(), "server-secret")
 			require.Equal(t, tc.failRollback, strings.Contains(record.TerminalReason, "definition was not removed"))
 			require.Equal(t, tc.failMapping, strings.Contains(failure.Error(), "release dispatch conversation"))
+
+			cont := testContinueOpts(root, after.Name, "Follow-up", refuseWorkerLaunch(t, "unpersisted start continued"))
+			requireDispatchExitCode(t, Continue(cont), ExitContinuationAcceptanceUnknown)
+			requireDispatchExitCode(t, Reserve(ReserveOptions{Root: root, ContinueHandle: &after.Name}), ExitContinuationAcceptanceUnknown)
 		})
 	}
 }

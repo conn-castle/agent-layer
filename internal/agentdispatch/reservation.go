@@ -426,6 +426,23 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 	if capability := isolatedCapabilities(current.Agent).Continue; current.Sandbox == SandboxIsolated && !capability.Supported {
 		return targetMeta{}, exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q cannot be continued: %s", session.Name, capability.Reason))
 	}
+	// Every start since v1.6.0 saves OriginWorkspaceRoot atomically with its
+	// sandbox, skill, depth, and MCP limits. A mapping with no provider session
+	// and no other start-only settings (MaxDepth alone is excluded because
+	// `reserve --continue` can write it onto a bare mapping) never saved its
+	// start settings. A durable mapping with no origin whose earlier run
+	// recorded a different sandbox/isolated home was retried before this fix
+	// after losing its isolated start settings (host-only limits are not
+	// recorded on RunRecord, so pre-upgrade host retries remain indistinguishable
+	// from legitimate pre-v1.6.0 durable mappings).
+	if session.OriginWorkspaceRoot == "" {
+		if session.ProviderSessionID == "" && session.SessionMCPID == "" && session.Model == "" && session.ReasoningEffort == "" && !session.TargetPinned {
+			return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its start in invocation %s ended before the conversation settings were recorded; inspect that invocation and start a new conversation", session.Name, current.ID))
+		}
+		if lostIsolatedStartSettings(root, session, current) {
+			return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("dispatch conversation %q cannot be continued: its start in invocation %s did not persist its isolated sandbox settings; inspect that invocation and start a new conversation", session.Name, current.ID))
+		}
+	}
 	id := current.confirmedSessionID(root)
 	if id != session.ProviderSessionID || (id == "" && !current.freshRetryAllowed()) {
 		return targetMeta{}, exitError(ExitContinuationAcceptanceUnknown, fmt.Sprintf("cannot continue dispatch conversation %q: no provider session ID was confirmed for resume and a fresh retry could duplicate work; inspect the previous run before explicitly starting a new conversation", session.Name))
@@ -440,6 +457,24 @@ func checkContinuationEligible(root string, session Session, current RunRecord) 
 		return targetMeta{}, exitError(ExitConfig, fmt.Sprintf("dispatch conversation %q has unsupported provider %q", session.Name, session.Agent))
 	}
 	return target, nil
+}
+
+func lostIsolatedStartSettings(root string, session Session, current RunRecord) bool {
+	seen := map[string]bool{current.ID: true}
+	for r := current; ; {
+		if r.Sandbox != session.Sandbox || r.IsolatedHomeID != session.IsolatedHomeID {
+			return true
+		}
+		if r.PreviousRunID == "" || seen[r.PreviousRunID] {
+			return false
+		}
+		seen[r.PreviousRunID] = true
+		prev, err := loadRunRecord(root, r.PreviousRunID)
+		if err != nil {
+			return false
+		}
+		r = prev
+	}
 }
 
 // A missing reservation record can be cleared. Malformed IDs and unreadable

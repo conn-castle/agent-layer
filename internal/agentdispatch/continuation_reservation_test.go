@@ -64,6 +64,7 @@ func failedConversationForTest(t *testing.T, root, agent, recovery string, exitC
 	run.Record.TerminalExitCode = exitCode
 	mustNoErr(t, writeRunRecord(run.Dir, &run.Record))
 	session.State = sessionStatePending
+	session.OriginWorkspaceRoot = root
 	if providerSessionID != "" {
 		session.State = sessionStateDurable
 	}
@@ -1086,6 +1087,7 @@ func TestContinuationRepairsProvisionalSessionAfterTerminalWrite(t *testing.T) {
 			session, err := reserveSession(root, run, testDispatchSessionRetention)
 			mustNoErr(t, err)
 			session.State = sessionStateDurable
+			session.OriginWorkspaceRoot = root
 			session.ProviderSessionID = "provisional-id"
 			mustNoErr(t, persistSession(root, session))
 			now := time.Now().UTC()

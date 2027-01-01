@@ -105,6 +105,7 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 			root := writeDispatchRepo(t, dispatchRepoConfig{})
 			run, session := newWaitTestRun(t, root)
 			session.ProviderSessionID = ""
+			session.OriginWorkspaceRoot = root
 			session.State = sessionStatePending
 			mustNoErr(t, persistSession(root, session))
 			run.Record.State = dispatchStateFailed
