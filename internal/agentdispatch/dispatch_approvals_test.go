@@ -438,6 +438,11 @@ func TestClaudeSafetyCheckDenials(t *testing.T) {
 			t.Errorf("got events %q, failure %q, error %v, want %q with %q", got, failure, err, wantEvents, wantFailure)
 		}
 	}
+	notification := strings.Replace(result(a), `"result":"done"`, `"result":"","origin":{"kind":"task-notification"},"num_turns":0`, 1)
+	check(t, true, notification, "failure", blocked)
+	check(t, true, first+strings.Replace(notification, `"result":""`, `"result":"ci passed"`, 1)+result(""), "a complete", "")
+	check(t, true, first+strings.Replace(notification, runtimeSessionID, "other", 1), "a failure", "session ID")
+	check(t, true, first+strings.Replace(notification, `"num_turns":0`, `"num_turns":1`, 1), "a failure", "final answer")
 	check(t, true, success, "a b complete", "")
 	check(t, false, success, "failure", blocked)
 	check(t, false, first+result(""), "failure", blocked)
