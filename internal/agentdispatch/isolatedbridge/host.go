@@ -55,43 +55,38 @@ func readMuxHeaderLine(r io.Reader, maxBytes int) ([]byte, error) {
 // pipe. A helper that keeps stdout open must not hold the error indefinitely.
 type isolatedMuxTransport struct {
 	io.ReadWriteCloser
+	readsEnded  chan struct{}
+	endReads    func()
 	writeFailed atomic.Bool
-	drainDone   chan struct{}
-	endDrain    func()
 }
 
 func newIsolatedMuxTransport(transport io.ReadWriteCloser) *isolatedMuxTransport {
 	ended := make(chan struct{})
-	return &isolatedMuxTransport{
-		ReadWriteCloser: transport,
-		drainDone:       ended,
-		endDrain:        sync.OnceFunc(func() { close(ended) }),
-	}
+	return &isolatedMuxTransport{ReadWriteCloser: transport, readsEnded: ended, endReads: sync.OnceFunc(func() { close(ended) })}
 }
 
 func (t *isolatedMuxTransport) Read(p []byte) (int, error) {
 	n, err := t.ReadWriteCloser.Read(p)
 	if err != nil {
-		t.endDrain()
+		t.endReads()
 	}
 	return n, err
 }
 
 func (t *isolatedMuxTransport) Write(p []byte) (int, error) {
 	n, err := t.ReadWriteCloser.Write(p)
-	if err == nil {
-		return n, nil
-	}
-	t.writeFailed.Store(true)
-	select {
-	case <-t.drainDone:
-	case <-time.After(drainGrace):
-		t.endDrain()
-	}
-	// A read can write a window update. Only ErrSessionShutdown tells
-	// yamux to keep returning buffered data if that update fails.
-	if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
-		return n, yamux.ErrSessionShutdown
+	if err != nil {
+		t.writeFailed.Store(true)
+		select {
+		case <-t.readsEnded:
+		case <-time.After(drainGrace):
+			t.endReads()
+		}
+		// A read can write a window update. Only ErrSessionShutdown tells
+		// yamux to keep returning buffered data if that update fails.
+		if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, os.ErrClosed) {
+			err = yamux.ErrSessionShutdown
+		}
 	}
 	return n, err
 }
@@ -100,9 +95,9 @@ func (t *isolatedMuxTransport) Close() error {
 	// Cancellation can race a failed prompt write. Share its deadline
 	// before closing the pipe under the receive loop.
 	if t.writeFailed.Load() {
-		<-t.drainDone
+		<-t.readsEnded
 	}
-	defer t.endDrain()
+	defer t.endReads()
 	return t.ReadWriteCloser.Close()
 }
 
@@ -199,8 +194,7 @@ func StartHost(ctx context.Context, transport io.ReadWriteCloser, cfg HostConfig
 		}
 		// Transport errors may include the failed write's contents.
 		host.inputErr = fmt.Errorf("isolated provider input transfer failed after %d bytes", n)
-		// The transport reports a broken pipe as session shutdown. Other
-		// copy failures, including a local stdin read error, require a stop.
+		// The transport reports a broken pipe as session shutdown.
 		disconnected := errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrSessionShutdown)
 		if !disconnected && cfg.RequestStop != nil {
 			cfg.RequestStop()
