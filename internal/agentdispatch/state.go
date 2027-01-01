@@ -29,6 +29,7 @@ import (
 const (
 	dispatchStateDir = "dispatch"
 	dispatchRunFile  = "dispatch.json"
+	dispatchRunLock  = ".record.lock"
 )
 
 const (
@@ -224,6 +225,9 @@ func createDispatchRun(root string, agent string, version string, mode string, s
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, wrapExitError(ExitConfig, "create isolated dispatch run directory", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, dispatchRunLock), nil, 0o600); err != nil {
+		return nil, wrapExitError(ExitConfig, "create dispatch run lock", err)
 	}
 	now := time.Now().UTC()
 	record := RunRecord{
@@ -860,6 +864,21 @@ func pruneDispatchEvidence(root string, now time.Time, retention time.Duration) 
 }
 
 func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns ...string) error {
+	// Only one pass removes expired state at a time. Another pass removes the
+	// same state, so skip this one instead of waiting. Take this lock before any
+	// session or run lock.
+	dir := dispatchStatePath(root)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return wrapExitError(ExitConfig, "create dispatch state directory", err)
+	}
+	path := filepath.Join(dir, ".prune.lock")
+	_, err := flockAndRun(path, unix.LOCK_EX|unix.LOCK_NB, "open dispatch prune lock", "lock dispatch prune", func() error {
+		return pruneDispatchEvidenceLocked(root, now, retention, preserveSession, preserveRuns)
+	})
+	return err
+}
+
+func pruneDispatchEvidenceLocked(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns []string) error {
 	if err := pruneExpiredSessions(root, now, retention, preserveSession); err != nil {
 		return err
 	}
@@ -1081,7 +1100,13 @@ func flockAndRun(path string, how int, openMsg, lockMsg string, fn func() error)
 	if err != nil {
 		return false, wrapExitError(ExitConfig, openMsg, err)
 	}
+	return flockFileAndRun(file, how, lockMsg, fn)
+}
+
+// flockFileAndRun runs fn while holding file's lock, then closes file.
+func flockFileAndRun(file *os.File, how int, lockMsg string, fn func() error) (bool, error) {
 	defer func() { _ = file.Close() }()
+	var err error
 	for {
 		err = unix.Flock(int(file.Fd()), how) //nolint:gosec // supported Unix file descriptor.
 		if errors.Is(err, unix.EINTR) {
@@ -1152,11 +1177,18 @@ func tryWithRunLock(dir string, fn func() error) (bool, error) {
 	return withRunLockMode(dir, unix.LOCK_EX|unix.LOCK_NB, fn)
 }
 
+// withRunLockMode opens the lock file that run creation made, and never creates
+// one: a command that resolved a run before retention removed it must not add
+// files to the directory being removed. A missing lock file means a missing run.
 func withRunLockMode(dir string, how int, fn func() error) (bool, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, err
+	file, err := os.OpenFile(filepath.Join(dir, dispatchRunLock), os.O_RDWR, 0) // #nosec G304 -- dir is an Agent Layer-owned run directory.
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, notFoundExitError(fmt.Sprintf("dispatch run %q was not found", filepath.Base(dir)), errDispatchRunNotFound)
 	}
-	return flockAndRun(filepath.Join(dir, ".record.lock"), how, "open dispatch run lock", "lock dispatch run record", fn)
+	if err != nil {
+		return false, wrapExitError(ExitConfig, "open dispatch run lock", err)
+	}
+	return flockFileAndRun(file, how, "lock dispatch run record", fn)
 }
 
 // updateRunEvidence applies a monotonic evidence mutation under the run lock.

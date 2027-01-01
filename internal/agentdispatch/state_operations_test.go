@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -307,7 +309,6 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 		}
 	}
 
-	// Every pass lists the same expired mappings before the others remove them.
 	errs := make([]error, 8)
 	var wg sync.WaitGroup
 	for i := range errs {
@@ -604,9 +605,39 @@ func TestConfiguredRetentionPrunesConfirmedTerminalEvidenceEarlierThanThirtyDays
 	expired := makeRecord(dispatchStateCompleted, old, true)
 	unconfirmed := makeRecord(dispatchStateCompleted, old, false)
 	insideWindow := makeRecord(dispatchStateCompleted, recent, true)
-	if err := pruneDispatchEvidence(root, now, retention); err != nil {
-		t.Fatal(err)
+
+	// A pass prunes mappings before runs, so the missing mapping shows that the
+	// first pass is active. The held run lock keeps it active.
+	mapping := Session{Name: "tiny-round-capacitor", Agent: AgentCodex, State: sessionStateDurable, CreatedAt: old, LastUsedAt: old}
+	mustNoErr(t, persistSession(root, mapping))
+	first, second := make(chan error, 1), make(chan error, 1)
+	mustNoErr(t, withRunLock(expired.Dir, func() error {
+		go func() { first <- pruneDispatchEvidence(root, now, retention) }()
+		require.Eventually(t, func() bool {
+			_, err := loadSession(root, mapping.Name)
+			return errors.Is(err, errDispatchSessionNotFound)
+		}, 10*time.Second, time.Millisecond)
+		go func() { second <- pruneDispatchEvidence(root, now, retention) }()
+		select {
+		case err := <-second:
+			return err
+		case <-time.After(10 * time.Second):
+			return errors.New("second pass did not skip the active pass")
+		}
+	}))
+	mustNoErr(t, <-first)
+
+	// A command that resolved the run earlier must not bring back the directory
+	// or, while removal is still emptying it, add a file.
+	lockLate := func() {
+		_, err := retireExpiredReservation(root, expired.Record.ID, now)
+		require.ErrorIs(t, err, errDispatchRunNotFound)
+		require.NoError(t, removeSessionMCPRuntimeDir(expired.Dir))
 	}
+	lockLate()
+	mustNoErr(t, os.Mkdir(expired.Dir, 0o700))
+	lockLate()
+	mustNoErr(t, os.Remove(expired.Dir))
 	if _, err := os.Stat(expired.Dir); !os.IsNotExist(err) {
 		t.Fatalf("confirmed terminal evidence older than the configured window remains: %v", err)
 	}
