@@ -591,7 +591,7 @@ printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"too
 `
 	const claudeTask = `printf '{"type":"system","subtype":"task_started","session_id":"%s","task_id":"b","tool_use_id":"t","task_type":"local_bash"}\n' "$session"
 result waiting 1; exec sleep 60`
-	const codex = `case "$*" in *resume*) ` + stubCodexOK + `; exit ;; esac
+	const codex = `case "$*" in *resume*) ` + stubCodexOK + `; exit ;; *exec*) ;; *) exit ;; esac
 echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'; echo '{"type":"turn.started"}'; exec sleep 60`
 	for _, tc := range []struct{ name, agent, body, ready, delivery, answer string }{
 		{"claude same turn", AgentClaude, claude + `steered; result "$line" 1; cat >/dev/null`, `"Activity":"assistant"`, SteerDeliveryNative, "correction"},
@@ -659,10 +659,14 @@ func TestSteerRefusals(t *testing.T) {
 		{"prompt partly written", "may or may not have been delivered", dispatchStateRunning, ExitUnavailable, nil, func(_ string, run *dispatchRun) {
 			run.steering.open(func(string) (int, <-chan steerReply, error) { return 1, nil, errors.New("broken pipe") })
 		}},
-		{"cancelled during delivery", "may or may not have been delivered", dispatchStateCancelled, ExitUnavailable, nil, func(root string, run *dispatchRun) {
+		{"cancelled after delivery", "was cancelled after it took the steering prompt", dispatchStateCancelled, ExitUnavailable, nil, func(root string, run *dispatchRun) {
 			run.steering.open(func(string) (int, <-chan steerReply, error) {
-				_, err := CancelInvocation(CancelRequest{Root: root, InvocationID: filepath.Base(run.Dir)})
-				return 1, nil, err
+				answer := make(chan steerReply, 1)
+				go func() {
+					_, _ = CancelInvocation(CancelRequest{Root: root, InvocationID: filepath.Base(run.Dir)})
+					answer <- steerReply{Outcome: steerDelivered}
+				}()
+				return 1, answer, nil
 			})
 		}},
 		{"termination not confirmed", "termination is not confirmed", dispatchStateCancelled, ExitTargetFailure, func(r *RunRecord) { r.ProviderLaunchIntent = true }, nil},
@@ -784,13 +788,12 @@ func TestSteerRacesTurnEnd(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 
 	written, started := 0, make(chan struct{})
-	send := func(string) (int, <-chan steerReply, error) {
+	run.steering.open(func(string) (int, <-chan steerReply, error) {
 		if written++; written == 1 {
 			close(started)
 		}
 		return 1, nil, nil
-	}
-	run.steering.open(send)
+	})
 	var delivered atomic.Int64
 	var answered sync.WaitGroup
 	for range 16 {
@@ -808,16 +811,53 @@ func TestSteerRacesTurnEnd(t *testing.T) {
 	run.steering.close(true)
 	atEnd := written
 	answered.Wait()
-	// A cancellation that is already recorded wins over an open turn.
-	mustUpdateRun(t, root, run.Record.ID, func(r *RunRecord) { settleRecord(r, dispatchStateCancelled, recoveryResumeRequired) })
-	run.steering.open(send)
-	reply, err := requestSteer(t.Context(), run.Dir, "correction")
-	mustNoErr(t, err)
-	require.Equal(t, steerCancelled, reply.Outcome)
 	stop()
 	require.Equal(t, atEnd, written)
 	require.Equal(t, int64(atEnd), delivered.Load())
 	require.NoDirExists(t, dir)
+}
+
+// Requests racing a cancellation are either written before it is recorded or
+// refused, including those queued behind another write.
+func TestSteerRacesCancellation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	run, _ := newWaitTestRun(t, root)
+	mustUpdateRun(t, root, run.Record.ID, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
+	written, cancelled := 0, make(chan error, 1)
+	run.steering.open(func(string) (int, <-chan steerReply, error) {
+		if written++; written == 1 {
+			recorded := make(chan struct{})
+			go func() {
+				_, err := CancelInvocation(CancelRequest{Root: root, InvocationID: run.Record.ID})
+				close(recorded)
+				cancelled <- err
+			}()
+			select {
+			case <-recorded: // The write is not ordered against cancellation.
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if mustLoadRun(t, root, run.Record.ID).State == dispatchStateCancelled {
+			t.Error("prompt written after the cancellation")
+		}
+		return 1, nil, nil
+	})
+	var delivered atomic.Int64
+	var answered sync.WaitGroup
+	for range 8 {
+		answered.Go(func() {
+			if reply := run.steer(root, "correction"); reply.Outcome == steerDelivered {
+				delivered.Add(1)
+			} else if reply.Outcome != steerCancelled {
+				t.Errorf("steer reply = %+v", reply)
+			}
+		})
+	}
+	answered.Wait()
+	mustNoErr(t, <-cancelled)
+	require.Equal(t, int64(written), delivered.Load())
+	require.Equal(t, steerCancelled, run.steer(root, "late").Outcome)
 }
 
 // Claude holds the prompt back until startup succeeds. A failure before that

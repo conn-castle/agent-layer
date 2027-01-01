@@ -279,7 +279,8 @@ type acpFakeServer struct {
 	prompt       func(id json.RawMessage)
 
 	t                    *testing.T
-	methods              []string // every request received, in order
+	methods              []string        // every request received, in order
+	params               json.RawMessage // of the last request
 	requests             *json.Decoder
 	stdout, clientStdout *os.File
 }
@@ -329,7 +330,7 @@ func (s *acpFakeServer) serve() {
 		if err := s.requests.Decode(&msg); err != nil {
 			return
 		}
-		s.methods = append(s.methods, msg.Method)
+		s.methods, s.params = append(s.methods, msg.Method), msg.Params
 		switch msg.Method {
 		case acpMethodInitialize:
 			result := map[string]any{"protocolVersion": 1}
@@ -503,8 +504,9 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 	t.Parallel()
 	type exchange struct {
 		*acpFakeServer
-		original, steered json.RawMessage
-		reply             chan steerReply
+		prompts []json.RawMessage // the original, then each correction
+		queued  string            // Grok's ID for the first correction
+		reply   chan steerReply
 	}
 	end := func(s exchange, id json.RawMessage, reason string) {
 		s.respond(id, map[string]any{"stopReason": reason, "usage": map[string]any{"outputTokens": 10}})
@@ -513,66 +515,99 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 		s.send(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "busy"}})
 	}
 	final := func(s exchange) { s.chunk("fin"); s.chunk("al") }
+	queue := func(s exchange) {
+		s.send(map[string]any{"method": acpGrokQueueMethod, "params": map[string]any{"entries": []any{map[string]any{"id": s.queued}}}})
+	}
+	// A delivery is reported while its turn still runs.
+	replied := func(s exchange) { s.reply <- <-s.reply }
 	for _, tc := range []struct {
 		name, agent, draft, answer, wantErr string
-		outcome                             steerOutcome
+		outcomes                            []steerOutcome // one per identical correction
 		tokens                              int
 		respond                             func(s exchange)
 	}{
-		{"antigravity supersedes the original", AgentAntigravity, "draft", "final", "", steerDelivered, 20, func(s exchange) {
-			end(s, s.original, "end_turn")
+		{"antigravity supersedes the original", AgentAntigravity, "draft", "final", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
+			end(s, s.prompts[0], "end_turn")
 			final(s)
-			end(s, s.steered, "end_turn")
+			end(s, s.prompts[1], "end_turn")
 		}},
-		{"grok queues the prompt during a tool", AgentGrok, "draft", "draft\n\nfinal", "", steerDelivered, 20, func(s exchange) {
-			s.send(map[string]any{"method": acpGrokQueueMethod, "params": map[string]any{"entries": []any{map[string]any{"text": "correction"}}}})
-			s.reply <- <-s.reply // Delivery does not wait for the tool.
-			end(s, s.steered, "cancelled")
+		{"grok queues the prompt during a tool", AgentGrok, "draft", "draft\n\nfinal", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
+			queue(s)
+			replied(s)
+			end(s, s.prompts[1], "cancelled")
 			final(s)
-			end(s, s.original, "end_turn")
+			end(s, s.prompts[0], "end_turn")
 		}},
-		{"grok absorbs the prompt before any text", AgentGrok, "", "final", "", steerDelivered, 20, func(s exchange) {
-			end(s, s.steered, "cancelled")
+		{"grok absorbs the prompt before any text", AgentGrok, "", "final", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
+			end(s, s.prompts[1], "cancelled")
 			final(s)
-			end(s, s.original, "end_turn")
+			end(s, s.prompts[0], "end_turn")
 		}},
-		{"grok turn ends before the prompt", AgentGrok, "draft", "final", "", steerDelivered, 20, func(s exchange) {
-			end(s, s.original, "end_turn")
+		{"grok turn ends before the prompt", AgentGrok, "draft", "final", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
+			end(s, s.prompts[0], "end_turn")
 			final(s)
-			end(s, s.steered, "end_turn")
+			replied(s)
+			end(s, s.prompts[1], "end_turn")
 		}},
-		{"rejected prompt", AgentAntigravity, "draft", "draft\n\nfinal", "", steerUnavailable, 10, func(s exchange) {
-			reject(s, s.steered)
+		{"antigravity rejects the second correction", AgentAntigravity, "draft", "final", "", []steerOutcome{steerDelivered, steerUnavailable}, 20, func(s exchange) {
+			end(s, s.prompts[0], "end_turn")
+			reject(s, s.prompts[2])
 			final(s)
-			end(s, s.original, "end_turn")
+			end(s, s.prompts[1], "end_turn")
 		}},
-		{"turn fails before accepting the prompt", AgentGrok, "draft", "", "busy", steerUnknown, 0, func(s exchange) { reject(s, s.original) }},
+		{"grok rejects the second correction", AgentGrok, "draft", "draft\n\nfinal", "", []steerOutcome{steerDelivered, steerUnavailable}, 20, func(s exchange) {
+			queue(s)
+			reject(s, s.prompts[2])
+			end(s, s.prompts[1], "cancelled")
+			final(s)
+			end(s, s.prompts[0], "end_turn")
+		}},
+		{"rejected prompt", AgentAntigravity, "draft", "draft\n\nfinal", "", []steerOutcome{steerUnavailable}, 10, func(s exchange) {
+			reject(s, s.prompts[1])
+			final(s)
+			end(s, s.prompts[0], "end_turn")
+		}},
+		{"turn fails before accepting the prompt", AgentGrok, "draft", "", "busy", []steerOutcome{steerUnknown}, 0, func(s exchange) { reject(s, s.prompts[0]) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			run := newSkillTestRun(t, root, tc.agent, dispatchModeFresh)
-			server := exchange{acpFakeServer: &acpFakeServer{}, reply: make(chan steerReply, 1)}
+			server := exchange{acpFakeServer: &acpFakeServer{}, reply: make(chan steerReply, len(tc.outcomes))}
 			server.prompt = func(id json.RawMessage) {
-				if server.original == nil {
-					server.original = id
+				server.prompts = append(server.prompts, id)
+				switch len(server.prompts) {
+				case 1:
 					server.chunk(tc.draft)
 					server.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t"})
-					go func() {
-						got := run.steering.steer("correction\n")
-						for ; got == (steerReply{Outcome: steerUnavailable}); got = run.steering.steer("correction\n") {
-							time.Sleep(time.Millisecond) // The prompt write has not returned yet.
-						}
-						server.reply <- got
-					}()
-					return
+					for range tc.outcomes {
+						go func() {
+							got := run.steer(root, "correction")
+							for ; got == (steerReply{Outcome: steerUnavailable}); got = run.steer(root, "correction") {
+								time.Sleep(time.Millisecond) // The prompt write has not returned yet.
+							}
+							server.reply <- got
+						}()
+					}
+				case 2:
+					var params struct {
+						Meta struct{ PromptID string } `json:"_meta"`
+					}
+					mustNoErr(t, json.Unmarshal(server.params, &params))
+					server.queued = params.Meta.PromptID
 				}
-				server.steered = id
-				tc.respond(server)
+				if len(server.prompts) == 1+len(tc.outcomes) {
+					tc.respond(server)
+				}
 			}
 			events, err := server.dispatch(t, root, run, providerCommand{Provider: tc.agent, ACP: &acpLaunchConfig{}})
-			require.Equal(t, tc.outcome, (<-server.reply).Outcome)
-			require.Equal(t, steerFinishing, run.steering.steer("late").Outcome)
+			var outcomes []steerOutcome
+			for range tc.outcomes {
+				outcomes = append(outcomes, (<-server.reply).Outcome)
+			}
+			require.ElementsMatch(t, tc.outcomes, outcomes)
+			require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
+			require.False(t, fileContains(filepath.Join(run.Dir, workerLogFile), "busy"), "the log holds the provider's raw message")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return

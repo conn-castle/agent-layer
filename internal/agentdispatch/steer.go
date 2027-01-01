@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"golang.org/x/sys/unix"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -105,21 +106,7 @@ func (g *steerGate) close(finished bool) bool {
 	return g.sent
 }
 
-func (g *steerGate) steer(prompt string) steerReply {
-	reply, answer := g.write(prompt)
-	if answer == nil {
-		return reply
-	}
-	timer := time.NewTimer(steerAnswerTimeout)
-	defer timer.Stop()
-	select {
-	case reply = <-answer:
-		return reply
-	case <-timer.C:
-		return steerReply{Outcome: steerUnknown, Error: fmt.Sprintf("the provider did not answer within %s", steerAnswerTimeout)}
-	}
-}
-
+// write returns the outcome, or a channel for the provider's answer.
 func (g *steerGate) write(prompt string) (steerReply, <-chan steerReply) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -141,25 +128,45 @@ func (g *steerGate) write(prompt string) (steerReply, <-chan steerReply) {
 	return steerReply{Outcome: steerDelivered}, answer
 }
 
-// steer gives the live turn another prompt. It reports a delivery only if the
-// provider has the prompt before any cancellation is recorded.
+// steer gives the live turn another prompt, unless a cancellation is recorded
+// first, and waits for a provider that accepts or rejects prompts.
 func (run *dispatchRun) steer(root, prompt string) steerReply {
-	id := filepath.Base(run.Dir)
-	if current, err := loadRunRecord(root, id); err != nil {
+	var reply steerReply
+	var answer <-chan steerReply
+	err := withSteerLock(run.Dir, func() error {
+		current, err := loadRunRecord(root, filepath.Base(run.Dir))
+		if err != nil {
+			return err
+		}
+		if current.State == dispatchStateCancelled {
+			reply.Outcome = steerCancelled
+			return nil
+		}
+		reply, answer = run.steering.write(prompt)
+		return nil
+	})
+	if err != nil {
 		return steerReply{Outcome: steerUnavailable, Error: err.Error()}
-	} else if current.State == dispatchStateCancelled {
-		return steerReply{Outcome: steerCancelled}
 	}
-	reply := run.steering.steer(prompt)
-	if reply.Outcome != steerDelivered {
+	if answer == nil {
 		return reply
 	}
-	if current, err := loadRunRecord(root, id); err != nil {
-		return steerReply{Outcome: steerUnknown, Error: err.Error()}
-	} else if current.State == dispatchStateCancelled {
-		return steerReply{Outcome: steerUnknown, Error: "the invocation was cancelled at the same time"}
+	timer := time.NewTimer(steerAnswerTimeout)
+	defer timer.Stop()
+	select {
+	case reply = <-answer:
+		return reply
+	case <-timer.C:
+		return steerReply{Outcome: steerUnknown, Error: fmt.Sprintf("the provider did not answer within %s", steerAnswerTimeout)}
 	}
-	return reply
+}
+
+// withSteerLock orders steering writes against recorded cancellation, so that no
+// prompt is written after it. This is not the run lock because a provider can
+// need its output recorded before it reads the rest of a long prompt.
+func withSteerLock(dir string, fn func() error) error {
+	_, err := flockAndRun(filepath.Join(dir, ".steer.lock"), unix.LOCK_EX, "open dispatch steering lock", "lock dispatch steering", fn)
+	return err
 }
 
 // listenForSteering serves the worker's private control socket until stop.
@@ -287,6 +294,9 @@ func (opts SteerOptions) steer(publish func(SteerResult) error) error {
 		record, err = loadRunRecord(opts.Root, record.ID)
 		if err != nil {
 			return err
+		}
+		if record.State == dispatchStateCancelled {
+			return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s was cancelled after it took the steering prompt; inspect the invocation before retrying", record.ID))
 		}
 		return publish(SteerResult{Result: publicResult(opts.Root, record), Delivery: SteerDeliveryNative})
 	case steerUnavailable:

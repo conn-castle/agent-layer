@@ -184,7 +184,12 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, record.ID, request.Env, request.runningOnly)
+	var ownedGroup *ownedprocess.Group
+	var alreadyConfirmedCancelled bool
+	err = withSteerLock(filepathForRun(request.Root, record.ID), func() (err error) {
+		record, ownedGroup, alreadyConfirmedCancelled, err = beginCancellation(request.Root, record.ID, request.Env, request.runningOnly)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -919,7 +919,7 @@ Steering fails, without changing the run, when:
 
 - the invocation has already ended, or is a reservation that has not started;
 - its turn has just finished: wait for the result, then use `continue`;
-- it was cancelled before it took the prompt;
+- it was cancelled, even if that happened just after it took the prompt;
 - it needs a continuation but has not yet confirmed its prompt and session, which
   is normal in the first seconds. Stopping it then could lose its original
   prompt, so retry shortly;
@@ -941,6 +941,8 @@ MCP returns the same code in `structuredContent.exit_code`.
 
 The worker accepts steering on a Unix socket that only its user can open, in the
 run's private runtime directory. The socket is removed when the worker exits.
+No prompt is written after a cancellation is recorded, so `cancel` waits up to 30
+seconds for a prompt that is still being written.
 
 Do not steer runs inside a [benchmark](BENCHMARK.md) attempt. Its billing check
 expects one successful provider result per run, so a natively steered run can

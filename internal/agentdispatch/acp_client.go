@@ -134,7 +134,7 @@ func (w *acpForkCapture) Write(p []byte) (int, error) {
 // answer receives whether the provider took it.
 type acpPrompt struct {
 	id       int64
-	text     string
+	promptID string // names the prompt in Grok's queue
 	answered bool
 	answer   chan steerReply
 }
@@ -176,6 +176,7 @@ type acpClient struct {
 	cancelled        bool
 	steering         *steerGate
 	prompts          []*acpPrompt // without a response, oldest first; guarded by steering
+	turnHandedOver   bool         // a prompt's turn ended and nothing from the next one has arrived
 	usage            *Usage       // total across answered prompts
 }
 
@@ -542,16 +543,24 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 	c.promptActive = true
 	defer func() { c.promptActive = false }()
 	send := func(prompt string) (int, <-chan steerReply, error) {
-		id, written, err := c.sendRequest(acpMethodSessionPrompt, map[string]any{
+		params := map[string]any{
 			jsonSessionIDCamelKey: sessionID,
 			jsonPromptKey: []map[string]any{
 				{"type": jsonTextKey, jsonTextKey: prompt},
 			},
-		})
-		if err != nil {
+		}
+		sent := &acpPrompt{answer: make(chan steerReply, 1)}
+		var written int
+		var err error
+		if c.provider == AgentGrok {
+			if sent.promptID, err = dispatchcontract.NewUUID(); err != nil {
+				return 0, nil, err
+			}
+			params["_meta"] = map[string]any{"promptId": sent.promptID}
+		}
+		if sent.id, written, err = c.sendRequest(acpMethodSessionPrompt, params); err != nil {
 			return written, nil, err
 		}
-		sent := &acpPrompt{id: id, text: strings.TrimSpace(prompt), answer: make(chan steerReply, 1)}
 		c.prompts = append(c.prompts, sent)
 		return written, sent.answer, nil
 	}
@@ -601,6 +610,7 @@ func (c *acpClient) dispatchPromptFrame(msg acpJSONRPCMessage, _ int64) (bool, j
 	if c.answerPrompt(id) {
 		return true, raw, nil
 	}
+	c.turnHandedOver = true
 	if err := c.recordPromptUsage(resp); err != nil {
 		return true, nil, err
 	}
@@ -622,8 +632,14 @@ func (c *acpClient) rejectPrompt(id int64, cause error) bool {
 	if i <= 0 || c.prompts[i].answered {
 		return false
 	}
-	appendWorkerLog(c.runDir, "dispatch: "+c.provider+" rejected a steering prompt: "+cause.Error())
-	c.prompts[i].report(steerReply{Outcome: steerUnavailable, Error: cause.Error()})
+	// The provider's message can hold secrets. Its redacted output keeps it.
+	reason := c.provider + " rejected a steering prompt"
+	var rpcErr *acpRPCError
+	if errors.As(cause, &rpcErr) {
+		reason += fmt.Sprintf(" with RPC error %d", rpcErr.Code)
+	}
+	appendWorkerLog(c.runDir, "dispatch: "+reason)
+	c.prompts[i].report(steerReply{Outcome: steerUnavailable, Error: reason})
 	c.prompts = slices.Delete(c.prompts, i, i+1)
 	return true
 }
@@ -633,19 +649,33 @@ func (c *acpClient) rejectPrompt(id int64, cause error) bool {
 func (c *acpClient) answerPrompt(id int64) bool {
 	c.steering.mu.Lock()
 	defer c.steering.mu.Unlock()
-	for _, sent := range c.prompts {
-		// Antigravity ends a turn early only because it took a newer prompt.
-		if sent.id == id || c.provider == AgentAntigravity {
-			sent.report(steerReply{Outcome: steerDelivered})
-		}
+	i := slices.IndexFunc(c.prompts, func(sent *acpPrompt) bool { return sent.id == id })
+	c.prompts[i].report(steerReply{Outcome: steerDelivered})
+	newest := i == len(c.prompts)-1
+	if !newest && c.provider == AgentAntigravity {
+		// Antigravity ends a turn early only because it took the next prompt.
+		c.prompts[i+1].report(steerReply{Outcome: steerDelivered})
 	}
-	newest := c.prompts[len(c.prompts)-1].id == id
-	c.prompts = slices.DeleteFunc(c.prompts, func(sent *acpPrompt) bool { return sent.id == id })
+	c.prompts = slices.Delete(c.prompts, i, i+1)
 	if len(c.prompts) > 0 && (c.provider != AgentAntigravity || !newest) {
 		return false
 	}
 	c.steering.send, c.steering.finished = nil, true
 	return true
+}
+
+// confirmTurn reports that the oldest prompt was taken, because its turn is
+// active after an earlier one ended.
+func (c *acpClient) confirmTurn() {
+	if !c.turnHandedOver {
+		return
+	}
+	c.turnHandedOver = false
+	c.steering.mu.Lock()
+	defer c.steering.mu.Unlock()
+	if len(c.prompts) > 0 {
+		c.prompts[0].report(steerReply{Outcome: steerDelivered})
+	}
 }
 
 func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool, json.RawMessage, error) {
@@ -1087,10 +1117,10 @@ func (c *acpClient) handleNotification(msg acpJSONRPCMessage) error {
 		}
 		return c.checkGrokMCPStatusError()
 	case acpGrokQueueMethod:
-		// Grok lists a prompt here at once. Its response can wait for a tool.
+		// Grok lists every prompt here at once. Its response can wait for a tool.
 		var queue struct {
 			Entries []struct {
-				Text string `json:"text"`
+				ID string `json:"id"`
 			} `json:"entries"`
 		}
 		if err := json.Unmarshal(msg.Params, &queue); err != nil {
@@ -1100,7 +1130,7 @@ func (c *acpClient) handleNotification(msg acpJSONRPCMessage) error {
 		defer c.steering.mu.Unlock()
 		for _, entry := range queue.Entries {
 			for _, sent := range c.prompts {
-				if sent.text == strings.TrimSpace(entry.Text) {
+				if sent.promptID == entry.ID {
 					sent.report(steerReply{Outcome: steerDelivered})
 				}
 			}
@@ -1153,6 +1183,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 	}
 	switch envelope.Update.SessionUpdate {
 	case "agent_message_chunk":
+		c.confirmTurn()
 		var content struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -1192,8 +1223,10 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		}
 		return nil
 	case "agent_thought_chunk":
+		c.confirmTurn()
 		return c.emit(providerEvent{Kind: eventProgress, Activity: thoughtActivity, checkpoint: checkpoint})
 	case "tool_call", "tool_call_update":
+		c.confirmTurn()
 		if id := envelope.Update.ToolCallID; id != "" {
 			switch strings.ToLower(strings.TrimSpace(envelope.Update.Status)) {
 			case "completed", "failed", "cancelled", "canceled":
