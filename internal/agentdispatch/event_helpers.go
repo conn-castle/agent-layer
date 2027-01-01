@@ -30,13 +30,13 @@ func textFromDelta(delta map[string]any) (string, bool) {
 	return text, ok
 }
 
-func firstString(values map[string]any, keys ...string) (string, bool) {
+func firstString(values map[string]any, keys ...string) string {
 	for _, key := range keys {
 		if value, ok := values[key].(string); ok {
-			return value, true
+			return value
 		}
 	}
-	return "", false
+	return ""
 }
 
 func mapValue(values map[string]any, key string) (map[string]any, bool) {

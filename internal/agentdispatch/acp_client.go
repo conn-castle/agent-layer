@@ -92,7 +92,7 @@ func (e *acpRPCError) Error() string {
 		return ""
 	}
 	if e.Code != 0 {
-		return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message)
+		return fmt.Sprintf("RPC error %d: %s", e.Code, e.Message)
 	}
 	return e.Message
 }
@@ -110,6 +110,8 @@ func acpRPCErrorIsAuthRequired(rpcErr *acpRPCError) bool {
 type acpConfigError struct{ *ExitError }
 
 func (e *acpConfigError) Unwrap() error { return e.ExitError }
+
+var errRPCStdoutClosed = errors.New("stdout closed")
 
 type acpIncomingFrame struct {
 	msg acpJSONRPCMessage
@@ -218,7 +220,7 @@ func runACPDispatch(
 		capture = &acpForkCapture{Writer: rawWriter}
 		rawWriter = capture
 	}
-	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
+	go readACPFrames(stdout, rawWriter, nil, frames, stopReader, readerDone)
 
 	client := &acpClient{
 		stdin:         stdin,
@@ -314,33 +316,28 @@ func runACPDispatch(
 	if err := client.finishPrompt(promptResp); err != nil {
 		return err
 	}
-	return drainACPFrames(stdin, frames, readerDone, command.Provider+" ACP")
+	return drainACPFrames(stdin, frames, readerDone)
 }
 
 // drainACPFrames closes stdin to signal clean shutdown and drains frames until
-// EOF so trailing read/decode errors are surfaced and readerDone finishes cleanly.
-func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}, name string) error {
+// EOF so trailing read/decode errors are surfaced and readerDone finishes
+// cleanly. The runner owns the shutdown deadline and closes the pipes at its
+// end; a second timer here could end the run before the runner records why.
+func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}) error {
 	_ = stdin.Close()
-	drainTimer := time.NewTimer(providerShutdownGrace)
-	defer drainTimer.Stop()
-	for {
-		select {
-		case frame, ok := <-frames:
-			if !ok {
-				<-readerDone
-				return nil
-			}
-			if frame.err != nil {
-				<-readerDone
-				return frame.err
-			}
-		case <-drainTimer.C:
-			return fmt.Errorf("%s stdout did not close within %s after prompt completion", name, providerShutdownGrace)
+	for frame := range frames {
+		if frame.err != nil {
+			<-readerDone
+			return frame.err
 		}
 	}
+	<-readerDone
+	return nil
 }
 
-func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncomingFrame, stop <-chan struct{}, done chan<- struct{}) {
+// readACPFrames decodes one message per line. reduceOversized, when set, streams
+// a line too long to buffer instead of failing on it.
+func readACPFrames(stdout io.Reader, rawWriter io.Writer, reduceOversized func(io.Reader) (acpJSONRPCMessage, error), out chan<- acpIncomingFrame, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	defer close(out)
 	send := func(frame acpIncomingFrame) bool {
@@ -355,36 +352,39 @@ func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncoming
 	var lineBuf bytes.Buffer
 	for {
 		chunk, err := reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if lineBuf.Len()+len(chunk) > acpMaxFrameBytes {
-				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
-				return
-			}
-			lineBuf.Write(chunk)
-			continue
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			// A non-EOF read error (such as os.ErrClosed when the runner forcibly
-			// closes pipes during shutdown/abandon) truncated any buffered partial
-			// frame; surface the read error instead of a spurious JSON decode failure.
+		full := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !full && !errors.Is(err, io.EOF) {
+			// A forced close truncates the frame. Preserve the read error.
 			send(acpIncomingFrame{err: err})
 			return
 		}
-		if len(chunk) > 0 {
-			payload := chunk
-			if err == nil && payload[len(payload)-1] == '\n' {
-				payload = payload[:len(payload)-1]
-				if len(payload) > 0 && payload[len(payload)-1] == '\r' {
-					payload = payload[:len(payload)-1]
-				} else if len(payload) == 0 && lineBuf.Len() > 0 && lineBuf.Bytes()[lineBuf.Len()-1] == '\r' {
-					lineBuf.Truncate(lineBuf.Len() - 1)
-				}
+		if err == nil {
+			chunk = chunk[:len(chunk)-1] // newline
+			if len(chunk) > 0 {
+				chunk = bytes.TrimSuffix(chunk, []byte{'\r'})
+			} else if bytes.HasSuffix(lineBuf.Bytes(), []byte{'\r'}) {
+				lineBuf.Truncate(lineBuf.Len() - 1)
 			}
-			if lineBuf.Len()+len(payload) > acpMaxFrameBytes {
+		}
+		if lineBuf.Len()+len(chunk) > acpMaxFrameBytes {
+			if reduceOversized == nil {
 				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
 				return
 			}
-			lineBuf.Write(payload)
+			rest := &structuredJSONLineReader{source: reader, ended: !full}
+			msg, reduceErr := reduceOversized(io.MultiReader(&lineBuf, bytes.NewReader(chunk), rest))
+			if rest.sourceErr != nil {
+				reduceErr = rest.sourceErr
+			}
+			if !send(acpIncomingFrame{msg: msg, err: reduceErr}) || reduceErr != nil || rest.sourceEOF {
+				return
+			}
+			lineBuf = bytes.Buffer{} // Release the large buffer.
+			continue
+		}
+		lineBuf.Write(chunk)
+		if full {
+			continue
 		}
 		if lineBuf.Len() > 0 {
 			trimmed := bytes.TrimSpace(lineBuf.Bytes())
@@ -517,7 +517,7 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 		select {
 		case frame, ok := <-c.frames:
 			if !ok {
-				return nil, fmt.Errorf("%s stdout closed while awaiting %s response", protocol, method)
+				return nil, fmt.Errorf("%s %w while awaiting %s response", protocol, errRPCStdoutClosed, method)
 			}
 			if frame.err != nil {
 				return nil, frame.err

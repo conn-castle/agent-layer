@@ -10,6 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 )
 
 func TestContinueRejectsUnclaimableDisabledAndUnavailableConversations(t *testing.T) {
@@ -79,7 +83,7 @@ func TestRunnerFailsLoudlyForProviderAndCaptureFailures(t *testing.T) {
 	failedStarted := time.Now()
 	_, err = executeProvider(providerCommand{
 		Path:      "/bin/sh",
-		Args:      []string{"-c", `trap '' TERM; printf '{"type":"turn.failed","message":"provider refused"}\n'; while :; do sleep 1; done`},
+		Args:      []string{"-c", `trap '' TERM;` + dispatchtest.CodexServer + `fail '{"message":"provider refused"}'; while :; do sleep 1; done`},
 		Env:       os.Environ(),
 		Provider:  AgentCodex,
 		SessionID: runtimeSessionID,
@@ -96,7 +100,7 @@ func TestRunnerFailsLoudlyForProviderAndCaptureFailures(t *testing.T) {
 	}, nil, publicationRun, root, func(string, ...string) *exec.Cmd {
 		current := mustLoadRun(t, root, publicationRun.Record.ID)
 		mustNoErr(t, writeRunRecord(publicationRun.Dir, &current))
-		return exec.Command("/bin/sh", "-c", `printf '{"type":"error","message":"provider refused"}\n'; exit 1`) // #nosec G204 -- fixed test-only shell command.
+		return exec.Command("/bin/sh", "-c", `printf '{"method":"error","params":{"error":{"message":"provider refused"}}}\n'; exit 1`) // #nosec G204 -- fixed test-only shell command.
 	}, func(string) error { return nil })
 	requireDispatchExitCode(t, err, ExitTargetFailure)
 	if elapsed := time.Since(publicationStarted); elapsed > terminationTestDeadline {
@@ -114,17 +118,33 @@ func TestRunnerFailsLoudlyForProviderAndCaptureFailures(t *testing.T) {
 // which Codex also emits for stream retries it recovers from, does not end the
 // dispatch; the turn outcome or exit decides, and the error explains failures.
 func TestRunnerTreatsCodexErrorEventsAsDiagnostics(t *testing.T) {
-	const prefix = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"turn.started"}\n{"type":"error","message":"Reconnecting... 2/5 (request timed out)"}\n'; `
+	const retry = `note error '"error":{"message":"Reconnecting... 2/5 (request timed out)"}'; `
+	// Codex sends the large payload before the thread and turn IDs.
+	const oversized = `big() { printf '{"method":"%s",%s"params":{"item":{"type":"commandExecution","aggregatedOutput":"' "$1" "${3:-}"
+head -c "${4:-17000000}" /dev/zero | tr '\0' x; printf '"},"threadId":"%s","turnId":"%s"}}\n' "$thread" "$2"; }
+`
 	for _, tc := range []struct {
-		name, script, wantErr string
+		name, script, wantErr, wantKind string
 	}{
-		{"recovered retry", prefix + `printf '{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'`, ""},
-		{"aborted turn without reason", prefix + `printf '{"type":"turn.aborted"}\n'`, "codex dispatch did not complete: Codex reported a terminal failure"},
-		{"latest diagnostic survives empty progress", prefix + `printf '{"type":"error","message":"Reconnecting... 3/5 (connection reset)"}\n{"type":"error"}\n{"type":"turn.started"}\n'; exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 3/5 (connection reset)"},
-		{"turn failure", prefix + `printf '{"type":"turn.failed","error":{"message":"quota exhausted"}}\n'`, "codex dispatch did not complete: quota exhausted"},
-		{"nonzero exit after completed turn", prefix + `printf '{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 2/5 (request timed out)"},
-		{"exit without terminal event", prefix + `exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 2/5 (request timed out)"},
-		{"clean exit without terminal event", prefix, "codex dispatch completed without required terminal result, session ID, and final answer; last provider error: Reconnecting... 2/5 (request timed out)"},
+		{"exit after turn started", "exit 1", "codex exited with code 1; `al dispatch` exiting 70", ""},
+		{"recovered retry", retry + `answer final; finish`, "", ""},
+		{"subagent on its own thread", `main=$thread; thread=child; answer nested; finish; thread=$main; answer final; finish`, "", ""},
+		{"refuses requests that need a person", `echo '{"id":7,"method":"item/commandExecution/requestApproval","params":{}}'
+IFS= read -r line; case "$line" in *'"code":-32000'*'"id":7'*) ;; *) exit 1 ;; esac
+echo '{"id":8,"method":"mcpServer/elicitation/request","params":{}}'
+IFS= read -r line; case "$line" in *'"id":8'*'"action":"cancel"'*) ;; *) exit 1 ;; esac
+answer final; finish`, "", ""},
+		{"oversized item", oversized + `big item/completed turn-1; answer final; finish`, "", ""},
+		{"oversized item of another turn", oversized + `big item/completed turn-2`, `codex dispatch did not complete: codex received item/completed for thread "` + runtimeSessionID + `" turn "turn-2" outside the authorized turn`, ""},
+		{"oversized request", oversized + `big item/tool/call turn-1 '"id":7,' 16777216`, `codex dispatch did not complete: codex app-server message "item/tool/call" exceeded 16777216 byte limit`, ""},
+		{"aborted turn without reason", retry + `note turn/completed '"turn":{"id":"turn-1","status":"interrupted"}'`, `codex dispatch did not complete: Codex turn ended with status "interrupted"`, ""},
+		{"latest diagnostic survives empty progress", retry + `note error '"error":{"message":"Reconnecting... 3/5 (connection reset)"}'; note error '"error":{}'; note item/started '"item":{}'; exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 3/5 (connection reset)", ""},
+		{"turn failure", retry + `fail '{"message":"quota exhausted"}'`, "codex dispatch did not complete: quota exhausted", ""},
+		{"rejected login", retry + `fail '{"message":"signed out","codexErrorInfo":"unauthorized"}'`, "codex dispatch did not complete: signed out", FailureKindAuthRequired},
+		{"rejected connection", retry + `fail '{"message":"401","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}'`, "codex dispatch did not complete: 401", FailureKindAuthRequired},
+		{"nonzero exit after completed turn", retry + `answer final; finish; exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 2/5 (request timed out)", ""},
+		{"exit without terminal event", retry + `exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 2/5 (request timed out)", ""},
+		{"clean exit without terminal event", retry, "codex dispatch completed without required terminal result, session ID, and final answer; last provider error: Reconnecting... 2/5 (request timed out)", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -133,8 +153,9 @@ func TestRunnerTreatsCodexErrorEventsAsDiagnostics(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, err := executeProvider(providerCommand{
-				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: os.Environ(), Provider: AgentCodex,
+				Path: "/bin/sh", Args: []string{"-c", dispatchtest.CodexServer + tc.script}, Env: os.Environ(), Provider: AgentCodex,
 			}, nil, run, root, nil, func(string) error { return nil })
+			require.Equal(t, promptDelivered, mustLoadRun(t, root, run.Record.ID).PromptDelivery)
 			if tc.wantErr == "" {
 				if err != nil || result.Answer != "final" {
 					t.Fatalf("recovered Codex retry = %#v, %v", result, err)
@@ -145,6 +166,7 @@ func TestRunnerTreatsCodexErrorEventsAsDiagnostics(t *testing.T) {
 			if err.Error() != tc.wantErr {
 				t.Fatalf("error = %q, want %q", err.Error(), tc.wantErr)
 			}
+			require.Equal(t, tc.wantKind, failureKindFromError(err))
 		})
 	}
 }

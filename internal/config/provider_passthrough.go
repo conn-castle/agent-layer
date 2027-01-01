@@ -21,8 +21,8 @@ const (
 	// CodexWebSearchKey is the top-level Codex config key for web search.
 	CodexWebSearchKey = "web_search"
 
-	// CodexSandboxReadOnly denies all writes. Codex applies it by default to
-	// `codex exec`, so headless dispatch inherits it unless it is set.
+	// CodexSandboxReadOnly denies all writes. Headless Codex applies it by
+	// default, so dispatch inherits it unless it is set.
 	CodexSandboxReadOnly = "read-only"
 	// CodexSandboxWorkspaceWrite permits writes inside the working directory and
 	// temporary directories. It matches Codex's own default preset for a

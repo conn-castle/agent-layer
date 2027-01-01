@@ -150,39 +150,46 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 	}
 }
 
+// Muse's event stream for a root run that answers "final".
+const (
+	museRoot     = `{"schema_version":1,"stream":{"kind":"session","id":"` + runtimeSessionID + `"},"payload":{"command_id":"r","run_stream":{"kind":"run","id":"r"}`
+	museLinked   = museRoot + `},"payload_type":"session.run.linked"}`
+	museAnswered = museRoot + `,"terminal":"completed","text":"final"},"payload_type":"run.terminal.completed"}`
+)
+
 func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 	t.Parallel()
-	const session = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n'; `
+	const session = "echo '" + museLinked + "'; "
 	const gate = `while [ ! -f "$PERSIST_GATE" ]; do sleep 0.01; done; `
-	const answer = session + `printf '{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
+	const answer = session + "echo '" + museAnswered + "'; "
+	const lateFailure = "echo '" + museAnswered + "'"
 	for _, tc := range []struct {
 		name, script string
 		wantFailure  bool
 		persistDelay time.Duration
 	}{
-		{"exit after turn started", session + `printf '{"type":"turn.started"}\n'; exit 1`, true, 0},
 		{"terminal but live", answer + `trap '' TERM; while :; do sleep 1; done`, true, 0},
-		{"failure after terminal", answer + `sleep 0.05; printf '{"type":"turn.failed","message":"late failure"}\n'`, true, 0},
+		{"failure after terminal", answer + `sleep 0.05; ` + lateFailure, true, 0},
 		{"stdout closed but live", `exec 1>&-; trap '' TERM; while :; do sleep 1; done`, true, 0},
 		{"inherited output", answer + `sleep 60 &`, false, 0},
 		{"detached output", answer + `sleep 60 >/dev/null 2>&1 &`, false, 0},
 		{"exit near deadline with slow descendant cleanup", answer + `(trap '' TERM; exec sleep 60) >/dev/null 2>&1 & sleep 3`, false, 0},
 		{"exit without terminal with inherited output", `sleep 60 & exit 1`, true, 0},
-		{"slow persistence after exit", answer + session + gate + `printf '{"type":"agent_message","message":"final"}\n'`, false, providerShutdownGrace + 2*providerTerminationGrace},
-		{"slow persistence before late failure", answer + session + gate + `printf '{"type":"turn.failed","message":"late failure"}\n'`, true, providerShutdownGrace + 2*providerTerminationGrace},
+		{"slow persistence after exit", answer + session + gate, false, providerShutdownGrace + 2*providerTerminationGrace},
+		{"slow persistence before late failure", answer + session + gate + lateFailure, true, providerShutdownGrace + 2*providerTerminationGrace},
 		{"slow persistence while live", answer + session + gate + `trap '' TERM; while :; do sleep 1; done`, true, providerShutdownGrace + 2*providerTerminationGrace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 			if err != nil {
 				t.Fatal(err)
 			}
 			started := time.Now()
 			persistCalls := 0
 			result, err := executeProvider(providerCommand{
-				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: append(os.Environ(), "PERSIST_GATE="+filepath.Join(run.Dir, "persist-gate")), Provider: AgentCodex,
+				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: append(os.Environ(), "PERSIST_GATE="+filepath.Join(run.Dir, "persist-gate")), Provider: AgentMuse, SessionID: runtimeSessionID,
 			}, nil, run, root, nil, func(string) error {
 				persistCalls++
 				// Delay the repeated session after terminal evidence, so the
@@ -206,13 +213,7 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 			}
 			if tc.wantFailure {
 				requireDispatchExitCode(t, err, ExitTargetFailure)
-				// No later event can flush turn.started if the progress throttle skipped it.
-				if tc.name == "exit after turn started" {
-					record, err := loadRunRecord(root, run.Record.ID)
-					mustNoErr(t, err)
-					require.Equal(t, "delivered", record.PromptDelivery)
-				}
-				if tc.name == "slow persistence before late failure" && !strings.Contains(err.Error(), "late failure") {
+				if tc.name == "slow persistence before late failure" && !strings.Contains(err.Error(), "multiple root terminal events") {
 					t.Fatalf("lost buffered provider failure: %v", err)
 				}
 				var unproven *unprovenProviderTerminationError
@@ -229,37 +230,6 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 				t.Fatalf("handoff left live descendants in group %d (recorded identity %q, current identity %q, reused %t): %v", run.Record.ProcessGroupID, run.Record.ProcessStartIdentity, ownedprocess.StartIdentity(run.Record.PID), run.Record.processGroup().Reused(), err)
 			}
 		})
-	}
-}
-
-func TestRunnerLargePromptWithInheritedStdin(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := bytes.Repeat([]byte("prompt bytes\n"), 32*1024)
-	// The child deliberately holds stdin without reading it. The leader
-	// reads only a prefix; a pipe-backed prompt would leave exec's copy
-	// goroutine blocked after its successful exit.
-	script := `read -r first; [ "$first" = "prompt bytes" ] || exit 2
-exec 3<&0
-sleep 60 <&3 >/dev/null 2>&1 &
-printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'
-`
-	result, err := executeProvider(providerCommand{
-		Path: "/bin/sh", Args: []string{"-c", script}, Env: os.Environ(), Provider: AgentCodex,
-	}, prompt, run, root, nil, func(string) error { return nil })
-	if err != nil || result.Answer != "final" {
-		t.Fatalf("completed provider with inherited stdin = %#v, %v", result, err)
-	}
-	if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
-		t.Fatal("provider left an stdin-holding descendant alive")
-	}
-	files, err := filepath.Glob(filepath.Join(run.Dir, "provider-stdin-*"))
-	if err != nil || len(files) != 0 {
-		t.Fatalf("private prompt was left on disk: %v, %v", files, err)
 	}
 }
 
@@ -314,7 +284,7 @@ done`
 
 func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 	t.Parallel()
-	const terminalPrefix = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
+	const terminalPrefix = dispatchtest.CodexServer + "answer final; finish; "
 
 	for _, tc := range []struct {
 		name         string
@@ -334,7 +304,7 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 		},
 		{
 			name:        "abandon unproven preserves prior semantic failure",
-			script:      `printf 'provider stderr line\n' >&2; printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"turn.failed","message":"provider refused"}\n'; sleep 30`,
+			script:      dispatchtest.CodexServer + `printf 'provider stderr line\n' >&2; fail '{"message":"provider refused"}'; sleep 30`,
 			wantPrimary: "provider refused",
 		},
 	} {
@@ -399,7 +369,7 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 
 func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 	t.Parallel()
-	const sessionLine = `{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}` + "\n"
+	const sessionLine = museLinked + "\n"
 
 	for _, tc := range []struct {
 		name    string
@@ -420,14 +390,14 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 			if err != nil {
 				t.Fatal(err)
 			}
 			fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
 			writeTestFile(t, fixturePath, tc.payload, 0o600)
 			wantSize := int64(len(tc.payload))
-			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath}, Env: os.Environ(), Provider: AgentCodex}
+			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath}, Env: os.Environ(), Provider: AgentMuse, SessionID: runtimeSessionID}
 			_ = runUnprovenTermination(t, command, nil, run, root, func(record RunRecord) bool {
 				info, statErr := os.Stat(record.StdoutPath)
 				return statErr == nil && info.Size() >= wantSize && fileContains(record.EventsPath, runtimeSessionID)
@@ -439,14 +409,13 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 	t.Run("genuine malformed trailing token with newline still emits malformed diagnostic", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+		run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 		if err != nil {
 			t.Fatal(err)
 		}
 		payload := sessionLine +
 			`{"type":"progress"} x` + "\n" +
-			`{"type":"agent_message","message":"final"}` + "\n" +
-			`{"type":"turn.completed"}` + "\n"
+			museAnswered + "\n"
 		fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
 		if err := os.WriteFile(fixturePath, []byte(payload), 0o600); err != nil {
 			t.Fatal(err)
@@ -456,7 +425,7 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 				Path:     "/bin/sh",
 				Args:     []string{"-c", `cat "$1"`, "sh", fixturePath},
 				Env:      os.Environ(),
-				Provider: AgentCodex,
+				Provider: AgentMuse, SessionID: runtimeSessionID,
 			},
 			nil,
 			run,
@@ -498,15 +467,15 @@ echo 'Not logged in' >&2; exit 1`
 		wantCall, forbiddenCall, loginFile  string
 		wantFailureKind                     string
 	}{
-		{"codex/config_error", AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json", ""},
-		{"codex/signed_out", AgentCodex, codexSignedOut, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json", FailureKindAuthRequired},
+		{"codex/config_error", AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=app-server", ".codex/auth.json", ""},
+		{"codex/signed_out", AgentCodex, codexSignedOut, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=app-server", ".codex/auth.json", FailureKindAuthRequired},
 		{"claude/not_delivered", AgentClaude, noClaudeLogin, stubClaudeOK, "not_delivered", "ARGS=auth status --json", "ARGS=--print", ".claude/.credentials.json", FailureKindAuthRequired},
 		{"muse/not_delivered", AgentMuse, stubMuseOK, stubMuseOK, "not_delivered", "", "", "xdg/muse/auth.json", FailureKindAuthRequired},
 		{"antigravity/not_delivered", AgentAntigravity, setupFailure, antigravityStructuredOK, "not_delivered", "session/set_model", "session/prompt", "", FailureKindAuthRequired},
 		{"grok/not_delivered", AgentGrok, interactive, antigravityStructuredOK, "not_delivered", "initialize", "session/new", "", FailureKindAuthRequired},
 		{"claude/unknown", AgentClaude, unconfirmed, "", "unknown", "--session-id", "--resume", "", ""},
 		{"claude/delivered", AgentClaude, interrupted, stubClaudeOK, "delivered", "--session-id", "--resume", "", ""},
-		{"codex/unknown", AgentCodex, `echo 'Not logged in' >&2; exit 1`, "", "unknown", "ARGS=exec", "ARGS=login status", "", ""},
+		{"codex/custom_endpoint", AgentCodex, `echo 'Not logged in' >&2; exit 1`, stubCodexOK, "not_delivered", "ARGS=app-server", "ARGS=login status", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target, _ := lookupTarget(tc.agent)
@@ -523,7 +492,7 @@ echo 'Not logged in' >&2; exit 1`
 			for _, key := range []string{"META_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PROFILE", "OPENAI_BASE_URL"} {
 				t.Setenv(key, "")
 			}
-			if tc.agent == AgentCodex && tc.retry == "" {
+			if tc.name == "codex/custom_endpoint" {
 				t.Setenv("OPENAI_BASE_URL", "https://custom.invalid")
 			}
 			writeDispatchProviderStub(t, bin, target.Binary, tc.first)
@@ -548,7 +517,7 @@ echo 'Not logged in' >&2; exit 1`
 			if tc.retry == "" {
 				mapping, err := loadSession(root, first.Handle)
 				mustNoErr(t, err)
-				require.Equal(t, tc.agent == AgentClaude, mapping.ProviderSessionID != "", "provisional identity")
+				require.NotEmpty(t, mapping.ProviderSessionID, "provisional identity")
 				_, refused := ContinueConversation(ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "again"})
 				requireDispatchExitCode(t, refused, 87)
 				require.ErrorContains(t, refused, "no provider session")
@@ -592,15 +561,19 @@ printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"too
 `
 	const claudeTask = `printf '{"type":"system","subtype":"task_started","session_id":"%s","task_id":"b","tool_use_id":"t","task_type":"local_bash"}\n' "$session"
 result waiting; exec sleep 60`
-	const codex = `case "$*" in *resume*) ` + stubCodexOK + `; exit ;; *exec*) ;; *) exit ;; esac
-echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'; echo '{"type":"turn.started"}'; exec sleep 60`
+	const codex = dispatchtest.CodexServer + `[ "$prompt" = first ] || { answer "$prompt"; finish; exit; }
+IFS= read -r line || exit 3
+case "$line" in *'"expectedTurnId":"turn-1"'*) ;; *) exit 3 ;; esac
+correction=${line#*'"text":"'}; correction=${correction%%'"'*}
+`
 	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
 		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn without a result", AgentClaude, claude + `steered; result superseded; init; cat >/dev/null`, `"Activity":"assistant"`, "native", "", "without required terminal result"},
 		{"claude stays open after its answer", AgentClaude, claude + `steered; result "$line"; exec sleep 60`, `"Activity":"assistant"`, "native", "", "did not exit and close output streams"},
 		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction", ""},
-		{"codex", AgentCodex, codex, "turn.started", "continuation", "ok", ""},
+		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, codexTurnStarted, "native", "correction", ""},
+		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, codexTurnStarted, "continuation", "correction", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, bin, _ := claudeAuthFailureRepo(t)
@@ -686,6 +659,11 @@ func TestSteerRefusals(t *testing.T) {
 		{"turn just ended", "finishing its turn", func(r *dispatchRun) { r.steering.close(true) }},
 		{"partial write", "may or may not have been delivered", func(r *dispatchRun) {
 			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, errors.New("broken pipe") }
+		}},
+		{"prompt refused", "its provider refused the steering prompt", func(r *dispatchRun) {
+			answer := make(chan steerReply, 1)
+			answer <- steerReply{Outcome: steerRefused}
+			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, answer, nil }
 		}},
 		{"continuation blocked", "is still running", func(*dispatchRun) {}},
 		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
@@ -824,15 +802,23 @@ func TestSteerRaces(t *testing.T) {
 			mustUpdateRun(t, root, id, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
 			var written atomic.Int32
 			started := make(chan struct{})
-			run.steering.send = func(string) (int, <-chan steerReply, error) {
+			client := &codexClient{threadID: "t", turnID: "u", steers: make(map[int64]chan<- steerReply)}
+			client.steering = &run.steering
+			client.stdin = nopCloseWriter{dispatchTestWriter(func(data []byte) (int, error) {
 				if written.Add(1) == 1 {
 					close(started)
 				}
 				if mustLoadRun(t, root, id).State == dispatchStateCancelled {
 					t.Error("wrote a prompt after cancellation")
 				}
-				return 1, nil, nil
-			}
+				var req acpJSONRPCMessage
+				if err := json.Unmarshal(data, &req); err != nil {
+					return 0, err
+				}
+				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"turnId":"u"}`)})
+				return len(data), nil
+			})}
+			run.steering.open(client.sendSteer)
 			stop, err := run.listenForSteering(root)
 			mustNoErr(t, err)
 			dir, err := sessionRuntime.Dir(run.Dir)
@@ -869,6 +855,51 @@ func TestSteerRaces(t *testing.T) {
 			require.Equal(t, atEnd, delivered)
 			require.NoDirExists(t, dir)
 		})
+	}
+}
+
+// Outstanding steers can be answered out of order and after turn/completed.
+// A missing reply must never cause automatic redelivery.
+func TestCodexSteerOutcomes(t *testing.T) {
+	const frames = `{"id":1,"result":{}}
+{"id":2,"result":{"thread":{"id":"t"}}}
+{"id":3,"result":{"turn":{"id":"u"}}}
+{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}
+{"id":5,"result":null}
+{"id":4,"result":{"turnId":"other"}}
+{"id":6,"error":{"code":-32602,"message":"private text"}}
+{"id":7,"error":{"code":-32603,"message":"private text"}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","text":"final"}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}
+{"id":9,"error":{"code":-32600,"message":"private text"}}
+{"id":8,"result":{"turnId":"u"}}
+`
+	want := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	for _, tail := range []string{"", "{broken"} {
+		root := t.TempDir()
+		run, _ := newWaitTestRun(t, root)
+		var sent bytes.Buffer
+		replies := make([]<-chan steerReply, len(want))
+		err := runCodexDispatch(nopCloseWriter{&sent}, strings.NewReader(frames+tail), io.Discard, providerCommand{}, nil, root, run, func(event providerEvent) error {
+			if event.Activity == codexTurnStarted {
+				for i := range replies {
+					_, replies[i] = run.steering.write("correction")
+				}
+			}
+			return nil
+		}, &atomic.Bool{})
+		if tail != "" {
+			require.ErrorContains(t, err, "decode ACP JSON-RPC frame")
+		} else {
+			mustNoErr(t, err)
+		}
+		require.Contains(t, sent.String(), `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`)
+		for i, reply := range replies {
+			require.Len(t, reply, 1)
+			require.Equal(t, want[i], (<-reply).Outcome)
+		}
+		require.NotContains(t, readTestFile(t, filepath.Join(run.Dir, workerLogFile)), "private text")
+		require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
 	}
 }
 

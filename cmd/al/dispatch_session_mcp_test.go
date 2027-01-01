@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch"
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/projectpaths"
 	"github.com/conn-castle/agent-layer/internal/testutil"
@@ -627,6 +628,7 @@ func TestDispatchSessionMCPFullLifecycleParallelAndCancel(t *testing.T) {
 	testutil.IsolateUserCacheDir(t)
 
 	root := newReservationTestRepo(t, "")
+	testutil.RunGit(t, root, "init", "--quiet") // Codex dispatch needs a Git repository.
 	t.Cleanup(func() { cleanupSessionMCPInvocations(t, root, alBin) })
 	fakeBin := filepath.Join(tmp, "fake-bin")
 	customBin := filepath.Join(tmp, "custom-bin")
@@ -648,18 +650,17 @@ fi
 
 	// Fake codex CLI: reports supported version, logs exact -c mcp_servers.*
 	// flags, invokes every staged `al __dispatch-session-mcp` command it was
-	// passed, and emits valid Codex JSONL events.
+	// passed, and completes the app-server turn.
 	codexScript := `#!/bin/sh
 set -eu
 if [ "${1:-}" = "--version" ]; then
   echo "codex-cli 0.172.0"
   exit 0
 fi
-prompt="$(cat)"
+thread="thread-e2e-$$"
+` + dispatchtest.CodexServer + `
 args_log="${FAKE_CODEX_LOG_DIR}/args.log"
 mcp_cmds=""
-is_resume=0
-thread_id="thread-e2e-$$"
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "-c" ]; then
@@ -687,23 +688,21 @@ for arg in "$@"; do
   fi
   case "$arg" in
     -c) prev="$arg" ;;
-    resume) is_resume=1 ;;
-    thread-e2e-*) thread_id="$arg" ;;
   esac
 done
 
-printf '{"type":"thread.started","thread_id":"%s"}\n' "$thread_id"
 if [ "$prompt" = "fail-once" ]; then
-  printf '{"type":"turn.failed","error":{"message":"simulated failure"}}\n'
+  fail '{"message":"simulated failure"}'
   exit 1
 fi
 if [ "$prompt" = "hang-mcp" ]; then
-  printf '{"type":"turn.started"}\n'
+  IFS= read -r line
+  reply '"error":{"code":-32601,"message":"unknown method"}'
   sleep 60
   exit 0
 fi
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok:%s"}}\n' "$prompt"
-printf '{"type":"turn.completed"}\n'
+answer "ok:$prompt"
+finish
 `
 	writeTestFile(t, filepath.Join(fakeBin, "codex"), codexScript, 0o700)
 

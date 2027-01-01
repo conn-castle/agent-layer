@@ -82,12 +82,6 @@ Maintainability refactors belong in [GitHub Issues](https://github.com/conn-cast
     Acceptance criteria: Compatibility/probe coverage catches a broken Antigravity slash-skill invocation contract before Agent Dispatch relies on it in a release.
     Notes: Official Antigravity docs say skills can be mentioned by name but do not currently guarantee slash syntax as a CLI contract.
 
-- Backlog 2026-05-22 codex-app-server-stability: Revisit Codex App Server when it becomes stable
-    Priority: Medium. Area: providers / codex
-    Description: Track OpenAI Codex CLI releases and documentation for when `codex app-server` is no longer experimental, then reassess whether Agent Dispatch should switch Codex from `codex exec` final-answer output to App Server's streamed `item/agentMessage/delta` protocol.
-    Acceptance criteria: A future review confirms Codex App Server stability status from official docs/local help and records whether Agent Dispatch should migrate to it.
-    Notes: Current dispatch design uses stable `codex exec` despite final-answer-only assistant output because the true streaming App Server path is still experimental.
-
 - Backlog 2026-05-22 agent-cli-compatibility-tests: Comprehensive automated compatibility testing for agent CLIs
     Priority: High. Area: testing / providers
     Description: Build a comprehensive, automated compatibility test suite that exercises each supported agent CLI (Claude Code, Codex, Antigravity, and any future providers) against the concrete assumptions Agent Layer makes — config file formats and paths, settings/hook schemas, skill discovery layout, memory file locations, MCP server registration, command/flag surface, exit codes, stdout/stderr conventions, and session/launcher behavior. The suite should run against pinned and latest CLI versions on a schedule (CI matrix) so that when a new release breaks an Agent Layer assumption, the failure is detected and attributed to a specific CLI version before users hit it. Build on the existing `al probe agy` pattern (stable JSON contract, forensic workspace, non-zero exit on failure) by generalizing it to `al probe claude` and `al probe codex`, then drive the CI matrix off probe output diffed against pinned baselines.

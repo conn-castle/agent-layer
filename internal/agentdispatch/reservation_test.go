@@ -24,7 +24,7 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := filepath.Join(t.TempDir(), "bin")
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n'`)
+	writeDispatchStub(t, binDir, "codex", `answer answer`)
 	reservation := mustReserve(t, ReserveOptions{Root: root})
 	start := func(stdout *bytes.Buffer, launcher workerLauncher) error {
 		opts := testStartOpts(root, reservation.Handle, "Reserved work", launcher)

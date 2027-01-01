@@ -285,7 +285,7 @@ func TestForkCancelDuringSetup(t *testing.T) {
 	writeExecutable(t, filepath.Join(bin, "codex"), `#!/bin/sh
 case "$1" in
  --version) echo 0.179.0;;
- app-server) touch setup; exec sleep 30;;
+ app-server) [ ! -e setup ] || touch unexpected; touch setup; exec sleep 30;;
  *) touch unexpected; exit 1;;
 esac
 `)

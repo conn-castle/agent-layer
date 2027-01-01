@@ -21,7 +21,7 @@ func TestPublishedInvocationIsExecutedExactlyOnceByItsWorker(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := filepath.Join(t.TempDir(), "bin")
 	providerLog := filepath.Join(t.TempDir(), "codex.log")
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"worker answer"}}\n'`)
+	writeDispatchStub(t, binDir, "codex", `answer 'worker answer'`)
 	t.Setenv("PATH", testPath(binDir))
 	t.Setenv("AL_TEST_LOG", providerLog)
 

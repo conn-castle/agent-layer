@@ -1,6 +1,7 @@
 package agentdispatch
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,7 +171,7 @@ func LoadServerProject(root, workspaceRoot string, env []string) (*config.Projec
 	return project, nil
 }
 
-func checkProviderTrust(project *config.ProjectConfig, agent string, env []string) error {
+func checkProviderTrust(project *config.ProjectConfig, agent, workDir string, env []string) error {
 	if project == nil {
 		return nil
 	}
@@ -179,6 +180,14 @@ func checkProviderTrust(project *config.ProjectConfig, agent string, env []strin
 	}
 	switch agent {
 	case AgentCodex:
+		// App-server leaves out the Git check that `codex exec` makes, which
+		// ignores folder trust and YOLO.
+		workDir = providerhome.Canonical(cmp.Or(workDir, project.EffectiveWorkspaceRoot()))
+		if _, found, err := projectroot.FindGitRoot(workDir); err != nil {
+			return wrapExitError(ExitConfig, "find the Git repository for Codex dispatch", err)
+		} else if !found {
+			return exitError(ExitConfig, fmt.Sprintf("Codex dispatch must run inside a Git repository, and %s is not in one; run `git init` there or dispatch another agent", workDir))
+		}
 		if !project.IsLinkedWorktree() {
 			return nil
 		}
