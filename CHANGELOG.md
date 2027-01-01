@@ -17,7 +17,7 @@ All notable changes to this project will be documented in this file.
 - `al upgrade` migrations and `al wizard` no longer replace a symlinked `.agent-layer/config.toml` with a regular file. When they would change it, they stop before writing and explain how to edit the link target or replace the link (#710).
 - `al upgrade` readiness checks now recognize generated files by the same ownership rules as `al sync`, so user files that only mention an Agent Layer marker are no longer reported as stale.
 - `al sync` no longer makes a private `.vscode/settings.json` readable by other accounts. It keeps the group and other permissions of the existing file, or of the file it links to, instead of resetting the mode to `0644`. A file that an earlier sync widened stays that way until you run `chmod 600 .vscode/settings.json`.
-- Parallel `al dispatch reserve`, `start`, and `continue` calls no longer fail with `prune expired dispatch evidence: ... directory not empty` when they remove the same expired invocations. Retention passes in one repository now run one at a time.
+- Parallel `al dispatch reserve`, `start`, and `continue` calls no longer fail with `prune expired dispatch evidence: ... directory not empty` when they remove the same expired invocations. Only one call at a time removes them, and the others continue without waiting.
 
 ### Documentation
 - `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.
