@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/internal/sessionruntime"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
@@ -26,11 +27,15 @@ const (
 	// The socket lives in the short private runtime directory because a path
 	// inside the run directory can exceed the Unix socket length limit.
 	steerSocketFile = "steer.sock"
-	// Delivery is one provider write, which has its own shorter deadline.
-	steerReplyTimeout = acpWriteDeadline + 5*time.Second
+	// steerAnswerTimeout bounds the wait for a provider that accepts or rejects
+	// each prompt. Live providers answer within milliseconds.
+	steerAnswerTimeout = 30 * time.Second
+	// The worker writes the prompt and then waits for the provider's answer.
+	steerReplyTimeout = acpWriteDeadline + steerAnswerTimeout + 5*time.Second
 )
 
-// steerTerminationTimeout bounds the wait for a cancelled worker to exit.
+// steerTerminationTimeout bounds the wait for durable proof that a cancelled
+// invocation has stopped.
 var steerTerminationTimeout = 30 * time.Second
 
 // SteerOptions selects one running invocation and the prompt to give it. The
@@ -58,10 +63,13 @@ type steerOutcome string
 
 const (
 	steerDelivered steerOutcome = "delivered"
-	// steerUnavailable means the worker has no live turn that accepts input.
+	// steerUnavailable means the prompt was not delivered, and the invocation
+	// can still be stopped and continued with it.
 	steerUnavailable steerOutcome = "unavailable"
 	steerFinishing   steerOutcome = "finishing"
-	steerFailed      steerOutcome = "failed"
+	steerCancelled   steerOutcome = "cancelled"
+	// steerUnknown means the provider may or may not have the prompt.
+	steerUnknown steerOutcome = "unknown"
 )
 
 type steerReply struct {
@@ -69,16 +77,20 @@ type steerReply struct {
 	Error   string       `json:"error,omitempty"`
 }
 
+// steerSend writes one prompt and reports how many bytes were written. A provider
+// that accepts or rejects prompts does so on the returned channel.
+type steerSend func(prompt string) (written int, answer <-chan steerReply, err error)
+
 // steerGate orders steering against the end of the provider's turn. A prompt is
 // either written before the turn closes or refused.
 type steerGate struct {
 	mu       sync.Mutex
-	send     func(prompt string) error // set while the turn accepts input
+	send     steerSend // set while the turn accepts input
 	sent     bool
 	finished bool
 }
 
-func (g *steerGate) open(send func(prompt string) error) {
+func (g *steerGate) open(send steerSend) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.send, g.finished = send, false
@@ -94,23 +106,64 @@ func (g *steerGate) close(finished bool) bool {
 }
 
 func (g *steerGate) steer(prompt string) steerReply {
+	reply, answer := g.write(prompt)
+	if answer == nil {
+		return reply
+	}
+	timer := time.NewTimer(steerAnswerTimeout)
+	defer timer.Stop()
+	select {
+	case reply = <-answer:
+		return reply
+	case <-timer.C:
+		return steerReply{Outcome: steerUnknown, Error: fmt.Sprintf("the provider did not answer within %s", steerAnswerTimeout)}
+	}
+}
+
+func (g *steerGate) write(prompt string) (steerReply, <-chan steerReply) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
 	case g.finished:
-		return steerReply{Outcome: steerFinishing}
+		return steerReply{Outcome: steerFinishing}, nil
 	case g.send == nil:
-		return steerReply{Outcome: steerUnavailable}
+		return steerReply{Outcome: steerUnavailable}, nil
+	}
+	written, answer, err := g.send(prompt)
+	if err != nil && written == 0 {
+		return steerReply{Outcome: steerUnavailable, Error: err.Error()}, nil
 	}
 	g.sent = true
-	if err := g.send(prompt); err != nil {
-		return steerReply{Outcome: steerFailed, Error: err.Error()}
+	if err != nil {
+		g.send = nil // Another prompt would continue the broken line.
+		return steerReply{Outcome: steerUnknown, Error: err.Error()}, nil
 	}
-	return steerReply{Outcome: steerDelivered}
+	return steerReply{Outcome: steerDelivered}, answer
+}
+
+// steer gives the live turn another prompt. It reports a delivery only if the
+// provider has the prompt before any cancellation is recorded.
+func (run *dispatchRun) steer(root, prompt string) steerReply {
+	id := filepath.Base(run.Dir)
+	if current, err := loadRunRecord(root, id); err != nil {
+		return steerReply{Outcome: steerUnavailable, Error: err.Error()}
+	} else if current.State == dispatchStateCancelled {
+		return steerReply{Outcome: steerCancelled}
+	}
+	reply := run.steering.steer(prompt)
+	if reply.Outcome != steerDelivered {
+		return reply
+	}
+	if current, err := loadRunRecord(root, id); err != nil {
+		return steerReply{Outcome: steerUnknown, Error: err.Error()}
+	} else if current.State == dispatchStateCancelled {
+		return steerReply{Outcome: steerUnknown, Error: "the invocation was cancelled at the same time"}
+	}
+	return reply
 }
 
 // listenForSteering serves the worker's private control socket until stop.
-func (run *dispatchRun) listenForSteering() (stop func(), err error) {
+func (run *dispatchRun) listenForSteering(root string) (stop func(), err error) {
 	dir, err := sessionruntime.Root.EnsureDir(run.Dir)
 	if err != nil {
 		return nil, err
@@ -134,7 +187,7 @@ func (run *dispatchRun) listenForSteering() (stop func(), err error) {
 			if err != nil {
 				return
 			}
-			serving.Go(func() { run.serveSteering(ctx, conn) })
+			serving.Go(func() { run.serveSteering(ctx, root, conn) })
 		}
 	})
 	return func() {
@@ -146,148 +199,173 @@ func (run *dispatchRun) listenForSteering() (stop func(), err error) {
 	}, nil
 }
 
-// serveSteering answers one request, then holds the connection open so that its
-// end tells the caller this worker has finished with the invocation.
-func (run *dispatchRun) serveSteering(ctx context.Context, conn net.Conn) {
+// serveSteering answers one request.
+func (run *dispatchRun) serveSteering(ctx context.Context, root string, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
-	// Stopping ends blocked reads but still lets an accepted request reply.
+	// Stopping ends a blocked read but still lets an accepted request reply.
 	defer context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })()
 	var request steerRequest
 	if err := json.NewDecoder(conn).Decode(&request); err != nil {
 		return
 	}
-	if err := json.NewEncoder(conn).Encode(run.steering.steer(request.Prompt)); err != nil {
-		return
-	}
-	_, _ = io.Copy(io.Discard, conn)
+	// A caller that is gone reads the lost reply as an uncertain delivery.
+	_ = json.NewEncoder(conn).Encode(run.steer(root, request.Prompt))
 }
 
 // requestSteer asks the live worker to deliver prompt. Without a worker to ask,
-// the connection is nil and the outcome is unavailable.
-func requestSteer(ctx context.Context, runDir, prompt string) (net.Conn, steerReply, error) {
+// the prompt is unavailable.
+func requestSteer(ctx context.Context, runDir, prompt string) (steerReply, error) {
 	dir, err := sessionruntime.Root.Dir(runDir)
 	if err != nil {
-		return nil, steerReply{}, err
+		return steerReply{}, err
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, steerSocketFile))
 	if err != nil {
-		return nil, steerReply{Outcome: steerUnavailable}, ctx.Err()
+		return steerReply{Outcome: steerUnavailable}, ctx.Err()
 	}
-	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(steerReplyTimeout))
+	// Registered last, so an ended request always shortens the deadline.
+	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
 	var reply steerReply
 	err = json.NewEncoder(conn).Encode(steerRequest{Prompt: prompt})
 	if err == nil {
 		err = json.NewDecoder(conn).Decode(&reply)
 	}
 	if err != nil {
-		_ = conn.Close()
-		return nil, steerReply{}, wrapExitError(ExitUnavailable, "the dispatch worker did not acknowledge the steering prompt, so it may or may not have been delivered; inspect the invocation before retrying", errors.Join(ctx.Err(), err))
+		return steerReply{Outcome: steerUnknown, Error: errors.Join(ctx.Err(), err).Error()}, nil
 	}
-	return conn, reply, nil
+	return reply, nil
 }
 
-// Steer writes the SteerInvocation result as JSON.
+// Steer is SteerInvocation writing its result as JSON. Like Continue, it writes
+// the result before a new invocation may contact the provider.
 func Steer(opts SteerOptions) error {
-	result, err := SteerInvocation(opts)
-	if err != nil {
-		return err
-	}
-	return writeJSONResult(opts.Stdout, result)
+	return opts.steer(func(result SteerResult) error { return writeJSONResult(opts.Stdout, result) })
 }
 
 // SteerInvocation gives a running invocation another prompt. When the provider
 // cannot take one mid-turn, it stops the invocation and continues the
 // conversation with the prompt.
 func SteerInvocation(opts SteerOptions) (*SteerResult, error) {
+	var result SteerResult
+	if err := opts.steer(func(steered SteerResult) error { result = steered; return nil }); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (opts SteerOptions) steer(publish func(SteerResult) error) error {
 	if opts.Context == nil {
 		opts.Context = context.Background()
 	}
 	record, err := resolveControlledInvocation(opts.Root, opts.Env, opts.ID, opts.Handle, opts.InvocationID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	opts.Prompt, err = resolvePromptSource(opts.Context, opts.Prompt, opts.PromptFile)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	opts.PromptFile = ""
 	record, err = tryReconcileOrphan(opts.Root, record)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if record.State == dispatchStateReserved {
-		return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is a reservation that has not started, so there is no work to steer", record.ID))
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is a reservation that has not started, so there is no work to steer", record.ID))
 	}
 	if terminalDispatchState(record.State) {
-		return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has already ended (%s), so it cannot be steered; continue the conversation instead", record.ID, publicResult(opts.Root, record).State))
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has already ended (%s), so it cannot be steered; continue the conversation instead", record.ID, publicResult(opts.Root, record).State))
 	}
-	worker, reply, err := requestSteer(opts.Context, filepathForRun(opts.Root, record.ID), opts.Prompt)
+	reply, err := requestSteer(opts.Context, filepathForRun(opts.Root, record.ID), opts.Prompt)
 	if err != nil {
-		return nil, err
-	}
-	if worker != nil {
-		defer func() { _ = worker.Close() }()
+		return err
 	}
 	switch reply.Outcome {
 	case steerDelivered:
 		record, err = loadRunRecord(opts.Root, record.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return &SteerResult{Result: publicResult(opts.Root, record), Delivery: SteerDeliveryNative}, nil
+		return publish(SteerResult{Result: publicResult(opts.Root, record), Delivery: SteerDeliveryNative})
 	case steerUnavailable:
-		return opts.stopAndContinue(record.ID, worker)
+		return opts.stopAndContinue(record.ID, publish)
 	case steerFinishing:
-		return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is finishing its turn, so it was not steered; wait for its result, then continue the conversation", record.ID))
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is finishing its turn, so it was not steered; wait for its result, then continue the conversation", record.ID))
+	case steerCancelled:
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s was cancelled before it took the steering prompt; once termination_confirmed is true, continue the conversation with the prompt", record.ID))
 	default:
-		return nil, exitError(ExitTargetFailure, fmt.Sprintf("could not deliver the steering prompt to dispatch run %s: %s", record.ID, reply.Error))
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s did not confirm the steering prompt, so it may or may not have been delivered; inspect the invocation before retrying: %s", record.ID, reply.Error))
 	}
 }
 
-// stopAndContinue replaces a running invocation with a continuation. worker is
-// the control connection, or nil if the worker has none.
-func (opts SteerOptions) stopAndContinue(runID string, worker net.Conn) (*SteerResult, error) {
+// stopAndContinue replaces a running invocation with a continuation.
+func (opts SteerOptions) stopAndContinue(runID string, publish func(SteerResult) error) error {
 	record, err := loadRunRecord(opts.Root, runID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// Stopping earlier would lose the work or drop its prompt.
 	if record.isEphemeralIsolatedCodex() {
-		return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s cannot be steered: %s; it is still running", runID, isolatedCapabilities(record.Agent).Continue.Reason))
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s cannot be steered: %s; it is still running", runID, isolatedCapabilities(record.Agent).Continue.Reason))
 	}
 	if record.promptDelivery() != promptDelivered || record.confirmedSessionID(opts.Root) == "" {
-		return nil, exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has not confirmed its prompt and a resumable session yet, so it cannot be steered; it is still running, so retry shortly", runID))
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has not confirmed its prompt and a resumable session yet, so it cannot be steered; it is still running, so retry shortly", runID))
 	}
 	if err := opts.Context.Err(); err != nil {
-		return nil, wrapExitError(ExitUnavailable, fmt.Sprintf("steering request ended; dispatch run %s is still running", runID), err)
+		return wrapExitError(ExitUnavailable, fmt.Sprintf("steering request ended; dispatch run %s is still running", runID), err)
 	}
 	stopped, cancelErr := CancelInvocation(CancelRequest{Root: opts.Root, InvocationID: runID, Env: opts.Env, runningOnly: true})
 	if stopped == nil {
-		return nil, cancelErr
+		return cancelErr
 	}
-	if worker != nil {
-		// The worker records its last session evidence before it exits.
-		defer context.AfterFunc(opts.Context, func() { _ = worker.SetReadDeadline(time.Now()) })()
-		_ = worker.SetReadDeadline(time.Now().Add(steerTerminationTimeout))
-		if _, err := worker.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
-			cancelErr = errors.Join(cancelErr, opts.Context.Err(), fmt.Errorf("wait for its worker to exit: %w", err))
-			return nil, steerStoppedError(ExitTargetFailure, runID, cancelErr)
+	if !stopped.TerminationConfirmed {
+		if err := awaitTermination(opts.Context, opts.Root, runID); err != nil {
+			return steerStoppedError(ExitTargetFailure, runID, errors.Join(cancelErr, err))
 		}
 	}
-	record, err = loadRunRecord(opts.Root, runID)
+	// Another caller may continue the conversation once it is released.
+	opts.Handle, opts.predecessor = record.Name, runID
+	err = continueConversation(opts.ContinueOptions, func(result Result) error {
+		return publish(SteerResult{Result: result, Delivery: SteerDeliveryContinuation})
+	})
 	if err != nil {
-		return nil, err
+		return steerStoppedError(dispatchcontract.ExitCode(err), runID, err)
 	}
-	if !record.TerminationConfirmed {
-		return nil, steerStoppedError(ExitTargetFailure, runID, errors.Join(cancelErr, errors.New("termination is not confirmed")))
-	}
-	opts.Handle = record.Name
-	result, err := ContinueConversation(opts.ContinueOptions)
+	return nil
+}
+
+// awaitTermination waits until a cancelled invocation is recorded as stopped.
+// Every record change replaces a file in the run directory, which is one event.
+func awaitTermination(ctx context.Context, root, runID string) error {
+	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, steerStoppedError(dispatchcontract.ExitCode(err), runID, err)
+		return fmt.Errorf("watch for termination: %w", err)
 	}
-	return &SteerResult{Result: *result, Delivery: SteerDeliveryContinuation}, nil
+	defer func() { _ = watcher.Close() }()
+	if err := watcher.Add(filepathForRun(root, runID)); err != nil {
+		return fmt.Errorf("watch for termination: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, steerTerminationTimeout)
+	defer cancel()
+	for {
+		record, err := loadRunRecord(root, runID)
+		if err != nil || record.TerminationConfirmed {
+			return err
+		}
+		select {
+		case <-watcher.Events:
+		case err := <-watcher.Errors:
+			return fmt.Errorf("watch for termination: %w", err)
+		case <-ctx.Done():
+			// Nothing records the end of a process whose worker is gone.
+			if record, err = tryReconcileOrphan(root, record); err != nil || record.TerminationConfirmed {
+				return err
+			}
+			return fmt.Errorf("termination is not confirmed: %w", ctx.Err())
+		}
+	}
 }
 
 func steerStoppedError(code int, runID string, cause error) error {

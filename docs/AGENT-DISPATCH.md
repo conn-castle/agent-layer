@@ -905,14 +905,21 @@ plus `delivery`:
 | Grok | `native`. Grok adds the prompt to the running turn, so the answer can include text from before it. Dispatch sets `[ui] follow_up_behavior = "steer"` in the run's private Grok config |
 | Codex, Muse | `continuation` |
 
+Antigravity and Grok report that they took the prompt, and `native` waits up to 30
+seconds for that report. Claude sends none, so `native` means the prompt was
+written to its open turn. If the provider rejects the prompt or none of it could be
+written, the delivery is `continuation`.
+
 A continuation starts only after `termination_confirmed` is true and keeps the
 conversation's settings, like `continue`. Steering waits up to 30 seconds after
-cancellation for the worker to exit.
+cancellation for that confirmation. It continues only the run that it stopped: if
+another request has already continued the conversation, steering fails.
 
 Steering fails, without changing the run, when:
 
 - the invocation has already ended, or is a reservation that has not started;
 - its turn has just finished: wait for the result, then use `continue`;
+- it was cancelled before it took the prompt;
 - it needs a continuation but has not yet confirmed its prompt and session, which
   is normal in the first seconds. Stopping it then could lose its original
   prompt, so retry shortly;
@@ -925,9 +932,9 @@ could not start, the command fails and says so. Nothing new was launched; once
 | Exit code | Meaning |
 | --- | --- |
 | 64 | Invalid selector or prompt source |
-| 69 | The run cannot be steered now, or its worker did not acknowledge the prompt. In the second case the prompt may have been delivered, so inspect the run before retrying |
+| 69 | The run cannot be steered now, or the delivery could not be confirmed. In the second case the prompt may have been delivered, so inspect the run before retrying |
 | 75 | The caller is at its dispatch depth cap |
-| 70 | The prompt could not be written to the provider, or a stopped run's termination was not confirmed |
+| 70 | The run was stopped, but its termination was not confirmed |
 
 If the continuation itself cannot start, `steer` uses the `continue` exit code.
 MCP returns the same code in `structuredContent.exit_code`.

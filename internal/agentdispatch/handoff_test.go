@@ -625,7 +625,7 @@ echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111
 				require.True(t, stopped.TerminationConfirmed)
 				require.Equal(t, first.InvocationID, mustLoadRun(t, root, steered.InvocationID).PreviousRunID)
 				// Another request that was about to stop the same run starts nothing.
-				_, err := SteerOptions{ContinueOptions: ContinueOptions{Context: t.Context(), Root: root, WorkDir: root, Prompt: "raced"}}.stopAndContinue(first.InvocationID, nil)
+				err := SteerOptions{ContinueOptions: ContinueOptions{Context: t.Context(), Root: root, WorkDir: root, Prompt: "raced"}}.stopAndContinue(first.InvocationID, func(SteerResult) error { return nil })
 				require.ErrorContains(t, err, "already cancelled")
 			}
 			wait()
@@ -649,15 +649,22 @@ func TestSteerRefusals(t *testing.T) {
 		name, want, state string
 		code              int
 		change            func(*RunRecord)
-		listen            func(*steerGate) // non-nil serves the control socket
+		listen            func(string, *dispatchRun) // non-nil serves the control socket
 	}{
 		{"completed", "already ended (completed)", dispatchStateCompleted, ExitUnavailable, func(r *RunRecord) { settleRecord(r, dispatchStateCompleted, recoveryResumeRequired) }, nil},
 		{"isolated Codex", "cannot be steered", dispatchStateRunning, ExitUnavailable, func(r *RunRecord) { r.Sandbox = SandboxIsolated }, nil},
 		{"prompt not confirmed", "retry shortly", dispatchStateRunning, ExitUnavailable, func(r *RunRecord) { r.PromptDelivery = statusUnknown }, nil},
 		{"session not confirmed", "retry shortly", dispatchStateRunning, ExitUnavailable, func(r *RunRecord) { r.ProviderSessionID = "" }, nil},
-		{"turn just ended", "finishing its turn", dispatchStateRunning, ExitUnavailable, nil, func(g *steerGate) { g.close(true) }},
-		{"provider input closed", "broken pipe", dispatchStateRunning, ExitTargetFailure, nil, func(g *steerGate) { g.open(func(string) error { return errors.New("broken pipe") }) }},
-		{"worker does not exit", "wait for its worker to exit", dispatchStateCancelled, ExitTargetFailure, nil, func(*steerGate) {}},
+		{"turn just ended", "finishing its turn", dispatchStateRunning, ExitUnavailable, nil, func(_ string, run *dispatchRun) { run.steering.close(true) }},
+		{"prompt partly written", "may or may not have been delivered", dispatchStateRunning, ExitUnavailable, nil, func(_ string, run *dispatchRun) {
+			run.steering.open(func(string) (int, <-chan steerReply, error) { return 1, nil, errors.New("broken pipe") })
+		}},
+		{"cancelled during delivery", "may or may not have been delivered", dispatchStateCancelled, ExitUnavailable, nil, func(root string, run *dispatchRun) {
+			run.steering.open(func(string) (int, <-chan steerReply, error) {
+				_, err := CancelInvocation(CancelRequest{Root: root, InvocationID: filepath.Base(run.Dir)})
+				return 1, nil, err
+			})
+		}},
 		{"termination not confirmed", "termination is not confirmed", dispatchStateCancelled, ExitTargetFailure, func(r *RunRecord) { r.ProviderLaunchIntent = true }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -671,10 +678,10 @@ func TestSteerRefusals(t *testing.T) {
 				}
 			})
 			if tc.listen != nil {
-				stop, err := run.listenForSteering()
+				stop, err := run.listenForSteering(root)
 				mustNoErr(t, err)
 				t.Cleanup(stop)
-				tc.listen(&run.steering)
+				tc.listen(root, run)
 			}
 			_, err := SteerInvocation(SteerOptions{ContinueOptions: ContinueOptions{
 				Root: root, WorkDir: root, Handle: session.Name, Prompt: "correction", launchWorker: refuseWorkerLaunch(t, "a refused steer launched a worker"),
@@ -689,12 +696,86 @@ func TestSteerRefusals(t *testing.T) {
 	}
 }
 
+// A prompt the provider never got continues the stopped conversation, unless
+// another continuation already did, and only after the caller has the result.
+func TestSteerContinuation(t *testing.T) {
+	confirm := func(t *testing.T, root string, stopped RunRecord) {
+		mustUpdateRun(t, root, stopped.ID, func(r *RunRecord) {
+			r.ProviderLaunchIntent = false
+			settleRecord(r, r.State, r.RecoveryState)
+		})
+	}
+	for _, tc := range []struct {
+		name, want string
+		code       int
+		stdout     io.Writer
+		stopped    func(*testing.T, string, RunRecord) // confirms termination after the cancellation
+	}{
+		{"termination confirmed at once", "", 0, io.Discard, nil},
+		{"termination confirmed later", "", 0, io.Discard, confirm},
+		{"conversation already continued", "advanced to invocation", ExitUnavailable, io.Discard, func(t *testing.T, root string, stopped RunRecord) {
+			next, err := newDispatchRun(root, stopped.Agent, supportedProviderVersions[stopped.Agent], dispatchModeResume)
+			mustNoErr(t, err)
+			next.Record.Name, next.Record.ProviderSessionID = stopped.Name, runtimeSessionID
+			settleRecord(&next.Record, dispatchStateCompleted, recoveryResumeRequired)
+			mustNoErr(t, writeRunRecord(next.Dir, &next.Record))
+			session := mustLoadSession(t, root, stopped.Name)
+			session.RunID, session.ActiveRunID = next.Record.ID, next.Record.ID
+			mustNoErr(t, persistSession(root, session))
+			confirm(t, root, stopped)
+		}},
+		{"result not written", "write failed", ExitTargetFailure, failingWriter{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeDispatchRepo(t, dispatchRepoConfig{})
+			run, session := newWaitTestRun(t, root)
+			session.ProviderSessionID, session.State = runtimeSessionID, sessionStateDurable
+			session.Model, session.ReasoningEffort = "gpt-test", "high"
+			mustNoErr(t, persistSession(root, session))
+			mustUpdateRun(t, root, run.Record.ID, func(r *RunRecord) {
+				r.State, r.PromptDelivery, r.ProviderSessionID = dispatchStateRunning, promptDelivered, runtimeSessionID
+				r.SupervisorPID, r.SupervisorStartIdentity = os.Getpid(), ownedprocess.StartIdentity(os.Getpid())
+				r.ProviderLaunchIntent = tc.stopped != nil
+			})
+			stop, err := run.listenForSteering(root)
+			mustNoErr(t, err)
+			t.Cleanup(func() { stop(); _ = removeSessionMCPRuntimeDir(run.Dir) })
+			run.steering.open(func(string) (int, <-chan steerReply, error) { return 0, nil, errors.New("broken pipe") })
+			var worker capturedWorker
+			steered := make(chan error, 1)
+			go func() {
+				steered <- Steer(SteerOptions{ContinueOptions: ContinueOptions{
+					Root: root, WorkDir: root, Handle: session.Name, Prompt: "correction", Stdout: tc.stdout,
+					Env: []string{}, LookPath: alwaysFound, VersionLookup: supportedVersionsLookup, launchWorker: captureWorker(t, &worker),
+				}})
+			}()
+			if tc.stopped != nil {
+				waitForRunState(t, root, run.Record.ID, dispatchStateCancelled, 15*time.Second)
+				tc.stopped(t, root, mustLoadRun(t, root, run.Record.ID))
+			}
+			err = <-steered
+			if tc.want == "" {
+				mustNoErr(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+				requireDispatchExitCode(t, err, tc.code)
+			}
+			if tc.stopped != nil && tc.want != "" {
+				require.Empty(t, worker.runID)
+				return
+			}
+			authorized, _ := worker.gate.Read(make([]byte, 1))
+			require.Equal(t, tc.want == "", authorized == 1)
+		})
+	}
+}
+
 // Requests racing the end of the turn are either written before it or refused.
 func TestSteerRacesTurnEnd(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	run := newSkillTestRun(t, root, AgentClaude, dispatchModeFresh)
-	stop, err := run.listenForSteering()
+	stop, err := run.listenForSteering(root)
 	mustNoErr(t, err)
 	dir, err := sessionRuntime.Dir(run.Dir)
 	mustNoErr(t, err)
@@ -703,30 +784,23 @@ func TestSteerRacesTurnEnd(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 
 	written, started := 0, make(chan struct{})
-	run.steering.open(func(string) error {
+	send := func(string) (int, <-chan steerReply, error) {
 		if written++; written == 1 {
 			close(started)
 		}
-		return nil
-	})
+		return 1, nil, nil
+	}
+	run.steering.open(send)
 	var delivered atomic.Int64
-	var answered, ended sync.WaitGroup
+	var answered sync.WaitGroup
 	for range 16 {
-		answered.Add(1)
-		ended.Go(func() {
-			worker, reply, err := requestSteer(t.Context(), run.Dir, "correction")
-			answered.Done()
+		answered.Go(func() {
+			reply, err := requestSteer(t.Context(), run.Dir, "correction")
 			if err != nil || (reply.Outcome != steerDelivered && reply.Outcome != steerFinishing) {
 				t.Errorf("steer reply = %+v, %v", reply, err)
-				return
 			}
-			defer func() { _ = worker.Close() }()
 			if reply.Outcome == steerDelivered {
 				delivered.Add(1)
-			}
-			// The connection ends only when the worker stops.
-			if _, err := worker.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-				t.Errorf("control connection ended with %v", err)
 			}
 		})
 	}
@@ -734,8 +808,13 @@ func TestSteerRacesTurnEnd(t *testing.T) {
 	run.steering.close(true)
 	atEnd := written
 	answered.Wait()
+	// A cancellation that is already recorded wins over an open turn.
+	mustUpdateRun(t, root, run.Record.ID, func(r *RunRecord) { settleRecord(r, dispatchStateCancelled, recoveryResumeRequired) })
+	run.steering.open(send)
+	reply, err := requestSteer(t.Context(), run.Dir, "correction")
+	mustNoErr(t, err)
+	require.Equal(t, steerCancelled, reply.Outcome)
 	stop()
-	ended.Wait()
 	require.Equal(t, atEnd, written)
 	require.Equal(t, int64(atEnd), delivered.Load())
 	require.NoDirExists(t, dir)

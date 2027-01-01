@@ -159,9 +159,9 @@ func (h *claudeHandoff) sendPrompt() error {
 		return err
 	}
 	h.request = ""
-	h.execution.run.steering.open(func(prompt string) error {
-		_, err := h.writeUser(prompt)
-		return err
+	h.execution.run.steering.open(func(prompt string) (int, <-chan steerReply, error) {
+		written, err := h.writeUser(prompt)
+		return written, nil, err // Claude does not answer prompts.
 	})
 	return err
 }

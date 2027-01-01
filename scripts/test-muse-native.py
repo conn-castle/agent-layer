@@ -473,7 +473,7 @@ def verify_development_mcp(al, command, work, home, env, case, state):
             run(command, work, launch_env, log, timeout=60)
             tools = {name for name, _ in state["catalog"] if name.startswith("dispatch_")}
             expected = {"dispatch_options", "dispatch_start", "dispatch_wait", "dispatch_continue", "dispatch_fork",
-                        "dispatch_cancel", "dispatch_inspect", "dispatch_output"}
+                        "dispatch_steer", "dispatch_cancel", "dispatch_inspect", "dispatch_output"}
             require(tools == (expected if label != "pinned" else set()),
                     f"Unexpected dispatch catalog for {label}: {tools}")
             require(marker.exists() == (label == "pinned"), f"Incorrect version-pin behavior for {label}")

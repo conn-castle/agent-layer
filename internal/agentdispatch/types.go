@@ -242,6 +242,8 @@ type ContinueOptions struct {
 	VersionLookup  func(path string, agent string) (string, error)
 	launchWorker   workerLauncher
 	BeforeProvider func(context.Context, string) (func(), error)
+	// predecessor, when set, is the only invocation this may continue.
+	predecessor string
 }
 
 // Result is the provider-agnostic public response shared by every Agent

@@ -436,6 +436,9 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 		if loadErr != nil {
 			return loadErr
 		}
+		if opts.predecessor != "" && current.ID != opts.predecessor {
+			return exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q advanced to invocation %s", session.Name, current.ID))
+		}
 		target, loadErr = checkContinuationEligible(opts.Root, session, current)
 		return loadErr
 	})
@@ -803,7 +806,7 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 		}
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}
-	if stop, err := run.listenForSteering(); err != nil {
+	if stop, err := run.listenForSteering(root); err != nil {
 		// Steering then falls back to a continuation.
 		appendWorkerLog(run.Dir, "dispatch: cannot accept steering prompts: "+err.Error())
 	} else {

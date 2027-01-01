@@ -402,9 +402,9 @@ al dispatch steer <handle-or-invocation-id> --prompt "Skip the migration and fix
 The call returns once the prompt is delivered. Wait on the returned `invocation_id` for the result. `delivery` reports how the prompt was applied:
 
 - `native`: the running turn took the prompt and the invocation ID is unchanged. Claude, Antigravity, and Grok support this.
-- `continuation`: the invocation was stopped, its termination was confirmed, and the conversation continued with the prompt as a new invocation. Codex and Muse always use this, and so does a Claude run that is only waiting for background tasks. Unfinished work in the stopped turn is lost; edits it made remain.
+- `continuation`: the invocation was stopped, its termination was confirmed, and the conversation continued with the prompt as a new invocation. Codex and Muse always use this, as do a Claude run that is only waiting for background tasks and a prompt that the provider rejects. Unfinished work in the stopped turn is lost; edits it made remain.
 
-A run that has ended, has just finished its turn, or cannot yet be stopped and resumed safely is left unchanged, and the command fails with exit 69. In the first seconds of a Codex or Muse run, retry shortly. If a stopped run cannot be continued, the error says so and nothing new is launched. See the [full steering contract](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#steering-a-running-invocation) for provider behavior and exit codes.
+A run that has ended, has just finished its turn, or cannot yet be stopped and resumed safely is left unchanged, and the command fails with exit 69. In the first seconds of a Codex or Muse run, retry shortly. If delivery could not be confirmed, the error says that the prompt may have arrived; inspect the run before retrying. If a stopped run cannot be continued, the error says so and nothing new is launched. See the [full steering contract](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#steering-a-running-invocation) for provider behavior and exit codes.
 
 ### Fork a conversation
 

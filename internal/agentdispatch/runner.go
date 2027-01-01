@@ -934,7 +934,10 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	default:
 		if command.Provider == AgentClaude {
 			// An isolated run cannot finish until this input closes.
-			defer func() { _ = e.pipes.acpWrite.Close() }()
+			defer func() {
+				e.run.steering.close(true)
+				_ = e.pipes.acpWrite.Close()
+			}()
 			handoff, err := e.startClaudeHandoff(prompt)
 			if err != nil {
 				return err
