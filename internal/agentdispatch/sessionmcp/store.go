@@ -162,12 +162,7 @@ func newNonce() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
-// DefinitionPath returns the out-of-workspace path for one conversation's
-// retained server definitions, creating the store if needed.
-func DefinitionPath(root string, sessionMCPID string) (string, error) {
-	if err := dispatchcontract.ValidateUUID(sessionMCPID); err != nil {
-		return "", exitError(dispatchcontract.ExitConfig, fmt.Sprintf("invalid session MCP identifier %q", sessionMCPID))
-	}
+func definitionsDir(root string) (string, error) {
 	base, err := durableStoreDir(root)
 	if err != nil {
 		return "", err
@@ -176,7 +171,43 @@ func DefinitionPath(root string, sessionMCPID string) (string, error) {
 	if err := fsutil.EnsureOwnedPrivateDir(dir); err != nil {
 		return "", wrapExitError(dispatchcontract.ExitConfig, "prepare private session MCP session dir", err)
 	}
+	return dir, nil
+}
+
+// DefinitionPath returns the out-of-workspace path for one conversation's
+// retained server definitions, creating the store if needed.
+func DefinitionPath(root string, sessionMCPID string) (string, error) {
+	if err := dispatchcontract.ValidateUUID(sessionMCPID); err != nil {
+		return "", exitError(dispatchcontract.ExitConfig, fmt.Sprintf("invalid session MCP identifier %q", sessionMCPID))
+	}
+	dir, err := definitionsDir(root)
+	if err != nil {
+		return "", err
+	}
 	return filepath.Join(dir, sessionMCPID+".json"), nil
+}
+
+func ownerKey(root string) (string, error) {
+	canonical, err := fsutil.ResolveThroughExistingAncestors(root)
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex([]byte(canonical)), nil
+}
+
+// RecordOwner durably binds a newly allocated definition to its repository
+// and conversation before even a temporary file can contain secrets. Keep
+// the binding for the definition's lifetime, including across mapping renames.
+func RecordOwner(root, name, id string) error {
+	base, err := durableStoreDir(root)
+	if err != nil {
+		return err
+	}
+	key, err := ownerKey(root)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(filepath.Join(base, key+"."+name+"."+id), nil, 0o600)
 }
 
 func sha256Hex(data []byte) string {
@@ -254,29 +285,99 @@ func LoadDefinition(root string, sessionMCPID string, expectedDigest string) ([]
 	return NormalizeServers(servers), nil
 }
 
-// RemoveDefinition deletes one conversation's retained servers, if present,
-// and any temporary file an interrupted atomic write left beside them.
+// RemoveDefinition deletes one conversation's retained servers, if present.
 func RemoveDefinition(root string, sessionMCPID string) error {
-	if strings.TrimSpace(sessionMCPID) == "" {
-		return nil
-	}
 	path, err := DefinitionPath(root, sessionMCPID)
 	if err != nil {
 		return err
 	}
-	dir, base := filepath.Split(path)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return wrapExitError(dispatchcontract.ExitConfig, "list private session MCP servers", err)
-	}
-	for _, entry := range entries {
-		if name := entry.Name(); name == base || strings.HasPrefix(name, base+".tmp-") {
-			if err := os.Remove(dir + name); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return wrapExitError(dispatchcontract.ExitConfig, "remove private session MCP servers", err)
-			}
-		}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return wrapExitError(dispatchcontract.ExitConfig, "remove private session MCP servers", err)
 	}
 	return nil
+}
+
+// PruneDefinitions reconciles private ownership records with the mappings
+// under their conversation locks. Only pre-existing definitions without an
+// ownership record rely on the expired mapping alone. On return, expired
+// contains only IDs that still need their mapping for a later retry.
+func PruneDefinitions(root string, expired map[string]bool, unreferenced func(name, id string) (bool, error)) error {
+	base, err := durableStoreDir(root)
+	if err != nil {
+		return err
+	}
+	key, err := ownerKey(root)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	remove := make(map[string]string)
+	for id := range expired {
+		remove[id] = ""
+	}
+	for _, entry := range entries {
+		repo, rest, ok := strings.Cut(entry.Name(), ".")
+		name, id, _ := strings.Cut(rest, ".")
+		if !ok || dispatchcontract.ValidateUUID(id) != nil {
+			continue
+		}
+		delete(remove, id)
+		delete(expired, id) // The private record itself keeps this ID retryable.
+		if repo != key || !entry.Type().IsRegular() {
+			continue
+		}
+		unused, err := unreferenced(name, id)
+		if err != nil {
+			errs = append(errs, err)
+		} else if unused {
+			remove[id] = filepath.Join(base, entry.Name())
+		}
+	}
+	if len(remove) != 0 {
+		errs = append(errs, removeDefinitions(root, remove, expired))
+	}
+	return errors.Join(errs...)
+}
+
+// The selected UUIDs are never reused. List temp files once, after ruling
+// out in-flight publishes, and sync removals before dropping ownership.
+func removeDefinitions(root string, remove map[string]string, expired map[string]bool) error {
+	dir, err := definitionsDir(root)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		id, suffix, ok := strings.Cut(entry.Name(), ".json")
+		if _, selected := remove[id]; !selected || !ok || (suffix != "" && !strings.HasPrefix(suffix, ".tmp-")) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+			delete(remove, id)
+		}
+	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		return errors.Join(err, errors.Join(errs...))
+	}
+	for id, owner := range remove {
+		delete(expired, id)
+		if owner == "" {
+			continue
+		}
+		if err := os.Remove(owner); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Stage writes the private per-invocation server specification outside the
