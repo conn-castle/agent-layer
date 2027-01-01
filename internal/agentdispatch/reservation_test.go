@@ -118,11 +118,12 @@ func TestPreparationFailuresLeaveReservationStartable(t *testing.T) {
 			defer cancel()
 			// Both sides must allow for launch preparation and sync under -race.
 			const launchBudget = 10 * time.Second
-			writer := promptFileWriterWithin(t, fifo, launchBudget, func(fd int) error {
+			writer := promptFileWriterWithin(ctx, fifo, launchBudget, func(fd int) error {
 				cancel()
 				return writePromptFileBytes(fd, []byte(data))
 			})
 			err := testutil.BoundedFIFOWithin(t, fifo, launchBudget, func() error { return launch(ctx) })
+			cancel() // Stop connection retries if launch returned before opening the FIFO.
 			joinPromptFileWriter(t, writer)
 			requireDispatchExitCode(t, err, ExitUnavailable)
 			if !errors.Is(err, context.Canceled) || launches.Load() != 0 || stdout.Len() != 0 {
