@@ -4,12 +4,18 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Added
+- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Codex, Antigravity, and Grok take it in the running turn (`delivery: "native"`). Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
 - Set `agents.claude.disable_synced_plugins = true` to disable claude.ai plugin and skill sync while keeping marketplace plugins. Scripted `al wizard --answers` selections must include `claude.ai plugins and skills` to keep account sync enabled.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
+### Changed
+- Host Codex dispatch now runs `codex app-server --stdio` instead of `codex exec`. Existing conversations still continue and fork. A turn that Codex reports as unauthorized now sets `failure_kind: "auth_required"`. Codex dispatch still needs a Git repository, and now says so before it starts a run. New dispatched sessions have the source `vscode` instead of `exec`, so they can appear in the interactive Codex resume list.
+
 ### Fixed
+- Host Codex dispatch now always applies `sandbox_mode`, `approval_policy`, and `approvals_reviewer` from `agents.codex.agent_specific`. Before, a continued conversation could keep its saved permissions instead, and Codex ignored these settings in a project it does not trust.
 - Host Agent Dispatch now records a warning in the invocation's `worker.log` when an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, or `MUSE_SESSIONS_DIR` overrides `local_config_dir = true`. Other worker diagnostics, such as provider version warnings, are recorded there too.
 - Claude dispatch now sends the prompt only after Claude has started and connected the required session MCP servers. If startup fails, exits or is cancelled first, the invocation reports `prompt_delivery: "not_delivered"` and the same handle can retry fresh, instead of failing with exit 87.
+- Isolated dispatch no longer discards the output and exit status of a provider that exits as soon as it starts, or fails with "session shutdown" instead.
 - Editing a skill import's selectors, or a managed Codex setting, now keeps a comment that follows a multi-line value.
 - Antigravity dispatch now recognizes the `-xhigh` model suffix, so benchmark runs can request the matching `xhigh` effort.
 - Grok cost estimates now use long-context rates for prompts of exactly 200,000 tokens.
@@ -17,6 +23,7 @@ All notable changes to this project will be documented in this file.
 - `al upgrade` migrations and `al wizard` no longer replace a symlinked `.agent-layer/config.toml` with a regular file. When they would change it, they stop before writing and explain how to edit the link target or replace the link (#710).
 - `al upgrade` readiness checks now recognize generated files by the same ownership rules as `al sync`, so user files that only mention an Agent Layer marker are no longer reported as stale.
 - `al sync` no longer makes a private `.vscode/settings.json` readable by other accounts. It keeps the group and other permissions of the existing file, or of the file it links to, instead of resetting the mode to `0644`. A file that an earlier sync widened stays that way until you run `chmod 600 .vscode/settings.json`.
+- Parallel `al dispatch reserve`, `start`, and `continue` calls no longer fail with `prune expired dispatch evidence: ... directory not empty` when they remove the same expired invocations. Only one call at a time removes them, and the others continue without waiting.
 
 ### Documentation
 - `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.

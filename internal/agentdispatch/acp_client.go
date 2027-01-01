@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ const (
 	acpClientName             = "agent-layer"
 	acpClientVersion          = "1.0"
 	acpStopReasonEndTurn      = dispatchcontract.ACPStopReasonEndTurn
+	acpStopReasonCancelled    = "cancelled"
 	acpMethodInitialize       = "initialize"
 	acpMethodAuthenticate     = "authenticate"
 	acpRPCAuthRequired        = -32000
@@ -50,6 +52,7 @@ const (
 	acpMethodRequestPerm      = "session/request_permission"
 	acpGrokMCPInitMethod      = "_x.ai/mcp_initialized"
 	acpGrokMCPStatusMethod    = "_x.ai/mcp/server_status"
+	acpGrokQueueMethod        = "_x.ai/queue/changed"
 	jsonMCPServersKey         = "mcpServers"
 	jsonPromptKey             = "prompt"
 	modelParameter            = "model"
@@ -89,7 +92,7 @@ func (e *acpRPCError) Error() string {
 		return ""
 	}
 	if e.Code != 0 {
-		return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message)
+		return fmt.Sprintf("RPC error %d: %s", e.Code, e.Message)
 	}
 	return e.Message
 }
@@ -108,6 +111,8 @@ type acpConfigError struct{ *ExitError }
 
 func (e *acpConfigError) Unwrap() error { return e.ExitError }
 
+var errRPCStdoutClosed = errors.New("stdout closed")
+
 type acpIncomingFrame struct {
 	msg acpJSONRPCMessage
 	err error
@@ -125,6 +130,22 @@ func (w *acpForkCapture) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return w.Writer.Write(p)
+}
+
+// acpPrompt is one prompt request in the live turn. For a steering prompt,
+// answer receives whether the provider took it.
+type acpPrompt struct {
+	id       int64
+	promptID string // names the prompt in Grok's queue
+	answer   chan steerReply
+}
+
+// report sends the first known outcome. Later ones add nothing.
+func (p *acpPrompt) report(reply steerReply) {
+	if p.answer != nil {
+		p.answer <- reply
+		p.answer = nil
+	}
 }
 
 type acpClient struct {
@@ -154,6 +175,11 @@ type acpClient struct {
 	sessionID        string
 	promptActive     bool
 	cancelled        bool
+	steering         *steerGate
+	prompts          []*acpPrompt    // without a response, oldest first; guarded by steering
+	nextTurn         *acpPrompt      // confirmed by the first activity after a turn ends
+	endedTurn        json.RawMessage // the result before nextTurn, without its recorded usage
+	usage            *Usage          // total across answered prompts
 }
 
 type acpCachedToolEntry struct {
@@ -194,7 +220,7 @@ func runACPDispatch(
 		capture = &acpForkCapture{Writer: rawWriter}
 		rawWriter = capture
 	}
-	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
+	go readACPFrames(stdout, rawWriter, nil, frames, stopReader, readerDone)
 
 	client := &acpClient{
 		stdin:         stdin,
@@ -208,6 +234,7 @@ func runACPDispatch(
 		toolCalls:     make(map[string]*list.Element),
 		toolCallOrder: list.New(),
 		grokMCPReady:  make(map[string]acpGrokMCPStatus),
+		steering:      &run.steering,
 	}
 
 	defer func() {
@@ -289,33 +316,28 @@ func runACPDispatch(
 	if err := client.finishPrompt(promptResp); err != nil {
 		return err
 	}
-	return drainACPFrames(stdin, frames, readerDone, command.Provider+" ACP")
+	return drainACPFrames(stdin, frames, readerDone)
 }
 
 // drainACPFrames closes stdin to signal clean shutdown and drains frames until
-// EOF so trailing read/decode errors are surfaced and readerDone finishes cleanly.
-func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}, name string) error {
+// EOF so trailing read/decode errors are surfaced and readerDone finishes
+// cleanly. The runner owns the shutdown deadline and closes the pipes at its
+// end; a second timer here could end the run before the runner records why.
+func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}) error {
 	_ = stdin.Close()
-	drainTimer := time.NewTimer(providerShutdownGrace)
-	defer drainTimer.Stop()
-	for {
-		select {
-		case frame, ok := <-frames:
-			if !ok {
-				<-readerDone
-				return nil
-			}
-			if frame.err != nil {
-				<-readerDone
-				return frame.err
-			}
-		case <-drainTimer.C:
-			return fmt.Errorf("%s stdout did not close within %s after prompt completion", name, providerShutdownGrace)
+	for frame := range frames {
+		if frame.err != nil {
+			<-readerDone
+			return frame.err
 		}
 	}
+	<-readerDone
+	return nil
 }
 
-func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncomingFrame, stop <-chan struct{}, done chan<- struct{}) {
+// readACPFrames decodes one message per line. reduceOversized, when set, streams
+// a line too long to buffer instead of failing on it.
+func readACPFrames(stdout io.Reader, rawWriter io.Writer, reduceOversized func(io.Reader) (acpJSONRPCMessage, error), out chan<- acpIncomingFrame, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	defer close(out)
 	send := func(frame acpIncomingFrame) bool {
@@ -330,36 +352,39 @@ func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncoming
 	var lineBuf bytes.Buffer
 	for {
 		chunk, err := reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if lineBuf.Len()+len(chunk) > acpMaxFrameBytes {
-				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
-				return
-			}
-			lineBuf.Write(chunk)
-			continue
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			// A non-EOF read error (such as os.ErrClosed when the runner forcibly
-			// closes pipes during shutdown/abandon) truncated any buffered partial
-			// frame; surface the read error instead of a spurious JSON decode failure.
+		full := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !full && !errors.Is(err, io.EOF) {
+			// A forced close truncates the frame. Preserve the read error.
 			send(acpIncomingFrame{err: err})
 			return
 		}
-		if len(chunk) > 0 {
-			payload := chunk
-			if err == nil && payload[len(payload)-1] == '\n' {
-				payload = payload[:len(payload)-1]
-				if len(payload) > 0 && payload[len(payload)-1] == '\r' {
-					payload = payload[:len(payload)-1]
-				} else if len(payload) == 0 && lineBuf.Len() > 0 && lineBuf.Bytes()[lineBuf.Len()-1] == '\r' {
-					lineBuf.Truncate(lineBuf.Len() - 1)
-				}
+		if err == nil {
+			chunk = chunk[:len(chunk)-1] // newline
+			if len(chunk) > 0 {
+				chunk = bytes.TrimSuffix(chunk, []byte{'\r'})
+			} else if bytes.HasSuffix(lineBuf.Bytes(), []byte{'\r'}) {
+				lineBuf.Truncate(lineBuf.Len() - 1)
 			}
-			if lineBuf.Len()+len(payload) > acpMaxFrameBytes {
+		}
+		if lineBuf.Len()+len(chunk) > acpMaxFrameBytes {
+			if reduceOversized == nil {
 				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
 				return
 			}
-			lineBuf.Write(payload)
+			rest := &structuredJSONLineReader{source: reader, ended: !full}
+			msg, reduceErr := reduceOversized(io.MultiReader(&lineBuf, bytes.NewReader(chunk), rest))
+			if rest.sourceErr != nil {
+				reduceErr = rest.sourceErr
+			}
+			if !send(acpIncomingFrame{msg: msg, err: reduceErr}) || reduceErr != nil || rest.sourceEOF {
+				return
+			}
+			lineBuf = bytes.Buffer{} // Release the large buffer.
+			continue
+		}
+		lineBuf.Write(chunk)
+		if full {
+			continue
 		}
 		if lineBuf.Len() > 0 {
 			trimmed := bytes.TrimSpace(lineBuf.Bytes())
@@ -406,19 +431,24 @@ func (c *acpClient) writeMessage(payload any) (int, error) {
 		_ = deadliner.SetWriteDeadline(time.Now().Add(acpWriteDeadline))
 		defer func() { _ = deadliner.SetWriteDeadline(time.Time{}) }()
 	}
-	return c.stdin.Write(encoded)
+	written, err := c.stdin.Write(encoded)
+	if err != nil && written > 0 {
+		_ = c.stdin.Close() // Another message would join the broken line.
+	}
+	return written, err
 }
 
-func (c *acpClient) sendRequest(method string, params any) (int64, error) {
+// sendRequest returns the request's ID and how many bytes were written.
+func (c *acpClient) sendRequest(method string, params any) (int64, int, error) {
 	c.nextID++
 	id := c.nextID
-	err := c.sendMessage(map[string]any{
+	written, err := c.writeMessage(map[string]any{
 		jsonRPCKey:    jsonRPCVersion,
 		"id":          id,
 		jsonMethodKey: method,
 		jsonParamsKey: params,
 	})
-	return id, err
+	return id, written, err
 }
 
 func (c *acpClient) sendNotification(method string, params any) error {
@@ -464,7 +494,7 @@ func (c *acpClient) checkCancelled() bool {
 }
 
 func (c *acpClient) call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
-	id, err := c.sendRequest(method, params)
+	id, _, err := c.sendRequest(method, params)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +517,7 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 		select {
 		case frame, ok := <-c.frames:
 			if !ok {
-				return nil, fmt.Errorf("%s stdout closed while awaiting %s response", protocol, method)
+				return nil, fmt.Errorf("%s %w while awaiting %s response", protocol, errRPCStdoutClosed, method)
 			}
 			if frame.err != nil {
 				return nil, frame.err
@@ -516,12 +546,120 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 	}
 	c.promptActive = true
 	defer func() { c.promptActive = false }()
-	return c.call(acpMethodSessionPrompt, map[string]any{
-		jsonSessionIDCamelKey: sessionID,
-		jsonPromptKey: []map[string]any{
-			{"type": jsonTextKey, jsonTextKey: prompt},
-		},
-	}, acpPromptTimeout)
+	send := func(prompt string) (int, <-chan steerReply, error) {
+		params := map[string]any{
+			jsonSessionIDCamelKey: sessionID,
+			jsonPromptKey: []map[string]any{
+				{"type": jsonTextKey, jsonTextKey: prompt},
+			},
+		}
+		sent := &acpPrompt{}
+		if c.provider == AgentGrok {
+			promptID, err := dispatchcontract.NewUUID()
+			if err != nil {
+				return 0, nil, err
+			}
+			sent.promptID = promptID
+			params["_meta"] = map[string]any{"promptId": promptID}
+		}
+		id, written, err := c.sendRequest(acpMethodSessionPrompt, params)
+		if err != nil {
+			return written, nil, err
+		}
+		sent.id = id
+		if len(c.prompts) > 0 {
+			sent.answer = make(chan steerReply, 1)
+		}
+		c.prompts = append(c.prompts, sent)
+		return written, sent.answer, nil
+	}
+	if _, err := c.steering.start(prompt, send); err != nil {
+		return nil, err
+	}
+	defer func() {
+		c.steering.close(true)
+		for _, prompt := range c.prompts {
+			prompt.report(steerReply{Outcome: steerUnknown, Error: "the turn ended before the provider accepted the prompt"})
+		}
+	}()
+	return c.awaitResponse("ACP", acpMethodSessionPrompt, 0, acpPromptTimeout, c.dispatchFrame)
+}
+
+// answerPrompt matches and retires one request under the same lock that
+// admits new prompts. Only a final result ends awaitResponse.
+func (c *acpClient) answerPrompt(msg acpJSONRPCMessage) (final json.RawMessage, intermediate *dispatchcontract.ACPPromptResult[json.RawMessage], err error) {
+	var id int64
+	if json.Unmarshal(msg.ID, &id) != nil || id == 0 {
+		return nil, nil, nil
+	}
+	c.steering.mu.Lock()
+	defer c.steering.mu.Unlock()
+	i := slices.IndexFunc(c.prompts, func(p *acpPrompt) bool { return p.id == id })
+	if i < 0 {
+		return nil, nil, nil
+	}
+	p := c.prompts[i]
+	if msg.Error != nil {
+		if p.answer == nil { // The original prompt, or a correction already taken.
+			return nil, nil, msg.Error
+		}
+		// Never log the provider's message here because it can contain secrets.
+		reply := steerReply{Outcome: steerUnknown, Error: fmt.Sprintf("%s answered a steering prompt with RPC error %d", c.provider, msg.Error.Code)}
+		appendWorkerLog(c.runDir, "dispatch: "+reply.Error)
+		// Other errors can follow work on the prompt, so it is not safe to resend.
+		if msg.Error.Code >= acpRPCInvalidParams && msg.Error.Code <= acpRPCInvalidRequest {
+			reply.Outcome = steerUnavailable
+		}
+		c.prompts = slices.Delete(c.prompts, i, i+1)
+		if len(c.prompts) == 0 { // The turn before it has ended, so its answer stands.
+			if reply.Outcome == steerUnavailable {
+				reply.Outcome = steerFinishing
+			}
+			c.steering.send, c.steering.finished = nil, true
+			final = c.endedTurn
+		} else if c.nextTurn == p {
+			c.nextTurn = c.prompts[0]
+		}
+		p.report(reply)
+		return final, nil, nil
+	}
+	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
+	if err := json.Unmarshal(msg.Result, &resp); err != nil {
+		return nil, nil, fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
+	}
+	if c.nextTurn == p {
+		c.confirmTurn()
+	}
+	p.report(steerReply{Outcome: steerDelivered})
+	c.prompts = slices.Delete(c.prompts, i, i+1)
+	// Antigravity answers the newest request. Grok cancels absorbed
+	// corrections and leaves the request owning the answer outstanding.
+	if len(c.prompts) == 0 || (c.provider == AgentAntigravity && i == len(c.prompts)) {
+		c.steering.send, c.steering.finished = nil, true
+		return msg.Result, nil, nil
+	}
+	if c.provider == AgentGrok && resp.StopReason == acpStopReasonCancelled {
+		c.sawToolSinceText = true // Separate text before and after the correction.
+		return nil, &resp, nil
+	}
+	c.nextTurn = c.prompts[0]
+	c.endedTurn, err = json.Marshal(map[string]string{"stopReason": resp.StopReason})
+	// Antigravity ends a prompt while its tool still runs only to take the next one.
+	if c.provider == AgentAntigravity && len(c.toolCalls) > 0 {
+		c.nextTurn.report(steerReply{Outcome: steerDelivered})
+	}
+	return nil, &resp, err
+}
+
+// confirmTurn hands the answer over to the next turn. Until then, the provider
+// can still reject its prompt and leave the previous answer standing.
+func (c *acpClient) confirmTurn() {
+	if c.nextTurn != nil {
+		c.nextTurn.report(steerReply{Outcome: steerDelivered})
+		c.nextTurn = nil
+		c.answer.Reset()
+		c.answerTruncated, c.sawToolSinceText = false, false
+	}
 }
 
 func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool, json.RawMessage, error) {
@@ -548,8 +686,15 @@ func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool,
 		}
 		return false, nil, nil
 	}
-	// Response matching our pending client request.
-	if matchRPCID(msg.ID, pendingID) {
+	if c.promptActive {
+		final, intermediate, err := c.answerPrompt(msg)
+		if err == nil && intermediate != nil {
+			err = c.recordPromptUsage(*intermediate)
+		}
+		return final != nil, final, err
+	}
+	// Request IDs start at 1. Zero means nothing is pending.
+	if pendingID != 0 && matchRPCID(msg.ID, pendingID) {
 		if msg.Error != nil {
 			return true, nil, msg.Error
 		}
@@ -962,6 +1107,29 @@ func (c *acpClient) handleNotification(msg acpJSONRPCMessage) error {
 			return err
 		}
 		return c.checkGrokMCPStatusError()
+	case acpGrokQueueMethod:
+		if c.provider != AgentGrok || !c.promptActive {
+			return nil
+		}
+		// Grok lists every prompt here at once. Its response can wait for a tool.
+		var queue struct {
+			Entries []struct {
+				ID string `json:"id"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(msg.Params, &queue); err != nil {
+			return c.emit(providerEvent{Kind: eventProgress, Activity: invalidStructuredEvent, Reason: "malformed Grok prompt queue: " + err.Error()})
+		}
+		c.steering.mu.Lock()
+		defer c.steering.mu.Unlock()
+		for _, entry := range queue.Entries {
+			for _, sent := range c.prompts {
+				if sent.promptID == entry.ID {
+					sent.report(steerReply{Outcome: steerDelivered})
+				}
+			}
+		}
+		return nil
 	case acpMethodSessionUpdate:
 		return c.handleSessionUpdate(msg.Params)
 	default:
@@ -1009,6 +1177,7 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 	}
 	switch envelope.Update.SessionUpdate {
 	case "agent_message_chunk":
+		c.confirmTurn()
 		var content struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -1034,8 +1203,8 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 					if appendRetainedText(&c.answer, "\n\n") {
 						c.answerTruncated = true
 					}
-					c.sawToolSinceText = false
 				}
+				c.sawToolSinceText = false
 				if !c.answerTruncated && appendRetainedText(&c.answer, content.Text) {
 					c.answerTruncated = true
 				}
@@ -1048,8 +1217,10 @@ func (c *acpClient) handleSessionUpdate(raw json.RawMessage) error {
 		}
 		return nil
 	case "agent_thought_chunk":
+		c.confirmTurn()
 		return c.emit(providerEvent{Kind: eventProgress, Activity: thoughtActivity, checkpoint: checkpoint})
 	case "tool_call", "tool_call_update":
+		c.confirmTurn()
 		if id := envelope.Update.ToolCallID; id != "" {
 			switch strings.ToLower(strings.TrimSpace(envelope.Update.Status)) {
 			case "completed", "failed", "cancelled", "canceled":
@@ -1164,26 +1335,35 @@ func appendRetainedTextLimit(builder *strings.Builder, chunk string, limit int) 
 	return truncated
 }
 
+// recordPromptUsage adds one answered prompt's usage to the turn's total.
+func (c *acpClient) recordPromptUsage(resp dispatchcontract.ACPPromptResult[json.RawMessage]) error {
+	// Antigravity reports usage on the result and Grok under _meta.
+	rawUsage := resp.Usage
+	if len(rawUsage) == 0 {
+		rawUsage = resp.Meta.Usage
+	}
+	if len(rawUsage) == 0 {
+		return nil
+	}
+	var reported pricing.ACPUsage
+	if err := json.Unmarshal(rawUsage, &reported); err != nil {
+		appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
+	} else if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
+		c.usage = addUsage(c.usage, usage)
+		return c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: c.usage})
+	}
+	return nil
+}
+
 func (c *acpClient) finishPrompt(raw json.RawMessage) error {
 	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}
-	// Antigravity reports usage on the result and Grok under _meta. Record it
-	// before validating the stop reason, because a failed turn still has usage.
-	rawUsage := resp.Usage
-	if len(rawUsage) == 0 {
-		rawUsage = resp.Meta.Usage
-	}
-	if len(rawUsage) > 0 {
-		var reported pricing.ACPUsage
-		if err := json.Unmarshal(rawUsage, &reported); err != nil {
-			appendWorkerLog(c.runDir, "dispatch: invalid "+c.provider+" ACP prompt usage: "+err.Error())
-		} else if usage := streamUsage(c.provider, c.model, reported.StreamUsage(c.provider), reported.ReportedCost()); usage != nil {
-			if err := c.emit(providerEvent{Kind: eventProgress, Activity: jsonUsageKey, Usage: usage}); err != nil {
-				return err
-			}
-		}
+	// Record usage before validating the stop reason, because a failed turn
+	// still has usage.
+	if err := c.recordPromptUsage(resp); err != nil {
+		return err
 	}
 	if msg := strings.TrimSpace(c.executorErr.String()); msg != "" {
 		err := errors.New(msg)

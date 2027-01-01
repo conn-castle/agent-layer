@@ -12,8 +12,12 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -495,6 +499,140 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 	})
 }
 
+// Each steering prompt is a second request in a live turn. The providers differ
+// in which of the two responses carries the final answer.
+func TestACPSteeringAnswerOwnership(t *testing.T) {
+	t.Parallel()
+	const combined = "draft\n\nfinal"
+	accepted := []steerOutcome{steerDelivered}
+	mixed := []steerOutcome{steerDelivered, steerUnavailable}
+	for _, tc := range []struct {
+		name, agent, draft, firstReply, answer string
+		queue                                  bool
+		tokens                                 int
+		outcomes                               []steerOutcome
+	}{
+		{"antigravity supersedes the original", AgentAntigravity, "draft", "end_turn", "final", false, 20, accepted},
+		{"antigravity rejects after the turn ends", AgentAntigravity, "draft", "late reject", "draft", false, 10, []steerOutcome{steerFinishing}},
+		{"grok queues during a tool", AgentGrok, "draft", "cancelled", combined, true, 20, accepted},
+		{"grok absorbs before any text", AgentGrok, "", "cancelled", "final", false, 20, accepted},
+		{"grok turn ends before the prompt", AgentGrok, "draft", "end_turn", "final", false, 20, accepted},
+		{"antigravity rejects the second correction", AgentAntigravity, "draft", "end_turn", "final", false, 20, mixed},
+		{"grok rejects the second correction", AgentGrok, "draft", "cancelled", combined, true, 20, mixed},
+		{"rejected prompt", AgentAntigravity, "draft", "reject", combined, false, 10, []steerOutcome{steerUnavailable}},
+		{"prompt fails", AgentAntigravity, "draft", "error", combined, false, 10, []steerOutcome{steerUnknown}},
+		{"responses to no prompt", AgentGrok, "draft", "unmatched", combined, false, 10, nil},
+		{"turn fails before acceptance", AgentGrok, "draft", "fail", "", false, 0, []steerOutcome{steerUnknown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			run := newSkillTestRun(t, root, tc.agent, dispatchModeFresh)
+			var server acpFakeServer
+			replied := make([]chan struct{}, len(tc.outcomes))
+			end := func(id json.RawMessage, reason string) {
+				server.respond(id, map[string]any{"stopReason": reason, "usage": map[string]any{"outputTokens": 10}})
+			}
+			reject := func(id json.RawMessage, code int) {
+				server.send(map[string]any{"id": id, "error": map[string]any{"code": code, "message": "busy"}})
+			}
+			server.prompt = func(original json.RawMessage) {
+				server.chunk(tc.draft)
+				server.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t"})
+				corrections := make([]acpJSONRPCMessage, len(tc.outcomes))
+				for i := range corrections {
+					replied[i] = make(chan struct{})
+					go func() {
+						defer close(replied[i])
+						assert.Equal(t, tc.outcomes[i], run.steer(root, "correction").Outcome)
+					}()
+					assert.NoError(t, server.requests.Decode(&corrections[i]))
+					assert.Equal(t, "session/prompt", corrections[i].Method)
+					assert.Contains(t, string(corrections[i].Params), "correction")
+				}
+				if tc.queue {
+					var params struct {
+						Meta struct{ PromptID string } `json:"_meta"`
+					}
+					assert.NoError(t, json.Unmarshal(corrections[0].Params, &params))
+					assert.NotEmpty(t, params.Meta.PromptID)
+					server.send(map[string]any{"method": acpGrokQueueMethod, "params": map[string]any{"entries": []map[string]string{{"id": params.Meta.PromptID}}}})
+					<-replied[0] // Must acknowledge before the tool ends.
+				}
+				owner := original
+				switch tc.firstReply {
+				case "end_turn":
+					end(original, "end_turn")
+					owner = corrections[0].ID
+					if tc.agent == AgentAntigravity {
+						<-replied[0] // Must acknowledge while the tool is silent.
+					}
+				case "late reject":
+					server.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})
+					end(original, "end_turn")
+					reject(corrections[0].ID, acpRPCInvalidParams)
+					return
+				case "cancelled":
+					end(corrections[0].ID, "cancelled")
+				case "reject":
+					reject(corrections[0].ID, acpRPCInvalidParams)
+				case "error":
+					reject(corrections[0].ID, -32603)
+				case "fail":
+					reject(original, -32603)
+					return
+				case "unmatched":
+					for _, id := range []string{"0", "null", "99"} {
+						end(json.RawMessage(id), "end_turn")
+						reject(json.RawMessage(id), -32603)
+					}
+				}
+				if len(corrections) == 2 {
+					reject(corrections[1].ID, acpRPCInvalidParams)
+				}
+				server.chunk("fin")
+				server.chunk("al")
+				if tc.firstReply == "end_turn" {
+					<-replied[0] // Must acknowledge before the final response.
+				}
+				end(owner, "end_turn")
+			}
+			events, err := server.dispatch(t, root, run, providerCommand{Provider: tc.agent, ACP: &acpLaunchConfig{}})
+			for _, done := range replied {
+				<-done
+			}
+			require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
+			require.False(t, fileContains(filepath.Join(run.Dir, workerLogFile), "busy"), "the log holds the provider's raw message")
+			if tc.firstReply == "fail" {
+				require.ErrorContains(t, err, "busy")
+				return
+			}
+			require.NoError(t, err)
+			var answer string
+			var usage *Usage
+			for _, event := range events {
+				answer, usage = answer+event.Answer, latestUsage(usage, dispatchModeFresh, event)
+			}
+			require.Equal(t, tc.answer, answer)
+			require.Equal(t, &tc.tokens, usage.OutputTokens)
+		})
+	}
+}
+
+type partialWriter struct{ closed bool }
+
+func (w *partialWriter) Write([]byte) (int, error) { return 1, syscall.EPIPE }
+func (w *partialWriter) Close() error              { w.closed = true; return nil }
+
+// Anything written after part of a message would join its broken line.
+func TestACPPartialWriteEndsInput(t *testing.T) {
+	t.Parallel()
+	var stdin partialWriter
+	_, err := (&acpClient{stdin: &stdin}).writeMessage("prompt")
+	require.ErrorIs(t, err, syscall.EPIPE)
+	require.True(t, stdin.closed)
+}
+
 func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
 	t.Parallel()
 	// fetch and switch_mode follow AllowCommands (denied in none/mcp, allowed in commands/all/yolo).
@@ -900,7 +1038,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			wantSignIn:    true,
 			wantKind:      FailureKindAuthRequired,
 			wantRPCs:      []string{acpMethodInitialize, acpMethodAuthenticate},
-			wantErrorText: `authentication method "xai.api_key" rejected: ACP error -32000: Authentication required`,
+			wantErrorText: `authentication method "xai.api_key" rejected: RPC error -32000: Authentication required`,
 		},
 		{
 			name:          "rpc_internal_error",
@@ -908,7 +1046,7 @@ func TestACPGrokDispatchAuthenticationFailures(t *testing.T) {
 			authResponse:  `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Internal error"}}`,
 			wantCode:      ExitTargetFailure,
 			wantRPCs:      []string{acpMethodInitialize, acpMethodAuthenticate},
-			wantErrorText: "ACP error -32603: Internal error",
+			wantErrorText: "RPC error -32603: Internal error",
 		},
 		{
 			name:          "transport_closed",

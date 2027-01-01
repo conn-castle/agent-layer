@@ -639,6 +639,7 @@ func TestIsolatedProviderAdapters(t *testing.T) {
 			require.Subset(t, h.ExtraEnv, []string{"GROK_HOME=/home/agent/.grok", "GROK_SANDBOX=off", "GROK_TELEMETRY_ENABLED=0", "GROK_MANAGED_MCPS_ENABLED=0"})
 			assertFileContains(t, filepath.Join(dir, "isolated-agent.md"), "tools: [search_tool, use_tool]")
 			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[subagents]\nenabled = false")
+			assertFileContains(t, filepath.Join(dir, "home/.grok/config.toml"), "[ui]\nfollow_up_behavior = \"steer\"")
 			// The isolated Grok prompt index reads /workspace history from SessionDir and
 			// rejects a symlink planted there, even one that stays inside it.
 			sessions := filepath.Join(launch.SessionDir, "%2Fworkspace")
@@ -894,6 +895,7 @@ done
 {"id":2,"result":%s}
 {"method":"item/completed","params":{"threadId":"t1","turnId":"u1","item":{"type":"userMessage"}}}
 {"id":3,"result":{"turn":{"id":"u1"}}}
+{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}
 {"id":98,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"demo__ping"}}
 {"id":99,"method":"item/tool/call","params":{"threadId":"t1","turnId":"u1","tool":"shell"}}
 {"method":"thread/tokenUsage/updated","params":{"threadId":"t1","tokenUsage":{"total":{"outputTokens":7}}}}
@@ -913,9 +915,10 @@ done
 		var answer string
 		var usage *Usage
 		input := strings.NewReader(fmt.Sprintf(frames, tc.thread))
-		err := runCodexIsolatedDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+		err := runCodexDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 			if event.Kind == eventAnswer {
 				answer = event.Answer
+				require.Equal(t, steerUnavailable, run.steer(root, "correction").Outcome)
 			}
 			if event.Usage != nil {
 				usage = event.Usage
@@ -952,7 +955,7 @@ done
 	now := time.Now().UTC()
 	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateCancelled, &now, terminalReasonCancelledByCaller
 	time.AfterFunc(500*time.Millisecond, func() { _ = writeRunRecord(run.Dir, &run.Record) })
-	err = runCodexIsolatedDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
+	err = runCodexDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
 	require.ErrorContains(t, err, "dispatch was cancelled")
 	require.Less(t, time.Since(now), 2*time.Second)
 
@@ -961,7 +964,7 @@ done
 	mustNoErr(t, err)
 	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
 	var failure string
-	err = runCodexIsolatedDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+	err = runCodexDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 		failure += event.Reason
 		return nil
 	}, &atomic.Bool{})
@@ -1354,8 +1357,10 @@ esac
 	} {
 		run, cmd := prepare(t, start("early exit"), dispatchModeFresh, runtimeSessionID)
 		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "early-exit")
-		if tc.script != "" { // An empty script exits before the prompt write.
-			tc.script = dispatchtest.ClaudeInitialize + tc.script
+		if tc.script != "" {
+			// Wait for the prompt's opening brace so the exit interrupts the
+			// write instead of racing it. The empty script exits before startup.
+			tc.script = dispatchtest.ClaudeInitialize + `[ "$(head -c 1)" = "{" ] || exit 5` + "\n" + tc.script
 		}
 		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n"+tc.script)
 		_, err := executeProvider(cmd, bytes.Repeat([]byte("x"), 2<<20), run, root, nil, func(string) error { return nil })
@@ -1364,6 +1369,16 @@ esac
 		require.True(t, run.Record.TerminationConfirmed)
 		require.Equal(t, tc.delivery, run.Record.promptDelivery(), "%v", err)
 	}
+
+	t.Run("bridge setup fails", func(t *testing.T) {
+		run, cmd := prepare(t, start("never sent"), dispatchModeFresh, runtimeSessionID)
+		cmd.Isolated.Handshake.ProviderPath = "relative"
+		_, err := executeProvider(cmd, []byte("never sent"), run, root, nil, func(string) error { return nil })
+		require.ErrorContains(t, err, "isolated container bridge setup failed")
+		require.ErrorIs(t, recordDispatchFailure(dispatchExecution{Root: root, Run: run, Env: env}, err), err)
+		require.True(t, run.Record.TerminationConfirmed)
+		require.Equal(t, promptNotDelivered, run.Record.promptDelivery())
+	})
 
 	t.Run("Muse prompt file leaves stdin empty", func(t *testing.T) {
 		run, err := newDispatchRun(root, AgentMuse, "1.5.1", dispatchModeFresh)
@@ -1857,7 +1872,12 @@ func TestAPIKeyDispatchCredentials(t *testing.T) {
 			host, err := buildProviderCommand(target, project, env, []byte("hi"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 			require.NoError(t, err)
 			require.NotContains(t, strings.Join(host.Args, " "), testKey)
-			require.Equal(t, []string{testKey}, envValues(host.Env, tc.nativeVar))
+			if tc.agent == AgentCodex { // Its app-server takes the key on stdin.
+				require.Equal(t, testKey, host.CodexAPIKey)
+				require.Empty(t, envValues(host.Env, tc.nativeVar))
+			} else {
+				require.Equal(t, []string{testKey}, envValues(host.Env, tc.nativeVar))
+			}
 			if tc.conflict != "" {
 				require.Empty(t, envValues(host.Env, tc.conflict))
 			}

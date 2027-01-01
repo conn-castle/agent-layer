@@ -300,7 +300,7 @@ const (
 
 	DispatchUse                          = "dispatch"
 	DispatchShort                        = "Run asynchronous headless agent conversations"
-	DispatchLong                         = "Discover targets, read subscription quota, or start, wait for, inspect, read output from, continue, and cancel asynchronous agent conversations. Every successful command emits one JSON object; completed results are durable Markdown files. In linked Git worktrees, conversations run in the worktree while durable dispatch records and shared provider homes live in the main checkout; wait, inspect, output, and cancel work from any checkout, while continue stays anchored to the original worktree."
+	DispatchLong                         = "Discover targets, read subscription quota, or start, wait for, steer, inspect, read output from, continue, and cancel asynchronous agent conversations. Every successful command emits one JSON object; completed results are durable Markdown files. In linked Git worktrees, conversations run in the worktree while durable dispatch records and shared provider homes live in the main checkout; wait, inspect, output, and cancel work from any checkout, while continue stays anchored to the original worktree."
 	DispatchAgentFlag                    = "Exact target agent"
 	DispatchModelFlag                    = "Exact provider model"
 	DispatchReasoningEffortFlag          = "Exact provider reasoning effort"
@@ -324,6 +324,8 @@ const (
 	DispatchNoLiveModelsFlag             = "Skip live model discovery, leaving model suggestions empty with source \"not_requested\""
 	DispatchWaitShort                    = "Wait for a terminal state or bounded-wait expiry"
 	DispatchWaitLong                     = "Block until the selected invocation reaches a terminal state (default) or confirmed termination, or until the bounded wait expires.\n\nExpiry reports the current observation and condition_met=false without changing the invocation. An invocation ID never follows a later continuation; a handle is resolved once.\n\nThe terminal states are \"completed\", \"failed\", and \"cancelled\". Cancelled is not proof of termination. Inspect and output retrieve evidence without waiting."
+	DispatchSteerShort                   = "Give a running invocation another prompt"
+	DispatchSteerLong                    = "Give a running invocation another prompt without waiting for it to finish.\n\nClaude, Codex, Antigravity, and Grok take the prompt in the running turn: delivery is \"native\" and the invocation ID stays the same. Other runs are stopped, then the conversation continues with the prompt once termination is confirmed: delivery is \"continuation\" and the result has the new invocation ID.\n\nAn invocation that cannot be stopped and continued safely is left running and the command fails."
 	DispatchPromptOrSkillRequired        = "`al dispatch` requires prompt text, --skill, or both"
 	DispatchUnknownTargetFmt             = "unknown `al dispatch` target %q (supported: codex, claude, antigravity, grok, muse)"
 	DispatchMissingSkillFmt              = "`al dispatch` skill %q was not found in .agent-layer/skills"

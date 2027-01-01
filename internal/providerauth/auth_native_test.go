@@ -600,6 +600,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	now := fixedTime()
 	fresh, soon, boundary := now.Add(2*time.Hour), now.Add(30*time.Minute), now.Add(2*time.Minute)
 	freshRFC, freshJWT := fresh.Format(time.RFC3339), quotaFixtureJWT(fresh)
+	threeMinuteJWT := quotaFixtureJWT(now.Add(3 * time.Minute))
 	idToken := func(account string) string {
 		return "a." + base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"`+account+`"}}`)) + ".b"
 	}
@@ -609,6 +610,7 @@ func TestSelectIsolatedCredential(t *testing.T) {
 	codexLogin := func(access, tokens string) string {
 		return fmt.Sprintf(`{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-openai","tokens":{"access_token":%q,"refresh_token":"codex-ref"%s},"extra":"drop"}`, access, tokens)
 	}
+	threeMinuteLogin := codexLogin(threeMinuteJWT, `,"id_token":"`+idToken("")+`"`)
 	agyLogin := func(token, fields string) string {
 		return fmt.Sprintf(`{"auth_method":"consumer","token":{"access_token":%q,"refresh_token":"agy-ref","expiry":%q},"extra":"drop"%s}`, token, freshRFC, fields)
 	}
@@ -644,6 +646,16 @@ func TestSelectIsolatedCredential(t *testing.T) {
 			files: files{codexFile: codexLogin(freshJWT, `,"account_id":"ws-1","id_token":"`+idToken("ws-1")+`"`)},
 			keep:  []string{freshJWT, idToken("ws-1"), `"refresh_token":""`, `"last_refresh":"2026-11-26T12:00:00Z"`, `"account_id":"ws-1"`},
 			drop:  []string{"sk-openai", "OPENAI_API_KEY", "codex-ref", "drop"},
+		},
+		{
+			name: "external Codex login with three minutes left", agent: agentCodex, rel: ".codex/auth.json",
+			files: files{codexFile: strings.Replace(threeMinuteLogin, "chatgpt", "chatgptAuthTokens", 1)},
+			keep:  []string{threeMinuteJWT, "chatgptAuthTokens"}, drop: []string{"codex-ref"},
+		},
+		{
+			name: "Codex login without refresh token with three minutes left", agent: agentCodex, rel: ".codex/auth.json",
+			files: files{codexFile: strings.Replace(threeMinuteLogin, "codex-ref", "", 1)},
+			keep:  []string{threeMinuteJWT, `"auth_mode":"chatgpt"`},
 		},
 		{
 			name: "antigravity unified wins over legacy and strips refresh", agent: agentAntigravity, rel: ".agy/antigravity-cli/antigravity-oauth-token-unified",

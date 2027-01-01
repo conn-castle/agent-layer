@@ -35,12 +35,13 @@ func RunSessionMCPServerWithOptions(runDir string, serverName string, specPath s
 // run-record termination confirmation (which holds withRunLock while checking
 // session-mcp-procs.json), preventing concurrent os.RemoveAll vs flock races
 // (ENOTEMPTY on macOS APFS) when Cancel and the worker finalize concurrently.
+// Retention may already have removed the run; its runtime still needs cleanup.
 func withRunLockIfDirExists(runDir string, fn func() error) error {
-	info, err := os.Stat(runDir)
-	if err != nil || !info.IsDir() {
+	err := withRunLock(runDir, fn)
+	if errors.Is(err, errDispatchRunNotFound) {
 		return fn()
 	}
-	return withRunLock(runDir, fn)
+	return err
 }
 
 // removeSessionMCPArtifacts removes private staged session MCP specs and

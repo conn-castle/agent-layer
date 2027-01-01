@@ -131,9 +131,9 @@ func TestMissingStartedCaptureIsRetrievalFailure(t *testing.T) {
 }
 
 func TestCancellationFailureIsNotATerminalSuccess(t *testing.T) {
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	// A missing Docker executable leaves the isolated worker unconfirmed.
 	t.Setenv("PATH", t.TempDir())
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	now := time.Now().UTC()
 	for _, state := range []string{dispatchStateCancelled, dispatchStateFailed} {
 		run, _ := newWaitTestRun(t, root)

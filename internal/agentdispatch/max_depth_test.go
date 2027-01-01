@@ -196,7 +196,7 @@ func TestStartMaxDepthTightenOnlyAndChildEnv(t *testing.T) {
 		root := writeDispatchRepo(t, dispatchRepoConfig{DispatchMaxDepth: 3})
 		binDir := t.TempDir()
 		logPath := filepath.Join(t.TempDir(), "codex.log")
-		writeDispatchStub(t, binDir, "codex", `printf '{"type":"agent_message","message":"codex ok"}\n'`)
+		writeDispatchStub(t, binDir, "codex", `answer 'codex ok'`)
 		project, err := loadWorkerProject(root)
 		if err != nil {
 			t.Fatal(err)

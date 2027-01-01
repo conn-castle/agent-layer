@@ -137,6 +137,9 @@ type providerCommand struct {
 	UseACP               bool
 	ACP                  *acpLaunchConfig
 	Isolated             *isolatedProviderLaunch
+	CodexThread          map[string]any // host thread settings; see openThread
+	CodexNeverAsk        bool           // outside YOLO, decline approvals that need a human
+	CodexAPIKey          string         // sent on stdin, because app-server ignores the variable
 }
 
 type providerEvent struct {
@@ -183,8 +186,6 @@ const (
 	museRecoveredRoot = "session/read_after_launch"
 	museRunStreamKind = "run"
 
-	codexAgentMessageType  = "agent_message"
-	codexItemCompletedType = "item.completed"
 	invalidStructuredEvent = "invalid_structured_event"
 )
 
@@ -341,7 +342,7 @@ func buildProviderCommandForSession(
 		command, err = buildClaudeCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentCodex:
 		benchmarkWorkspace, _ := clients.GetEnv(env, config.EnvBenchmarkWorkspace)
-		command, err = buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
+		command, err = buildCodexCommand(command, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active || benchmarkWorkspace != "", diagnostics)
 	case AgentAntigravity:
 		command, err = buildAntigravityCommand(command, target, project, effectiveWorkDir, model, effort, sessionID, overrides, run)
 	case AgentGrok:
@@ -361,7 +362,8 @@ func buildProviderCommandForSession(
 		command.Env = claude.ApplyAPIKeyEnv(command.Env, apiKey)
 	case AgentCodex:
 		command.Args = append(codex.APIKeyArgs(), command.Args...)
-		command.Env = clients.SetEnv(codex.ClearAuthEnv(command.Env), codex.EnvAPIKey, apiKey)
+		command.Env = codex.ClearAuthEnv(command.Env)
+		command.CodexAPIKey = apiKey
 	case AgentAntigravity:
 		command.Env = clients.SetUniqueEnv(command.Env, antigravity.EnvAPIKey, apiKey)
 	case AgentGrok:
@@ -530,39 +532,49 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 	return err
 }
 
-func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, mode, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
-	args := []string{execSubcommand}
-	if mode == dispatchModeResume {
-		args = append(args, "resume")
+func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
+	args := []string{codexAppServerSubcommand, stdioFlag}
+	thread := make(map[string]any)
+	pinned := func(key string) bool {
+		return config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, key)
 	}
-	args = append(args, jsonFlag)
-	if mode == dispatchModeResume {
-		args = append(args, sessionID)
+	command.Model = resolveSetting(model, project.Config.Agents.Codex.Model, !targetPinned && !pinned(config.CodexModelKey))
+	if command.Model != "" {
+		thread[modelParameter] = command.Model
 	}
-	resolvedModel := resolveSetting(model, project.Config.Agents.Codex.Model, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexModelKey))
-	args = appendFlag(args, "--model", resolvedModel)
-	resolvedEffort := resolveSetting(effort, project.Config.Agents.Codex.ReasoningEffort, !targetPinned && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexReasoningEffortKey))
-	if resolvedEffort != "" {
-		args = append(args, "-c", "model_reasoning_effort="+resolvedEffort)
+	command.Effort = resolveSetting(effort, project.Config.Agents.Codex.ReasoningEffort, !targetPinned && !pinned(config.CodexReasoningEffortKey))
+	settings := make(map[string]any)
+	if command.Effort != "" {
+		settings[config.CodexReasoningEffortKey] = command.Effort
 	}
-	command.Model = resolvedModel
-	command.Effort = resolvedEffort
+	// Codex otherwise ignores these pins in an untrusted project, and a resumed
+	// thread keeps its saved permissions.
+	for _, key := range []string{config.CodexApprovalPolicyKey, config.CodexSandboxModeKey, "approvals_reviewer"} {
+		if pinned(key) {
+			settings[key] = project.Config.Agents.Codex.AgentSpecific[key]
+		}
+	}
+	if len(settings) > 0 {
+		thread["config"] = settings
+	}
+	sandbox := config.CodexSandboxDangerFullAccess
 	if project.Config.Approvals.Mode == config.ApprovalModeYOLO {
-		if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexApprovalPolicyKey) {
-			args = append(args, "-c", "approval_policy=never")
+		if !pinned(config.CodexApprovalPolicyKey) {
+			thread[codexApprovalPolicyParameter] = codexApprovalNever
 		}
-		if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
-			args = append(args, "-c", config.CodexSandboxModeKey+"="+config.CodexSandboxDangerFullAccess)
+		if !disableWebSearch && !pinned(config.CodexWebSearchKey) {
+			args = append(args, "-c", config.CodexWebSearchKey+"=live")
 		}
-		if !disableWebSearch && !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexWebSearchKey) {
-			args = append(args, "-c", "web_search=live")
-		}
-	} else if !config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, config.CodexSandboxModeKey) {
-		// `codex exec` defaults to a read-only sandbox, unlike the interactive
+	} else {
+		// Headless Codex defaults to a read-only sandbox, unlike the interactive
 		// TUI, which starts a version-controlled folder at workspace-write.
 		// Without this the sandbox silently contradicts approvals.mode: an
 		// allowlisted command is approved and then fails on its first write.
-		args = append(args, "-c", config.CodexSandboxModeKey+"="+codexDispatchSandboxMode(project.Config, project.CommandsAllow))
+		sandbox = codexDispatchSandboxMode(project.Config, project.CommandsAllow)
+		command.CodexNeverAsk = !pinned(config.CodexApprovalPolicyKey)
+	}
+	if !pinned(config.CodexSandboxModeKey) {
+		thread["sandbox"] = sandbox
 	}
 	if disableWebSearch {
 		args = append(args, "-c", config.CodexWebSearchKey+"=disabled")
@@ -585,8 +597,14 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 			args = append(args, "-c", cfgArg)
 		}
 	}
-	args = append(args, "-")
+	// App-server ignores CODEX_API_KEY, which Codex prefers to a saved login
+	// when headless. Use it for this process without replacing that login.
+	if key, _ := clients.GetEnv(command.Env, codex.EnvAPIKey); strings.TrimSpace(key) != "" {
+		args = append(args, "-c", codex.EphemeralLoginArg)
+		command.CodexAPIKey = strings.TrimSpace(key)
+	}
 	command.Args = args
+	command.CodexThread = thread
 	command.Env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), command.Env, project.Config.Agents.Codex, diagnostics)
 	if err := codex.EnsureSelectedHome(project.Root, command.Env, project.Config.Agents.Codex); err != nil {
 		return providerCommand{}, &ExitError{Code: ExitConfig, Err: err}
@@ -682,11 +700,10 @@ func buildGrokCommand(command providerCommand, target targetMeta, project *confi
 	if err != nil {
 		return providerCommand{}, err
 	}
-	if scope, active := resolveSessionSkillScope(project, workDir, overrides.Skills); active {
-		env, err = stageGrokSessionSkillsHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
-		if err != nil {
-			return providerCommand{}, err
-		}
+	scope, _ := resolveSessionSkillScope(project, workDir, overrides.Skills)
+	env, err = stageGrokHome(project.Root, run.Dir, env, project.Config.Agents.Grok, scope)
+	if err != nil {
+		return providerCommand{}, err
 	}
 	command.Args = args
 	command.Env = env
@@ -833,7 +850,7 @@ type claudeAuthFailureTracker struct {
 // reduce marks the failure event of the error result that completes the sequence.
 func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []providerEvent) []providerEvent {
 	fields, claude := record.Fields, record.Claude
-	id, _ := firstString(fields, "session_id", jsonSessionIDCamelKey)
+	id := firstString(fields, "session_id", jsonSessionIDCamelKey)
 	if id != "" && id == t.expectedSession && claude.InvalidReason == "" && !claude.ParentToolUseID.Present {
 		for _, event := range events {
 			if event.Kind == eventAnswer || event.Kind == eventComplete ||
@@ -880,7 +897,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	switch fields[jsonTypeKey] {
 	case claudeSystemEventType:
 		switch fields["subtype"] {
-		case "init":
+		case claudeInitSubtype:
 			expected = !t.authFailedSeen
 		case jsonStatusKey:
 			expected = true
@@ -984,10 +1001,14 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 					activity = nestedType
 				}
 			}
+			if eventType == claudeSystemEventType && value["subtype"] == claudeInitSubtype {
+				activity = claudeTurnStarted
+			}
 			events = append(events, providerEvent{Kind: eventProgress, Activity: activity})
 		}
 		return events
 	}
+	previouslyAccepted := c.acceptedResult
 	c.acceptedResult = false
 	if claudeResultIsError(value) {
 		reason, _ := value[jsonResultKey].(string)
@@ -1013,6 +1034,13 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		return append(events, claudeDenialFailure(unmatched.tool))
 	}
 	events = tolerated
+	// A resumed task notification can omit the session ID, but it cannot
+	// contradict it. Its text belongs to the task, not the submitted prompt.
+	notification := claude.OriginKind.Value == "task-notification" && claude.NumTurns.Value == "0"
+	if notification && (id == "" || id == c.expectedSession) {
+		c.acceptedResult = previouslyAccepted
+		return append(events, providerEvent{Kind: eventProgress, Activity: claude.OriginKind.Value})
+	}
 	if id == "" || id != c.expectedSession {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not return the caller-assigned session ID"})
 	}
@@ -1065,7 +1093,7 @@ func (t *claudeTaskTracker) reduce(record structuredRecord, events []providerEve
 	t.pendingTaskFailure = ""
 	t.completionPending = len(t.outstanding) > 0
 	if t.completionPending {
-		events[len(events)-1] = providerEvent{Kind: eventProgress, Activity: "claude_waiting_for_background_tasks"}
+		events[len(events)-1] = providerEvent{Kind: eventProgress, Activity: claudeWaitingForTasks}
 	}
 	return events
 }
@@ -1076,61 +1104,6 @@ func (t *claudeTaskTracker) finishTask(id, status string) {
 		t.pendingTaskFailure = status
 	}
 	delete(t.outstanding, id)
-}
-
-func reduceCodexEvent(value map[string]any) []providerEvent {
-	eventType, _ := value[jsonTypeKey].(string)
-	switch eventType {
-	case "thread.started":
-		id, _ := firstString(value, "thread_id", "threadId", "id")
-		if id == "" {
-			// Ignore a duplicate/incomplete lifecycle notification. The shared
-			// completion invariant still rejects the run unless a separate
-			// thread.started event supplied an exact thread ID.
-			return nil
-		}
-		return []providerEvent{{Kind: eventSession, SessionID: id}}
-	case "turn.completed":
-		return []providerEvent{{Kind: eventComplete}}
-	case "turn.failed", "turn.aborted":
-		reason := codexEventReason(value)
-		if reason == "" {
-			reason = "Codex reported a terminal failure"
-		}
-		return []providerEvent{{Kind: eventFailure, Reason: reason}}
-	case jsonErrorKey:
-		// Codex also emits error events for stream retries it recovers from
-		// ("Reconnecting... 2/5 (request timed out)"). A fatal error still ends
-		// the turn with turn.failed or a nonzero exit, so the error is kept as a
-		// diagnostic for those failure paths instead of ending the dispatch.
-		return []providerEvent{{Kind: eventProgress, Activity: eventType, Reason: codexEventReason(value)}}
-	case codexAgentMessageType:
-		if answer, ok := firstString(value, jsonMessageKey, jsonTextKey); ok {
-			return []providerEvent{{Kind: eventAnswer, Answer: answer}}
-		}
-	case codexItemCompletedType:
-		if item, ok := mapValue(value, "item"); ok {
-			if itemType, _ := item[jsonTypeKey].(string); itemType == codexAgentMessageType {
-				if answer, found := firstString(item, jsonMessageKey, jsonTextKey); found {
-					return []providerEvent{{Kind: eventAnswer, Answer: answer}}
-				}
-			}
-		}
-	}
-	if eventType != "" {
-		return []providerEvent{{Kind: eventProgress, Activity: eventType}}
-	}
-	return nil
-}
-
-func codexEventReason(value map[string]any) string {
-	reason, _ := firstString(value, jsonMessageKey, jsonReasonKey, jsonErrorKey)
-	if reason == "" {
-		if details, ok := mapValue(value, jsonErrorKey); ok {
-			reason, _ = firstString(details, jsonMessageKey, jsonReasonKey)
-		}
-	}
-	return reason
 }
 
 type museReducer struct {
@@ -1322,7 +1295,7 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 	}
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	subtype, _ := record.Fields["subtype"].(string)
-	if eventType == claudeSystemEventType && subtype == "init" {
+	if eventType == claudeSystemEventType && subtype == claudeInitSubtype {
 		if _, failure := checkClaudeSessionMCP(t.expected, record.Claude.MCPServers, false); failure != "" {
 			return []providerEvent{{Kind: eventFailure, Reason: failure}}
 		}
@@ -1488,11 +1461,11 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 					lineageEvents = normalizer.reduce(record)
 				}
 			}
-			id, _ := firstString(record.Fields, "session_id", jsonSessionIDCamelKey)
+			id := firstString(record.Fields, "session_id", jsonSessionIDCamelKey)
 			events = claude.reduce(record, id)
 			assistant := id != "" && id == expectedSession && claudeAssistantTurn(record)
 			if assistant && len(events) > 0 {
-				id, _ := firstString(record.Fields, "uuid")
+				id := firstString(record.Fields, "uuid")
 				events[0].checkpoint = &id
 			}
 			if !claudeTurnSeen && assistant {
@@ -1510,8 +1483,6 @@ func readStructuredEventsWithSessionMCP(reader io.Reader, rawWriter io.Writer, a
 				}
 				events[0].Usage, events[0].usageSessionTotal = usage, sessionTotal
 			}
-		case AgentCodex:
-			events = reduceCodexEvent(record.Fields)
 		case AgentMuse:
 			events = museState.reduce(record.Fields)
 			for i := range events {

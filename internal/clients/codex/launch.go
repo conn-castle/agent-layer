@@ -32,14 +32,17 @@ const (
 	EnvOpenAIAPIKey = "OPENAI_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 )
 
-// APIKeyArgs keeps both exec and app-server independent of saved logins.
+// EphemeralLoginArg keeps a login in memory instead of the credential store.
+const EphemeralLoginArg = `cli_auth_credentials_store="ephemeral"`
+
+// APIKeyArgs keeps a Codex process independent of saved logins.
 // The interactive CLI also needs an explicit provider using OPENAI_API_KEY.
 func APIKeyArgs() []string {
-	return []string{"-c", `cli_auth_credentials_store="ephemeral"`, "-c", `forced_login_method="api"`}
+	return []string{"-c", EphemeralLoginArg, "-c", `forced_login_method="api"`}
 }
 
 // ClearAuthEnv removes competing credentials. App-server receives the key
-// through account/login/start on stdin, while exec and the TUI use env.
+// through account/login/start on stdin, while the TUI uses OPENAI_API_KEY.
 func ClearAuthEnv(env []string) []string {
 	for _, name := range []string{EnvAPIKey, EnvOpenAIAPIKey, "CODEX_ACCESS_TOKEN", "CODEX_AUTH_TOKEN", "OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE"} {
 		env = clients.UnsetEnv(env, name)

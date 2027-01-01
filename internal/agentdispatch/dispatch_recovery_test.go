@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
 )
 
@@ -298,17 +299,15 @@ func TestOutputPagesLateFailedEvidence(t *testing.T) {
 func TestCrossProviderShutdownSnapshots(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		agent, stream string
+		agent, script string
 		terminal      bool
 	}{
-		{AgentCodex, `{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}
-{"type":"agent_message","message":"private captured answer"}
-{"type":"turn.completed"}`, true},
-		{AgentMuse, `{"schema_version":1,"stream":{"kind":"session","id":"` + runtimeSessionID + `"},"payload_type":"session.run.linked","payload":{"kind":"session_run_linked","command_id":"root-1","run_stream":{"kind":"run","id":"root-1"}}}
-{"schema_version":1,"stream":{"kind":"session","id":"` + runtimeSessionID + `"},"payload_type":"run.terminal.completed","payload":{"kind":"run_terminal","command_id":"root-1","run_stream":{"kind":"run","id":"root-1"},"terminal":"completed","text":"private captured answer"}}`, true},
-		{AgentClaude, `{"type":"result","session_id":"` + runtimeSessionID + `","is_error":false,"result":"private captured answer"}`, true},
-		{AgentCodex, `{"type":"agent_message","message":"private captured answer"}`, false},
-		{AgentClaude, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"private captured answer"}}`, false},
+		{AgentCodex, dispatchtest.CodexServer + `answer "private captured answer"; finish`, true},
+		{AgentMuse, `echo '{"schema_version":1,"stream":{"kind":"session","id":"` + runtimeSessionID + `"},"payload_type":"session.run.linked","payload":{"kind":"session_run_linked","command_id":"root-1","run_stream":{"kind":"run","id":"root-1"}}}
+{"schema_version":1,"stream":{"kind":"session","id":"` + runtimeSessionID + `"},"payload_type":"run.terminal.completed","payload":{"kind":"run_terminal","command_id":"root-1","run_stream":{"kind":"run","id":"root-1"},"terminal":"completed","text":"private captured answer"}}'`, true},
+		{AgentClaude, `echo '{"type":"result","session_id":"` + runtimeSessionID + `","is_error":false,"result":"private captured answer"}'`, true},
+		{AgentCodex, dispatchtest.CodexServer + `answer "private captured answer"`, false},
+		{AgentClaude, `echo '{"type":"content_block_delta","delta":{"type":"text_delta","text":"private captured answer"}}'`, false},
 	} {
 		name := fmt.Sprintf("%s-terminal-%t", test.agent, test.terminal)
 		t.Run(name, func(t *testing.T) {
@@ -318,11 +317,11 @@ func TestCrossProviderShutdownSnapshots(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			closeOutput := "keep"
+			script := test.script + "\nsleep 30"
 			if !test.terminal {
-				closeOutput = "close"
+				script = test.script + "\nexec 1>&-; sleep 30"
 			}
-			_, err = executeProvider(providerCommand{Path: "/bin/sh", Args: []string{"-c", `printf '%s\n' "$1"; if [ "$2" = close ]; then exec 1>&-; fi; sleep 30`, "sh", test.stream, closeOutput}, Env: os.Environ(), Provider: test.agent, SessionID: runtimeSessionID}, []byte("private caller prompt"), run, root, nil, func(string) error { return nil })
+			_, err = executeProvider(providerCommand{Path: "/bin/sh", Args: []string{"-c", script}, Env: os.Environ(), Provider: test.agent, SessionID: runtimeSessionID}, []byte("private caller prompt"), run, root, nil, func(string) error { return nil })
 			if err == nil || !strings.Contains(err.Error(), "within 5s") || !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 				t.Fatalf("shutdown=%v", err)
 			}

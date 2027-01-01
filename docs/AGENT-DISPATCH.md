@@ -13,7 +13,7 @@ handles, states, result files, and cancellation semantics.
 Agent Layer projects a built-in MCP server, `agent-layer`, into the generated
 configuration of every enabled Codex, Claude, Antigravity, VS Code, Copilot
 CLI, Grok, and Muse caller. It is derived state, not a `[[mcp.servers]]` entry, and its
-reserved ID cannot be taken by a user-defined server. It exposes eight tools:
+reserved ID cannot be taken by a user-defined server. It exposes nine tools:
 
 Projection does not prove that a client exposes MCP tools at runtime. In
 particular, the current Antigravity probe baseline accepts the generated config
@@ -44,6 +44,7 @@ Agent-facing tool and parameter descriptions are maintained in
 | `dispatch_wait` | Block for the configured wait, then report state |
 | `dispatch_fork` | Create an independent conversation from a completed invocation |
 | `dispatch_continue` | Start the next invocation in a terminal conversation |
+| `dispatch_steer` | Give a running invocation another prompt |
 | `dispatch_cancel` | Request that provider work stop (destructive) |
 | `dispatch_inspect` | Prompt state and termination-confirmation observation |
 | `dispatch_output` | Bounded final-answer or event text retrieval |
@@ -51,7 +52,8 @@ Agent-facing tool and parameter descriptions are maintained in
 `dispatch_start` accepts `agent`, optional `model`, `reasoning_effort`, `role`,
 `skill`, `allowed_skills`, and `max_depth`, and exactly one of `prompt` or `prompt_file`. `dispatch_continue`
 accepts `handle` and exactly one prompt source. [`dispatch_fork`](#forking-a-conversation)
-also accepts an optional `from_invocation_id`. `dispatch_wait`,
+also accepts an optional `from_invocation_id`. [`dispatch_steer`](#steering-a-running-invocation)
+accepts exactly one of `handle` or `invocation_id` and exactly one prompt source. `dispatch_wait`,
 `dispatch_cancel`, `dispatch_inspect`, and `dispatch_output` accept exactly one
 of `handle` or `invocation_id`. An explicit invocation ID never follows a later
 continuation. Results carry `handle`, `invocation_id`, `state`, `result_path`,
@@ -111,8 +113,9 @@ Abandoning a `dispatch_wait` request — a client-side timeout, a disconnect, or
 a cancelled tool call — stops only that wait. Provider work remains active and
 the same handle can be waited on again.
 
-Only `dispatch_cancel` (or `al dispatch cancel`) terminates provider work.
-`dispatch_start`, `dispatch_continue`, `dispatch_fork`, and `dispatch_cancel` are annotated
+Only `dispatch_cancel` and `dispatch_steer` (or their CLI commands) terminate
+provider work, and steering does so only when it must [stop and continue](#steering-a-running-invocation).
+`dispatch_start`, `dispatch_continue`, `dispatch_fork`, `dispatch_steer`, and `dispatch_cancel` are annotated
 destructive because dispatched agents can modify their environment; cancellation
 is never inferred from elapsed time, silence, or a `running` result.
 
@@ -164,6 +167,8 @@ al dispatch continue [--reservation <invocation-id>] [<handle>] \
 
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
   [--sandbox host|isolated] (--prompt <text> | --prompt-file <path>)
+
+al dispatch steer <handle-or-invocation-id> (--prompt <text> | --prompt-file <path>)
 
 al dispatch cancel <handle-or-invocation-id>
 ```
@@ -269,8 +274,8 @@ repo-local `dispatch.max_depth` behavior. Interactive launches strip leaked
 and project `.env`); malformed or non-positive inherited values fail closed
 with exit 75. Tools and skills stay fixed for prompt-cache stability; once a
 worker is at or above its effective cap, all state-changing CLI operations
-(`reserve`, `start`, `continue`, `fork`, and `cancel`) fail immediately with exit 75,
-and the MCP tools `dispatch_start`, `dispatch_continue`, `dispatch_fork`, and `dispatch_cancel`
+(`reserve`, `start`, `continue`, `fork`, `steer`, and `cancel`) fail immediately with exit 75,
+and the MCP tools `dispatch_start`, `dispatch_continue`, `dispatch_fork`, `dispatch_steer`, and `dispatch_cancel`
 return a tool error with the depth-cap message (MCP has no exit codes), while
 read-only operations (`options`, `wait`, `inspect`, `output`, `quota`) remain
 allowed.
@@ -405,6 +410,10 @@ so canonical symlinked state stores (conversation history, sessions, and
 credentials) persist directly in their canonical homes across concurrent runs,
 sandboxes, and continuations while overlay `config.toml` and `skills.json` files
 remain temporary per-invocation merged settings recreated on each launch.
+Every host Grok run gets this overlay, because it also sets Grok's
+[steering mode](#steering-a-running-invocation). The home's other files are
+linked too. Grok replaces a linked file instead of writing through the link, so
+its own changes to those files last only for that run.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
 effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,
@@ -471,20 +480,27 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 
 ### Login renewal
 
-If a subscription access token has expired or has two minutes or less left,
-Agent Layer runs the host's Claude, Codex, Antigravity or Grok CLI once and
-checks the login again. Fresher tokens need no host CLI. Launches share the
-renewal lock with `al dispatch quota` and allow up to one minute for renewal,
-including the lock wait. Renewal sends no prompt, rejects a known account
-change and adds no fallback to another login or an API key.
+Agent Layer renews Antigravity, Grok and host-renewable Codex logins with
+five minutes or less left. Claude uses a two-minute cutoff. Codex logins
+managed externally or missing a refresh token must have more than two
+minutes left. Agent Layer runs the host CLI once for renewal and checks
+the login again. Fresher tokens need no host CLI.
+
+Antigravity and Grok reject tokens in their final five minutes even without
+a refresh token. Their host CLIs do not renew earlier, so a login just above
+five minutes can still cross the cutoff during startup.
+
+Launches share the renewal lock with `al dispatch quota` and allow up to one
+minute for renewal, including the lock wait. Renewal sends no prompt, rejects
+a known account change and adds no fallback to another login or an API key.
 
 If the provider refuses the login, the run fails with `auth_required`. Sign in
 again on the host. If renewal cannot finish, check the host CLI and network
 and retry. The error leaves `failure_kind` unset.
 
 Muse 1.5.1 sends the expired access token even with a refresh token on file
-and requests sign-in instead of refreshing it. A known expiry within the
-launch window requires sign-in. Muse's usual file login has no stored expiry
+and requests sign-in instead of refreshing it. A known expiry within two
+minutes requires sign-in. Muse's usual file login has no stored expiry
 or refresh token, so the provider checks it at launch.
 
 ### What the provider can access
@@ -563,6 +579,7 @@ invocation.
 | `wait` | Waits for the bounded interval, then returns `running` | Returns `result_path` | Returns the failure | Returns `cancelled` |
 | `continue` | Errors | Starts the next invocation | Starts the next invocation | Starts the next invocation |
 | [`fork`](#forking-a-conversation) | Uses the latest completed turn if available | Branches from this or an earlier completed turn | Requires an earlier completed turn | Requires an earlier completed turn |
+| [`steer`](#steering-a-running-invocation) | Delivers the prompt, or stops the run and continues with it | Errors: already ended | Errors: already ended | Errors: already ended |
 | `cancel` | Requests cancellation | Errors: already completed | Retries stopping unconfirmed execution, preserving `failed` | Retries an unconfirmed stop; confirmed cancellation succeeds immediately |
 
 `failed` means the invocation could not complete, for example because of a
@@ -744,7 +761,7 @@ an error rather than as completed.
 
 When a failure comes from a structured, deterministic provider authentication
 check — ACP JSON-RPC `-32000`, HTTP 401 RPC errors, or interactive-only auth
-negotiation, Codex isolated `unauthorized` or HTTP 401 turn errors, pre-launch
+negotiation, Codex `unauthorized` or HTTP 401 turn errors, pre-launch
 fresh-login checks on Codex/Claude/Muse, or Claude's structured
 `"error": "authentication_failed"` stream event — the run record persists
 `failure_kind: "auth_required"` and `wait`, `inspect`, `output` (when an output
@@ -867,6 +884,53 @@ provider. A new `start` or `fork` invocation cannot become eligible to contact t
 provider until its complete handle response has been written. If a `continue`
 response is interrupted, the caller uses the already-known handle with `wait`
 instead of repeating `continue`.
+
+## Steering a running invocation
+
+Use `al dispatch steer` or MCP `dispatch_steer` to redirect running work.
+The response keeps the `handle` and includes the usual `state` and
+`termination_confirmed` fields. Wait on the returned `invocation_id` for the
+answer. The JSON field `delivery` tells you which invocation received the prompt.
+
+- `native` keeps the invocation ID. Claude accepts a write to the open turn.
+  Codex, Antigravity and Grok have up to 30 seconds to acknowledge the prompt.
+- `continuation` returns a new invocation ID. Dispatch cancels the old invocation,
+  waits up to 30 seconds for confirmed termination, then continues with the same
+  settings in the old invocation's directory. Unfinished work stops and existing
+  edits remain.
+
+| Provider | How steering works |
+| --- | --- |
+| Claude | Native until only background tasks remain. Steering then stops those tasks and continues. A prompt that just misses the turn runs as another turn, whose answer replaces the first. |
+| Antigravity | Native. The newest prompt owns the answer. |
+| Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
+| Codex | Native on the host, through app-server `turn/steer`. Isolated Codex cannot be steered because it takes no mid-turn prompts and cannot resume. |
+| Muse | Continuation. |
+
+A prompt that the provider refuses as invalid, or that was never written, also
+uses a continuation. Codex refuses only a prompt that is too long, which a
+continuation could not deliver either, so steering fails and the run keeps going.
+After any other provider error, delivery is uncertain and the run is left alone.
+Dispatch stops a run only after confirming its original prompt
+and resumable session, and that the continuation passes its launch checks. It
+continues only the invocation it stopped. If another caller continued first,
+steering fails.
+
+| CLI exit | Meaning and recovery |
+| --- | --- |
+| 64 | Supply one selector and one prompt source. |
+| 65 | The worker's socket directory or a runtime parent failed the ownership or `0700` check. Dispatch sent nothing. |
+| 69 | A reservation, finishing, cancelled, ended or non-resumable run cannot be steered. Retry shortly during startup. If delivery is uncertain, inspect the invocation before retrying. |
+| 70 | Termination was unconfirmed. Wait for `termination_confirmed` before using `continue`. |
+| 75 | The caller reached its dispatch depth cap. |
+
+If the continuation fails to start, `steer` reports the `continue` exit code.
+MCP reports errors in `structuredContent.exit_code`. The worker removes its private
+Unix socket on exit. Cancellation waits for any prompt write in progress (up to
+30 seconds), so no write starts after cancellation is recorded.
+
+Avoid steering a [benchmark](BENCHMARK.md) attempt. Its billing check expects
+one successful provider result per run.
 
 ## Reservations
 
@@ -1090,7 +1154,7 @@ Agent Layer v1.9.0 rejects invocation records saved with normalized usage.
 Use a build that supports normalized usage to inspect those invocations or
 continue their conversations. Save any needed results before rolling back.
 
-The MCP surface exposes `options`, `start`, `wait`, `continue`, `fork`, `cancel`, `inspect`,
+The MCP surface exposes `options`, `start`, `wait`, `continue`, `fork`, `steer`, `cancel`, `inspect`,
 and `output` with the `dispatch_` prefix. `reserve`, `start --reservation`,
 `--sandbox`, and the `sandboxes` options field are CLI only.
 `al dispatch mcp-server`, which serves those tools over stdio, is a hidden entry
@@ -1268,7 +1332,7 @@ is then safe, and the next snapshotted server start recreates its entry. If snap
 creation or handoff fails, the server runs in place after one stderr warning, and
 replacing the installed `al` then makes it stale as before. A release server records its starting selection (version and
 source: pin, `AL_VERSION`, or current). `dispatch_options`, `dispatch_start`,
-`dispatch_continue` and `dispatch_fork` refuse new provider work when any of these hold:
+`dispatch_continue`, `dispatch_fork` and `dispatch_steer` refuse new provider work when any of these hold:
 
 - that release selection changes, including a pin change, pin removal or a corrupt pin
   that falls back to the running version;

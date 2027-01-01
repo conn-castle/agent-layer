@@ -54,6 +54,9 @@ func TestDispatchInspectAndOutputCLIAddressInvocationID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "dispatch.json"), append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, ".record.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(root)
 
 	deps := defaultCLIDeps()

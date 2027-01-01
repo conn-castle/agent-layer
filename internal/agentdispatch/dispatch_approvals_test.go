@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
 	"github.com/conn-castle/agent-layer/internal/config"
@@ -36,10 +38,7 @@ func dispatchCommandForMode(t *testing.T, agent string, mode string, dispatchMod
 	if !ok {
 		t.Fatalf("%s target missing from registry", agent)
 	}
-	run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchMode)
-	if err != nil {
-		t.Fatalf("new run: %v", err)
-	}
+	run := newSkillTestRun(t, root, agent, dispatchMode)
 	command, err := buildProviderCommand(target, project, []string{}, []byte("prompt"), "", "", false, dispatchMode, runtimeSessionID, run, io.Discard)
 	if err != nil {
 		t.Fatalf("build %s command: %v", agent, err)
@@ -59,7 +58,7 @@ func dispatchArgsForMode(t *testing.T, agent string, mode string, dispatchMode s
 
 // TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved pins the headless
 // capability contract for every approvals mode. Both providers deny writes by
-// default in their headless entry points (`codex exec` starts read-only, and
+// default in their headless entry points (Codex starts read-only, and
 // `claude -p` denies Edit/Write), so without an explicit setting an approved
 // command runs and then fails on its first write.
 func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) {
@@ -78,14 +77,9 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 	}
 	for _, testCase := range cases {
 		for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
-			codexArgs := dispatchArgsForMode(t, AgentCodex, testCase.mode, dispatchMode)
-			wantCodex := "-c " + config.CodexSandboxModeKey + "=" + testCase.codexSandbox
-			if !strings.Contains(codexArgs, wantCodex) {
-				t.Errorf("Codex %s/%s args %q omitted %q", testCase.mode, dispatchMode, codexArgs, wantCodex)
-			}
-			if strings.Contains(codexArgs, config.CodexSandboxDangerFullAccess) {
-				t.Errorf("Codex %s/%s args %q escalated to full access", testCase.mode, dispatchMode, codexArgs)
-			}
+			codex := dispatchCommandForMode(t, AgentCodex, testCase.mode, dispatchMode)
+			require.Equal(t, testCase.codexSandbox, codex.CodexThread["sandbox"], "Codex %s/%s", testCase.mode, dispatchMode)
+			require.True(t, codex.CodexNeverAsk, "Codex %s/%s", testCase.mode, dispatchMode)
 
 			claudeArgs := dispatchArgsForMode(t, AgentClaude, testCase.mode, dispatchMode)
 			wantClaude := "--permission-mode " + testCase.claudePermMode
@@ -129,15 +123,10 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 func TestYOLODispatchKeepsFullBypassWithoutSandboxDowngrade(t *testing.T) {
 	t.Parallel()
 	for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
-		codexArgs := dispatchArgsForMode(t, AgentCodex, config.ApprovalModeYOLO, dispatchMode)
-		for _, want := range []string{"approval_policy=never", config.CodexSandboxModeKey + "=" + config.CodexSandboxDangerFullAccess, "web_search=live"} {
-			if !strings.Contains(codexArgs, want) {
-				t.Errorf("Codex yolo/%s args %q omitted %q", dispatchMode, codexArgs, want)
-			}
-		}
-		if strings.Contains(codexArgs, config.CodexSandboxWorkspaceWrite) {
-			t.Errorf("Codex yolo/%s args %q downgraded the sandbox", dispatchMode, codexArgs)
-		}
+		codex := dispatchCommandForMode(t, AgentCodex, config.ApprovalModeYOLO, dispatchMode)
+		require.Equal(t, "never", codex.CodexThread["approvalPolicy"])
+		require.Equal(t, config.CodexSandboxDangerFullAccess, codex.CodexThread["sandbox"])
+		require.Contains(t, codex.Args, "web_search=live")
 
 		claudeArgs := dispatchArgsForMode(t, AgentClaude, config.ApprovalModeYOLO, dispatchMode)
 		if !strings.Contains(claudeArgs, "--dangerously-skip-permissions") {
@@ -270,10 +259,7 @@ func TestGrokDispatchKeepsConfiguredMCPServerIDs(t *testing.T) {
 	if !ok {
 		t.Fatal("Grok target missing from registry")
 	}
-	run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-	if err != nil {
-		t.Fatalf("new run: %v", err)
-	}
+	run := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 	command, err := buildProviderCommand(target, project, []string{}, []byte("prompt"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
 	if err != nil {
 		t.Fatalf("build Grok command: %v", err)
@@ -292,7 +278,7 @@ func TestDispatchRespectsExplicitProviderPermissionPins(t *testing.T) {
 	project.Config.Approvals.Mode = config.ApprovalModeAll
 	project.CommandsAllow = []string{"git status"}
 	project.Config.Agents.Codex.AgentSpecific = config.ProviderPassthrough{
-		config.CodexSandboxModeKey: config.CodexSandboxReadOnly,
+		config.CodexSandboxModeKey: config.CodexSandboxReadOnly, config.CodexApprovalPolicyKey: "on-request",
 	}
 	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
 		claudePermissionsPassthroughKey: map[string]any{claudeDefaultModePassthroughKey: "plan"},
@@ -307,9 +293,8 @@ func TestDispatchRespectsExplicitProviderPermissionPins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build Codex command: %v", err)
 	}
-	if strings.Contains(strings.Join(codexCommand.Args, " "), config.CodexSandboxModeKey+"=") {
-		t.Errorf("Codex args %v overrode a pinned sandbox_mode", codexCommand.Args)
-	}
+	require.NotContains(t, codexCommand.CodexThread, "sandbox", "overrode a pinned sandbox_mode")
+	require.False(t, codexCommand.CodexNeverAsk, "overrode a pinned approval_policy")
 
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	claudeCommand, err := buildProviderCommand(claudeTarget, project, []string{}, []byte("prompt"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
@@ -438,6 +423,11 @@ func TestClaudeSafetyCheckDenials(t *testing.T) {
 			t.Errorf("got events %q, failure %q, error %v, want %q with %q", got, failure, err, wantEvents, wantFailure)
 		}
 	}
+	notification := strings.Replace(result(a), `"result":"done"`, `"result":"","origin":{"kind":"task-notification"},"num_turns":0`, 1)
+	check(t, true, notification, "failure", blocked)
+	check(t, true, first+strings.Replace(notification, `"result":""`, `"result":"ci passed"`, 1)+result(""), "a complete", "")
+	check(t, true, first+strings.Replace(notification, runtimeSessionID, "other", 1), "a failure", "session ID")
+	check(t, true, first+strings.Replace(notification, `"num_turns":0`, `"num_turns":1`, 1), "a failure", "final answer")
 	check(t, true, success, "a b complete", "")
 	check(t, false, success, "failure", blocked)
 	check(t, false, first+result(""), "failure", blocked)

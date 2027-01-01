@@ -17,6 +17,8 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/clients/grok"
@@ -230,7 +232,7 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	grokLocal := true
 	project.Config.Agents.Grok.LocalConfigDir = &grokLocal
 
-	// Omitted (nil) emits zero extra skill flags or overlays on any provider.
+	// Omitted (nil) emits zero extra skill flags or settings on any provider.
 	for _, agent := range []string{AgentCodex, AgentClaude, AgentMuse, AgentAntigravity, AgentGrok} {
 		cmd := buildSkillCmd(t, agent, project, root, []string{}, dispatchModeFresh, runtimeSessionID, sessionOverrides{}, newSkillTestRun(t, root, agent, dispatchModeFresh))
 		joined := strings.Join(cmd.Args, " ")
@@ -241,9 +243,11 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 			t.Fatalf("antigravity omitted changed --gemini_dir: %v", cmd.Args)
 		}
 		if agent == AgentGrok {
-			if got, _ := clients.GetEnv(cmd.Env, grok.EnvHome); got != grokHome {
-				t.Fatalf("grok omitted GROK_HOME = %q, want %q", got, grokHome)
-			}
+			staged, _ := clients.GetEnv(cmd.Env, grok.EnvHome)
+			var got, want map[string]any
+			mustNoErr(t, toml.Unmarshal([]byte(readTestFile(t, filepath.Join(staged, "config.toml"))), &got))
+			mustNoErr(t, toml.Unmarshal([]byte(origGrokCfg+"[ui]\nfollow_up_behavior = \"steer\"\n"), &want))
+			require.Equal(t, want, got)
 		}
 	}
 
@@ -442,6 +446,15 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	if !strings.Contains(hpText, "config.toml") || strings.Contains(hpText, "sandbox.toml") {
 		t.Fatalf("shared-home hooks-paths should list only existing protected files:\n%s", hpText)
 	}
+
+	// An ordinary run sees the user's own files, and a read-only home needs only its sessions.
+	writeTestFile(t, filepath.Join(sharedGrok, "AGENTS.md"), "my rules", 0o600)
+	mustNoErr(t, os.Remove(filepath.Join(sharedGrok, "memtrace")))
+	mustNoErr(t, os.Chmod(sharedGrok, 0o500))                       // #nosec G302 -- read-only home under test.
+	t.Cleanup(func() { mustNoErr(t, os.Chmod(sharedGrok, 0o700)) }) // #nosec G302 -- restore for removal.
+	plain, _ := clients.GetEnv(buildSkillCmd(t, AgentGrok, sharedProj, sharedRoot, []string{"HOME=" + userHome}, dispatchModeFresh, "", sessionOverrides{}, newSkillTestRun(t, sharedRoot, AgentGrok, dispatchModeFresh)).Env, grok.EnvHome)
+	require.Equal(t, "my rules", readTestFile(t, filepath.Join(plain, "AGENTS.md")))
+	require.NoFileExists(t, filepath.Join(plain, "memtrace"))
 }
 
 func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {
@@ -498,7 +511,7 @@ func TestSessionSkillsRealWorkersConcurrencyAndContinue(t *testing.T) {
 	writeSkillFixture(t, filepath.Join(root, ".agent-layer", "skills"), "beta")
 
 	binDir, gateFile := t.TempDir(), filepath.Join(t.TempDir(), "release.gate")
-	codexStub := "printf '%s\\n' \"$*\" > \"$AL_RUN_DIR/observed-args.txt\"\nwhile [ ! -f \"" + gateFile + "\" ]; do sleep 0.05; done\nprintf '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}\\n{\"type\":\"turn.completed\"}\\n'"
+	codexStub := "printf '%s\\n' \"$*\" > \"$AL_RUN_DIR/observed-args.txt\"\nwhile [ ! -f \"" + gateFile + "\" ]; do sleep 0.05; done\nanswer ok"
 	writeDispatchStub(t, binDir, "codex", codexStub)
 	t.Setenv("PATH", testPath(binDir))
 	t.Setenv("AL_TEST_LOG", filepath.Join(t.TempDir(), "codex.log"))
@@ -566,9 +579,7 @@ func TestSessionSkillsRealWorkersConcurrencyAndContinue(t *testing.T) {
 	rc := decodeResultJSON(t, contBuf.Bytes())
 	t.Cleanup(func() { reapRun(rc.InvocationID) })
 	waitCompleted(t, root, rc.InvocationID)
-	assertObserved("resumed worker", rc.InvocationID, "exec resume --json "+runtimeSessionID,
-		`{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`,
-	)
+	assertObserved("resumed worker", rc.InvocationID, `{path=".agents/skills/alpha/SKILL.md",enabled=true}`, `{path=".agents/skills/beta/SKILL.md",enabled=false}`, `{path=".agents/skills/gamma/SKILL.md",enabled=false}`)
 }
 
 func TestSessionSkillsWithUserConfig(t *testing.T) {

@@ -96,7 +96,7 @@ func runTestWorker(args []string) int {
 func testPath(bin string) string { return bin + string(os.PathListSeparator) + os.Getenv("PATH") }
 
 // stubProviders installs Claude and Codex stubs that complete every turn.
-// Codex holds the follow-up turn open for cancellation.
+// Codex takes a correction during the follow-up turn, then holds it open for cancellation.
 func stubProviders(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
@@ -118,12 +118,11 @@ printf '{"type":"result","session_id":"%s","is_error":false,"result":"%s","model
 if [ "$1" = --version ]; then echo `+codexVersion+`; exit; fi
 if [ "$*" = "login status" ]; then exit; fi
 echo "$*" > "$AL_RUN_DIR/observed-args.txt"
-prompt=$(cat)
-case "$prompt" in *"follow up"*) exec sleep 60;; esac
-echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'
-case "$prompt" in *refuse*) echo '{"type":"turn.failed","message":"provider refused"}'; exit;; esac
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
-echo '{"type":"turn.completed"}'
+`+dispatchtest.CodexServer+`case "$prompt" in
+ *"follow up"*) IFS= read -r line; reply '"result":{"turnId":"turn-1"}'; exec sleep 60;;
+ *refuse*) fail '{"message":"provider refused"}'; exit;;
+esac
+answer ok; finish
 `)
 }
 

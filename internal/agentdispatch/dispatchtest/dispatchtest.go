@@ -19,6 +19,7 @@ import (
 	"github.com/conn-castle/agent-layer/internal/clients"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/templates"
+	"github.com/conn-castle/agent-layer/internal/testutil"
 )
 
 // ClaudeInitialize acknowledges the startup request without reading the prompt.
@@ -38,6 +39,30 @@ esac
 prompt=${line#*'"content":"'}; prompt=$(printf '%b' "${prompt%%'","role"'*}")
 `
 
+// CodexServer answers app-server requests until the prompt arrives, reads
+// $prompt, and defines functions that report the rest of the turn. Set $thread
+// first to choose a new thread's ID.
+const CodexServer = `
+: "${thread:=11111111-1111-4111-8111-111111111111}"
+reply() { id=${line#*'"id":'}; printf '{"id":%s,%s}\n' "${id%%,*}" "$1"; }
+note() { printf '{"method":"%s","params":{"threadId":"%s","turnId":"turn-1",%s}}\n' "$1" "$thread" "$2"; }
+answer() { note item/completed "\"item\":{\"type\":\"agentMessage\",\"text\":\"$1\"}"; }
+finish() { note turn/completed '"turn":{"id":"turn-1","status":"completed"}'; }
+fail() { note turn/completed "\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":$1}"; }
+while IFS= read -r line || exit 3; do
+  [ -z "${AL_TEST_LOG:-}" ] || printf 'RPC=%s\n' "$line" >> "$AL_TEST_LOG"
+  case "$line" in
+    *'"method":"initialized"'*) continue ;;
+    *'"method":"turn/start"'*) break ;;
+    *'"method":"thread/resume"'*) thread=${line#*'"threadId":"'}; thread=${thread%%'"'*} ;;
+  esac
+  reply '"result":{"approvalsReviewer":"'"${AL_TEST_REVIEWER:-user}"'","thread":{"id":"'"$thread"'"}}'
+done
+prompt=${line#*'"text":"'}; prompt=$(printf '%b' "${prompt%%'","type"'*}")
+reply '"result":{"turn":{"id":"turn-1"}}'
+note turn/started '"turn":{"id":"turn-1"}'
+`
+
 // RepoConfig selects the config values a fixture repository varies.
 type RepoConfig struct {
 	AntigravityModel             string
@@ -55,6 +80,7 @@ type RepoConfig struct {
 func WriteRepo(t *testing.T, repoConfig RepoConfig) string {
 	t.Helper()
 	root := t.TempDir()
+	testutil.RunGit(t, root, "init", "--quiet") // Codex dispatch needs a Git repository.
 	paths := config.DefaultPaths(root)
 	localConfigLine := ""
 	if repoConfig.ClaudeLocalConfigDir {

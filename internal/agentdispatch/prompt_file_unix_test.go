@@ -327,11 +327,19 @@ func assertPromptFileExit(t *testing.T, err error, code int, message string) {
 // end on return, which fails a pending write with EPIPE.
 func promptFileWriter(t *testing.T, fifo string, write func(int) error) <-chan error {
 	t.Helper()
+	return promptFileWriterWithin(t.Context(), fifo, 3*time.Second, write)
+}
+
+func promptFileWriterWithin(ctx context.Context, fifo string, budget time.Duration, write func(int) error) <-chan error {
 	done := make(chan error, 1)
 	go func() {
 		time.Sleep(150 * time.Millisecond)
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(budget)
 		for time.Now().Before(deadline) {
+			if err := ctx.Err(); err != nil {
+				done <- fmt.Errorf("reader stopped before FIFO writer connected: %w", err)
+				return
+			}
 			fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 			if errors.Is(err, unix.ENXIO) || errors.Is(err, unix.EINTR) {
 				time.Sleep(time.Millisecond)
@@ -346,7 +354,7 @@ func promptFileWriter(t *testing.T, fifo string, write func(int) error) <-chan e
 			done <- err
 			return
 		}
-		done <- errors.New("FIFO writer could not connect within 3s")
+		done <- fmt.Errorf("FIFO writer could not connect within %s", budget)
 	}()
 	return done
 }

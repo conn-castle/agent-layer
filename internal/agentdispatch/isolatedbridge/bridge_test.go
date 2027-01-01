@@ -2,14 +2,17 @@ package isolatedbridge
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -63,6 +66,75 @@ func TestInputFailureRequestsStopWithoutExposingCause(t *testing.T) {
 	<-done
 }
 
+func TestCloseDuringFailedPromptWrite(t *testing.T) {
+	for name, pending := range map[string]bool{"pending": true, "failed": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bridgeIn, hostOut := io.Pipe()
+				hostIn, bridgeOut := io.Pipe()
+				transport := newIsolatedMuxTransport(&Stdio{hostIn, hostOut})
+				go func() {
+					_, _ = io.WriteString(bridgeOut, "provider error")
+					_ = bridgeOut.Close()
+				}()
+				if !pending {
+					_ = bridgeIn.Close()
+				}
+				go func() { _, _ = io.WriteString(transport, "late prompt") }()
+				synctest.Wait()
+				go func() {
+					transport.stopWrites()
+					_ = transport.Close()
+				}()
+				synctest.Wait()
+				_ = bridgeIn.Close()
+				synctest.Wait()
+				got, _ := io.ReadAll(transport)
+				require.Equal(t, "provider error", string(got))
+			})
+		})
+	}
+}
+
+func TestHostDrainsAfterFailedWindowUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command Handshake
+		exit    int
+	}{
+		{"confirmed", Handshake{ProviderPath: "/bin/cat"}, 0},
+		{"no receipt", Handshake{ProviderPath: "/bin/sh", ProviderArgs: []string{"-c", "cat; kill -KILL $$"}}, 137},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, done := serve(t, t.TempDir())
+			// Hold EOF open after the bridge exits so the window update hits a
+			// broken pipe before yamux notices the disconnect on its read side.
+			hostIn, relay := io.Pipe()
+			go func() { _, _ = io.Copy(relay, client) }()
+			output, stdout := io.Pipe()
+			want := strings.Repeat("x", 128<<10) + "final\n"
+			var outputErr error
+			host, err := StartHost(t.Context(), &Stdio{hostIn, client}, HostConfig{
+				Handshake: tc.command, Stdin: io.NopCloser(strings.NewReader(want)),
+				Stdout: stdout, OutputError: func(err error) { outputErr = err },
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.exit, <-done)
+			got, _ := io.ReadAll(output)
+			drained, err := host.Finish()
+			require.NoError(t, err)
+			require.Equal(t, tc.exit == 0, drained)
+			require.True(t, want == string(got), "got %d of %d bytes", len(got), len(want))
+			if drained {
+				require.NoError(t, outputErr)
+			} else {
+				require.ErrorContains(t, outputErr, "timed out")
+			}
+		})
+	}
+}
+
 func TestServeStopsProviderGroup(t *testing.T) {
 	// The descendant inherits ignored SIGTERM. On disconnect only the
 	// leader can exit gracefully, and its trap distinguishes TERM from KILL.
@@ -104,4 +176,51 @@ func TestServeStopsProviderGroup(t *testing.T) {
 			require.Eventually(t, func() bool { return ownedprocess.ProvenDead(pid, "") }, 5*time.Second, 10*time.Millisecond)
 		})
 	}
+}
+
+// heldWrites delivers what the host writes once the bridge is ready, but
+// reports each write as done only after the session ends.
+type heldWrites struct {
+	net.Conn
+	ready  atomic.Bool
+	closed chan struct{}
+}
+
+func (c *heldWrites) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if bytes.Contains(p[:n], []byte(`"ok":true`)) {
+		c.ready.Store(true)
+	}
+	return n, err
+}
+
+func (c *heldWrites) Write(p []byte) (int, error) {
+	hold := c.ready.Load()
+	n, err := c.Conn.Write(p)
+	if hold {
+		<-c.closed
+	}
+	return n, err
+}
+
+func (c *heldWrites) Close() error {
+	defer close(c.closed)
+	return c.Conn.Close()
+}
+
+// A provider can exit before the host's first write after the handshake returns.
+func TestHostKeepsOutputOfProviderThatExitsAtOnce(t *testing.T) {
+	client, done := serve(t, t.TempDir())
+	output, stdout := io.Pipe()
+	host, err := StartHost(t.Context(), &heldWrites{Conn: client, closed: make(chan struct{})}, HostConfig{
+		Handshake: Handshake{ProviderPath: "/bin/echo", ProviderArgs: []string{"early"}},
+		Stdin:     io.NopCloser(strings.NewReader("")), Stdout: stdout,
+	})
+	require.NoError(t, err)
+	got, _ := io.ReadAll(output)
+	require.Equal(t, "early\n", string(got))
+	require.Equal(t, 0, <-done)
+	drained, err := host.Finish()
+	require.NoError(t, err)
+	require.True(t, drained)
 }

@@ -40,7 +40,7 @@ func newDispatchCmd(deps cliDeps) *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	cmd.AddCommand(newDispatchOptionsCmd(deps), newDispatchQuotaCmd(deps), newDispatchReserveCmd(deps), newDispatchStartCmd(deps), newDispatchWaitCmd(deps), newDispatchContinueCmd(deps), newDispatchForkCmd(deps), newDispatchCancelCmd(deps), newDispatchInspectCmd(deps), newDispatchOutputCmd(deps), newDispatchMCPServerCmd(deps))
+	cmd.AddCommand(newDispatchOptionsCmd(deps), newDispatchQuotaCmd(deps), newDispatchReserveCmd(deps), newDispatchStartCmd(deps), newDispatchWaitCmd(deps), newDispatchContinueCmd(deps), newDispatchForkCmd(deps), newDispatchSteerCmd(deps), newDispatchCancelCmd(deps), newDispatchInspectCmd(deps), newDispatchOutputCmd(deps), newDispatchMCPServerCmd(deps))
 	return cmd
 }
 
@@ -337,6 +337,26 @@ func newDispatchContinueCmd(deps cliDeps) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&reservation, "reservation", "", messages.DispatchContinueReservationFlag)
 	cmd.Flags().StringVar(&sandbox, dispatchSandboxFlag, "", messages.DispatchContinueSandboxFlag)
+	addDispatchPromptFlags(cmd, &prompt, &promptFile)
+	return cmd
+}
+
+func newDispatchSteerCmd(deps cliDeps) *cobra.Command {
+	var prompt, promptFile string
+	cmd := &cobra.Command{
+		Use: "steer <handle-or-invocation-id>", Short: messages.DispatchSteerShort, Long: messages.DispatchSteerLong,
+		Args: cobra.ExactArgs(1), SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			roots, workingDir, err := resolveProjectRootsAndWorkingDir(deps)
+			if err != nil {
+				return err
+			}
+			return dispatchCommandError(cmd, agentdispatch.Steer(agentdispatch.SteerOptions{ID: args[0], ContinueOptions: agentdispatch.ContinueOptions{
+				Context: cmd.Context(), Root: roots.ConfigRoot, WorkspaceRoot: roots.WorkspaceRoot, WorkDir: workingDir, Prompt: prompt,
+				PromptFile: promptFile, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Env: os.Environ(),
+			}}))
+		},
+	}
 	addDispatchPromptFlags(cmd, &prompt, &promptFile)
 	return cmd
 }

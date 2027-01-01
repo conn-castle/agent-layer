@@ -24,7 +24,7 @@ func TestReservedStartInterruptedMidLaunchIsNeverRelaunched(t *testing.T) {
 	t.Parallel()
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	binDir := filepath.Join(t.TempDir(), "bin")
-	writeDispatchStub(t, binDir, "codex", `printf '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n'`)
+	writeDispatchStub(t, binDir, "codex", `answer answer`)
 	reservation := mustReserve(t, ReserveOptions{Root: root})
 	start := func(stdout *bytes.Buffer, launcher workerLauncher) error {
 		opts := testStartOpts(root, reservation.Handle, "Reserved work", launcher)
@@ -116,11 +116,14 @@ func TestPreparationFailuresLeaveReservationStartable(t *testing.T) {
 			fifo := testutil.MakeFIFO(t, block, false)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			writer := promptFileWriter(t, fifo, func(fd int) error {
+			// Both sides must allow for launch preparation and sync under -race.
+			const launchBudget = 10 * time.Second
+			writer := promptFileWriterWithin(ctx, fifo, launchBudget, func(fd int) error {
 				cancel()
 				return writePromptFileBytes(fd, []byte(data))
 			})
-			err := testutil.BoundedFIFO(t, fifo, func() error { return launch(ctx) })
+			err := testutil.BoundedFIFOWithin(t, fifo, launchBudget, func() error { return launch(ctx) })
+			cancel() // Stop connection retries if launch returned before opening the FIFO.
 			joinPromptFileWriter(t, writer)
 			requireDispatchExitCode(t, err, ExitUnavailable)
 			if !errors.Is(err, context.Canceled) || launches.Load() != 0 || stdout.Len() != 0 {

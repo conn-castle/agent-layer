@@ -252,6 +252,27 @@ func TestStageStripsAgentAPIKeysUnlessExplicit(t *testing.T) {
 	require.Equal(t, []string{"KEEP=1", "ANTHROPIC_API_KEY=explicit"}, buildProcessEnv(base, server.Env))
 }
 
+func TestVerifyDirRequiresPrivateHierarchy(t *testing.T) {
+	t.Parallel()
+	root, runDir := testRuntime(t), t.TempDir()
+	_, err := root.VerifyDir(runDir)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	want, err := root.EnsureDir(runDir)
+	require.NoError(t, err)
+	got, err := root.VerifyDir(runDir)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	require.NoError(t, os.Chmod(filepath.Dir(want), 0o777)) // #nosec G302 -- the unsafe mode under test.
+	_, err = root.VerifyDir(runDir)
+	require.ErrorContains(t, err, "want 0700")
+	if os.Getuid() == 0 {
+		t.Skip("root owns /")
+	}
+	_, err = RuntimeRoot("/").VerifyDir(runDir)
+	require.ErrorContains(t, err, "is not owned by current user")
+}
+
 func TestHandshakesReady(t *testing.T) {
 	t.Parallel()
 	root, runDir := testRuntime(t), t.TempDir()

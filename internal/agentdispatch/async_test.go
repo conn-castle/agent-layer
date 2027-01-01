@@ -59,7 +59,7 @@ func TestStartPublishesHandleBeforeAuthorizingWorker(t *testing.T) {
 
 func TestStartUsesOneLockedSkillSnapshotForRootAndTargetProjection(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	workDir := t.TempDir()
+	workDir := writeDispatchRepo(t, dispatchRepoConfig{})
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "snapshot")
 	if err := os.MkdirAll(skillDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func TestStartAllowsOmittedOverrides(t *testing.T) {
 
 func TestContinueUsesWorkDirForWorkerRequestAndTargetProjection(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	workDir := t.TempDir()
+	workDir := writeDispatchRepo(t, dispatchRepoConfig{})
 	_, session := terminalConversationForAsyncTest(t, root)
 	skillDir := filepath.Join(root, ".agent-layer", "skills", "snapshot")
 	if err := os.MkdirAll(skillDir, 0o750); err != nil {

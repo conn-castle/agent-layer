@@ -42,6 +42,7 @@ func loadMCPToolDescriptions() (mcpToolDescriptionCatalog, error) {
 		ToolWait:     {handleParameter, invocationIDParameter, "condition"},
 		ToolFork:     {handleParameter, "from_invocation_id", promptParameter, promptFileParameter},
 		ToolContinue: {handleParameter, promptParameter, promptFileParameter},
+		ToolSteer:    {handleParameter, invocationIDParameter, promptParameter, promptFileParameter},
 		ToolCancel:   {handleParameter, invocationIDParameter},
 		ToolInspect:  {handleParameter, invocationIDParameter},
 		ToolOutput:   {handleParameter, invocationIDParameter, "artifact", "offset", "tail"},

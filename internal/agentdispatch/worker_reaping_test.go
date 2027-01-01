@@ -85,6 +85,7 @@ wait "$child"`)
 			}
 			_ = waitForReleasedChildren(3 * time.Second)
 		}
+		_ = removeSessionMCPRuntimeDir(filepathForRun(root, started.InvocationID))
 	})
 	childPID := waitForProviderChildPID(t, childPath)
 	waitForRunState(t, root, started.InvocationID, dispatchStateRunning, 2*time.Second)

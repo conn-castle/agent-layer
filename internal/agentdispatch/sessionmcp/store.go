@@ -154,6 +154,21 @@ func (root RuntimeRoot) EnsureDir(runDir string) (string, error) {
 	return rtDir, nil
 }
 
+// VerifyDir returns the per-run directory for runDir after checking that the
+// current user privately owns its whole hierarchy. It creates nothing.
+func (root RuntimeRoot) VerifyDir(runDir string) (string, error) {
+	rtDir, err := root.Dir(runDir)
+	if err != nil {
+		return "", err
+	}
+	for _, dir := range []string{string(root), filepath.Dir(rtDir), rtDir} {
+		if err := fsutil.VerifyOwnedPrivateDir(dir); err != nil {
+			return "", wrapExitError(dispatchcontract.ExitConfig, "verify private dispatch runtime dir", err)
+		}
+	}
+	return rtDir, nil
+}
+
 func newNonce() (string, error) {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {

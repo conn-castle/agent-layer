@@ -180,9 +180,6 @@ func TestBuildProviderCommandSessionMCPDeliveryAcrossApprovalsModes(t *testing.T
 				t.Fatalf("codex %s/%s wrote session-mcp-spec.json inside workspace run dir", mode, dispatchMode)
 			}
 			checkOverrides(AgentCodex, "mcp_servers.", codexCmd.Args, `required=true`, `default_tools_approval_mode="approve"`, `"--digest"`)
-			if codexCmd.Args[len(codexCmd.Args)-1] != "-" {
-				t.Errorf("codex %s/%s trailing arg = %q, want '-'", mode, dispatchMode, codexCmd.Args[len(codexCmd.Args)-1])
-			}
 			if strings.Contains(strings.Join(codexCmd.Args, " "), "secret") {
 				t.Errorf("codex %s/%s leaked caller env secret on argv: %v", mode, dispatchMode, codexCmd.Args)
 			}
@@ -880,8 +877,7 @@ func TestGrokDisableMemoryAppliesToACPLaunch(t *testing.T) {
 	project := loadApprovalsTestProject(t, root)
 	project.Config.Agents.Grok.DisableMemory = boolPtr(true)
 	target, _ := lookupTarget(AgentGrok)
-	run, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-	mustNoErr(t, err)
+	run := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 	cmd, err := buildProviderCommandForSession(target, project, root, []string{}, []byte("hi"), "", "", false, dispatchModeFresh, "", sessionOverrides{}, run, io.Discard)
 	mustNoErr(t, err)
 	require.Contains(t, cmd.Args, "--no-memory")

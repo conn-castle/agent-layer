@@ -2,13 +2,16 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,39 +150,46 @@ func TestContinueWithoutIdentityRequiresProvenSafeRetry(t *testing.T) {
 	}
 }
 
+// Muse's event stream for a root run that answers "final".
+const (
+	museRoot     = `{"schema_version":1,"stream":{"kind":"session","id":"` + runtimeSessionID + `"},"payload":{"command_id":"r","run_stream":{"kind":"run","id":"r"}`
+	museLinked   = museRoot + `},"payload_type":"session.run.linked"}`
+	museAnswered = museRoot + `,"terminal":"completed","text":"final"},"payload_type":"run.terminal.completed"}`
+)
+
 func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 	t.Parallel()
-	const session = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n'; `
+	const session = "echo '" + museLinked + "'; "
 	const gate = `while [ ! -f "$PERSIST_GATE" ]; do sleep 0.01; done; `
-	const answer = session + `printf '{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
+	const answer = session + "echo '" + museAnswered + "'; "
+	const lateFailure = "echo '" + museAnswered + "'"
 	for _, tc := range []struct {
 		name, script string
 		wantFailure  bool
 		persistDelay time.Duration
 	}{
-		{"exit after turn started", session + `printf '{"type":"turn.started"}\n'; exit 1`, true, 0},
 		{"terminal but live", answer + `trap '' TERM; while :; do sleep 1; done`, true, 0},
-		{"failure after terminal", answer + `sleep 0.05; printf '{"type":"turn.failed","message":"late failure"}\n'`, true, 0},
+		{"failure after terminal", answer + `sleep 0.05; ` + lateFailure, true, 0},
 		{"stdout closed but live", `exec 1>&-; trap '' TERM; while :; do sleep 1; done`, true, 0},
 		{"inherited output", answer + `sleep 60 &`, false, 0},
 		{"detached output", answer + `sleep 60 >/dev/null 2>&1 &`, false, 0},
 		{"exit near deadline with slow descendant cleanup", answer + `(trap '' TERM; exec sleep 60) >/dev/null 2>&1 & sleep 3`, false, 0},
 		{"exit without terminal with inherited output", `sleep 60 & exit 1`, true, 0},
-		{"slow persistence after exit", answer + session + gate + `printf '{"type":"agent_message","message":"final"}\n'`, false, providerShutdownGrace + 2*providerTerminationGrace},
-		{"slow persistence before late failure", answer + session + gate + `printf '{"type":"turn.failed","message":"late failure"}\n'`, true, providerShutdownGrace + 2*providerTerminationGrace},
+		{"slow persistence after exit", answer + session + gate, false, providerShutdownGrace + 2*providerTerminationGrace},
+		{"slow persistence before late failure", answer + session + gate + lateFailure, true, providerShutdownGrace + 2*providerTerminationGrace},
 		{"slow persistence while live", answer + session + gate + `trap '' TERM; while :; do sleep 1; done`, true, providerShutdownGrace + 2*providerTerminationGrace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 			if err != nil {
 				t.Fatal(err)
 			}
 			started := time.Now()
 			persistCalls := 0
 			result, err := executeProvider(providerCommand{
-				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: append(os.Environ(), "PERSIST_GATE="+filepath.Join(run.Dir, "persist-gate")), Provider: AgentCodex,
+				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: append(os.Environ(), "PERSIST_GATE="+filepath.Join(run.Dir, "persist-gate")), Provider: AgentMuse, SessionID: runtimeSessionID,
 			}, nil, run, root, nil, func(string) error {
 				persistCalls++
 				// Delay the repeated session after terminal evidence, so the
@@ -203,13 +213,7 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 			}
 			if tc.wantFailure {
 				requireDispatchExitCode(t, err, ExitTargetFailure)
-				// No later event can flush turn.started if the progress throttle skipped it.
-				if tc.name == "exit after turn started" {
-					record, err := loadRunRecord(root, run.Record.ID)
-					mustNoErr(t, err)
-					require.Equal(t, "delivered", record.PromptDelivery)
-				}
-				if tc.name == "slow persistence before late failure" && !strings.Contains(err.Error(), "late failure") {
+				if tc.name == "slow persistence before late failure" && !strings.Contains(err.Error(), "multiple root terminal events") {
 					t.Fatalf("lost buffered provider failure: %v", err)
 				}
 				var unproven *unprovenProviderTerminationError
@@ -226,37 +230,6 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 				t.Fatalf("handoff left live descendants in group %d (recorded identity %q, current identity %q, reused %t): %v", run.Record.ProcessGroupID, run.Record.ProcessStartIdentity, ownedprocess.StartIdentity(run.Record.PID), run.Record.processGroup().Reused(), err)
 			}
 		})
-	}
-}
-
-func TestRunnerLargePromptWithInheritedStdin(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := bytes.Repeat([]byte("prompt bytes\n"), 32*1024)
-	// The child deliberately holds stdin without reading it. The leader
-	// reads only a prefix; a pipe-backed prompt would leave exec's copy
-	// goroutine blocked after its successful exit.
-	script := `read -r first; [ "$first" = "prompt bytes" ] || exit 2
-exec 3<&0
-sleep 60 <&3 >/dev/null 2>&1 &
-printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'
-`
-	result, err := executeProvider(providerCommand{
-		Path: "/bin/sh", Args: []string{"-c", script}, Env: os.Environ(), Provider: AgentCodex,
-	}, prompt, run, root, nil, func(string) error { return nil })
-	if err != nil || result.Answer != "final" {
-		t.Fatalf("completed provider with inherited stdin = %#v, %v", result, err)
-	}
-	if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
-		t.Fatal("provider left an stdin-holding descendant alive")
-	}
-	files, err := filepath.Glob(filepath.Join(run.Dir, "provider-stdin-*"))
-	if err != nil || len(files) != 0 {
-		t.Fatalf("private prompt was left on disk: %v, %v", files, err)
 	}
 }
 
@@ -311,7 +284,7 @@ done`
 
 func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 	t.Parallel()
-	const terminalPrefix = `printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"agent_message","message":"final"}\n{"type":"turn.completed"}\n'; `
+	const terminalPrefix = dispatchtest.CodexServer + "answer final; finish; "
 
 	for _, tc := range []struct {
 		name         string
@@ -331,7 +304,7 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 		},
 		{
 			name:        "abandon unproven preserves prior semantic failure",
-			script:      `printf 'provider stderr line\n' >&2; printf '{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}\n{"type":"turn.failed","message":"provider refused"}\n'; sleep 30`,
+			script:      dispatchtest.CodexServer + `printf 'provider stderr line\n' >&2; fail '{"message":"provider refused"}'; sleep 30`,
 			wantPrimary: "provider refused",
 		},
 	} {
@@ -396,7 +369,7 @@ func TestRunnerForcedPipeCloseDoesNotMaskPrimaryFailure(t *testing.T) {
 
 func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 	t.Parallel()
-	const sessionLine = `{"type":"thread.started","thread_id":"` + runtimeSessionID + `"}` + "\n"
+	const sessionLine = museLinked + "\n"
 
 	for _, tc := range []struct {
 		name    string
@@ -417,14 +390,14 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 			if err != nil {
 				t.Fatal(err)
 			}
 			fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
 			writeTestFile(t, fixturePath, tc.payload, 0o600)
 			wantSize := int64(len(tc.payload))
-			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath}, Env: os.Environ(), Provider: AgentCodex}
+			command := providerCommand{Path: "/bin/sh", Args: []string{"-c", `cat "$1"; sleep 30`, "sh", fixturePath}, Env: os.Environ(), Provider: AgentMuse, SessionID: runtimeSessionID}
 			_ = runUnprovenTermination(t, command, nil, run, root, func(record RunRecord) bool {
 				info, statErr := os.Stat(record.StdoutPath)
 				return statErr == nil && info.Size() >= wantSize && fileContains(record.EventsPath, runtimeSessionID)
@@ -436,14 +409,13 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 	t.Run("genuine malformed trailing token with newline still emits malformed diagnostic", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
+		run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 		if err != nil {
 			t.Fatal(err)
 		}
 		payload := sessionLine +
 			`{"type":"progress"} x` + "\n" +
-			`{"type":"agent_message","message":"final"}` + "\n" +
-			`{"type":"turn.completed"}` + "\n"
+			museAnswered + "\n"
 		fixturePath := filepath.Join(t.TempDir(), "stream.jsonl")
 		if err := os.WriteFile(fixturePath, []byte(payload), 0o600); err != nil {
 			t.Fatal(err)
@@ -453,7 +425,7 @@ func TestRunnerForcedPipeCloseDuringJSONLTrailingRead(t *testing.T) {
 				Path:     "/bin/sh",
 				Args:     []string{"-c", `cat "$1"`, "sh", fixturePath},
 				Env:      os.Environ(),
-				Provider: AgentCodex,
+				Provider: AgentMuse, SessionID: runtimeSessionID,
 			},
 			nil,
 			run,
@@ -495,15 +467,15 @@ echo 'Not logged in' >&2; exit 1`
 		wantCall, forbiddenCall, loginFile  string
 		wantFailureKind                     string
 	}{
-		{"codex/config_error", AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json", ""},
-		{"codex/signed_out", AgentCodex, codexSignedOut, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=exec", ".codex/auth.json", FailureKindAuthRequired},
+		{"codex/config_error", AgentCodex, checkFailed, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=app-server", ".codex/auth.json", ""},
+		{"codex/signed_out", AgentCodex, codexSignedOut, stubCodexOK, "not_delivered", "ARGS=login status", "ARGS=app-server", ".codex/auth.json", FailureKindAuthRequired},
 		{"claude/not_delivered", AgentClaude, noClaudeLogin, stubClaudeOK, "not_delivered", "ARGS=auth status --json", "ARGS=--print", ".claude/.credentials.json", FailureKindAuthRequired},
 		{"muse/not_delivered", AgentMuse, stubMuseOK, stubMuseOK, "not_delivered", "", "", "xdg/muse/auth.json", FailureKindAuthRequired},
 		{"antigravity/not_delivered", AgentAntigravity, setupFailure, antigravityStructuredOK, "not_delivered", "session/set_model", "session/prompt", "", FailureKindAuthRequired},
 		{"grok/not_delivered", AgentGrok, interactive, antigravityStructuredOK, "not_delivered", "initialize", "session/new", "", FailureKindAuthRequired},
 		{"claude/unknown", AgentClaude, unconfirmed, "", "unknown", "--session-id", "--resume", "", ""},
 		{"claude/delivered", AgentClaude, interrupted, stubClaudeOK, "delivered", "--session-id", "--resume", "", ""},
-		{"codex/unknown", AgentCodex, `echo 'Not logged in' >&2; exit 1`, "", "unknown", "ARGS=exec", "ARGS=login status", "", ""},
+		{"codex/custom_endpoint", AgentCodex, `echo 'Not logged in' >&2; exit 1`, stubCodexOK, "not_delivered", "ARGS=app-server", "ARGS=login status", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target, _ := lookupTarget(tc.agent)
@@ -520,7 +492,7 @@ echo 'Not logged in' >&2; exit 1`
 			for _, key := range []string{"META_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_PROFILE", "OPENAI_BASE_URL"} {
 				t.Setenv(key, "")
 			}
-			if tc.agent == AgentCodex && tc.retry == "" {
+			if tc.name == "codex/custom_endpoint" {
 				t.Setenv("OPENAI_BASE_URL", "https://custom.invalid")
 			}
 			writeDispatchProviderStub(t, bin, target.Binary, tc.first)
@@ -545,7 +517,7 @@ echo 'Not logged in' >&2; exit 1`
 			if tc.retry == "" {
 				mapping, err := loadSession(root, first.Handle)
 				mustNoErr(t, err)
-				require.Equal(t, tc.agent == AgentClaude, mapping.ProviderSessionID != "", "provisional identity")
+				require.NotEmpty(t, mapping.ProviderSessionID, "provisional identity")
 				_, refused := ContinueConversation(ContinueOptions{Root: root, WorkDir: root, Handle: first.Handle, Prompt: "again"})
 				requireDispatchExitCode(t, refused, 87)
 				require.ErrorContains(t, refused, "no provider session")
@@ -574,6 +546,360 @@ echo 'Not logged in' >&2; exit 1`
 				assertFileDoesNotContain(t, log, "resume")
 			}
 		})
+	}
+}
+
+// Steer a live worker through the public boundary. Providers and states that
+// cannot take a prompt mid-turn stop and continue with it instead.
+func TestSteerThroughWorker(t *testing.T) {
+	const claude = stubClaudeSession + `
+result() { printf '{"type":"result","session_id":"%s","result":"%s","is_error":false,"num_turns":1}\n' "$session" "$1"; }
+init() { printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"; }
+steered() { IFS= read -r line || exit 3; line=${line#*'"content":"'}; line=${line%%'"'*}; }
+case "$*" in *--resume*) result "$prompt"; exit ;; esac
+printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"tool_use","name":"Bash","id":"t"}]}}\n' "$session"
+`
+	const claudeTask = `printf '{"type":"system","subtype":"task_started","session_id":"%s","task_id":"b","tool_use_id":"t","task_type":"local_bash"}\n' "$session"
+result waiting; exec sleep 60`
+	const codex = dispatchtest.CodexServer + `[ "$prompt" = first ] || { answer "$prompt"; finish; exit; }
+IFS= read -r line || exit 3
+case "$line" in *'"expectedTurnId":"turn-1"'*) ;; *) exit 3 ;; esac
+correction=${line#*'"text":"'}; correction=${correction%%'"'*}
+`
+	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
+		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
+		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
+		{"claude next turn without a result", AgentClaude, claude + `steered; result superseded; init; cat >/dev/null`, `"Activity":"assistant"`, "native", "", "without required terminal result"},
+		{"claude stays open after its answer", AgentClaude, claude + `steered; result "$line"; exec sleep 60`, `"Activity":"assistant"`, "native", "", "did not exit and close output streams"},
+		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction", ""},
+		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, codexTurnStarted, "native", "correction", ""},
+		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, codexTurnStarted, "continuation", "correction", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, bin, _ := claudeAuthFailureRepo(t)
+			writeDispatchProviderStub(t, bin, tc.agent, tc.body)
+			launch, wait := trackWorktreeDispatchWorkers(t)
+			workDir := filepath.Join(root, "sub")
+			mustNoErr(t, os.Mkdir(workDir, 0o700))
+			first := mustStart(t, StartOptions{Root: root, WorkDir: workDir, Agent: tc.agent, Prompt: "first", launchWorker: launch})
+			events := filepath.Join(filepathForRun(root, first.InvocationID), "provider.events")
+			require.Eventually(t, func() bool {
+				return fileContains(events, tc.ready) && mustLoadRun(t, root, first.InvocationID).PromptDelivery == promptDelivered
+			}, 15*time.Second, 10*time.Millisecond)
+
+			steered := mustDispatch[Result](t, func(w io.Writer) error {
+				return Steer(SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", Stdout: w, launchWorker: launch}})
+			})
+			require.Equal(t, tc.delivery, steered.Delivery)
+			require.Equal(t, first.Handle, steered.Handle)
+			require.False(t, steered.TerminationConfirmed)
+			wantRuns := 1
+			if tc.delivery == "native" {
+				require.Equal(t, first.InvocationID, steered.InvocationID)
+			} else {
+				wantRuns = 2
+				stopped := mustLoadRun(t, root, first.InvocationID)
+				require.Equal(t, dispatchStateCancelled, stopped.State)
+				require.True(t, stopped.TerminationConfirmed)
+				next := mustLoadRun(t, root, steered.InvocationID)
+				require.Equal(t, first.InvocationID, next.PreviousRunID)
+				require.Equal(t, workDir, next.WorkDir, "the continuation moved to the caller's directory")
+				// Another request that was about to stop the same run starts nothing.
+				late := SteerOptions{ContinueOptions: ContinueOptions{Context: t.Context(), Root: root}}
+				_, err := (CancelRequest{Root: root}).cancel(first.InvocationID, late.checkStoppable)
+				require.ErrorContains(t, err, "already ended (cancelled)")
+			}
+			wait()
+			done, err := WaitInvocation(WaitRequest{Root: root, InvocationID: steered.InvocationID})
+			mustNoErr(t, err)
+			if tc.failure != "" {
+				require.Equal(t, dispatchStateFailed, done.State)
+				require.Contains(t, done.Error, tc.failure)
+				return
+			}
+			require.Equal(t, dispatchStateCompleted, done.State, done.Error)
+			assertFileContains(t, done.ResultPath, tc.answer)
+			runs, err := os.ReadDir(dispatchRunPath(root))
+			mustNoErr(t, err)
+			require.Len(t, runs, wantRuns)
+		})
+	}
+}
+
+// Start with a resumable invocation and capture any continuation worker.
+func newSteerTestRun(t *testing.T, setup func(*dispatchRun)) (*dispatchRun, SteerOptions, *capturedWorker) {
+	t.Helper()
+	root := writeDispatchRepo(t, dispatchRepoConfig{})
+	run, session := newWaitTestRun(t, root)
+	session.ProviderSessionID, session.State = runtimeSessionID, sessionStateDurable
+	session.Model, session.ReasoningEffort = "gpt-test", "high"
+	mustNoErr(t, persistSession(root, session))
+	r := &run.Record
+	r.State, r.PromptDelivery, r.ProviderSessionID = dispatchStateRunning, promptDelivered, runtimeSessionID
+	r.SupervisorPID, r.SupervisorStartIdentity = os.Getpid(), ownedprocess.StartIdentity(os.Getpid())
+	setup(run)
+	mustNoErr(t, writeRunRecord(run.Dir, r))
+	stop, err := run.listenForSteering(root)
+	mustNoErr(t, err)
+	t.Cleanup(func() { stop(); _ = removeSessionMCPRuntimeDir(run.Dir) })
+	var worker capturedWorker
+	opts := testContinueOpts(root, session.Name, "correction", captureWorker(t, &worker))
+	return run, SteerOptions{ContinueOptions: opts}, &worker
+}
+
+func TestSteerRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func(*dispatchRun)
+	}{
+		{"completed", "already ended (completed)", func(r *dispatchRun) { settleRecord(&r.Record, dispatchStateCompleted, recoveryResumeRequired) }},
+		{"isolated Codex", "cannot be steered", func(r *dispatchRun) { r.Record.Sandbox = SandboxIsolated }},
+		{"prompt not confirmed", "retry shortly", func(r *dispatchRun) { r.Record.PromptDelivery = statusUnknown }},
+		{"session not confirmed", "retry shortly", func(r *dispatchRun) { r.Record.ProviderSessionID = "" }},
+		{"turn just ended", "finishing its turn", func(r *dispatchRun) { r.steering.close(true) }},
+		{"partial write", "may or may not have been delivered", func(r *dispatchRun) {
+			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, errors.New("broken pipe") }
+		}},
+		{"prompt refused", "its provider refused the steering prompt", func(r *dispatchRun) {
+			answer := make(chan steerReply, 1)
+			answer <- steerReply{Outcome: steerRefused}
+			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, answer, nil }
+		}},
+		{"continuation blocked", "is still running", func(*dispatchRun) {}},
+		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, opts, worker := newSteerTestRun(t, tc.change)
+			switch tc.name {
+			case "continuation blocked":
+				opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+			case "request ended before the stop":
+				ctx, expire := context.WithCancel(t.Context())
+				opts.Context = ctx
+				opts.BeforeProvider = func(context.Context, string) (func(), error) { return expire, nil }
+			}
+			_, err := SteerInvocation(opts)
+			require.ErrorContains(t, err, tc.want)
+			requireDispatchExitCode(t, err, ExitUnavailable)
+			require.Equal(t, run.Record.State, mustLoadRun(t, opts.Root, run.Record.ID).State)
+			require.Empty(t, worker.runID)
+			runs, err := os.ReadDir(dispatchRunPath(opts.Root))
+			mustNoErr(t, err)
+			require.Len(t, runs, 1)
+		})
+	}
+}
+
+// An unwritten prompt can continue only the invocation that steer stopped.
+// The continuation worker must wait for publication.
+func TestSteerFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, want        string
+		delayed, advanced bool
+		stdout            io.Writer
+		code              int
+	}{
+		{"confirmed immediately", "", false, false, io.Discard, 0},
+		{"confirmed later", "", true, false, io.Discard, 0},
+		{"already continued", "advanced to invocation", true, true, io.Discard, ExitUnavailable},
+		{"timeout", "termination is not confirmed", true, false, io.Discard, ExitTargetFailure},
+		{"publication failed", "write failed", false, false, failingWriter{}, ExitTargetFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, opts, worker := newSteerTestRun(t, func(run *dispatchRun) {
+				run.Record.ProviderLaunchIntent = tc.delayed
+				run.steering.send = func(string) (int, <-chan steerReply, error) { return 0, nil, errors.New("broken pipe") }
+			})
+			root, id := opts.Root, run.Record.ID
+			opts.Stdout = tc.stdout
+			timeout := tc.delayed && tc.code == ExitTargetFailure
+			if timeout {
+				old := steerTerminationTimeout
+				defer func() { steerTerminationTimeout = old }()
+				steerTerminationTimeout = 20 * time.Millisecond
+			}
+			steered := make(chan error, 1)
+			go func() { steered <- Steer(opts) }()
+			if tc.delayed && !timeout {
+				waitForRunState(t, root, id, dispatchStateCancelled, 15*time.Second)
+				if tc.advanced {
+					next := newSkillTestRun(t, root, AgentCodex, dispatchModeResume)
+					next.Record.Name, next.Record.ProviderSessionID = opts.Handle, runtimeSessionID
+					settleRecord(&next.Record, dispatchStateCompleted, recoveryResumeRequired)
+					mustNoErr(t, writeRunRecord(next.Dir, &next.Record))
+					session := mustLoadSession(t, root, opts.Handle)
+					session.RunID, session.ActiveRunID = next.Record.ID, next.Record.ID
+					mustNoErr(t, persistSession(root, session))
+				}
+				mustUpdateRun(t, root, id, func(r *RunRecord) {
+					r.ProviderLaunchIntent = false
+					settleRecord(r, r.State, r.RecoveryState)
+				})
+			}
+			err := <-steered
+			require.Equal(t, dispatchStateCancelled, mustLoadRun(t, root, id).State)
+			if tc.want == "" {
+				mustNoErr(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+				requireDispatchExitCode(t, err, tc.code)
+			}
+			if timeout || tc.advanced {
+				require.Empty(t, worker.runID)
+				return
+			}
+			authorized, _ := worker.gate.Read(make([]byte, 1))
+			require.Equal(t, tc.want == "", authorized == 1)
+		})
+	}
+}
+
+func TestSteerPrivateSocket(t *testing.T) {
+	written, delivered := make(chan struct{}, 1), make(chan steerReply, 1)
+	run, opts, worker := newSteerTestRun(t, func(run *dispatchRun) {
+		run.steering.send = func(string) (int, <-chan steerReply, error) {
+			written <- struct{}{}
+			return 1, delivered, nil
+		}
+	})
+	dir, err := sessionRuntime.Dir(run.Dir)
+	mustNoErr(t, err)
+	info, err := os.Stat(filepath.Join(dir, steerSocketFile))
+	mustNoErr(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	mustNoErr(t, os.Chmod(dir, 0o755)) // #nosec G302 -- unsafe mode under test.
+	_, err = SteerInvocation(opts)
+	requireDispatchExitCode(t, err, ExitConfig)
+	require.ErrorContains(t, err, "want 0700")
+	require.Equal(t, dispatchStateRunning, mustLoadRun(t, opts.Root, run.Record.ID).State)
+
+	require.Empty(t, written)
+	_, err = sessionRuntime.EnsureDir(run.Dir)
+	mustNoErr(t, err)
+	// A cancellation can win between the write and acknowledgement.
+	steered := make(chan error, 1)
+	go func() { _, err := SteerInvocation(opts); steered <- err }()
+	<-written
+	_, err = CancelInvocation(CancelRequest{Root: opts.Root, InvocationID: run.Record.ID})
+	mustNoErr(t, err)
+	delivered <- steerReply{Outcome: steerDelivered}
+	err = <-steered
+	requireDispatchExitCode(t, err, ExitUnavailable)
+	require.ErrorContains(t, err, "was cancelled after it took")
+	require.Equal(t, dispatchStateCancelled, mustLoadRun(t, opts.Root, run.Record.ID).State)
+	require.Empty(t, worker.runID)
+}
+
+// A write wins the race or is refused. No queued prompt may be written after
+// the turn closes or cancellation has been recorded.
+func TestSteerRaces(t *testing.T) {
+	t.Parallel()
+	for _, late := range []steerOutcome{steerFinishing, steerCancelled} {
+		t.Run(string(late), func(t *testing.T) {
+			root := t.TempDir()
+			run, _ := newWaitTestRun(t, root)
+			id := run.Record.ID
+			mustUpdateRun(t, root, id, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
+			var written atomic.Int32
+			started := make(chan struct{})
+			client := &codexClient{threadID: "t", turnID: "u", steers: make(map[int64]chan<- steerReply)}
+			client.steering = &run.steering
+			client.stdin = nopCloseWriter{dispatchTestWriter(func(data []byte) (int, error) {
+				if written.Add(1) == 1 {
+					close(started)
+				}
+				if mustLoadRun(t, root, id).State == dispatchStateCancelled {
+					t.Error("wrote a prompt after cancellation")
+				}
+				var req acpJSONRPCMessage
+				if err := json.Unmarshal(data, &req); err != nil {
+					return 0, err
+				}
+				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"turnId":"u"}`)})
+				return len(data), nil
+			})}
+			run.steering.open(client.sendSteer)
+			stop, err := run.listenForSteering(root)
+			mustNoErr(t, err)
+			dir, err := sessionRuntime.Dir(run.Dir)
+			mustNoErr(t, err)
+			replies := make(chan steerOutcome, 16)
+			for range cap(replies) {
+				go func() {
+					reply, err := requestSteer(t.Context(), run.Dir, "correction")
+					if err != nil {
+						t.Error(err)
+					}
+					replies <- reply.Outcome
+				}()
+			}
+			<-started
+			if late == steerCancelled {
+				// Record cancellation but leave the socket up for queued callers.
+				_, _, _, err = beginCancellation(root, id, nil)
+				mustNoErr(t, err)
+			} else {
+				run.steering.close(true)
+			}
+			atEnd, delivered := written.Load(), int32(0)
+			for range cap(replies) {
+				if outcome := <-replies; outcome == steerDelivered {
+					delivered++
+				} else {
+					require.Equal(t, late, outcome)
+				}
+			}
+			stop()
+			require.Equal(t, late, run.steer(root, "late").Outcome)
+			require.Equal(t, atEnd, written.Load())
+			require.Equal(t, atEnd, delivered)
+			require.NoDirExists(t, dir)
+		})
+	}
+}
+
+// Outstanding steers can be answered out of order and after turn/completed.
+// A missing reply must never cause automatic redelivery.
+func TestCodexSteerOutcomes(t *testing.T) {
+	const frames = `{"id":1,"result":{}}
+{"id":2,"result":{"thread":{"id":"t"}}}
+{"id":3,"result":{"turn":{"id":"u"}}}
+{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}
+{"id":5,"result":null}
+{"id":4,"result":{"turnId":"other"}}
+{"id":6,"error":{"code":-32602,"message":"private text"}}
+{"id":7,"error":{"code":-32603,"message":"private text"}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","text":"final"}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}
+{"id":9,"error":{"code":-32600,"message":"private text"}}
+{"id":8,"result":{"turnId":"u"}}
+`
+	want := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	for _, tail := range []string{"", "{broken"} {
+		root := t.TempDir()
+		run, _ := newWaitTestRun(t, root)
+		var sent bytes.Buffer
+		replies := make([]<-chan steerReply, len(want))
+		err := runCodexDispatch(nopCloseWriter{&sent}, strings.NewReader(frames+tail), io.Discard, providerCommand{}, nil, root, run, func(event providerEvent) error {
+			if event.Activity == codexTurnStarted {
+				for i := range replies {
+					_, replies[i] = run.steering.write("correction")
+				}
+			}
+			return nil
+		}, &atomic.Bool{})
+		if tail != "" {
+			require.ErrorContains(t, err, "decode ACP JSON-RPC frame")
+		} else {
+			mustNoErr(t, err)
+		}
+		require.Contains(t, sent.String(), `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`)
+		for i, reply := range replies {
+			require.Len(t, reply, 1)
+			require.Equal(t, want[i], (<-reply).Outcome)
+		}
+		require.NotContains(t, readTestFile(t, filepath.Join(run.Dir, workerLogFile)), "private text")
+		require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
 	}
 }
 

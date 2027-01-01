@@ -17,10 +17,7 @@ func TestGrokDispatchCommandUsesACPAndMuseStagesPromptPath(t *testing.T) {
 	if !ok {
 		t.Fatal("grok target missing from registry")
 	}
-	grokRun, err := newDispatchRun(root, AgentGrok, supportedProviderVersions[AgentGrok], dispatchModeFresh)
-	if err != nil {
-		t.Fatal(err)
-	}
+	grokRun := newSkillTestRun(t, root, AgentGrok, dispatchModeFresh)
 	grokCmd, err := buildProviderCommand(grokTarget, project, []string{}, []byte("private prompt"), "", "", false, dispatchModeFresh, "", grokRun, io.Discard)
 	if err != nil {
 		t.Fatalf("build grok command: %v", err)

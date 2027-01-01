@@ -21,7 +21,7 @@ import (
 )
 
 // MCP tool names. They are the canonical agent-facing Agent Dispatch surface
-// and are deliberately terse: every enabled caller carries all eight schemas in
+// and are deliberately terse: every enabled caller carries all of their schemas in
 // its always-present context.
 const (
 	ToolOptions  = "dispatch_options"
@@ -29,6 +29,7 @@ const (
 	ToolWait     = "dispatch_wait"
 	ToolContinue = "dispatch_continue"
 	ToolFork     = "dispatch_fork"
+	ToolSteer    = "dispatch_steer"
 	ToolCancel   = "dispatch_cancel"
 	ToolInspect  = "dispatch_inspect"
 	ToolOutput   = "dispatch_output"
@@ -115,6 +116,14 @@ type forkInput struct {
 	FromInvocationID *string `json:"from_invocation_id,omitempty"`
 	Prompt           string  `json:"prompt,omitempty"`
 	PromptFile       string  `json:"prompt_file,omitempty"`
+}
+
+// steerInput selects one running invocation and the prompt to give it.
+type steerInput struct {
+	Handle       string `json:"handle,omitempty"`
+	InvocationID string `json:"invocation_id,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	PromptFile   string `json:"prompt_file,omitempty"`
 }
 
 // selectorInput identifies one invocation by exactly one of handle or invocation_id.
@@ -216,6 +225,9 @@ func (s *dispatchToolServer) register(server *mcp.Server) error {
 		return err
 	}
 	if err := addDispatchTool(server, s.toolTimeout, ToolFork, catalog.Tools[ToolFork], destructiveToolAnnotations(), s.handleFork); err != nil {
+		return err
+	}
+	if err := addDispatchTool(server, s.toolTimeout, ToolSteer, catalog.Tools[ToolSteer], destructiveToolAnnotations(), s.handleSteer); err != nil {
 		return err
 	}
 	if err := addDispatchTool(server, s.toolTimeout, ToolCancel, catalog.Tools[ToolCancel], destructiveToolAnnotations(), s.handleCancel); err != nil {
@@ -364,12 +376,27 @@ func (s *dispatchToolServer) handleContinue(ctx context.Context, _ *mcp.CallTool
 	if err := s.checkProviderWork(); err != nil {
 		return nil, nil, err
 	}
-	result, err := agentdispatch.ContinueConversation(agentdispatch.ContinueOptions{
+	result, err := agentdispatch.ContinueConversation(s.continueOptions(ctx, input.Handle, input.Prompt, input.PromptFile))
+	return nil, result, err
+}
+
+func (s *dispatchToolServer) continueOptions(ctx context.Context, handle, prompt, promptFile string) agentdispatch.ContinueOptions {
+	return agentdispatch.ContinueOptions{
 		Context: ctx, Root: s.root, WorkspaceRoot: s.workspaceRoot,
-		WorkDir: s.workDir, Handle: strings.TrimSpace(input.Handle),
-		Prompt: input.Prompt, PromptFile: input.PromptFile,
+		WorkDir: s.workDir, Handle: strings.TrimSpace(handle),
+		Prompt: prompt, PromptFile: promptFile,
 		Stderr: io.Discard, Env: s.env,
 		BeforeProvider: s.acquireProvider,
+	}
+}
+
+func (s *dispatchToolServer) handleSteer(ctx context.Context, _ *mcp.CallToolRequest, input steerInput) (*mcp.CallToolResult, *agentdispatch.Result, error) {
+	if err := s.checkProviderWork(); err != nil {
+		return nil, nil, err
+	}
+	result, err := agentdispatch.SteerInvocation(agentdispatch.SteerOptions{
+		InvocationID:    strings.TrimSpace(input.InvocationID),
+		ContinueOptions: s.continueOptions(ctx, input.Handle, input.Prompt, input.PromptFile),
 	})
 	return nil, result, err
 }

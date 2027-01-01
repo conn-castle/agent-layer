@@ -169,6 +169,8 @@ The task line distinguishes a task-specific failure from Docker capacity, regist
 
 `study.toml` and every path it references must remain within the study directory. The runner snapshots those bytes before staging or execution, then content-addresses the selection, experiments, task trees, certified environments, treatment bundle, and evidence. Editing the study or its declared inputs intentionally creates a different experiment identity rather than mutating prior results.
 
+Use `${NAME}` placeholders for MCP credentials. The runner checks for literal credentials before staging, including in disabled servers and fields the selected transport ignores. Remove secrets from TOML comments too. Comments can reach the bundle and the field checks do not inspect them.
+
 Treatment bundles include only the declared inputs. Keep instructions self-contained. References to excluded project-state files or paths under `guides/` fail validation before provider execution.
 
 ## Starting baseline

@@ -75,11 +75,8 @@ func writeDispatchProviderStub(t *testing.T, binDir, name, body string) {
 	t.Helper()
 	agent := map[string]string{"claude": AgentClaude, "codex": AgentCodex, "agy": AgentAntigravity, "grok": AgentGrok, "muse": AgentMuse}[name]
 	version := supportedProviderVersions[agent]
-	drain := "cat >/dev/null"
-	switch name {
-	case "agy", "grok", "muse":
-		drain = ""
-	case "claude":
+	var drain string
+	if name == "claude" {
 		drain = `if [ "$1" = --print ]; then` + dispatchtest.ClaudeHandshake + "fi"
 	}
 	script := fmt.Sprintf(`#!/bin/sh
@@ -113,7 +110,7 @@ const (
 done
 `
 	stubClaudeOK = stubClaudeSession + `printf '{"type":"result","session_id":"%s","result":"ok","is_error":false}\n' "$session"`
-	stubCodexOK  = `printf '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}\n'`
+	stubCodexOK  = dispatchtest.CodexServer + `answer ok; finish`
 	stubMuseOK   = `session=""; prev=""; for a in "$@"; do
   if [ "$prev" = "s" ]; then session="$a"; prev=""; continue; fi
   case "$a" in --session-id) prev="s" ;; esac
@@ -188,7 +185,7 @@ func TestWorktreeDispatchAllFiveProviders(t *testing.T) {
 		{AgentClaude, "claude", stubClaudeOK, "CLAUDE_CONFIG_DIR=" + filepath.Join(mainDir, ".claude-config")},
 		{AgentCodex, "codex", stubCodexOK, "CODEX_HOME=" + filepath.Join(mainDir, ".codex")},
 		{AgentAntigravity, "agy", antigravityStructuredOK, "--gemini_dir=" + filepath.Join(mainDir, ".agy")},
-		{AgentGrok, "grok", antigravityStructuredOK, "GROK_HOME=" + filepath.Join(mainDir, ".grok-config")},
+		{AgentGrok, "grok", antigravityStructuredOK, "/" + sessionSkillsGrokDir},
 		{AgentMuse, "muse", stubMuseOK, "--workspace " + wtDir},
 	}
 
@@ -301,6 +298,18 @@ func TestWorktreeDispatchContinueCancelAndCodexTrustGate(t *testing.T) {
 		Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", "CODEX_HOME="+extCodex), launchWorker: launchWorker,
 	})
 	requireDispatchExitCode(t, err, ExitConfig)
+
+	// Like codex exec, Codex dispatch refuses a folder outside Git, even a trusted one.
+	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
+	mustNoErr(t, os.RemoveAll(filepath.Join(nonGit, ".git")))
+	writeTestFile(t, filepath.Join(extCodex, "config.toml"), fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", testutil.PhysicalPath(t, nonGit)), 0o600)
+	err = Start(StartOptions{
+		Context: context.Background(), Root: nonGit, WorkDir: nonGit,
+		Agent: AgentCodex, Prompt: "hello", Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
+		Env: testWorktreeEnv(binDir, homeDir, xdgDir, "", "CODEX_HOME="+extCodex), launchWorker: launchWorker,
+	})
+	requireDispatchExitCode(t, err, ExitConfig)
+	require.ErrorContains(t, err, "must run inside a Git repository")
 
 	// Start in worktree, continue from main stays anchored to original worktree.
 	logPath := filepath.Join(t.TempDir(), "claude.log")
@@ -534,5 +543,6 @@ func TestOptionsCodexLinkedWorktreeTrust(t *testing.T) {
 
 	// Without Git there are no linked worktrees to trust.
 	nonGit := writeDispatchRepo(t, dispatchRepoConfig{})
+	mustNoErr(t, os.RemoveAll(filepath.Join(nonGit, ".git")))
 	check(nonGit, nonGit, "")
 }

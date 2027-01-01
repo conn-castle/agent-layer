@@ -152,12 +152,13 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 	loginExpiry := map[string]*time.Time{agentClaude: ptr(fresh.Add(2 * time.Hour))}
 	for _, tc := range []struct {
 		agent, binary, relative, stale, ready, token string
+		cutoff                                       time.Duration
 	}{
-		{agentGrok, agentGrok, ".grok-config/auth.json", grokLogin("stale", old), grokLogin(fakeToken, fresh), fakeToken},
-		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin(fakeToken, fresh), fakeToken},
-		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), quotaFixtureJWT(fresh)},
-		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin(fakeToken, fresh), fakeToken},
-		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin(fakeToken, fresh), fakeToken},
+		{agentGrok, agentGrok, ".grok-config/auth.json", grokLogin("stale", old), grokLogin(fakeToken, fresh), fakeToken, 5 * time.Minute},
+		{agentClaude, agentClaude, ".claude-config/.credentials.json", claudeLogin("stale", old), claudeLogin(fakeToken, fresh), fakeToken, 2 * time.Minute},
+		{agentCodex, agentCodex, ".codex/auth.json", codexLogin(old), codexLogin(fresh), quotaFixtureJWT(fresh), 5 * time.Minute},
+		{agentAntigravity, "agy", ".agy/antigravity-cli/antigravity-oauth-token", agyLogin("stale", old), agyLogin(fakeToken, fresh), fakeToken, 5 * time.Minute},
+		{agentMuse, agentMuse, ".config/muse/auth.json", museLogin("stale", old), museLogin(fakeToken, fresh), fakeToken, 0},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			req, attempts := renewalTestRequest(t, tc.agent, tc.binary, tc.relative, tc.stale, tc.ready)
@@ -189,7 +190,7 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 			renew()
 
 			wantAttempts := "x"
-			if tc.agent != agentMuse {
+			if tc.cutoff != 0 {
 				login := IsolatedCredentialRequest{Agent: tc.agent, Project: req.Project, WorkDir: req.WorkDir, Env: req.Env, Now: fixedTime(), MinRemaining: 2 * time.Minute}
 				launch := func() {
 					cred, err := host.selectIsolatedCredential(t.Context(), login)
@@ -204,7 +205,11 @@ func TestQuotaRenewalUsesSelectedNativeStore(t *testing.T) {
 				renew()
 				wg.Wait()
 				writeFixture(t, storeFile, tc.stale)
-				login.Now = old.Add(-login.MinRemaining)
+				login.Now = old.Add(-tc.cutoff - time.Second)
+				cred, err := host.selectIsolatedCredential(t.Context(), login)
+				require.NoError(t, err)
+				assert.NotContains(t, string(cred.Bytes()), tc.token) // Still using the original login.
+				login.Now = old.Add(-tc.cutoff)
 				launch() // Exactly at the launch cutoff.
 				wantAttempts = "xxx"
 			}

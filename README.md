@@ -740,7 +740,7 @@ over one backend: MCP tools for agents, and the CLI for humans and scripts.
 Agents use the built-in `agent-layer` MCP server, which `al sync` projects into
 every enabled Codex, Claude, Antigravity, VS Code, Copilot CLI, Grok, and Muse client. It
 exposes `dispatch_options`, `dispatch_start`, `dispatch_wait`,
-`dispatch_continue`, `dispatch_fork`, `dispatch_cancel`, `dispatch_inspect`, and
+`dispatch_continue`, `dispatch_fork`, `dispatch_steer`, `dispatch_cancel`, `dispatch_inspect`, and
 `dispatch_output`.
 Antigravity's current probe baseline accepts the generated MCP config but does
 not expose its tools at runtime; run `al probe agy` before relying on it as a
@@ -767,6 +767,7 @@ al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer
 al dispatch continue <handle> --prompt "Review the revision."
 al dispatch fork <handle> --from-invocation <invocation-id> --prompt "Check test coverage."
+al dispatch steer <handle-or-invocation-id> --prompt "Fix the failing test first."
 al dispatch cancel <handle-or-invocation-id>
 ```
 
@@ -774,6 +775,7 @@ al dispatch cancel <handle-or-invocation-id>
 overrides. [Forks](docs/AGENT-DISPATCH.md#forking-a-conversation) inherit
 settings and create independent conversations from completed turns, even
 while a later turn runs. Pin the same invocation ID for identical history.
+`steer` gives a running invocation [another prompt](docs/AGENT-DISPATCH.md#steering-a-running-invocation).
 `start`, `fork` and `continue` return immediately with a conversation handle
 and immutable `invocation_id`. Use the ID to track that exact invocation across
 continuations. `wait` blocks for a

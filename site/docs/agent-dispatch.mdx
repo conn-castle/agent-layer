@@ -31,7 +31,7 @@ Most coding-agent subagents are tied to one provider and one interactive session
 - **Delegate across providers.** A Claude session can dispatch Codex, a Codex session can dispatch Claude, and any supported caller can choose Grok, Muse, or Antigravity when those targets are enabled.
 - **Keep the coordinator responsive.** Starting work returns a handle immediately. The caller can make progress elsewhere and wait only when it needs the result.
 - **Continue real conversations.** Follow-up prompts preserve the target provider, model, reasoning effort, and conversation context.
-- **Use the same contract everywhere.** Agents call eight MCP tools; people and CI call matching `al dispatch` commands over the same backend.
+- **Use the same contract everywhere.** Agents call nine MCP tools; people and CI call matching `al dispatch` commands over the same backend.
 - **Retain durable evidence.** Every completed invocation has an immutable Markdown result, while explicit failure states prevent missing output from looking successful.
 - **Route through reusable skills.** A dispatch can invoke a projected [user-managed or Git-imported Agent Skill](./skill-imports.mdx) on the target.
 
@@ -149,7 +149,7 @@ then reconnect when a rebuild replaces the executable; no manual pin edits are n
 launch configuration without replacing servers. Timeout changes also require a
 reconnect and a reload of projected client timeouts.
 
-The server exposes eight Agent Dispatch tools:
+The server exposes nine Agent Dispatch tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -158,11 +158,12 @@ The server exposes eight Agent Dispatch tools:
 | `dispatch_wait` | Wait for the configured interval, then report the current state. |
 | `dispatch_fork` | Create an independent conversation from a completed invocation |
 | `dispatch_continue` | Start the next invocation in a terminal conversation. |
+| `dispatch_steer` | Give a running invocation another prompt. |
 | `dispatch_cancel` | Request that provider work stop. |
 | `dispatch_inspect` | Observe invocation state and termination confirmation. |
 | `dispatch_output` | Read bounded final-answer or event text. |
 
-`dispatch_start` accepts an `agent`, optional `model`, `reasoning_effort`, `role`, `skill`, `allowed_skills`, and `max_depth`, plus exactly one of `prompt` or `prompt_file`. `role` is caller-defined workflow evidence retained on the run record; it does not change provider selection or prompt text. `allowed_skills` optionally restricts which effective skills load for the conversation (omit for all effective skills, `[]` for none, or name specific skills). `max_depth` is an optional positive integer that tightens the nested dispatch depth cap for the conversation and its descendants. `dispatch_continue` accepts a handle and exactly one prompt source. Wait, cancel, inspect, and output accept exactly one of `handle` or `invocation_id`. An old invocation ID never follows a later continuation. Inspect does not return prompt text.
+`dispatch_start` accepts an `agent`, optional `model`, `reasoning_effort`, `role`, `skill`, `allowed_skills`, and `max_depth`, plus exactly one of `prompt` or `prompt_file`. `role` is caller-defined workflow evidence retained on the run record; it does not change provider selection or prompt text. `allowed_skills` optionally restricts which effective skills load for the conversation (omit for all effective skills, `[]` for none, or name specific skills). `max_depth` is an optional positive integer that tightens the nested dispatch depth cap for the conversation and its descendants. `dispatch_continue` accepts a handle and exactly one prompt source. [`dispatch_steer`](#steer-a-running-invocation) accepts exactly one of `handle` or `invocation_id` and exactly one prompt source. Wait, cancel, inspect, and output accept exactly one of `handle` or `invocation_id`. An old invocation ID never follows a later continuation. Inspect does not return prompt text.
 
 The MCP server returns structured results and a serialized text fallback for clients that do not yet consume structured MCP output.
 
@@ -200,6 +201,8 @@ al dispatch continue [--reservation <invocation-id>] [<handle>] \
 al dispatch fork <handle> [--from-invocation <invocation-id>] \
   [--sandbox host|isolated] \
   (--prompt <text> | --prompt-file <path>)
+
+al dispatch steer <handle-or-invocation-id> (--prompt <text> | --prompt-file <path>)
 
 al dispatch cancel <handle-or-invocation-id>
 ```
@@ -250,7 +253,7 @@ All five agents support `al dispatch start --sandbox isolated` on macOS and Linu
 
 - Run a local Docker daemon. Agent Layer rejects `tcp://` and `ssh://` in `DOCKER_HOST`. With the default `auth_method = "subscription"`, sign in with a provider subscription (native API keys and custom endpoints are rejected). With `auth_method = "api_key"`, set the agent's `AL_<AGENT>_API_KEY` variable in the environment or `.agent-layer/.env`; Agent Layer delivers it in memory over the bridge handshake and never copies or falls back to a host subscription login.
 - Check `al dispatch options` for `sandboxes.host` and `sandboxes.isolated`. Each reports `supported` and a `reason` if unavailable. The isolated check covers only the Docker daemon. MCP `dispatch_options` omits `sandboxes`. Both report each agent's `isolated.continue` and `isolated.fork` support, based on the pinned isolated provider rather than the host CLI.
-- For expired subscription logins or those with two minutes or less left, Agent Layer uses the host CLI to [renew the login](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#login-renewal) before launch. Refresh tokens stay on the host. An expired Muse login requires a new sign-in.
+- Agent Layer uses the host CLI to [renew subscription logins](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#login-renewal) with five minutes or less left for Antigravity, Grok and renewable Codex logins, or two minutes or less for Claude. Refresh tokens stay on the host. Externally managed Codex logins and Codex logins without a refresh token need more than two minutes left. A Muse login with two minutes or less left requires a new sign-in.
 - First use downloads and verifies the pinned provider CLI and builds a local image. Only the selected credential reaches the temporary home in memory.
 
 The container starts with an empty workspace and no network. A host proxy allows HTTPS on port 443 only to the single destination host required by the provider and `auth_method` (`api.anthropic.com` for Claude; `chatgpt.com` or `api.openai.com` for Codex; `daily-cloudcode-pa.googleapis.com` or `generativelanguage.googleapis.com` for Antigravity; `cli-chat-proxy.grok.com` or `api.x.ai` for Grok; `api.meta.ai` for Muse). The repository, host home and environment stay outside. Built-in tools, project approvals, instructions, memory and hooks are disabled. Only skills named with `--allow-skill` are available.
@@ -383,9 +386,25 @@ Terminal states are immutable. Continuing a terminal conversation creates a new 
 | `wait` | Waits for the bounded interval, then returns `running`. | Returns `result_path`. | Returns the failure. | Returns `cancelled`. |
 | `continue` | Errors. | Starts the next invocation. | Starts the next invocation. | Starts the next invocation. |
 | `fork` | Uses the latest completed turn if available. | Branches from this or an earlier completed turn. | Requires an earlier completed turn. | Requires an earlier completed turn. |
+| `steer` | Delivers the prompt, or stops the run and continues with it. | Errors: already ended. | Errors: already ended. | Errors: already ended. |
 | `cancel` | Requests cancellation. | Errors: already completed. | Retries stopping unconfirmed execution, preserving `failed`. | Retries an unconfirmed stop; confirmed cancellation succeeds immediately. |
 
 Only one invocation can run for a conversation at a time. Concurrent continuation attempts cannot start duplicate provider work.
+
+### Steer a running invocation
+
+Use `dispatch_steer` or `al dispatch steer` to correct or redirect work that is still running:
+
+```bash
+al dispatch steer <handle-or-invocation-id> --prompt "Skip the migration and fix the test first."
+```
+
+The call returns once the prompt is delivered. Wait on the returned `invocation_id` for the result. `delivery` reports how the prompt was applied:
+
+- `native`: the running turn took the prompt and the invocation ID is unchanged. Claude, Codex, Antigravity, and Grok support this.
+- `continuation`: the invocation was stopped, its termination was confirmed, and the conversation continued with the prompt as a new invocation. Muse always uses this, as do a Claude run that is only waiting for background tasks and a prompt that the provider rejects as invalid (Codex instead refuses a prompt that is too long and keeps running). Unfinished work in the stopped turn is lost; edits it made remain.
+
+A run that has ended, has just finished its turn, or cannot yet be stopped and resumed safely is left unchanged, and the command fails with exit 69. Isolated Codex runs always refuse steering. In the first seconds of a Codex or Muse run, retry shortly. If delivery could not be confirmed, the error says that the prompt may have arrived; inspect the run before retrying. If a stopped run cannot be continued, the error says so and nothing new is launched. See the [full steering contract](https://github.com/conn-castle/agent-layer/blob/main/docs/AGENT-DISPATCH.md#steering-a-running-invocation) for provider behavior and exit codes.
 
 ### Fork a conversation
 
@@ -443,7 +462,7 @@ A failed wait includes an actionable error, and an optional structured `failure_
 }
 ```
 
-`failure_kind` is `"auth_required"` only for structured, deterministic provider authentication failures (ACP JSON-RPC `-32000` or interactive-only auth negotiation, pre-launch fresh-login checks on Codex/Claude/Muse, or Claude's structured `"error": "authentication_failed"` event). It is persisted on the run record and returned identically by `wait`, `inspect`, `output` (when an output artifact is available), CLI JSON, and MCP tool responses. Non-authentication failures omit `failure_kind`.
+`failure_kind` is `"auth_required"` only for structured, deterministic provider authentication failures (ACP JSON-RPC `-32000` or interactive-only auth negotiation, Codex `unauthorized` or HTTP 401 turn errors, pre-launch fresh-login checks on Codex/Claude/Muse, or Claude's structured `"error": "authentication_failed"` event). It is persisted on the run record and returned identically by `wait`, `inspect`, `output` (when an output artifact is available), CLI JSON, and MCP tool responses. Non-authentication failures omit `failure_kind`.
 
 After `termination_confirmed=true`, check `resumable_session_confirmed` and `prompt_delivery` in the result or inspection. Continue a confirmed session normally. If the first prompt was `not_delivered`, you can retry with a new prompt on the same handle, for example after `al codex login`. With `unknown` or `delivered` and no confirmed session, continuation fails with exit 87 even after cancellation. MCP tool errors include `structuredContent.exit_code` and diagnostic text.
 
@@ -453,7 +472,7 @@ On the CLI, a failed wait writes this JSON object before exiting non-zero. MCP `
 
 Waiting is bounded. `al dispatch wait` waits up to eight minutes; `dispatch_wait` uses the configured MCP wait timeout. If work is still active when the interval ends, the operation returns `running` without changing the invocation. Wait again with the same handle.
 
-Abandoning a wait because of a client timeout, disconnect, cancelled tool call, or Ctrl-C during `al dispatch wait` stops only that wait. Provider work continues. Only `dispatch_cancel` or `al dispatch cancel` terminates the active invocation.
+Abandoning a wait because of a client timeout, disconnect, cancelled tool call, or Ctrl-C during `al dispatch wait` stops only that wait. Provider work continues. Only cancelling, or steering with `continuation` delivery, terminates the active invocation.
 
 Cancellation is idempotent after termination is confirmed. It can retry stopping an unconfirmed failed invocation while preserving the failed outcome. A cancelled result alone does not establish that execution stopped.
 
@@ -461,7 +480,7 @@ Use `--condition termination_confirmed` on the CLI, or `condition="termination_c
 
 Confirmation establishes that no owning launcher or worker can submit the invocation and that its owned provider process and group have stopped. It does not mean edits were reverted or external jobs have finished. A timeout, dead worker alone, or failed termination attempt leaves uncertainty explicit.
 
-`dispatch_options`, `dispatch_wait`, `dispatch_inspect`, and `dispatch_output` are marked read-only. `dispatch_start`, `dispatch_continue`, `dispatch_fork`, and `dispatch_cancel` are marked destructive because dispatched work can change the environment. An MCP client may require approval before calling them. Cancelled is not proof of termination; inspect `termination_confirmed`.
+`dispatch_options`, `dispatch_wait`, `dispatch_inspect`, and `dispatch_output` are marked read-only. `dispatch_start`, `dispatch_continue`, `dispatch_fork`, `dispatch_steer`, and `dispatch_cancel` are marked destructive because dispatched work can change the environment. An MCP client may require approval before calling them. Cancelled is not proof of termination; inspect `termination_confirmed`.
 
 :::caution Transport acknowledgement
 An MCP start, fork or continue call acknowledges work that runs independently. If the transport disconnects after provider work starts but before the caller receives the response, the work remains active and the caller may not know its handle. Recovery evidence remains in the run directory listed under [project-local storage](./reference.mdx#ephemeral-artifacts-under-agent-layertmp). Upgraded CLIs also read older records from `.agent-layer/tmp/runs/`. If you roll the CLI back to a release that predates the layout change, use the upgraded CLI to recover records created in the new directory.

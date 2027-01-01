@@ -105,7 +105,7 @@ func toolResultText(result *mcp.CallToolResult) string {
 }
 
 // TestMCPToolsDeclareTheCanonicalDispatchSurface proves every enabled caller
-// receives exactly the eight Agent Dispatch tools, and that operations which
+// receives exactly the nine Agent Dispatch tools, and that operations which
 // can modify the repository or terminate provider work are advertised as
 // destructive while discovery, waiting, inspect, and output remain read-only.
 func TestMCPToolsDeclareTheCanonicalDispatchSurface(t *testing.T) {
@@ -118,15 +118,15 @@ func TestMCPToolsDeclareTheCanonicalDispatchSurface(t *testing.T) {
 	for _, tool := range listed.Tools {
 		byName[tool.Name] = tool
 	}
-	for _, name := range []string{ToolOptions, ToolStart, ToolWait, ToolContinue, ToolFork, ToolCancel, ToolInspect, ToolOutput} {
+	for _, name := range []string{ToolOptions, ToolStart, ToolWait, ToolContinue, ToolFork, ToolSteer, ToolCancel, ToolInspect, ToolOutput} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("tool %q is missing from %v", name, byName)
 		}
 	}
-	if len(byName) != 8 {
-		t.Fatalf("expected exactly eight dispatch tools, got %d", len(byName))
+	if len(byName) != 9 {
+		t.Fatalf("expected exactly nine dispatch tools, got %d", len(byName))
 	}
-	for _, name := range []string{ToolStart, ToolContinue, ToolFork, ToolCancel} {
+	for _, name := range []string{ToolStart, ToolContinue, ToolFork, ToolSteer, ToolCancel} {
 		annotations := byName[name].Annotations
 		if annotations == nil || annotations.ReadOnlyHint ||
 			annotations.DestructiveHint == nil || !*annotations.DestructiveHint {
@@ -206,7 +206,7 @@ func TestMCPToolDescriptionsComeFromTheEditableCatalog(t *testing.T) {
 // budget is asserted rather than assumed. The ceiling leaves room for concise
 // wording changes but not a verbose schema.
 func TestMCPToolSchemaFootprintStaysSmall(t *testing.T) {
-	const maxSchemaBytes = 5500
+	const maxSchemaBytes = 5800
 	session := newMCPTestSession(t, newMCPTestTools(t, dispatchtest.WriteRepo(t, dispatchtest.RepoConfig{})))
 	listed, err := session.ListTools(context.Background(), nil)
 	if err != nil {
@@ -742,20 +742,24 @@ func TestMCPConversationLifecycle(t *testing.T) {
 
 	next := launch(t, root, session, ToolContinue, continueInput{Handle: first.Handle, Prompt: "follow up"})
 	require.Equal(t, first.Handle, next.Handle)
-	// Wait for the provider to start before exercising cancellation.
+	// Wait for the provider to take the prompt before steering.
 	current := loadRun(t, root, next.InvocationID)
-	for deadline := time.Now().Add(15 * time.Second); current.PID == 0 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(15 * time.Second); current.PromptDelivery != "delivered" && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 		current = loadRun(t, root, next.InvocationID)
 	}
 	require.Positive(t, current.PID, current.TerminalReason)
 	require.Equal(t, first.InvocationID, current.PreviousRunID)
+	steered := decodeToolResult(t, callMCPTool(t, session, ToolSteer, steerInput{InvocationID: current.ID, Prompt: "second follow up"}))
+	require.Equal(t, "native", steered.Delivery)
+	require.Equal(t, current.ID, steered.InvocationID)
 	waited = decodeToolResult(t, callMCPTool(t, session, ToolWait, waitInput{Handle: first.Handle}))
 	require.Equal(t, next.InvocationID, waited.InvocationID)
 	require.Equal(t, new(false), waited.ConditionMet)
 	cancelled := decodeToolResult(t, callMCPTool(t, session, ToolCancel, selectorInput{Handle: first.Handle}))
 	require.Equal(t, dispatchcontract.StateCancelled, cancelled.State)
 	require.Equal(t, dispatchcontract.StateCancelled, loadRun(t, root, next.InvocationID).State)
+	requireToolError(t, callMCPTool(t, session, ToolSteer, steerInput{InvocationID: current.ID, Prompt: "late"}), agentdispatch.ExitUnavailable)
 
 	refused := launch(t, root, session, ToolStart, startInput{Agent: agentdispatch.AgentCodex, Prompt: "refuse"})
 	awaitTerminal(t, root, refused.InvocationID)
@@ -843,7 +847,7 @@ func TestMCPDepthCap(t *testing.T) {
 	capped := newMCPTestSession(t, newMCPTestTools(t, root, clients.EnvDispatchActive+"=1", clients.EnvDispatchMaxDepth+"=1"))
 	listed, err := capped.ListTools(t.Context(), nil)
 	require.NoError(t, err)
-	require.Len(t, listed.Tools, 8)
+	require.Len(t, listed.Tools, 9)
 	requireNested := func(session *mcp.ClientSession, tool string, args any) {
 		t.Helper()
 		call := callMCPTool(t, session, tool, args)
@@ -853,6 +857,7 @@ func TestMCPDepthCap(t *testing.T) {
 	requireNested(capped, ToolStart, startInput{Agent: agentdispatch.AgentCodex, Prompt: "x"})
 	requireNested(capped, ToolContinue, continueInput{Handle: conversation.Name, Prompt: "x"})
 	requireNested(capped, ToolFork, forkInput{Handle: conversation.Name, Prompt: "x"})
+	requireNested(capped, ToolSteer, steerInput{Handle: conversation.Name, Prompt: "x"})
 	requireNested(capped, ToolCancel, selectorInput{Handle: conversation.Name})
 	// The tool argument lowers the configured cap.
 	requireNested(newMCPTestSession(t, newMCPTestTools(t, root, clients.EnvDispatchActive+"=1")), ToolStart,

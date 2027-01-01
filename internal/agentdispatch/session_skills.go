@@ -49,9 +49,11 @@ const (
 // fail loudly with ExitConfig before execve can fail with E2BIG.
 const codexMaxInlineSkillsConfigBytes = 64 * 1024
 
+const sessionsDirName = "sessions"
+
 var (
 	grokCanonicalProtectedFiles = []string{grokHooksPathsFile, grokConfigFileName, "trusted_folders.toml", "managed_config.toml", "requirements.toml", "sandbox.toml"}
-	grokPersistedDirs           = []string{"sessions", "logs", "installed-plugins", "long-running-background-tasks", "memory", "memtrace", "grove", "marketplace-cache"}
+	grokPersistedDirs           = []string{sessionsDirName, "logs", "installed-plugins", "long-running-background-tasks", "memory", "memtrace", "grove", "marketplace-cache"}
 	grokCopiedFiles             = []string{"trusted_folders.toml", "managed_config.toml", "requirements.toml", "sandbox.toml", "agent_id"}
 )
 
@@ -433,12 +435,12 @@ func replaceGeminiDirArg(args []string, overlayDir string) []string {
 	return replaced
 }
 
-// stageGrokSessionSkillsHome creates a per-run GROK_HOME overlay symlinking
-// canonical state stores, copying sandbox-verified hook/policy files as regular
-// files, and merging [skills].ignore into config.toml. Only a repo-managed
+// stageGrokHome creates a per-run GROK_HOME overlay symlinking canonical state
+// stores, copying sandbox-verified hook/policy files as regular files, and
+// merging the steering mode and [skills].ignore into config.toml. Only a repo-managed
 // .grok-config home is created or prepared; external/user homes (~/.grok) are
 // read-only.
-func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg config.GrokConfig, scope resolvedSessionSkillScope) ([]string, error) {
+func stageGrokHome(configRoot, runDir string, env []string, cfg config.GrokConfig, scope resolvedSessionSkillScope) ([]string, error) {
 	canonicalHome := providerenv.EffectiveGrokHome(env, "")
 	if canonicalHome == "" {
 		return nil, exitError(ExitConfig, "resolve default Grok home: no home directory is set")
@@ -452,13 +454,16 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 			return nil, err
 		}
 	}
-	overlayHome, err := resetOverlayDir(runDir, sessionSkillsGrokDir, "Grok session skills overlay")
+	overlayHome, err := resetOverlayDir(runDir, sessionSkillsGrokDir, "Grok home overlay")
 	if err != nil {
 		return nil, err
 	}
 	for _, name := range grokPersistedDirs {
 		src, dst := filepath.Join(canonicalHome, name), filepath.Join(overlayHome, name)
 		if err := os.MkdirAll(src, 0o700); err != nil {
+			if !managedHome && name != sessionsDirName {
+				continue // Grok makes its own in the overlay. Only sessions must outlive the run.
+			}
 			return nil, wrapExitError(ExitConfig, "prepare canonical Grok directory", err)
 		}
 		if err := os.Symlink(src, dst); err != nil {
@@ -484,9 +489,9 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 			if err := copyRegularFile(src, dst, 0o600); err != nil {
 				return nil, wrapExitError(ExitConfig, "copy canonical Grok "+name, err)
 			}
-		case entry.IsDir():
+		default:
 			if err := os.Symlink(src, dst); err != nil {
-				return nil, wrapExitError(ExitConfig, "link canonical Grok directory "+name, err)
+				return nil, wrapExitError(ExitConfig, "link canonical Grok "+name, err)
 			}
 		}
 	}
@@ -498,7 +503,7 @@ func stageGrokSessionSkillsHome(configRoot, runDir string, env []string, cfg con
 		return nil, err
 	}
 	if err := fsutil.WriteFileAtomic(filepath.Join(overlayHome, grokConfigFileName), mergedTOML, 0o600); err != nil {
-		return nil, wrapExitError(ExitConfig, "write Grok session skills config.toml", err)
+		return nil, wrapExitError(ExitConfig, "write staged Grok config.toml", err)
 	}
 	updatedEnv := clients.SetUniqueEnv(env, grok.EnvHome, overlayHome)
 	updatedEnv = clients.SetUniqueEnv(updatedEnv, injectedGrokHomeEnv, "1")
@@ -608,9 +613,17 @@ func buildGrokMergedConfigTOML(canonicalPath string, scope resolvedSessionSkillS
 	} else {
 		delete(doc, skillDirName)
 	}
+	// Without this, Grok queues a second prompt instead of adding it to the
+	// running turn. GROK_CONFIG cannot set it.
+	uiTable, _ := doc["ui"].(map[string]any)
+	if uiTable == nil {
+		uiTable = make(map[string]any)
+	}
+	uiTable["follow_up_behavior"] = "steer"
+	doc["ui"] = uiTable
 	encoded, err := toml.Marshal(doc)
 	if err != nil {
-		return nil, wrapExitError(ExitConfig, "encode Grok session skills config.toml", err)
+		return nil, wrapExitError(ExitConfig, "encode staged Grok config.toml", err)
 	}
 	return encoded, nil
 }

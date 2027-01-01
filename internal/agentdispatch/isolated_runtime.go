@@ -73,6 +73,7 @@ const (
 		"[managed_mcps]\nenabled = false\ngateway_tools_enabled = false\n" +
 		"[subagents]\nenabled = false\n" +
 		"[memory]\nenabled = false\n" +
+		"[ui]\nfollow_up_behavior = \"steer\"\n" +
 		"[telemetry]\ntrace_upload = false\notel_enabled = false\n" +
 		"[compat.claude]\n" + isolatedGrokCompatOff +
 		"[compat.codex]\n" + isolatedGrokCompatOff +
@@ -590,7 +591,7 @@ func buildIsolatedProviderCommand(
 		command.Effort = resolveSetting(effort, agents.Codex.ReasoningEffort, !targetPinned)
 		launch.CodexInstructions = formatIsolatedSkillsInstructions(skills)
 		h.AllowedMCPServers = nil // Dynamic tools run entirely on the host.
-		h.ProviderArgs = []string{"app-server", stdioFlag}
+		h.ProviderArgs = []string{codexAppServerSubcommand, stdioFlag}
 		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedbridge.HomeDir + "/" + isolatedCodexHome}
 		codexConfig := codexIsolatedConfigTOML
 		if useAPIKey {
@@ -887,12 +888,12 @@ func prepareIsolatedMuseForkDataDir(ctx context.Context, runDir, sessionDir stri
 			_ = os.RemoveAll(dir)
 		}
 	}()
-	for _, sub := range []string{"sessions", "skills", "plugins"} {
+	for _, sub := range []string{sessionsDirName, "skills", "plugins"} {
 		if err := os.Mkdir(filepath.Join(dir, sub), 0o700); err != nil {
 			return "", "", wrapExitError(ExitConfig, "create isolated Muse fork "+sub+" directory", err)
 		}
 	}
-	if err := isolatedsession.CopyTree(ctx, sessionDir, filepath.Join(dir, "sessions")); err != nil {
+	if err := isolatedsession.CopyTree(ctx, sessionDir, filepath.Join(dir, sessionsDirName)); err != nil {
 		return "", "", wrapExitError(ExitConfig, "copy isolated Muse fork sessions", err)
 	}
 	mountDir, err := prepareIsolatedMount(dir, "Muse fork data")
@@ -913,7 +914,7 @@ func syncIsolatedMuseForkSessions(runDir, forkDataDir, sessionDir string) error 
 		return wrapExitError(ExitConfig, "create isolated Muse session staging directory", err)
 	}
 	defer func() { _ = os.RemoveAll(verified) }()
-	if err := isolatedsession.CopyTree(context.Background(), forkDataDir, verified, "sessions"); err != nil {
+	if err := isolatedsession.CopyTree(context.Background(), forkDataDir, verified, sessionsDirName); err != nil {
 		return wrapExitError(ExitConfig, "copy isolated Muse fork result sessions", err)
 	}
 	entries, err := os.ReadDir(sessionDir)

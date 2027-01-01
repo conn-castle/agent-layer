@@ -402,7 +402,7 @@ else
   cat >> "$rollout" <<'JSONL'
 `+model.Replace(codexResumed)+`JSONL
 fi
-printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
+answer done
 `, "")
 			fresh := dispatchUsage(t, req.Root, session.RunID, dispatchStateCompleted)
 			require.Equal(t, tc.model, fresh.Model)

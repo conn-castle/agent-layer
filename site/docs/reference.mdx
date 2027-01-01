@@ -682,6 +682,7 @@ Ctrl-C cancels pending project lock waits during sync and wizard apply.
 | `al dispatch output <handle-or-invocation-id>` | Read bounded final or partial output. |
 | `al dispatch fork <handle> [--from-invocation <invocation-id>]` | Start an independent conversation at a completed turn with inherited settings. |
 | `al dispatch continue [--reservation <invocation-id>] [<handle>]` | Start another invocation in a terminal conversation. |
+| `al dispatch steer <handle-or-invocation-id>` | Give a running invocation another prompt. |
 | `al dispatch cancel <handle>` | Cancel a running invocation. |
 | `al benchmark init <selection.json>` | Create a self-contained benchmark study from a DeltaSelect selection. |
 | `al benchmark readiness` | Certify task environments without provider inference. |
@@ -1074,7 +1075,7 @@ Agent Dispatch is a fully asynchronous, stateful interface with two ways to use
 the same backend: MCP tools for agents and `al dispatch` commands for humans and scripts.
 The MCP tools are served by the built-in `agent-layer` MCP server, which `al sync`
 projects into every enabled client. It exposes `dispatch_options`,
-`dispatch_start`, `dispatch_wait`, `dispatch_continue`, `dispatch_fork`, `dispatch_cancel`,
+`dispatch_start`, `dispatch_wait`, `dispatch_continue`, `dispatch_fork`, `dispatch_steer`, `dispatch_cancel`,
 `dispatch_inspect`, and `dispatch_output`.
 Valid dispatch targets are `codex`, `claude`, `antigravity`, `grok`, and `muse`; VS Code
 and Copilot CLI can call the MCP tools but are not dispatch targets.
@@ -1088,6 +1089,7 @@ al dispatch inspect <handle-or-invocation-id>
 al dispatch output <handle-or-invocation-id> --artifact final_answer
 al dispatch continue <handle> --prompt "Review the revision."
 al dispatch fork <handle> --from-invocation <invocation-id> --prompt "Check test coverage."
+al dispatch steer <handle-or-invocation-id> --prompt "Fix the failing test first."
 al dispatch cancel <handle-or-invocation-id>
 ```
 
@@ -1108,7 +1110,7 @@ session-scoped skills, and any persisted explicit
 `max_depth` cap (omitting `--max-depth` with no inherited cap preserves
 repo-local `dispatch.max_depth` behavior) and returns immediately. Once a
 dispatched worker reaches its effective depth cap, state-changing dispatch
-operations (`reserve`, `start`, `continue`, `cancel` via CLI or MCP) fail
+operations (`reserve`, `start`, `continue`, `fork`, `steer`, `cancel` via CLI or MCP) fail
 immediately with exit 75 while read-only operations (`options`, `wait`,
 `inspect`, `output`, `quota`) remain allowed. Reservation lookup and
 continuation-eligibility checks use dedicated exit codes: 80 (not found), 81
@@ -1123,7 +1125,7 @@ object; `wait` also writes its terminal JSON result before a non-zero
 failed-invocation exit.
 
 The agent-facing interface contains read-only `options` and `wait`, plus
-`start`, `continue`, and `cancel`. Parallel work uses independent conversation
+`start`, `continue`, [`steer`](./agent-dispatch.mdx#steer-a-running-invocation), and `cancel`. Parallel work uses independent conversation
 handles rather than a fanout resource. See [Agent Dispatch](./agent-dispatch.mdx)
 for the complete lifecycle, MCP interface, timeout behavior, and configuration.
 

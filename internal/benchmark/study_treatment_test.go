@@ -144,35 +144,46 @@ order = 10
 	}
 }
 
-func TestStudyMCPContractRejectsLiteralCookieAndCredentialValues(t *testing.T) {
-	for _, server := range []struct {
-		name   string
-		server map[string]string
-	}{
-		{"cookie header", map[string]string{"Cookie": "session=literal"}},
-		{"credential header", map[string]string{"X-Credential": "literal"}},
-		{"cookie environment", map[string]string{"MCP_COOKIE": "literal"}},
-		{"credential environment", map[string]string{"SERVICE_CREDENTIAL": "literal"}},
+func TestStudyTreatmentBundleRejectsLiteralMCPCredentials(t *testing.T) {
+	const stdio = "enabled = true\ntransport = 'stdio'\ncommand = 'mcp-tool'\n"
+	const http = "enabled = true\ntransport = 'http'\nurl = 'https://example.com/mcp'\n"
+	for name, server := range map[string]string{
+		"cookie header":           http + "headers.Cookie = 'session=literal'",
+		"credential header":       http + "headers.X-Credential = 'literal'",
+		"cookie environment":      stdio + "env.MCP_COOKIE = 'literal'",
+		"credential environment":  stdio + "env.SERVICE_CREDENTIAL = 'literal'",
+		"unused stdio header":     stdio + "headers.Authorization = 'Bearer literal'",
+		"unused referer query":    stdio + "headers.Referer = 'https://example.com/?api_key=literal'",
+		"header URL password":     http + "headers.Location = 'https://${AL_USER}:literal@example.com'",
+		"unused http environment": http + "env.API_TOKEN = 'literal'",
+		"unused proxy password":   http + "env.HTTPS_PROXY = 'https://${AL_USER}:literal@proxy.example'",
+		"unused Docker env":       http + "args = ['run', '-e', 'API_TOKEN=literal', 'image']",
+		"inline proxy assignment": stdio + "args = ['--env=HTTPS_PROXY=https://${AL_USER}:literal@proxy.example']",
+		"unused http arguments":   http + "args = ['--api-key', 'literal']",
+		"unused inline token":     http + "args = ['-token=literal']",
+		"single dash flag":        stdio + "args = ['-token', 'literal']",
+		"unused header argument":  http + "args = ['--header', 'Authorization: Bearer literal']",
+		"referer argument":        http + "args = ['--header', 'Referer: https://literal@example.com/']",
+		"inline header argument":  stdio + "args = ['--header=X-Api-Key: literal']",
+		"unused URL argument":     http + "args = ['https://example.com/mcp?api_key=literal']",
+		"URL userinfo argument":   stdio + "args = ['https://${USER}:literal@example.com/mcp']",
+		"relative URL argument":   http + "args = ['--url=//${USER}:literal@example.com/mcp']",
+		"unused stdio URL":        stdio + "url = 'https://example.com/mcp?api_key=literal'",
+		"unused stdio auth":       stdio + "auth = 'literal'",
+		"disabled server":         "enabled = false\ntransport = 'stdio'\ncommand = 'mcp-tool'\nenv.OAUTH_TOKEN_URL = 'https://example.com?token=literal'",
+		"endpoint key":            http + "env.ENDPOINT_API_KEY = 'literal'",
 	} {
-		t.Run(server.name, func(t *testing.T) {
-			for key, value := range server.server {
-				candidate := config.MCPServer{Headers: map[string]string{}, Env: map[string]string{}}
-				if strings.Contains(server.name, "header") {
-					candidate.Headers[key] = value
-				} else {
-					candidate.Env[key] = value
-				}
-				if err := rejectLiteralMCPSecrets(candidate); err == nil {
-					t.Fatalf("literal %s was accepted", server.name)
-				}
-			}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "config.toml")
+			body := studyTreatmentConfig + "\n[[mcp.servers]]\nid = 'service'\n" + server
+			mustWriteFile(t, path, []byte(body), 0o600)
+			_, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
+				studyExperiment: studyExperiment{Config: "config.toml"},
+				inputs:          studyExperimentInputs{Config: path},
+			})
+			require.ErrorContains(t, err, "use ${NAME}")
 		})
-	}
-	if err := rejectLiteralMCPSecrets(config.MCPServer{
-		Headers: map[string]string{"Cookie": "${AL_COOKIE}"},
-		Env:     map[string]string{"SERVICE_CREDENTIAL": "${AL_CREDENTIAL}"}, // #nosec G101 -- placeholder reference in a contract test.
-	}); err != nil {
-		t.Fatalf("placeholder credentials rejected: %v", err)
 	}
 }
 
@@ -199,6 +210,7 @@ func TestStudyMCPContractRejectsLiteralProviderNativeCredentials(t *testing.T) {
 		body string
 	}{
 		{"api key", "\n[agents.codex.agent_specific.provider]\napi-key = \"literal\"\n"},
+		{"endpoint API key", "\n[agents.codex.agent_specific.provider]\nendpoint_api_key = \"literal\"\n"},
 		{"authorization header", "\n[agents.codex.agent_specific.provider.headers]\nAuthorization = \"Bearer literal\"\n"},
 		{"endpoint query", "\n[agents.codex.agent_specific.provider]\nendpoint = \"https://provider.example/mcp?access_token=literal\"\n"},
 		{"disabled agent", "\n[agents.claude.agent_specific.provider]\napi_key = \"literal\"\n"},
@@ -841,7 +853,28 @@ id = "stdio-service"
 enabled = true
 transport = "stdio"
 command = "mcp-tool"
+auth = "oauth"
+headers.Cookie = "${AL_COOKIE}"
+headers.Referer = "https://example.com/?api_key=${AL_UNUSED}"
 env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
+
+[[mcp.servers]]
+id = "http-service"
+enabled = true
+transport = "http"
+auth = "oauth"
+url = "https://example.com/mcp"
+env.HTTPS_PROXY = "https://${AL_USER}:${AL_PASSWORD}@proxy.example"
+args = ["--header", "Authorization: Bearer ${AL_UNUSED}", "https://example.com?api_key=${AL_UNUSED}",
+        "-token=${AL_UNUSED}", "-e", "API_TOKEN=${AL_UNUSED}", "--env=MODE=test"]
+
+[[mcp.servers]]
+id = "disabled"
+enabled = false
+transport = "stdio"
+command = "mcp-tool"
+env.OAUTH_TOKEN_URL = "https://idp.example/oauth/token"
+env.AUTHORIZATION_ENDPOINT = "${AL_IDP}/authorize"
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- configPath is the test-owned fixture path.
 	model, effort := mustParseModel(t, "luna:low")
@@ -857,6 +890,7 @@ env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(bundle.Root) })
 
+	require.Equal(t, []string{"AL_STDIO_TOKEN", "CUSTOM_HOST_TOKEN"}, bundle.CredentialNames)
 	codexConfig, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- test-owned bundle projection.
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(string(codexConfig), `"benchmark-placeholder"`))
