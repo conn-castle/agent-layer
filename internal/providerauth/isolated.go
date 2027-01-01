@@ -59,6 +59,9 @@ func (e *IsolatedCredentialError) Error() string {
 	if e.renewal != "" {
 		message += ". Agent Layer could not renew it on the host: " + e.renewal
 	} else if e.IsAuthRequired() {
+		if e.Reason == ReasonExpiredCredentials && rejectsExpiringToken(e.Agent) {
+			message = fmt.Sprintf("%s subscription login has expired or is too close to expiry for isolated dispatch", e.Agent)
+		}
 		message += fmt.Sprintf(". Please sign in to %s on the host", e.Agent)
 	}
 	return message
@@ -118,12 +121,16 @@ func (req IsolatedCredentialRequest) now() time.Time {
 	return req.Now
 }
 
-func (req IsolatedCredentialRequest) freshness() isolatedFreshness {
+// These clients refuse an access token in its last five minutes even when
+// there is no refresh token in the isolated home.
+func rejectsExpiringToken(agent string) bool {
+	return agent == agentAntigravity || agent == agentGrok
+}
+
+func (req IsolatedCredentialRequest) freshness(auth Credential) isolatedFreshness {
 	remaining := req.MinRemaining
-	switch req.Agent {
-	case agentAntigravity, agentCodex, agentGrok:
-		// These clients reject or try to refresh tokens five minutes early.
-		// Isolated clients have no refresh token, so renew on the host.
+	// Codex can still use the token if the host cannot renew it.
+	if rejectsExpiringToken(req.Agent) || req.Agent == agentCodex && auth.refreshable {
 		remaining = max(remaining, 5*time.Minute)
 	}
 	now := req.now().UTC()
@@ -143,7 +150,7 @@ func (h credentialHost) renewIsolatedLogin(ctx context.Context, req IsolatedCred
 	}
 	// Another caller may have renewed it. Apply the launch margin only to
 	// the access token, since the refresh grant need only be valid now.
-	deadline := req.freshness().deadline
+	deadline := req.freshness(auth).deadline
 	if exp := jwtExpiry(auth.token); auth.Expired(deadline) || exp != nil && !exp.After(deadline) {
 		_, fail = h.renew(ctx, authReq, auth, req.now)
 	}
@@ -160,13 +167,15 @@ func (h credentialHost) selectIsolatedOnce(ctx context.Context, req IsolatedCred
 	if config.UsesAPIKeyAuth(req.Project.Config, req.Agent) {
 		return IsolatedCredential{}, nonSubscription(ReasonAPIKey)
 	}
-	check := req.freshness()
 	s := h.launchCredentialSource(req.Project, req.WorkDir, req.Env, req.Agent, req.Model)
+	if req.Agent == agentCodex {
+		// Codex needs the selected login to determine its renewal window.
+		return isolatedCodex(ctx, s, req)
+	}
+	check := req.freshness(Credential{})
 	switch req.Agent {
 	case agentClaude:
 		return isolatedClaude(ctx, s, check)
-	case agentCodex:
-		return isolatedCodex(ctx, s, check)
 	case agentAntigravity:
 		return isolatedAntigravity(ctx, s, check)
 	case agentGrok:
@@ -254,7 +263,7 @@ func isolatedClaude(ctx context.Context, s credentialSource, check isolatedFresh
 	return isolatedJSON(path.Join(".claude", claudeCredentials), map[string]any{"claudeAiOauth": oauth.claudeAccess})
 }
 
-func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshness) (IsolatedCredential, Failure) {
+func isolatedCodex(ctx context.Context, s credentialSource, req IsolatedCredentialRequest) (IsolatedCredential, Failure) {
 	auth, login, fail := codexCredential(ctx, s)
 	if fail.Status != "" {
 		return IsolatedCredential{}, fail
@@ -269,6 +278,7 @@ func isolatedCodex(ctx context.Context, s credentialSource, check isolatedFreshn
 	if !decodeJWTClaims(login.Tokens.IDToken, &idClaims) || idClaims == nil {
 		return IsolatedCredential{}, invalidCredentials()
 	}
+	check := req.freshness(auth)
 	if _, fail := check.expiry(nil, auth.token); fail.Status != "" {
 		return IsolatedCredential{}, fail
 	}

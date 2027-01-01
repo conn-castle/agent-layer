@@ -467,9 +467,16 @@ Linux. The default, `--sandbox host`, needs no Docker. Only the CLI accepts
 
 ### Login renewal
 
-Agent Layer renews subscription access tokens with five minutes or less left
-for Antigravity, Codex and Grok, or two minutes or less for Claude. It runs
-the host CLI once and checks the login again. Fresher tokens need no host CLI.
+Agent Layer renews Antigravity, Grok and host-renewable Codex logins with
+five minutes or less left. Claude uses a two-minute cutoff. Codex logins
+managed externally or missing a refresh token must have more than two
+minutes left. Agent Layer runs the host CLI once for renewal and checks
+the login again. Fresher tokens need no host CLI.
+
+Antigravity and Grok reject tokens in their final five minutes even without
+a refresh token. Their host CLIs do not renew earlier, so a login just above
+five minutes can still cross the cutoff during startup.
+
 Launches share the renewal lock with `al dispatch quota` and allow up to one
 minute for renewal, including the lock wait. Renewal sends no prompt, rejects
 a known account change and adds no fallback to another login or an API key.
