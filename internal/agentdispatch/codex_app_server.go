@@ -72,6 +72,7 @@ type codexClient struct {
 	turnSent bool
 	turnDone bool
 	turnErr  error
+	neverAsk bool                        // no one can answer this turn's approval requests
 	steers   map[int64]chan<- steerReply // unanswered; guarded by steering
 }
 
@@ -113,7 +114,7 @@ func runCodexDispatch(
 		}
 		return err
 	}
-	return drainACPFrames(stdin, frames, readerDone, codexProtocol)
+	return drainACPFrames(stdin, frames, readerDone)
 }
 
 // openThread applies host settings on the RPC because resume otherwise
@@ -164,6 +165,7 @@ func (c *codexClient) openThread(command providerCommand) error {
 	var started struct {
 		IsolatedDynamicTools bool   `json:"isolatedDynamicTools"`
 		Model                string `json:"model"`
+		ApprovalsReviewer    string `json:"approvalsReviewer"`
 		Thread               struct {
 			ID        string `json:"id"`
 			Ephemeral bool   `json:"ephemeral"`
@@ -177,6 +179,8 @@ func (c *codexClient) openThread(command providerCommand) error {
 	}
 	c.threadID = started.Thread.ID
 	c.model = cmp.Or(started.Model, c.model)
+	// Codex's own reviewer can answer approval requests without a human.
+	c.neverAsk = command.CodexNeverAsk && started.ApprovalsReviewer != "auto_review"
 	return nil
 }
 
@@ -238,6 +242,9 @@ func (c *codexClient) runTurn(command providerCommand, prompt []byte) error {
 		if command.Effort != "" {
 			turn["effort"] = command.Effort
 		}
+	}
+	if c.neverAsk {
+		turn[codexApprovalPolicyParameter] = codexApprovalNever
 	}
 	var started struct {
 		Turn struct {

@@ -696,7 +696,7 @@ if [ "$prompt" = "fail-once" ]; then
 fi
 if [ "$prompt" = "hang-mcp" ]; then
   IFS= read -r line
-  reply '"error":{"code":-32602,"message":"rejected"}'
+  reply '"error":{"code":-32601,"message":"unknown method"}'
   sleep 60
   exit 0
 fi

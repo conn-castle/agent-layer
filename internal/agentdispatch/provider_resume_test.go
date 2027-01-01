@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
@@ -17,7 +19,7 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "codex.log")
 	writeDispatchStub(t, binDir, "codex", `answer 'first answer'`)
-	env := []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath}
+	env := []string{"PATH=" + testPath(binDir), "AL_TEST_LOG=" + logPath, "CODEX_API_KEY= inherited-key "}
 
 	var freshOut bytes.Buffer
 	var freshErr bytes.Buffer
@@ -43,8 +45,11 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 
 	var resumeOut bytes.Buffer
 	var resumeErr bytes.Buffer
+	workDir := filepath.Join(root, "sub")
+	mustNoErr(t, os.Mkdir(workDir, 0o700))
 	if err := executeContinueDispatch(dispatchExecRequest{
 		Root:     root,
+		WorkDir:  workDir,
 		Prompt:   "revision",
 		Env:      env,
 		Stdout:   &resumeOut,
@@ -59,12 +64,22 @@ func TestFreshCodexThenResumeUsesOnlyDurableMapping(t *testing.T) {
 	if !strings.Contains(resumeErr.String(), "["+name+"] codex · resumed · durable") {
 		t.Fatalf("resume identity = %q", resumeErr.String())
 	}
-	assertFileContains(t, logPath, `"method":"thread/resume","params":{"excludeTurns":true,"sandbox":"workspace-write","threadId":"11111111-1111-4111-8111-111111111111"}`)
+	assertFileContains(t, logPath, `cli_auth_credentials_store="ephemeral"`)
+	assertFileContains(t, logPath, `"method":"account/login/start","params":{"apiKey":"inherited-key","type":"apiKey"}`)
+	assertFileContains(t, logPath, `"method":"turn/start","params":{"approvalPolicy":"never",`)
+	assertFileContains(t, logPath, `"method":"thread/resume","params":{"cwd":"`+workDir+`","excludeTurns":true,"sandbox":"workspace-write","threadId":"11111111-1111-4111-8111-111111111111"}`)
 
 	resumed := mustLoadSession(t, root, name)
 	if resumed.ProviderSessionID != "11111111-1111-4111-8111-111111111111" || resumed.State != "durable" {
 		t.Fatalf("resumed mapping = %#v", resumed)
 	}
+
+	// Codex's automatic reviewer needs approval requests to stay enabled.
+	require.False(t, fileContains(logPath, `"method":"turn/start","params":{"input"`))
+	mustNoErr(t, executeContinueDispatch(dispatchExecRequest{
+		Root: root, Prompt: "reviewed", Env: append(env, "AL_TEST_REVIEWER=auto_review"), LookPath: mockLookPath(binDir),
+	}, name))
+	assertFileContains(t, logPath, `"method":"turn/start","params":{"input"`)
 }
 
 func TestClaudeResumeKeepsFreshTargetAfterConfigurationChanges(t *testing.T) {

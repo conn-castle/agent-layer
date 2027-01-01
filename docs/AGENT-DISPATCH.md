@@ -904,8 +904,10 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
 | Muse | Continuation. |
 
 A prompt that the provider refuses as invalid, or that was never written, also
-uses a continuation. After any other provider error, delivery is uncertain and the
-run is left alone. Dispatch stops a run only after confirming its original prompt
+uses a continuation. Codex refuses only a prompt that is too long, which a
+continuation could not deliver either, so steering fails and the run keeps going.
+After any other provider error, delivery is uncertain and the run is left alone.
+Dispatch stops a run only after confirming its original prompt
 and resumable session, and that the continuation passes its launch checks. It
 continues only the invocation it stopped. If another caller continued first,
 steering fails.

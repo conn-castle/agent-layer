@@ -573,7 +573,7 @@ correction=${line#*'"text":"'}; correction=${correction%%'"'*}
 		{"claude stays open after its answer", AgentClaude, claude + `steered; result "$line"; exec sleep 60`, `"Activity":"assistant"`, "native", "", "did not exit and close output streams"},
 		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction", ""},
 		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, codexTurnStarted, "native", "correction", ""},
-		{"codex rejects the prompt", AgentCodex, codex + `reply '"error":{"code":-32602,"message":"too long"}'; exec sleep 60`, codexTurnStarted, "continuation", "correction", ""},
+		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, codexTurnStarted, "continuation", "correction", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, bin, _ := claudeAuthFailureRepo(t)
@@ -659,6 +659,11 @@ func TestSteerRefusals(t *testing.T) {
 		{"turn just ended", "finishing its turn", func(r *dispatchRun) { r.steering.close(true) }},
 		{"partial write", "may or may not have been delivered", func(r *dispatchRun) {
 			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, errors.New("broken pipe") }
+		}},
+		{"prompt refused", "its provider refused the steering prompt", func(r *dispatchRun) {
+			answer := make(chan steerReply, 1)
+			answer <- steerReply{Outcome: steerRefused}
+			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, answer, nil }
 		}},
 		{"continuation blocked", "is still running", func(*dispatchRun) {}},
 		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
@@ -869,7 +874,7 @@ func TestCodexSteerOutcomes(t *testing.T) {
 {"id":9,"error":{"code":-32600,"message":"private text"}}
 {"id":8,"result":{"turnId":"u"}}
 `
-	want := []steerOutcome{steerUnknown, steerUnknown, steerUnavailable, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	want := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
 	for _, tail := range []string{"", "{broken"} {
 		root := t.TempDir()
 		run, _ := newWaitTestRun(t, root)

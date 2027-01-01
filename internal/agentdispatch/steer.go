@@ -42,6 +42,7 @@ type steerOutcome string
 const (
 	steerDelivered   steerOutcome = "delivered"
 	steerUnavailable steerOutcome = "unavailable" // Known non-delivery allows fallback.
+	steerRefused     steerOutcome = "refused"     // A continuation would fail too.
 	steerFinishing   steerOutcome = "finishing"
 	steerCancelled   steerOutcome = "cancelled"
 	steerUnknown     steerOutcome = "unknown" // Retrying could duplicate the prompt.
@@ -287,6 +288,8 @@ func (opts SteerOptions) steer(publish publishResult) error {
 		return opts.stopAndContinue(request, record.ID, publish)
 	case steerFinishing:
 		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is finishing its turn, so it was not steered; wait for its result, then continue the conversation", record.ID))
+	case steerRefused:
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is still running, but its provider refused the steering prompt: %s", record.ID, reply.Error))
 	case steerCancelled:
 		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s was cancelled before it took the steering prompt; once termination_confirmed is true, continue the conversation with the prompt", record.ID))
 	default:

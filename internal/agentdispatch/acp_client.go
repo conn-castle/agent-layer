@@ -316,30 +316,23 @@ func runACPDispatch(
 	if err := client.finishPrompt(promptResp); err != nil {
 		return err
 	}
-	return drainACPFrames(stdin, frames, readerDone, command.Provider+" ACP")
+	return drainACPFrames(stdin, frames, readerDone)
 }
 
 // drainACPFrames closes stdin to signal clean shutdown and drains frames until
-// EOF so trailing read/decode errors are surfaced and readerDone finishes cleanly.
-func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}, name string) error {
+// EOF so trailing read/decode errors are surfaced and readerDone finishes
+// cleanly. The runner owns the shutdown deadline and closes the pipes at its
+// end; a second timer here could end the run before the runner records why.
+func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone <-chan struct{}) error {
 	_ = stdin.Close()
-	drainTimer := time.NewTimer(providerShutdownGrace)
-	defer drainTimer.Stop()
-	for {
-		select {
-		case frame, ok := <-frames:
-			if !ok {
-				<-readerDone
-				return nil
-			}
-			if frame.err != nil {
-				<-readerDone
-				return frame.err
-			}
-		case <-drainTimer.C:
-			return fmt.Errorf("%s stdout did not close within %s after prompt completion", name, providerShutdownGrace)
+	for frame := range frames {
+		if frame.err != nil {
+			<-readerDone
+			return frame.err
 		}
 	}
+	<-readerDone
+	return nil
 }
 
 // readACPFrames decodes one message per line. reduceOversized, when set, streams

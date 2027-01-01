@@ -55,7 +55,7 @@ while IFS= read -r line || exit 3; do
     *'"method":"turn/start"'*) break ;;
     *'"method":"thread/resume"'*) thread=${line#*'"threadId":"'}; thread=${thread%%'"'*} ;;
   esac
-  reply '"result":{"thread":{"id":"'"$thread"'"}}'
+  reply '"result":{"approvalsReviewer":"'"${AL_TEST_REVIEWER:-user}"'","thread":{"id":"'"$thread"'"}}'
 done
 prompt=${line#*'"text":"'}; prompt=$(printf '%b' "${prompt%%'","type"'*}")
 reply '"result":{"turn":{"id":"turn-1"}}'

@@ -138,6 +138,7 @@ type providerCommand struct {
 	ACP                  *acpLaunchConfig
 	Isolated             *isolatedProviderLaunch
 	CodexThread          map[string]any // host thread settings; see openThread
+	CodexNeverAsk        bool           // outside YOLO, decline approvals that need a human
 	CodexAPIKey          string         // sent on stdin, because app-server ignores the variable
 }
 
@@ -533,7 +534,7 @@ func checkFreshLogin(command providerCommand, project *config.ProjectConfig) err
 
 func buildCodexCommand(command providerCommand, project *config.ProjectConfig, workDir string, model, effort string, targetPinned bool, sessionID string, overrides sessionOverrides, run *dispatchRun, disableWebSearch bool, diagnostics io.Writer) (providerCommand, error) {
 	args := []string{codexAppServerSubcommand, stdioFlag}
-	thread := make(map[string]any)
+	thread := map[string]any{jsonCWDKey: workDir} // A resumed thread otherwise keeps its saved directory.
 	pinned := func(key string) bool {
 		return config.HasProviderPassthroughKey(project.Config.Agents.Codex.AgentSpecific, key)
 	}
@@ -559,6 +560,7 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		// Without this the sandbox silently contradicts approvals.mode: an
 		// allowlisted command is approved and then fails on its first write.
 		sandbox = codexDispatchSandboxMode(project.Config, project.CommandsAllow)
+		command.CodexNeverAsk = !pinned(config.CodexApprovalPolicyKey)
 	}
 	if !pinned(config.CodexSandboxModeKey) {
 		thread["sandbox"] = sandbox
@@ -583,6 +585,12 @@ func buildCodexCommand(command providerCommand, project *config.ProjectConfig, w
 		if cfgArg != "" {
 			args = append(args, "-c", cfgArg)
 		}
+	}
+	// App-server ignores CODEX_API_KEY, which Codex prefers to a saved login
+	// when headless. Use it for this process without replacing that login.
+	if key, _ := clients.GetEnv(command.Env, codex.EnvAPIKey); strings.TrimSpace(key) != "" {
+		args = append(args, "-c", codex.EphemeralLoginArg)
+		command.CodexAPIKey = strings.TrimSpace(key)
 	}
 	command.Args = args
 	command.CodexThread = thread

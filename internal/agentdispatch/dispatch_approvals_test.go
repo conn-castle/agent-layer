@@ -77,8 +77,9 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 	}
 	for _, testCase := range cases {
 		for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
-			codexThread := dispatchCommandForMode(t, AgentCodex, testCase.mode, dispatchMode).CodexThread
-			require.Equal(t, map[string]any{"sandbox": testCase.codexSandbox}, codexThread, "Codex %s/%s", testCase.mode, dispatchMode)
+			codex := dispatchCommandForMode(t, AgentCodex, testCase.mode, dispatchMode)
+			require.Equal(t, testCase.codexSandbox, codex.CodexThread["sandbox"], "Codex %s/%s", testCase.mode, dispatchMode)
+			require.True(t, codex.CodexNeverAsk, "Codex %s/%s", testCase.mode, dispatchMode)
 
 			claudeArgs := dispatchArgsForMode(t, AgentClaude, testCase.mode, dispatchMode)
 			wantClaude := "--permission-mode " + testCase.claudePermMode
@@ -123,7 +124,8 @@ func TestYOLODispatchKeepsFullBypassWithoutSandboxDowngrade(t *testing.T) {
 	t.Parallel()
 	for _, dispatchMode := range []string{dispatchModeFresh, dispatchModeResume} {
 		codex := dispatchCommandForMode(t, AgentCodex, config.ApprovalModeYOLO, dispatchMode)
-		require.Equal(t, map[string]any{"approvalPolicy": "never", "sandbox": config.CodexSandboxDangerFullAccess}, codex.CodexThread)
+		require.Equal(t, "never", codex.CodexThread["approvalPolicy"])
+		require.Equal(t, config.CodexSandboxDangerFullAccess, codex.CodexThread["sandbox"])
 		require.Contains(t, codex.Args, "web_search=live")
 
 		claudeArgs := dispatchArgsForMode(t, AgentClaude, config.ApprovalModeYOLO, dispatchMode)
@@ -276,7 +278,7 @@ func TestDispatchRespectsExplicitProviderPermissionPins(t *testing.T) {
 	project.Config.Approvals.Mode = config.ApprovalModeAll
 	project.CommandsAllow = []string{"git status"}
 	project.Config.Agents.Codex.AgentSpecific = config.ProviderPassthrough{
-		config.CodexSandboxModeKey: config.CodexSandboxReadOnly,
+		config.CodexSandboxModeKey: config.CodexSandboxReadOnly, config.CodexApprovalPolicyKey: "on-request",
 	}
 	project.Config.Agents.Claude.AgentSpecific = config.ProviderPassthrough{
 		claudePermissionsPassthroughKey: map[string]any{claudeDefaultModePassthroughKey: "plan"},
@@ -291,7 +293,8 @@ func TestDispatchRespectsExplicitProviderPermissionPins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build Codex command: %v", err)
 	}
-	require.Empty(t, codexCommand.CodexThread, "overrode a pinned sandbox_mode")
+	require.NotContains(t, codexCommand.CodexThread, "sandbox", "overrode a pinned sandbox_mode")
+	require.False(t, codexCommand.CodexNeverAsk, "overrode a pinned approval_policy")
 
 	claudeTarget, _ := lookupTarget(AgentClaude)
 	claudeCommand, err := buildProviderCommand(claudeTarget, project, []string{}, []byte("prompt"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)

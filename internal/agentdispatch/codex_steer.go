@@ -47,7 +47,10 @@ func (c *codexClient) answerSteer(msg acpJSONRPCMessage) {
 		switch msg.Error.Code {
 		case acpRPCInvalidRequest: // Codex has no active turn with the expected ID.
 			reply.Outcome = steerFinishing
-		case acpRPCInvalidParams, acpRPCMethodNotFound:
+		case acpRPCInvalidParams: // Too long, so a continuation would be refused too.
+			reply.Outcome = steerRefused
+			reply.Error += "; the prompt is probably too long"
+		case acpRPCMethodNotFound:
 			reply.Outcome = steerUnavailable
 		}
 	}
