@@ -395,7 +395,7 @@ func (s *dispatchToolServer) handleSteer(ctx context.Context, _ *mcp.CallToolReq
 		return nil, nil, err
 	}
 	result, err := agentdispatch.SteerInvocation(agentdispatch.SteerOptions{
-		InvocationID:    input.InvocationID,
+		InvocationID:    strings.TrimSpace(input.InvocationID),
 		ContinueOptions: s.continueOptions(ctx, input.Handle, input.Prompt, input.PromptFile),
 	})
 	return nil, result, err

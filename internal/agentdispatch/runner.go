@@ -942,10 +942,7 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 			if err != nil {
 				return err
 			}
-			if err := e.readStructuredProviderEvents(handoff, handoff.consumeEvent); err != nil || !handoff.completionHeld {
-				return err
-			}
-			return e.consumeProviderEvent(providerEvent{Kind: eventComplete, ReceivedAt: time.Now().UTC()})
+			return e.readStructuredProviderEvents(handoff, handoff.consumeEvent)
 		}
 		return e.readStructuredProviderEvents(stdoutPipe, e.consumeProviderEvent)
 	}

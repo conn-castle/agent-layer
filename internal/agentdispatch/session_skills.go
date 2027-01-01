@@ -49,9 +49,11 @@ const (
 // fail loudly with ExitConfig before execve can fail with E2BIG.
 const codexMaxInlineSkillsConfigBytes = 64 * 1024
 
+const sessionsDirName = "sessions"
+
 var (
 	grokCanonicalProtectedFiles = []string{grokHooksPathsFile, grokConfigFileName, "trusted_folders.toml", "managed_config.toml", "requirements.toml", "sandbox.toml"}
-	grokPersistedDirs           = []string{"sessions", "logs", "installed-plugins", "long-running-background-tasks", "memory", "memtrace", "grove", "marketplace-cache"}
+	grokPersistedDirs           = []string{sessionsDirName, "logs", "installed-plugins", "long-running-background-tasks", "memory", "memtrace", "grove", "marketplace-cache"}
 	grokCopiedFiles             = []string{"trusted_folders.toml", "managed_config.toml", "requirements.toml", "sandbox.toml", "agent_id"}
 )
 
@@ -459,6 +461,9 @@ func stageGrokHome(configRoot, runDir string, env []string, cfg config.GrokConfi
 	for _, name := range grokPersistedDirs {
 		src, dst := filepath.Join(canonicalHome, name), filepath.Join(overlayHome, name)
 		if err := os.MkdirAll(src, 0o700); err != nil {
+			if !managedHome && name != sessionsDirName {
+				continue // Grok makes its own in the overlay. Only sessions must outlive the run.
+			}
 			return nil, wrapExitError(ExitConfig, "prepare canonical Grok directory", err)
 		}
 		if err := os.Symlink(src, dst); err != nil {
@@ -484,9 +489,9 @@ func stageGrokHome(configRoot, runDir string, env []string, cfg config.GrokConfi
 			if err := copyRegularFile(src, dst, 0o600); err != nil {
 				return nil, wrapExitError(ExitConfig, "copy canonical Grok "+name, err)
 			}
-		case entry.IsDir():
+		default:
 			if err := os.Symlink(src, dst); err != nil {
-				return nil, wrapExitError(ExitConfig, "link canonical Grok directory "+name, err)
+				return nil, wrapExitError(ExitConfig, "link canonical Grok "+name, err)
 			}
 		}
 	}

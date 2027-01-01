@@ -174,9 +174,10 @@ type acpClient struct {
 	promptActive     bool
 	cancelled        bool
 	steering         *steerGate
-	prompts          []*acpPrompt // without a response, oldest first; guarded by steering
-	nextTurn         *acpPrompt   // confirmed by the first activity after a turn ends
-	usage            *Usage       // total across answered prompts
+	prompts          []*acpPrompt    // without a response, oldest first; guarded by steering
+	nextTurn         *acpPrompt      // confirmed by the first activity after a turn ends
+	endedTurn        json.RawMessage // the result before nextTurn, without its recorded usage
+	usage            *Usage          // total across answered prompts
 }
 
 type acpCachedToolEntry struct {
@@ -430,7 +431,11 @@ func (c *acpClient) writeMessage(payload any) (int, error) {
 		_ = deadliner.SetWriteDeadline(time.Now().Add(acpWriteDeadline))
 		defer func() { _ = deadliner.SetWriteDeadline(time.Time{}) }()
 	}
-	return c.stdin.Write(encoded)
+	written, err := c.stdin.Write(encoded)
+	if err != nil && written > 0 {
+		_ = c.stdin.Close() // Another message would join the broken line.
+	}
+	return written, err
 }
 
 // sendRequest returns the request's ID and how many bytes were written.
@@ -581,34 +586,49 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 }
 
 // answerPrompt matches and retires one request under the same lock that
-// admits new prompts. Only the final response ends awaitResponse.
-func (c *acpClient) answerPrompt(msg acpJSONRPCMessage) (final bool, intermediate *dispatchcontract.ACPPromptResult[json.RawMessage], err error) {
+// admits new prompts. Only a final result ends awaitResponse.
+func (c *acpClient) answerPrompt(msg acpJSONRPCMessage) (final json.RawMessage, intermediate *dispatchcontract.ACPPromptResult[json.RawMessage], err error) {
 	var id int64
 	if json.Unmarshal(msg.ID, &id) != nil || id == 0 {
-		return false, nil, nil
+		return nil, nil, nil
 	}
 	c.steering.mu.Lock()
 	defer c.steering.mu.Unlock()
 	i := slices.IndexFunc(c.prompts, func(p *acpPrompt) bool { return p.id == id })
 	if i < 0 {
-		return false, nil, nil
+		return nil, nil, nil
 	}
 	p := c.prompts[i]
 	if msg.Error != nil {
-		if i == 0 || p.answer == nil {
-			return false, nil, msg.Error
+		if p.answer == nil { // The original prompt, or a correction already taken.
+			return nil, nil, msg.Error
 		}
-		// A refused correction leaves the earlier turn running. Never log
-		// the provider's message here because it can contain secrets.
-		reason := fmt.Sprintf("%s rejected a steering prompt with RPC error %d", c.provider, msg.Error.Code)
-		appendWorkerLog(c.runDir, "dispatch: "+reason)
-		p.report(steerReply{Outcome: steerUnavailable, Error: reason})
+		// Never log the provider's message here because it can contain secrets.
+		reply := steerReply{Outcome: steerUnknown, Error: fmt.Sprintf("%s answered a steering prompt with RPC error %d", c.provider, msg.Error.Code)}
+		appendWorkerLog(c.runDir, "dispatch: "+reply.Error)
+		// Other errors can follow work on the prompt, so it is not safe to resend.
+		if msg.Error.Code >= acpRPCInvalidParams && msg.Error.Code <= acpRPCInvalidRequest {
+			reply.Outcome = steerUnavailable
+		}
 		c.prompts = slices.Delete(c.prompts, i, i+1)
-		return false, nil, nil
+		if len(c.prompts) == 0 { // The turn before it has ended, so its answer stands.
+			if reply.Outcome == steerUnavailable {
+				reply.Outcome = steerFinishing
+			}
+			c.steering.send, c.steering.finished = nil, true
+			final = c.endedTurn
+		} else if c.nextTurn == p {
+			c.nextTurn = c.prompts[0]
+		}
+		p.report(reply)
+		return final, nil, nil
 	}
 	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
 	if err := json.Unmarshal(msg.Result, &resp); err != nil {
-		return false, nil, fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
+		return nil, nil, fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
+	}
+	if c.nextTurn == p {
+		c.confirmTurn()
 	}
 	p.report(steerReply{Outcome: steerDelivered})
 	c.prompts = slices.Delete(c.prompts, i, i+1)
@@ -616,26 +636,29 @@ func (c *acpClient) answerPrompt(msg acpJSONRPCMessage) (final bool, intermediat
 	// corrections and leaves the request owning the answer outstanding.
 	if len(c.prompts) == 0 || (c.provider == AgentAntigravity && i == len(c.prompts)) {
 		c.steering.send, c.steering.finished = nil, true
-		return true, nil, nil
-	}
-	if c.provider == AgentAntigravity {
-		c.prompts[i].report(steerReply{Outcome: steerDelivered})
+		return msg.Result, nil, nil
 	}
 	if c.provider == AgentGrok && resp.StopReason == acpStopReasonCancelled {
 		c.sawToolSinceText = true // Separate text before and after the correction.
-	} else {
-		c.answer.Reset()
-		c.answerTruncated, c.sawToolSinceText = false, false
+		return nil, &resp, nil
 	}
 	c.nextTurn = c.prompts[0]
-	return false, &resp, nil
+	c.endedTurn, err = json.Marshal(map[string]string{"stopReason": resp.StopReason})
+	// Antigravity ends a prompt while its tool still runs only to take the next one.
+	if c.provider == AgentAntigravity && len(c.toolCalls) > 0 {
+		c.nextTurn.report(steerReply{Outcome: steerDelivered})
+	}
+	return nil, &resp, err
 }
 
-// Grok may finish the original turn before taking a correction.
+// confirmTurn hands the answer over to the next turn. Until then, the provider
+// can still reject its prompt and leave the previous answer standing.
 func (c *acpClient) confirmTurn() {
 	if c.nextTurn != nil {
 		c.nextTurn.report(steerReply{Outcome: steerDelivered})
 		c.nextTurn = nil
+		c.answer.Reset()
+		c.answerTruncated, c.sawToolSinceText = false, false
 	}
 }
 
@@ -665,10 +688,10 @@ func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool,
 	}
 	if c.promptActive {
 		final, intermediate, err := c.answerPrompt(msg)
-		if intermediate != nil {
-			return false, nil, c.recordPromptUsage(*intermediate)
+		if err == nil && intermediate != nil {
+			err = c.recordPromptUsage(*intermediate)
 		}
-		return final, msg.Result, err
+		return final != nil, final, err
 	}
 	// Request IDs start at 1. Zero means nothing is pending.
 	if pendingID != 0 && matchRPCID(msg.ID, pendingID) {

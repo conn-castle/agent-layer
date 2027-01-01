@@ -107,6 +107,7 @@ type RunRecord struct {
 	UpdatedAt               time.Time  `json:"updated_at"`
 	CompletedAt             *time.Time `json:"completed_at,omitempty"`
 	PreviousRunID           string     `json:"previous_run_id,omitempty"`
+	WorkDir                 string     `json:"work_dir,omitempty"`
 	NotResumable            bool       `json:"not_resumable,omitempty"`
 	TerminalExitCode        int        `json:"terminal_exit_code,omitempty"`
 	FailureKind             string     `json:"failure_kind,omitempty"`

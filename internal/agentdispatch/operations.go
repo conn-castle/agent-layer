@@ -210,12 +210,12 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return request.cancel(record.ID, false)
+	return request.cancel(record.ID)
 }
 
-func (request CancelRequest) cancel(id string, forSteer bool) (*Result, error) {
+func (request CancelRequest) cancel(id string, checks ...func(RunRecord) error) (*Result, error) {
 	runDir := filepathForRun(request.Root, id)
-	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, id, request.Env, forSteer)
+	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, id, request.Env, checks...)
 	if err != nil {
 		return nil, err
 	}
@@ -278,8 +278,9 @@ func (request CancelRequest) cancel(id string, forSteer bool) (*Result, error) {
 // beginCancellation publishes cancellation while holding the run lock. The
 // worker can update process identity at the same time as a caller cancels, so
 // a separate read followed by writeRunRecord would expose that routine race as
-// an unavailable dispatch command instead of a cancellation result.
-func beginCancellation(root string, id string, env []string, forSteer bool) (RunRecord, *ownedprocess.Group, bool, error) {
+// an unavailable dispatch command instead of a cancellation result. Each check
+// can refuse the cancellation under the lock that records it.
+func beginCancellation(root string, id string, env []string, checks ...func(RunRecord) error) (RunRecord, *ownedprocess.Group, bool, error) {
 	var record RunRecord
 	var ownedGroup *ownedprocess.Group
 	alreadyConfirmedCancelled := false
@@ -288,6 +289,11 @@ func beginCancellation(root string, id string, env []string, forSteer bool) (Run
 		current, err := loadRunRecord(root, id)
 		if err != nil {
 			return err
+		}
+		for _, check := range checks {
+			if err := check(current); err != nil {
+				return err
+			}
 		}
 		if current.State == dispatchStateReserved {
 			current, err = applyRunEvidenceLocked(dir, func(record *RunRecord) error {
@@ -305,8 +311,8 @@ func beginCancellation(root string, id string, env []string, forSteer bool) (Run
 		}
 		record = current
 		if terminalDispatchState(current.State) {
-			if current.TerminationConfirmed || forSteer {
-				if current.State == dispatchStateCancelled && !forSteer {
+			if current.TerminationConfirmed {
+				if current.State == dispatchStateCancelled {
 					alreadyConfirmedCancelled = true
 					return nil
 				}
@@ -352,15 +358,6 @@ func beginCancellation(root string, id string, env []string, forSteer bool) (Run
 				return nil
 			default:
 				return exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already %s", current.Name, current.State))
-			}
-		}
-		// Check resumability under the same lock as the stop decision.
-		if forSteer {
-			if current.isEphemeralIsolatedCodex() {
-				return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s cannot be steered: %s; it is still running", id, isolatedCapabilities(current.Agent).Continue.Reason))
-			}
-			if current.promptDelivery() != promptDelivered || current.confirmedSessionID(root) == "" {
-				return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has not confirmed its prompt and a resumable session yet; it is still running, so retry shortly", id))
 			}
 		}
 		switch {

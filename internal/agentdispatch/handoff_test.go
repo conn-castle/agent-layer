@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -583,26 +584,31 @@ echo 'Not logged in' >&2; exit 1`
 // cannot take a prompt mid-turn stop and continue with it instead.
 func TestSteerThroughWorker(t *testing.T) {
 	const claude = stubClaudeSession + `
-result() { printf '{"type":"result","session_id":"%s","result":"%s","is_error":false,"num_turns":%s}\n' "$session" "$1" "$2"; }
+result() { printf '{"type":"result","session_id":"%s","result":"%s","is_error":false,"num_turns":1}\n' "$session" "$1"; }
+init() { printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"; }
 steered() { IFS= read -r line || exit 3; line=${line#*'"content":"'}; line=${line%%'"'*}; }
-case "$*" in *--resume*) result "" 0; result "$prompt" 1; exit ;; esac
+case "$*" in *--resume*) result "$prompt"; exit ;; esac
 printf '{"type":"assistant","session_id":"%s","message":{"content":[{"type":"tool_use","name":"Bash","id":"t"}]}}\n' "$session"
 `
 	const claudeTask = `printf '{"type":"system","subtype":"task_started","session_id":"%s","task_id":"b","tool_use_id":"t","task_type":"local_bash"}\n' "$session"
-result waiting 1; exec sleep 60`
+result waiting; exec sleep 60`
 	const codex = `case "$*" in *resume*) ` + stubCodexOK + `; exit ;; *exec*) ;; *) exit ;; esac
 echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'; echo '{"type":"turn.started"}'; exec sleep 60`
-	for _, tc := range []struct{ name, agent, body, ready, delivery, answer string }{
-		{"claude same turn", AgentClaude, claude + `steered; result "$line" 1; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction"},
-		{"claude next turn", AgentClaude, claude + `steered; result superseded 1; result "$line" 1; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction"},
-		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction"},
-		{"codex", AgentCodex, codex, "turn.started", "continuation", "ok"},
+	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
+		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
+		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
+		{"claude next turn without a result", AgentClaude, claude + `steered; result superseded; init; cat >/dev/null`, `"Activity":"assistant"`, "native", "", "without required terminal result"},
+		{"claude stays open after its answer", AgentClaude, claude + `steered; result "$line"; exec sleep 60`, `"Activity":"assistant"`, "native", "", "did not exit and close output streams"},
+		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction", ""},
+		{"codex", AgentCodex, codex, "turn.started", "continuation", "ok", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, bin, _ := claudeAuthFailureRepo(t)
 			writeDispatchProviderStub(t, bin, tc.agent, tc.body)
 			launch, wait := trackWorktreeDispatchWorkers(t)
-			first := mustStart(t, StartOptions{Root: root, WorkDir: root, Agent: tc.agent, Prompt: "first", launchWorker: launch})
+			workDir := filepath.Join(root, "sub")
+			mustNoErr(t, os.Mkdir(workDir, 0o700))
+			first := mustStart(t, StartOptions{Root: root, WorkDir: workDir, Agent: tc.agent, Prompt: "first", launchWorker: launch})
 			events := filepath.Join(filepathForRun(root, first.InvocationID), "provider.events")
 			require.Eventually(t, func() bool {
 				return fileContains(events, tc.ready) && mustLoadRun(t, root, first.InvocationID).PromptDelivery == promptDelivered
@@ -622,14 +628,23 @@ echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111
 				stopped := mustLoadRun(t, root, first.InvocationID)
 				require.Equal(t, dispatchStateCancelled, stopped.State)
 				require.True(t, stopped.TerminationConfirmed)
-				require.Equal(t, first.InvocationID, mustLoadRun(t, root, steered.InvocationID).PreviousRunID)
+				next := mustLoadRun(t, root, steered.InvocationID)
+				require.Equal(t, first.InvocationID, next.PreviousRunID)
+				require.Equal(t, workDir, next.WorkDir, "the continuation moved to the caller's directory")
 				// Another request that was about to stop the same run starts nothing.
-				_, err := (CancelRequest{Root: root}).cancel(first.InvocationID, true)
-				require.ErrorContains(t, err, "already cancelled")
+				late := SteerOptions{ContinueOptions: ContinueOptions{Context: t.Context(), Root: root}}
+				_, err := (CancelRequest{Root: root}).cancel(first.InvocationID, late.checkStoppable)
+				require.ErrorContains(t, err, "already ended (cancelled)")
 			}
 			wait()
-			done := mustWait(t, WaitRequest{Root: root, InvocationID: steered.InvocationID})
-			require.Equal(t, dispatchStateCompleted, done.State)
+			done, err := WaitInvocation(WaitRequest{Root: root, InvocationID: steered.InvocationID})
+			mustNoErr(t, err)
+			if tc.failure != "" {
+				require.Equal(t, dispatchStateFailed, done.State)
+				require.Contains(t, done.Error, tc.failure)
+				return
+			}
+			require.Equal(t, dispatchStateCompleted, done.State, done.Error)
 			assertFileContains(t, done.ResultPath, tc.answer)
 			runs, err := os.ReadDir(dispatchRunPath(root))
 			mustNoErr(t, err)
@@ -672,9 +687,19 @@ func TestSteerRefusals(t *testing.T) {
 		{"partial write", "may or may not have been delivered", func(r *dispatchRun) {
 			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, errors.New("broken pipe") }
 		}},
+		{"continuation blocked", "is still running", func(*dispatchRun) {}},
+		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run, opts, worker := newSteerTestRun(t, tc.change)
+			switch tc.name {
+			case "continuation blocked":
+				opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+			case "request ended before the stop":
+				ctx, expire := context.WithCancel(t.Context())
+				opts.Context = ctx
+				opts.BeforeProvider = func(context.Context, string) (func(), error) { return expire, nil }
+			}
 			_, err := SteerInvocation(opts)
 			require.ErrorContains(t, err, tc.want)
 			requireDispatchExitCode(t, err, ExitUnavailable)
@@ -825,7 +850,7 @@ func TestSteerRaces(t *testing.T) {
 			<-started
 			if late == steerCancelled {
 				// Record cancellation but leave the socket up for queued callers.
-				_, _, _, err = beginCancellation(root, id, nil, false)
+				_, _, _, err = beginCancellation(root, id, nil)
 				mustNoErr(t, err)
 			} else {
 				run.steering.close(true)
@@ -896,7 +921,7 @@ echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"fixture","status
 			if tc.state == dispatchStateCancelled {
 				dir := filepathForRun(root, first.InvocationID)
 				waitForTestPath(t, filepath.Join(dir, "starting"))
-				_, _, _, err := beginCancellation(root, first.InvocationID, nil, false)
+				_, _, _, err := beginCancellation(root, first.InvocationID, nil)
 				mustNoErr(t, err)
 				writeTestFile(t, filepath.Join(dir, "cancelled"), "", 0o600)
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -206,7 +207,7 @@ func requestSteer(ctx context.Context, runDir, prompt string) (steerReply, error
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, steerSocketFile))
 	if err != nil {
-		return steerReply{Outcome: steerUnavailable}, ctx.Err()
+		return steerReply{Outcome: steerUnavailable}, nil
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(steerReplyTimeout))
@@ -252,11 +253,8 @@ func (opts SteerOptions) steer(publish publishResult) error {
 	if err != nil {
 		return err
 	}
-	if record.State == dispatchStateReserved {
-		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is a reservation that has not started, so there is no work to steer", record.ID))
-	}
-	if terminalDispatchState(record.State) {
-		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has already ended (%s), so it cannot be steered; continue the conversation instead", record.ID, publicResult(opts.Root, record).State))
+	if err := checkSteerable(opts.Root, record); err != nil {
+		return err
 	}
 	reply, err := requestSteer(opts.Context, filepathForRun(opts.Root, record.ID), opts.Prompt)
 	if err != nil {
@@ -276,9 +274,7 @@ func (opts SteerOptions) steer(publish publishResult) error {
 		return publish(result)
 	case steerUnavailable:
 		// Stop only the invocation selected before contacting the worker.
-		if err := opts.Context.Err(); err != nil {
-			return wrapExitError(ExitUnavailable, "steering request ended before cancellation", err)
-		}
+		return opts.stopAndContinue(request, record.ID, publish)
 	case steerFinishing:
 		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is finishing its turn, so it was not steered; wait for its result, then continue the conversation", record.ID))
 	case steerCancelled:
@@ -286,25 +282,93 @@ func (opts SteerOptions) steer(publish publishResult) error {
 	default:
 		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s did not confirm the steering prompt, so it may or may not have been delivered; inspect the invocation before retrying: %s", record.ID, reply.Error))
 	}
-	stopped, cancelErr := request.cancel(record.ID, true)
+}
+
+// checkSteerable refuses an invocation that has no live work.
+func checkSteerable(root string, record RunRecord) error {
+	if record.State == dispatchStateReserved {
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s is a reservation that has not started, so there is no work to steer", record.ID))
+	}
+	if terminalDispatchState(record.State) {
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has already ended (%s), so it cannot be steered; continue the conversation instead", record.ID, publicResult(root, record).State))
+	}
+	return nil
+}
+
+// checkStoppable refuses to stop an invocation that could not then be resumed,
+// or that the caller no longer waits for.
+func (opts SteerOptions) checkStoppable(record RunRecord) error {
+	if err := opts.Context.Err(); err != nil {
+		return wrapExitError(ExitUnavailable, fmt.Sprintf("the steering request ended before dispatch run %s was stopped; it is still running", record.ID), err)
+	}
+	if err := checkSteerable(opts.Root, record); err != nil {
+		return err
+	}
+	if record.isEphemeralIsolatedCodex() {
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s cannot be steered: %s; it is still running", record.ID, isolatedCapabilities(record.Agent).Continue.Reason))
+	}
+	if record.promptDelivery() != promptDelivered || record.confirmedSessionID(opts.Root) == "" {
+		return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has not confirmed its prompt and a resumable session yet; it is still running, so retry shortly", record.ID))
+	}
+	return nil
+}
+
+// stopAndContinue stops an invocation that cannot take the prompt mid-turn and
+// continues its conversation with the prompt.
+func (opts SteerOptions) stopAndContinue(request CancelRequest, id string, publish publishResult) error {
+	record, err := loadRunRecord(opts.Root, id)
+	if err != nil {
+		return err
+	}
+	if err := opts.checkStoppable(record); err != nil {
+		return err
+	}
+	session, err := loadSession(opts.Root, record.Name)
+	if err != nil {
+		return err
+	}
+	// The continuation redirects this invocation's work, so it runs where the
+	// invocation does and not where the caller is.
+	opts.Handle, opts.predecessor = record.Name, id
+	opts.WorkspaceRoot, opts.WorkDir = session.OriginWorkspaceRoot, record.WorkDir
+	if err := checkContinuationLaunch(opts.ContinueOptions, session); err != nil {
+		return wrapExitError(dispatchcontract.ExitCode(err), fmt.Sprintf("dispatch run %s is still running: it cannot take the steering prompt mid-turn, and its conversation cannot be continued", id), err)
+	}
+	stopped, cancelErr := request.cancel(id, opts.checkStoppable)
 	if stopped == nil {
 		return cancelErr
 	}
 	if !stopped.TerminationConfirmed {
-		if err := awaitTermination(opts.Context, opts.Root, record.ID); err != nil {
-			return steerStoppedError(ExitTargetFailure, record.ID, errors.Join(cancelErr, err))
+		if err := awaitTermination(opts.Context, opts.Root, id); err != nil {
+			return steerStoppedError(ExitTargetFailure, id, errors.Join(cancelErr, err))
 		}
 	}
 	// Another caller may continue the conversation once it is released.
-	opts.Handle, opts.predecessor = record.Name, record.ID
 	err = continueConversation(opts.ContinueOptions, func(result Result) error {
 		result.Delivery = "continuation"
 		return publish(result)
 	})
 	if err != nil {
-		return steerStoppedError(dispatchcontract.ExitCode(err), record.ID, err)
+		return steerStoppedError(dispatchcontract.ExitCode(err), id, err)
 	}
 	return nil
+}
+
+// checkContinuationLaunch finds problems that would stop a continuation from
+// launching while the invocation it replaces is still running.
+func checkContinuationLaunch(opts ContinueOptions, session Session) error {
+	_, env, depthState, err := dispatchRuntimeInputs(nil, opts.Env)
+	if err != nil {
+		return err
+	}
+	target, ok := lookupTarget(session.Agent)
+	if !ok {
+		return exitError(ExitConfig, fmt.Sprintf("dispatch conversation %q has unsupported provider %q", session.Name, session.Agent))
+	}
+	opts.Env, opts.Stderr = env, io.Discard // The continuation repeats any warning.
+	_, release, err := prepareContinuation(opts, depthState, opts.Prompt, &session, target)
+	release()
+	return err
 }
 
 // awaitTermination waits until a cancelled invocation is recorded as stopped.
@@ -318,23 +382,31 @@ func awaitTermination(ctx context.Context, root, runID string) error {
 	if err := watcher.Add(filepathForRun(root, runID)); err != nil {
 		return fmt.Errorf("watch for termination: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, steerTerminationTimeout)
-	defer cancel()
+	deadline := time.NewTimer(steerTerminationTimeout)
+	defer deadline.Stop()
+	// Nothing records the end of a process whose worker is gone, so look once
+	// before waiting and once at the deadline.
+	reconcile, expired := true, false
 	for {
 		record, err := loadRunRecord(root, runID)
+		if err == nil && reconcile {
+			record, err = tryReconcileOrphan(root, record)
+		}
 		if err != nil || record.TerminationConfirmed {
 			return err
 		}
+		if expired {
+			return fmt.Errorf("termination is not confirmed after %s", steerTerminationTimeout)
+		}
+		reconcile = false
 		select {
 		case <-watcher.Events:
 		case err := <-watcher.Errors:
 			return fmt.Errorf("watch for termination: %w", err)
 		case <-ctx.Done():
-			// Nothing records the end of a process whose worker is gone.
-			if record, err = tryReconcileOrphan(root, record); err != nil || record.TerminationConfirmed {
-				return err
-			}
 			return fmt.Errorf("termination is not confirmed: %w", ctx.Err())
+		case <-deadline.C:
+			reconcile, expired = true, true
 		}
 	}
 }

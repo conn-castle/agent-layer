@@ -199,7 +199,7 @@ func TestCancellationDuringFailureWriteKeepsRetainedDefinitionWarning(t *testing
 	session, err := reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
 	cause := retainedSessionMCPError{cancelOnReadError{sync.OnceFunc(func() {
-		_, _, _, cancelErr := beginCancellation(root, run.Record.ID, nil, false)
+		_, _, _, cancelErr := beginCancellation(root, run.Record.ID, nil)
 		mustNoErr(t, cancelErr)
 	})}}
 	failure := requireDispatchExitError(t, finishDispatchFailure(dispatchExecution{Root: root, Run: run, Session: session}, cause), ExitTargetFailure)

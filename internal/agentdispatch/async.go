@@ -448,35 +448,41 @@ func continueConversation(opts ContinueOptions, publish publishResult) error {
 	return launchContinuation(opts, depthState, promptText, session, current, target, publish)
 }
 
-func launchContinuation(opts ContinueOptions, depthState dispatchDepthState, promptText string, session Session, current RunRecord, target targetMeta, publish publishResult) error {
-	preparationError := func(err error) error {
-		if opts.Reservation != nil {
-			return reportReservationChangeOrErr(opts.Root, session.ContinuationReservationID, err)
-		}
-		return err
+// prepareContinuation makes every launch check without changing the
+// conversation. The caller must release the provider afterwards.
+func prepareContinuation(opts ContinueOptions, depthState dispatchDepthState, promptText string, session *Session, target targetMeta) (launch preparedLaunch, release func(), err error) {
+	release = func() {}
+	if err := hydrateSessionMCPServers(opts.Root, session); err != nil {
+		return launch, release, err
 	}
-	if err := hydrateSessionMCPServers(opts.Root, &session); err != nil {
-		return preparationError(err)
-	}
-	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, session)
+	workspaceRoot, workDir, err := validateContinuationOrigin(opts.Root, opts, *session)
 	if err != nil {
-		return preparationError(err)
+		return launch, release, err
 	}
 	if opts.BeforeProvider != nil {
-		release, err := opts.BeforeProvider(opts.Context, target.Name)
+		acquired, err := opts.BeforeProvider(opts.Context, target.Name)
 		if err != nil {
-			return preparationError(err)
+			return launch, release, err
 		}
-		defer release()
+		release = acquired
 	}
 	explicitCap := minPositive(depthState.MaxDepth, session.MaxDepth)
-	launch, err := prepareStart(opts.Context, runOptions{
+	launch, err = prepareStart(opts.Context, runOptions{
 		Root: opts.Root, WorkspaceRoot: workspaceRoot, WorkDir: workDir, Sandbox: session.Sandbox, Prompt: promptText,
 		SessionMCPServers: session.SessionMCPServers, SessionSkills: session.SessionSkills,
 		Env: opts.Env, LookPath: opts.LookPath, VersionLookup: opts.VersionLookup,
 	}, target, opts.Stderr, depthState.Depth, explicitCap)
+	return launch, release, err
+}
+
+func launchContinuation(opts ContinueOptions, depthState dispatchDepthState, promptText string, session Session, current RunRecord, target targetMeta, publish publishResult) error {
+	launch, release, err := prepareContinuation(opts, depthState, promptText, &session, target)
+	defer release()
 	if err != nil {
-		return preparationError(err)
+		if opts.Reservation != nil {
+			return reportReservationChangeOrErr(opts.Root, session.ContinuationReservationID, err)
+		}
+		return err
 	}
 	if opts.Reservation != nil {
 		return launchReservedContinuation(opts, session, depthState, launch, publish)
@@ -611,6 +617,7 @@ func (l preparedLaunch) publishInvocation(ctx context.Context, run *dispatchRun,
 	}
 	run.Record.SupervisorPID = worker.pid
 	run.Record.SupervisorStartIdentity = worker.startIdentity
+	run.Record.WorkDir = l.WorkDir
 	run.Record.State = dispatchStateRunning
 	run.Record.RecoveryState = recoveryAcceptanceUnknown
 	if err := writeRunRecord(run.Dir, &run.Record); err != nil {

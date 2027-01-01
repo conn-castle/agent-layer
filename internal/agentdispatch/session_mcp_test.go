@@ -427,7 +427,7 @@ func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
 				before, privateDir = mapping(), filepath.Dir(path)
 				require.NoError(t, fsutil.WriteFileAtomic(path, data, perm))
 				if tc.cancel {
-					_, _, _, err := beginCancellation(root, before.RunID, nil, false)
+					_, _, _, err := beginCancellation(root, before.RunID, nil)
 					require.NoError(t, err)
 				}
 				if tc.failRollback { // A non-empty directory cannot be unlinked.

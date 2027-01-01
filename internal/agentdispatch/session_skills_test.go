@@ -446,6 +446,15 @@ func TestSessionSkillsProviderCommandsAndCanonicalHomes(t *testing.T) {
 	if !strings.Contains(hpText, "config.toml") || strings.Contains(hpText, "sandbox.toml") {
 		t.Fatalf("shared-home hooks-paths should list only existing protected files:\n%s", hpText)
 	}
+
+	// An ordinary run sees the user's own files, and a read-only home needs only its sessions.
+	writeTestFile(t, filepath.Join(sharedGrok, "AGENTS.md"), "my rules", 0o600)
+	mustNoErr(t, os.Remove(filepath.Join(sharedGrok, "memtrace")))
+	mustNoErr(t, os.Chmod(sharedGrok, 0o500))                       // #nosec G302 -- read-only home under test.
+	t.Cleanup(func() { mustNoErr(t, os.Chmod(sharedGrok, 0o700)) }) // #nosec G302 -- restore for removal.
+	plain, _ := clients.GetEnv(buildSkillCmd(t, AgentGrok, sharedProj, sharedRoot, []string{"HOME=" + userHome}, dispatchModeFresh, "", sessionOverrides{}, newSkillTestRun(t, sharedRoot, AgentGrok, dispatchModeFresh)).Env, grok.EnvHome)
+	require.Equal(t, "my rules", readTestFile(t, filepath.Join(plain, "AGENTS.md")))
+	require.NoFileExists(t, filepath.Join(plain, "memtrace"))
 }
 
 func TestSessionSkillsCodexLargeCatalogAndInlineLimit(t *testing.T) {

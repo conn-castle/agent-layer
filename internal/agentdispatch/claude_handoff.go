@@ -18,7 +18,7 @@ const (
 	claudeSuccessSubtype = "success"
 
 	claudeWaitingForTasks = "claude_waiting_for_background_tasks"
-	claudeWaitingForExit  = "claude_waiting_for_exit"
+	claudeTurnStarted     = "claude_turn_started"
 )
 
 // claudeHandoff consumes startup replies before the stdout capture sees them.
@@ -36,8 +36,7 @@ type claudeHandoff struct {
 	partial   bool   // unread ends partway through a line
 	request   string // one request at a time, empty after handoff
 	awaiting  string
-	// completionHeld delays completion of a steered run until Claude exits.
-	completionHeld bool
+	answered  bool // a steered turn completed; a late prompt can start another
 }
 
 func (e *providerExecution) startClaudeHandoff(prompt []byte) (*claudeHandoff, error) {
@@ -171,16 +170,17 @@ func (h *claudeHandoff) writeUser(prompt string) (int, <-chan steerReply, error)
 
 // consumeEvent closes Claude's input at the first result, because Claude waits
 // for more messages while its input is open. A steering prompt that missed the
-// turn then runs as another one, so a steered run completes only at exit.
+// turn then runs as another one, which replaces the completed answer.
 func (h *claudeHandoff) consumeEvent(event providerEvent) error {
-	if event.Kind == eventComplete || event.Kind == eventFailure || event.Activity == claudeWaitingForTasks {
+	switch {
+	case event.Kind == eventComplete || event.Kind == eventFailure || event.Activity == claudeWaitingForTasks:
 		// A run waiting for background tasks can still be stopped and continued.
 		steered := h.execution.run.steering.close(event.Activity != claudeWaitingForTasks)
 		_ = h.stdin.Close()
-		if steered && event.Kind == eventComplete {
-			h.completionHeld = true
-			event.Kind, event.Activity = eventProgress, claudeWaitingForExit
-		}
+		h.answered = steered && event.Kind == eventComplete
+	case h.answered && event.Activity == claudeTurnStarted:
+		h.answered = false
+		event.Kind = eventContinuation
 	}
 	return h.execution.consumeProviderEvent(event)
 }

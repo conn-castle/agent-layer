@@ -879,7 +879,7 @@ func (t *claudeAuthFailureTracker) reduce(record structuredRecord, events []prov
 	switch fields[jsonTypeKey] {
 	case claudeSystemEventType:
 		switch fields["subtype"] {
-		case "init":
+		case claudeInitSubtype:
 			expected = !t.authFailedSeen
 		case jsonStatusKey:
 			expected = true
@@ -983,6 +983,9 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 					activity = nestedType
 				}
 			}
+			if eventType == claudeSystemEventType && value["subtype"] == claudeInitSubtype {
+				activity = claudeTurnStarted
+			}
 			events = append(events, providerEvent{Kind: eventProgress, Activity: activity})
 		}
 		return events
@@ -1016,11 +1019,6 @@ func (c *claudeReducer) reduce(record structuredRecord, id string) []providerEve
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not return the caller-assigned session ID"})
 	}
 	answer, _ := value[jsonResultKey].(string)
-	if answer == "" && claude.NumTurns.Value == "0" {
-		// Resuming a session stopped during a background task reports that task
-		// in a result of its own before the prompt's turn.
-		return append(events, providerEvent{Kind: eventProgress, Activity: jsonResultKey})
-	}
 	if answer == "" {
 		return append(events, providerEvent{Kind: eventFailure, Reason: "Claude terminal result did not contain a final answer"})
 	}
@@ -1326,7 +1324,7 @@ func (t *claudeSessionMCPTracker) reduce(record structuredRecord, events []provi
 	}
 	eventType, _ := record.Fields[jsonTypeKey].(string)
 	subtype, _ := record.Fields["subtype"].(string)
-	if eventType == claudeSystemEventType && subtype == "init" {
+	if eventType == claudeSystemEventType && subtype == claudeInitSubtype {
 		if _, failure := checkClaudeSessionMCP(t.expected, record.Claude.MCPServers, false); failure != "" {
 			return []providerEvent{{Kind: eventFailure, Reason: failure}}
 		}

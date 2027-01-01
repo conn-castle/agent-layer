@@ -407,7 +407,9 @@ credentials) persist directly in their canonical homes across concurrent runs,
 sandboxes, and continuations while overlay `config.toml` and `skills.json` files
 remain temporary per-invocation merged settings recreated on each launch.
 Every host Grok run gets this overlay, because it also sets Grok's
-[steering mode](#steering-a-running-invocation).
+[steering mode](#steering-a-running-invocation). The home's other files are
+linked too. Grok replaces a linked file instead of writing through the link, so
+its own changes to those files last only for that run.
 
 `continue` uses the conversation's existing agent, model, reasoning effort,
 effective `max_depth` cap, session-scoped MCP servers, session-scoped skills,
@@ -883,18 +885,22 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
   Antigravity and Grok have up to 30 seconds to acknowledge the prompt.
 - `continuation` returns a new invocation ID. Dispatch cancels the old invocation,
   waits up to 30 seconds for confirmed termination, then continues with the same
-  settings. Unfinished work stops and existing edits remain.
+  settings in the old invocation's directory. Unfinished work stops and existing
+  edits remain.
 
 | Provider | How steering works |
 | --- | --- |
-| Claude | Native until only background tasks remain. Steering then stops those tasks and continues. A natively steered run completes when Claude exits. |
+| Claude | Native until only background tasks remain. Steering then stops those tasks and continues. A prompt that just misses the turn runs as another turn, whose answer replaces the first. |
 | Antigravity | Native. The newest prompt owns the answer. |
 | Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
 | Codex, Muse | Continuation. Isolated Codex cannot resume. |
 
-A rejected or unwritten prompt also uses a continuation. Dispatch stops a run
-only after confirming its original prompt and resumable session. It continues
-only the invocation it stopped. If another caller continued first, steering fails.
+A prompt that the provider refuses as invalid, or that was never written, also
+uses a continuation. After any other provider error, delivery is uncertain and the
+run is left alone. Dispatch stops a run only after confirming its original prompt
+and resumable session, and that the continuation passes its launch checks. It
+continues only the invocation it stopped. If another caller continued first,
+steering fails.
 
 | CLI exit | Meaning and recovery |
 | --- | --- |

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -512,12 +513,14 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 		outcomes                               []steerOutcome
 	}{
 		{"antigravity supersedes the original", AgentAntigravity, "draft", "end_turn", "final", false, 20, accepted},
+		{"antigravity rejects after the turn ends", AgentAntigravity, "draft", "late reject", "draft", false, 10, []steerOutcome{steerFinishing}},
 		{"grok queues during a tool", AgentGrok, "draft", "cancelled", combined, true, 20, accepted},
 		{"grok absorbs before any text", AgentGrok, "", "cancelled", "final", false, 20, accepted},
 		{"grok turn ends before the prompt", AgentGrok, "draft", "end_turn", "final", false, 20, accepted},
 		{"antigravity rejects the second correction", AgentAntigravity, "draft", "end_turn", "final", false, 20, mixed},
 		{"grok rejects the second correction", AgentGrok, "draft", "cancelled", combined, true, 20, mixed},
 		{"rejected prompt", AgentAntigravity, "draft", "reject", combined, false, 10, []steerOutcome{steerUnavailable}},
+		{"prompt fails", AgentAntigravity, "draft", "error", combined, false, 10, []steerOutcome{steerUnknown}},
 		{"responses to no prompt", AgentGrok, "draft", "unmatched", combined, false, 10, nil},
 		{"turn fails before acceptance", AgentGrok, "draft", "fail", "", false, 0, []steerOutcome{steerUnknown}},
 	} {
@@ -530,8 +533,8 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 			end := func(id json.RawMessage, reason string) {
 				server.respond(id, map[string]any{"stopReason": reason, "usage": map[string]any{"outputTokens": 10}})
 			}
-			reject := func(id json.RawMessage) {
-				server.send(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "busy"}})
+			reject := func(id json.RawMessage, code int) {
+				server.send(map[string]any{"id": id, "error": map[string]any{"code": code, "message": "busy"}})
 			}
 			server.prompt = func(original json.RawMessage) {
 				server.chunk(tc.draft)
@@ -561,21 +564,31 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 				case "end_turn":
 					end(original, "end_turn")
 					owner = corrections[0].ID
+					if tc.agent == AgentAntigravity {
+						<-replied[0] // Must acknowledge while the tool is silent.
+					}
+				case "late reject":
+					server.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"})
+					end(original, "end_turn")
+					reject(corrections[0].ID, acpRPCInvalidParams)
+					return
 				case "cancelled":
 					end(corrections[0].ID, "cancelled")
 				case "reject":
-					reject(corrections[0].ID)
+					reject(corrections[0].ID, acpRPCInvalidParams)
+				case "error":
+					reject(corrections[0].ID, -32603)
 				case "fail":
-					reject(original)
+					reject(original, -32603)
 					return
 				case "unmatched":
 					for _, id := range []string{"0", "null", "99"} {
 						end(json.RawMessage(id), "end_turn")
-						reject(json.RawMessage(id))
+						reject(json.RawMessage(id), -32603)
 					}
 				}
 				if len(corrections) == 2 {
-					reject(corrections[1].ID)
+					reject(corrections[1].ID, acpRPCInvalidParams)
 				}
 				server.chunk("fin")
 				server.chunk("al")
@@ -604,6 +617,20 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 			require.Equal(t, &tc.tokens, usage.OutputTokens)
 		})
 	}
+}
+
+type partialWriter struct{ closed bool }
+
+func (w *partialWriter) Write([]byte) (int, error) { return 1, syscall.EPIPE }
+func (w *partialWriter) Close() error              { w.closed = true; return nil }
+
+// Anything written after part of a message would join its broken line.
+func TestACPPartialWriteEndsInput(t *testing.T) {
+	t.Parallel()
+	var stdin partialWriter
+	_, err := (&acpClient{stdin: &stdin}).writeMessage("prompt")
+	require.ErrorIs(t, err, syscall.EPIPE)
+	require.True(t, stdin.closed)
 }
 
 func TestACPPermissionHardeningAndToolCallMetadataMerge(t *testing.T) {
