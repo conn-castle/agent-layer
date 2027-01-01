@@ -29,6 +29,9 @@ import (
 const (
 	dispatchStateDir = "dispatch"
 	dispatchRunFile  = "dispatch.json"
+	// sessionMCPPendingInfix joins a conversation name and the private
+	// definition ID it is publishing: "<name>.mcp-pending.<id>".
+	sessionMCPPendingInfix = ".mcp-pending."
 )
 
 const (
@@ -572,7 +575,7 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 		return err
 	}
 	allocated := false
-	var marker string
+	var pending string
 	if len(session.SessionMCPServers) > 0 {
 		if !reserved && session.SessionMCPID == "" {
 			var existing Session
@@ -586,14 +589,16 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 				return wrapExitError(ExitTargetFailure, "allocate session MCP identifier", err)
 			}
 			allocated = true
+			// Until the mapping names the new definition, this marker lets
+			// retention reclaim it if the publish is interrupted.
+			pending = filepath.Join(dispatchStatePath(root), session.Name+sessionMCPPendingInfix+session.SessionMCPID)
+			if err := os.WriteFile(pending, nil, 0o600); err != nil {
+				return wrapExitError(ExitConfig, "record pending session MCP definition", err)
+			}
 		}
 		spec, pathErr := sessionmcp.DefinitionPath(root, session.SessionMCPID)
 		if pathErr != nil {
 			return pathErr
-		}
-		marker, err = markPendingDefinition(root, session.Name, session.SessionMCPID)
-		if err != nil {
-			return err
 		}
 		session.SessionMCPDigest, err = sessionmcp.WriteDefinition(spec, session.SessionMCPServers, writeSpec)
 	}
@@ -610,8 +615,8 @@ func publishSessionLocked(root string, session *Session, reserved bool, writeSpe
 			return retainedSessionMCPError{withSecondaryFailure(err, "unpublished session MCP definition was not removed", cleanup)}
 		}
 	}
-	if err == nil && marker != "" {
-		warnSessionCleanup(os.Remove(marker))
+	if allocated {
+		warnSessionCleanup(os.Remove(pending))
 	}
 	return err
 }
@@ -855,9 +860,11 @@ func pruneExpiredSessions(root string, now time.Time, retention time.Duration, p
 		return wrapExitError(ExitConfig, "list dispatch sessions for retention", err)
 	}
 	cutoff := now.UTC().Add(-retention)
-	warnSessionCleanup(prunePendingDefinitions(root, cutoff))
 	var errs []error
 	for _, entry := range entries {
+		if name, id, pending := strings.Cut(entry.Name(), sessionMCPPendingInfix); pending {
+			warnSessionCleanup(pruneUnpublishedSessionMCP(root, name, id))
+		}
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
@@ -976,6 +983,25 @@ func pruneLegacyFanoutState(root string) error {
 		return wrapExitError(ExitConfig, "remove retired fanout state", err)
 	}
 	return nil
+}
+
+// pruneUnpublishedSessionMCP reclaims a definition whose publish ended before
+// its mapping named it. A locked conversation may still be publishing, so it
+// is left for the next retention pass.
+func pruneUnpublishedSessionMCP(root, name, id string) error {
+	_, err := tryWithSessionLock(root, name, func() error {
+		session, err := loadSession(root, name)
+		if err != nil && !errors.Is(err, errDispatchSessionNotFound) {
+			return err
+		}
+		if session.SessionMCPID != id {
+			if err := sessionmcp.RemoveDefinition(root, id); err != nil {
+				return err
+			}
+		}
+		return os.Remove(filepath.Join(dispatchStatePath(root), name+sessionMCPPendingInfix+id))
+	})
+	return err
 }
 
 func pruneExpiredSession(root string, name string, cutoff time.Time) error {
