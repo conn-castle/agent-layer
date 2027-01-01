@@ -144,35 +144,29 @@ order = 10
 	}
 }
 
-func TestStudyMCPContractRejectsLiteralCookieAndCredentialValues(t *testing.T) {
-	for _, server := range []struct {
-		name   string
-		server map[string]string
-	}{
-		{"cookie header", map[string]string{"Cookie": "session=literal"}},
-		{"credential header", map[string]string{"X-Credential": "literal"}},
-		{"cookie environment", map[string]string{"MCP_COOKIE": "literal"}},
-		{"credential environment", map[string]string{"SERVICE_CREDENTIAL": "literal"}},
+func TestStudyTreatmentBundleRejectsLiteralMCPCredentials(t *testing.T) {
+	const stdio = "transport = 'stdio'\ncommand = 'mcp-tool'\n"
+	const http = "transport = 'http'\nurl = 'https://example.com/mcp'\n"
+	for name, server := range map[string]string{
+		"cookie header":           http + "headers.Cookie = 'session=literal'",
+		"credential header":       http + "headers.X-Credential = 'literal'",
+		"cookie environment":      stdio + "env.MCP_COOKIE = 'literal'",
+		"credential environment":  stdio + "env.SERVICE_CREDENTIAL = 'literal'",
+		"unused stdio header":     stdio + "headers.Authorization = 'Bearer literal'",
+		"unused http environment": http + "env.API_TOKEN = 'literal'",
+		"unused http arguments":   http + "args = ['--api-key', 'literal']",
 	} {
-		t.Run(server.name, func(t *testing.T) {
-			for key, value := range server.server {
-				candidate := config.MCPServer{Headers: map[string]string{}, Env: map[string]string{}}
-				if strings.Contains(server.name, "header") {
-					candidate.Headers[key] = value
-				} else {
-					candidate.Env[key] = value
-				}
-				if err := rejectLiteralMCPSecrets(candidate); err == nil {
-					t.Fatalf("literal %s was accepted", server.name)
-				}
-			}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "config.toml")
+			body := studyTreatmentConfig + "\n[[mcp.servers]]\nid = 'service'\nenabled = true\n" + server
+			mustWriteFile(t, path, []byte(body), 0o600)
+			_, err := buildStudyTreatmentBundle(root, preparedStudyExperiment{
+				studyExperiment: studyExperiment{Config: "config.toml"},
+				inputs:          studyExperimentInputs{Config: path},
+			})
+			require.ErrorContains(t, err, "literal credential-bearing")
 		})
-	}
-	if err := rejectLiteralMCPSecrets(config.MCPServer{
-		Headers: map[string]string{"Cookie": "${AL_COOKIE}"},
-		Env:     map[string]string{"SERVICE_CREDENTIAL": "${AL_CREDENTIAL}"}, // #nosec G101 -- placeholder reference in a contract test.
-	}); err != nil {
-		t.Fatalf("placeholder credentials rejected: %v", err)
 	}
 }
 
@@ -841,6 +835,7 @@ id = "stdio-service"
 enabled = true
 transport = "stdio"
 command = "mcp-tool"
+headers.Cookie = "${AL_COOKIE}"
 env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 `
 	require.NoError(t, os.WriteFile(configPath, []byte(configText), 0o600)) // #nosec G703 -- configPath is the test-owned fixture path.
@@ -857,6 +852,7 @@ env = { TOKEN = "${AL_STDIO_TOKEN}", CUSTOM = "${CUSTOM_HOST_TOKEN}" }
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(bundle.Root) })
 
+	require.Equal(t, []string{"AL_STDIO_TOKEN", "CUSTOM_HOST_TOKEN"}, bundle.CredentialNames)
 	codexConfig, err := os.ReadFile(filepath.Join(bundle.Root, ".codex", "config.toml")) // #nosec G304 -- test-owned bundle projection.
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(string(codexConfig), `"benchmark-placeholder"`))

@@ -38,11 +38,7 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	if err != nil {
 		return studyMCPPreflight{}, nil, err
 	}
-	// A study uploads the complete effective Agent Layer configuration, not a
-	// reduced MCP-only view. Validate provider-native passthrough values before
-	// staging so a literal API key cannot reach the task image through an
-	// agent_specific table that normal sync will project later.
-	if err := rejectLiteralStudyConfigSecrets(cfg); err != nil {
+	if err := rejectLiteralStudyConfigSecrets(configBytes, source); err != nil {
 		return studyMCPPreflight{}, nil, err
 	}
 	credentials := map[string]bool{}
@@ -50,9 +46,6 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	for _, server := range cfg.MCP.Servers {
 		if server.Enabled == nil || !*server.Enabled {
 			continue
-		}
-		if err := rejectLiteralMCPSecrets(server); err != nil {
-			return studyMCPPreflight{}, nil, fmt.Errorf("mcp server %q: %w", server.ID, err)
 		}
 		values := append([]string{server.URL, server.Command}, server.Args...)
 		values = append(values, mapValues(server.Headers)...)
@@ -88,16 +81,22 @@ func studyMCPContract(configBytes []byte, source string) (studyMCPPreflight, []s
 	return contract, slices.Sorted(maps.Keys(credentials)), nil
 }
 
-// rejectLiteralStudyConfigSecrets walks the parsed effective configuration so
-// it includes arbitrary provider-native maps under agents.*.agent_specific.
-// It intentionally ties rejection to credential-bearing field names and URL
-// query values: normal provider settings remain valid, while a value such as
-// api_key = "literal" cannot be copied into a reproducible study bundle.
-func rejectLiteralStudyConfigSecrets(cfg *config.Config) error {
-	if cfg == nil {
-		return fmt.Errorf("effective config is missing")
+// A study stages the source TOML, including disabled servers and unused
+// transport fields that ParseConfig clears. Scan it before normalization.
+func rejectLiteralStudyConfigSecrets(configBytes []byte, source string) error {
+	cfg, err := config.ParseConfigLenient(configBytes, source)
+	if err != nil {
+		return err
 	}
-	return walkStudyConfigValue(reflect.ValueOf(*cfg), "", false)
+	if err := walkStudyConfigValue(reflect.ValueOf(*cfg), "", false); err != nil {
+		return err
+	}
+	for _, server := range cfg.MCP.Servers {
+		if err := rejectLiteralMCPSecrets(server); err != nil {
+			return fmt.Errorf("mcp server %q: %w", server.ID, err)
+		}
+	}
+	return nil
 }
 
 // walkStudyConfigValue retains credential context while descending raw
