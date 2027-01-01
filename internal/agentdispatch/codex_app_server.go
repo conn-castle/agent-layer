@@ -22,6 +22,7 @@ const (
 	codexTurnStarted         = "turn/started"
 	codexTurnCompleted       = "turn/completed"
 	codexRPCRejected         = -32000
+	codexItemKey             = "item"
 
 	codexApprovalPolicyParameter = "approvalPolicy"
 	codexApprovalNever           = "never"
@@ -63,7 +64,7 @@ func runCodexDispatch(
 	defer client.tools.Close()
 	stopReader := make(chan struct{})
 	readerDone := make(chan struct{})
-	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
+	go readACPFrames(stdout, rawWriter, reduceOversizedCodexItem, frames, stopReader, readerDone)
 	defer func() {
 		_ = stdin.Close()
 		close(stopReader)
@@ -75,6 +76,32 @@ func runCodexDispatch(
 		return err
 	}
 	return drainACPFrames(stdin, frames, readerDone, codexProtocol)
+}
+
+// reduceOversizedCodexItem streams an item notification that is too long to
+// buffer, such as one with a large tool result, and keeps only the fields that
+// handleNotification reads. Other messages have no part that is safe to drop.
+func reduceOversizedCodexItem(line io.Reader) (acpJSONRPCMessage, error) {
+	parser := newSelectiveJSONReader()
+	parser.reset(line)
+	record, err := parser.next()
+	if err == nil {
+		if _, err = parser.next(); err == nil {
+			err = errors.New("line contains multiple values")
+		} else if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return acpJSONRPCMessage{}, fmt.Errorf("decode oversized %s message: %w", codexProtocol, err)
+	}
+	method, _ := record.Fields[jsonMethodKey].(string)
+	params, _ := mapValue(record.Fields, jsonParamsKey)
+	if _, item := mapValue(params, codexItemKey); !item || method == "" || record.Fields["id"] != nil {
+		return acpJSONRPCMessage{}, fmt.Errorf("%s message %q exceeded %d byte limit", codexProtocol, method, acpMaxFrameBytes)
+	}
+	raw, err := json.Marshal(params)
+	return acpJSONRPCMessage{Method: method, Params: raw}, err
 }
 
 func (c *codexClient) serve(command providerCommand, prompt []byte, pipesForceClosed *atomic.Bool) error {
@@ -368,19 +395,27 @@ func (c *codexClient) answerSteer(msg acpJSONRPCMessage) {
 		return
 	}
 	delete(c.steers, id)
+	// Never log the provider's own text here because it can contain secrets.
+	reply := steerReply{Outcome: steerUnknown}
 	if msg.Error == nil {
-		answer <- steerReply{Outcome: steerDelivered}
-		return
+		var accepted struct {
+			TurnID string `json:"turnId"`
+		}
+		if json.Unmarshal(msg.Result, &accepted) == nil && accepted.TurnID == c.turnID {
+			answer <- steerReply{Outcome: steerDelivered}
+			return
+		}
+		reply.Error = "codex answered a steering prompt without confirming the active turn"
+	} else {
+		reply.Error = fmt.Sprintf("codex answered a steering prompt with RPC error %d", msg.Error.Code)
+		switch msg.Error.Code {
+		case acpRPCInvalidRequest: // Codex has no active turn with the expected ID.
+			reply.Outcome = steerFinishing
+		case acpRPCInvalidParams, acpRPCMethodNotFound:
+			reply.Outcome = steerUnavailable
+		}
 	}
-	// Never log the provider's message here because it can contain secrets.
-	reply := steerReply{Outcome: steerUnknown, Error: fmt.Sprintf("codex answered a steering prompt with RPC error %d", msg.Error.Code)}
 	appendWorkerLog(c.runDir, "dispatch: "+reply.Error)
-	switch msg.Error.Code {
-	case acpRPCInvalidRequest: // Codex has no active turn with the expected ID.
-		reply.Outcome = steerFinishing
-	case acpRPCInvalidParams, acpRPCMethodNotFound:
-		reply.Outcome = steerUnavailable
-	}
 	answer <- reply
 }
 

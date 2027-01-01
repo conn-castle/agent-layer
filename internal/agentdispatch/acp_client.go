@@ -220,7 +220,7 @@ func runACPDispatch(
 		capture = &acpForkCapture{Writer: rawWriter}
 		rawWriter = capture
 	}
-	go readACPFrames(stdout, rawWriter, frames, stopReader, readerDone)
+	go readACPFrames(stdout, rawWriter, nil, frames, stopReader, readerDone)
 
 	client := &acpClient{
 		stdin:         stdin,
@@ -342,7 +342,9 @@ func drainACPFrames(stdin io.Closer, frames <-chan acpIncomingFrame, readerDone 
 	}
 }
 
-func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncomingFrame, stop <-chan struct{}, done chan<- struct{}) {
+// readACPFrames decodes one message per line. reduceOversized, when set, streams
+// a line too long to buffer instead of failing on it.
+func readACPFrames(stdout io.Reader, rawWriter io.Writer, reduceOversized func(io.Reader) (acpJSONRPCMessage, error), out chan<- acpIncomingFrame, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	defer close(out)
 	send := func(frame acpIncomingFrame) bool {
@@ -358,11 +360,24 @@ func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncoming
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
-			if lineBuf.Len()+len(chunk) > acpMaxFrameBytes {
+			oversized := lineBuf.Len()+len(chunk) > acpMaxFrameBytes
+			if oversized && reduceOversized == nil {
 				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
 				return
 			}
 			lineBuf.Write(chunk)
+			if !oversized {
+				continue
+			}
+			rest := &structuredJSONLineReader{source: reader}
+			msg, reduceErr := reduceOversized(io.MultiReader(&lineBuf, rest))
+			if rest.sourceErr != nil {
+				reduceErr = rest.sourceErr
+			}
+			if !send(acpIncomingFrame{msg: msg, err: reduceErr}) || reduceErr != nil || rest.sourceEOF {
+				return
+			}
+			lineBuf = bytes.Buffer{} // Release the large buffer.
 			continue
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -382,7 +397,9 @@ func readACPFrames(stdout io.Reader, rawWriter io.Writer, out chan<- acpIncoming
 					lineBuf.Truncate(lineBuf.Len() - 1)
 				}
 			}
-			if lineBuf.Len()+len(payload) > acpMaxFrameBytes {
+			// A last chunk just over the limit is already in memory, so only a
+			// reader that cannot reduce oversized lines rejects it.
+			if reduceOversized == nil && lineBuf.Len()+len(payload) > acpMaxFrameBytes {
 				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
 				return
 			}

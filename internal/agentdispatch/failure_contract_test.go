@@ -122,6 +122,10 @@ func TestRunnerTreatsCodexErrorEventsAsDiagnostics(t *testing.T) {
 retry() { note error "\"error\":{\"message\":\"$1\"}"; }
 retry 'Reconnecting... 2/5 (request timed out)'
 `
+	// Codex sends the large payload before the thread and turn IDs.
+	const oversized = `big() { printf '{"method":"%s",%s"params":{"item":{"type":"commandExecution","aggregatedOutput":"' "$1" "${3:-}"
+head -c 17000000 /dev/zero | tr '\0' x; printf '"},"threadId":"%s","turnId":"%s"}}\n' "$thread" "$2"; }
+`
 	for _, tc := range []struct {
 		name, script, wantErr, wantKind string
 	}{
@@ -132,6 +136,9 @@ IFS= read -r line; case "$line" in *'"code":-32000'*'"id":7'*) ;; *) exit 1 ;; e
 echo '{"id":8,"method":"mcpServer/elicitation/request","params":{}}'
 IFS= read -r line; case "$line" in *'"id":8'*'"action":"cancel"'*) ;; *) exit 1 ;; esac
 answer final; finish`, "", ""},
+		{"oversized item", prefix + oversized + `big item/completed turn-1; answer final; finish`, "", ""},
+		{"oversized item of another turn", prefix + oversized + `big item/completed turn-2`, `codex dispatch did not complete: codex received item/completed for thread "` + runtimeSessionID + `" turn "turn-2" outside the authorized turn`, ""},
+		{"oversized request", prefix + oversized + `big item/tool/call turn-1 '"id":7,'`, `codex dispatch did not complete: codex app-server message "item/tool/call" exceeded 16777216 byte limit`, ""},
 		{"aborted turn without reason", prefix + `note turn/completed '"turn":{"id":"turn-1","status":"interrupted"}'`, `codex dispatch did not complete: Codex turn ended with status "interrupted"`, ""},
 		{"latest diagnostic survives empty progress", prefix + `retry 'Reconnecting... 3/5 (connection reset)'; note error '"error":{}'; note item/started '"item":{}'; exit 1`, "codex exited with code 1; `al dispatch` exiting 70; last provider error: Reconnecting... 3/5 (connection reset)", ""},
 		{"turn failure", prefix + `fail '{"message":"quota exhausted"}'`, "codex dispatch did not complete: quota exhausted", ""},

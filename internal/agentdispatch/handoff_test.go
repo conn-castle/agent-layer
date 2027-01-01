@@ -866,6 +866,8 @@ func TestCodexSteerOutcomes(t *testing.T) {
 		want           steerOutcome
 	}{
 		{"accepted", `reply '"result":{"turnId":"turn-1"}'`, steerDelivered},
+		{"another turn", `reply '"result":{"turnId":"turn-2"}'`, steerUnknown},
+		{"no turn", `reply '"result":null'`, steerUnknown},
 		{"invalid prompt", refuse("-32602"), steerUnavailable},
 		{"no active turn", refuse("-32600"), steerFinishing},
 		{"internal error", refuse("-32603"), steerUnknown},
