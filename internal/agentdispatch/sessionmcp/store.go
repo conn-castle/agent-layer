@@ -297,11 +297,9 @@ func RemoveDefinition(root string, sessionMCPID string) error {
 	return nil
 }
 
-// PruneDefinitions reconciles private ownership records with the mappings
-// under their conversation locks. Only pre-existing definitions without an
-// ownership record rely on the expired mapping alone. On return, expired
-// contains only IDs that still need their mapping for a later retry.
-func PruneDefinitions(root string, expired map[string]bool, unreferenced func(name, id string) (bool, error)) error {
+// PruneDefinitions checks each private ownership record against its conversation
+// under lock. A copied mapping cannot prove ownership of a legacy definition.
+func PruneDefinitions(root string, unreferenced func(name, id string) (bool, error)) error {
 	base, err := durableStoreDir(root)
 	if err != nil {
 		return err
@@ -316,18 +314,13 @@ func PruneDefinitions(root string, expired map[string]bool, unreferenced func(na
 	}
 	var errs []error
 	remove := make(map[string]string)
-	for id := range expired {
-		remove[id] = ""
-	}
 	for _, entry := range entries {
-		repo, rest, ok := strings.Cut(entry.Name(), ".")
-		name, id, _ := strings.Cut(rest, ".")
-		if !ok || dispatchcontract.ValidateUUID(id) != nil {
+		rest, ok := strings.CutPrefix(entry.Name(), key+".")
+		if !ok || !entry.Type().IsRegular() {
 			continue
 		}
-		delete(remove, id)
-		delete(expired, id) // The private record itself keeps this ID retryable.
-		if repo != key || !entry.Type().IsRegular() {
+		name, id, ok := strings.Cut(rest, ".")
+		if !ok || dispatchcontract.ValidateUUID(id) != nil {
 			continue
 		}
 		unused, err := unreferenced(name, id)
@@ -338,14 +331,14 @@ func PruneDefinitions(root string, expired map[string]bool, unreferenced func(na
 		}
 	}
 	if len(remove) != 0 {
-		errs = append(errs, removeDefinitions(root, remove, expired))
+		errs = append(errs, removeDefinitions(root, remove))
 	}
 	return errors.Join(errs...)
 }
 
 // The selected UUIDs are never reused. List temp files once, after ruling
 // out in-flight publishes, and sync removals before dropping ownership.
-func removeDefinitions(root string, remove map[string]string, expired map[string]bool) error {
+func removeDefinitions(root string, remove map[string]string) error {
 	dir, err := definitionsDir(root)
 	if err != nil {
 		return err
@@ -368,11 +361,7 @@ func removeDefinitions(root string, remove map[string]string, expired map[string
 	if err := fsutil.SyncDir(dir); err != nil {
 		return errors.Join(err, errors.Join(errs...))
 	}
-	for id, owner := range remove {
-		delete(expired, id)
-		if owner == "" {
-			continue
-		}
+	for _, owner := range remove {
 		if err := os.Remove(owner); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}

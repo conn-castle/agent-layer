@@ -973,16 +973,14 @@ func pruneLegacyFanoutState(root string) error {
 	return nil
 }
 
-// Retired mappings are retry records, never live handles. A fresh listing
-// includes sessions retired in this pass as well as interrupted cleanups.
+// Retired mappings track isolated homes that still need cleanup. Private
+// MCP definitions have their own retry records outside the workspace.
 func cleanupExpiredSessions(root string) error {
 	dir := dispatchStatePath(root)
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	retired := make(map[string]string)
-	expired := make(map[string]bool)
 	synced := false
 	var errs []error
 	for _, entry := range entries {
@@ -990,7 +988,7 @@ func cleanupExpiredSessions(root string) error {
 		if !ok || dispatchcontract.ValidateUUID(id) != nil || !entry.Type().IsRegular() {
 			continue
 		}
-		// The rename must survive a crash before either resource is removed.
+		// The rename must survive a crash before removing the isolated home.
 		if !synced {
 			if err := fsutil.SyncDir(dir); err != nil {
 				return err
@@ -1005,16 +1003,15 @@ func cleanupExpiredSessions(root string) error {
 			}
 			continue
 		}
-		if dispatchcontract.ValidateUUID(s.SessionMCPID) == nil {
-			expired[s.SessionMCPID] = true
-		}
 		if err := removeIsolatedSessionDir(root, s.IsolatedHomeID); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		retired[path] = s.SessionMCPID
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
-	err = sessionmcp.PruneDefinitions(root, expired, func(name, id string) (bool, error) {
+	err = sessionmcp.PruneDefinitions(root, func(name, id string) (bool, error) {
 		unused := false
 		_, err := tryWithSessionLock(root, name, func() error {
 			session, err := loadSession(root, name)
@@ -1030,16 +1027,7 @@ func cleanupExpiredSessions(root string) error {
 		})
 		return unused, err
 	})
-	errs = append(errs, err)
-	for path, id := range retired {
-		if expired[id] {
-			continue // Legacy definition still needs this retry record.
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return errors.Join(err, errors.Join(errs...))
 }
 
 func pruneExpiredSession(root string, name string, cutoff time.Time) error {
@@ -1085,9 +1073,8 @@ func pruneExpiredSession(root string, name string, cutoff time.Time) error {
 		if err != nil {
 			return err
 		}
-		// Retire the handle atomically before touching either private resource.
-		// A unique name allows immediate reuse even if cleanup keeps failing.
-		if session.IsolatedHomeID != "" || dispatchcontract.ValidateUUID(session.SessionMCPID) == nil {
+		// Keep the isolated home ID for retries without reserving the handle.
+		if session.IsolatedHomeID != "" {
 			id, err := dispatchcontract.NewUUID()
 			if err != nil {
 				return err

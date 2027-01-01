@@ -451,19 +451,20 @@ func TestSessionMCPRetentionAfterInterruptedPublish(t *testing.T) {
 	require.Equal(t, "sessions", entries[0].Name())
 }
 
-func TestSessionMCPRetentionBeforeOwnershipRecords(t *testing.T) {
+func TestSessionMCPRetentionPreservesCopiedLegacyDefinition(t *testing.T) {
 	testutil.IsolateUserCacheDir(t)
-	root := t.TempDir()
-	path, err := sessionmcp.DefinitionPath(root, runtimeSessionID)
+	owner, root := t.TempDir(), t.TempDir()
+	path, err := sessionmcp.DefinitionPath(owner, runtimeSessionID)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, nil, 0o600))
-	for _, s := range []Session{
-		{Name: "legacy", SessionMCPID: runtimeSessionID, Sandbox: SandboxIsolated, IsolatedHomeID: runtimeSessionID},
-		{Name: "malformed", SessionMCPID: "bad-id"},
-	} {
-		s.Agent, s.CreatedAt = AgentCodex, time.Now()
-		require.NoError(t, persistSession(root, s))
+	digest, err := sessionmcp.WriteDefinition(path, []SessionMCPServer{{Name: "wf", Command: "/bin/wf"}}, nil)
+	require.NoError(t, err)
+	legacy := Session{
+		Name: "legacy", Agent: AgentCodex, CreatedAt: time.Now(), Sandbox: SandboxIsolated,
+		IsolatedHomeID: runtimeSessionID, SessionMCPID: runtimeSessionID, SessionMCPDigest: digest,
 	}
+	require.NoError(t, persistSession(owner, legacy))
+	require.NoError(t, persistSession(root, mustLoadSession(t, owner, legacy.Name)))
+	require.NoError(t, persistSession(root, Session{Name: "malformed", Agent: AgentCodex, CreatedAt: time.Now(), SessionMCPID: "bad-id"}))
 	// A blocked isolated home must not leave a resumable, partly cleaned session.
 	home, err := isolatedSessionDirPath(root, runtimeSessionID)
 	require.NoError(t, err)
@@ -473,11 +474,14 @@ func TestSessionMCPRetentionBeforeOwnershipRecords(t *testing.T) {
 	sessions, err := listSessions(root)
 	require.NoError(t, err)
 	require.Empty(t, sessions)
-	require.NoFileExists(t, path)
 	require.NoError(t, os.Remove(filepath.Dir(home)))
 	require.NoError(t, os.MkdirAll(home, 0o700))
 	prune()
 	require.NoDirExists(t, home)
+	// Expiring the copy must leave the original conversation usable.
+	current := mustLoadSession(t, owner, legacy.Name)
+	require.NoError(t, hydrateSessionMCPServers(owner, &current))
+	require.Len(t, current.SessionMCPServers, 1)
 }
 
 func TestFailedStartRollsBackPrivateSessionMCP(t *testing.T) {
