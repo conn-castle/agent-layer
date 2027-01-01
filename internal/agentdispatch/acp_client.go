@@ -650,6 +650,9 @@ func (c *acpClient) answerPrompt(id int64) bool {
 	c.steering.mu.Lock()
 	defer c.steering.mu.Unlock()
 	i := slices.IndexFunc(c.prompts, func(sent *acpPrompt) bool { return sent.id == id })
+	if i < 0 {
+		return false
+	}
 	c.prompts[i].report(steerReply{Outcome: steerDelivered})
 	newest := i == len(c.prompts)-1
 	if !newest && c.provider == AgentAntigravity {
@@ -702,8 +705,9 @@ func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool,
 		}
 		return false, nil, nil
 	}
-	// Response matching our pending client request.
-	if matchRPCID(msg.ID, pendingID) {
+	// Response matching our pending client request. IDs start at 1, so 0 means
+	// that nothing is pending.
+	if pendingID != 0 && matchRPCID(msg.ID, pendingID) {
 		if msg.Error != nil {
 			return true, nil, msg.Error
 		}

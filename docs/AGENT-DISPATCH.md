@@ -933,6 +933,7 @@ could not start, the command fails and says so. Nothing new was launched; once
 | --- | --- |
 | 64 | Invalid selector or prompt source |
 | 69 | The run cannot be steered now, or the delivery could not be confirmed. In the second case the prompt may have been delivered, so inspect the run before retrying |
+| 65 | The worker's runtime directory is not private to the current user, so the prompt was not sent and the run is unchanged |
 | 75 | The caller is at its dispatch depth cap |
 | 70 | The run was stopped, but its termination was not confirmed |
 
@@ -941,6 +942,8 @@ MCP returns the same code in `structuredContent.exit_code`.
 
 The worker accepts steering on a Unix socket that only its user can open, in the
 run's private runtime directory. The socket is removed when the worker exits.
+Before sending the prompt, steering checks that the current user owns that
+directory and the runtime directories above it, each with mode `0700`.
 No prompt is written after a cancellation is recorded, so `cancel` waits up to 30
 seconds for a prompt that is still being written.
 

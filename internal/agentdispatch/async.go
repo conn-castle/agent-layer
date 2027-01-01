@@ -807,7 +807,8 @@ func RunWorker(root string, runID string, gate io.Reader, alVersion string) erro
 	}
 	run := &dispatchRun{Record: record, Dir: filepathForRun(root, runID)}
 	if stop, err := run.listenForSteering(root); err != nil {
-		// Steering then falls back to a continuation.
+		// Steering then falls back to a continuation, or fails if the runtime
+		// directory is not private.
 		appendWorkerLog(run.Dir, "dispatch: cannot accept steering prompts: "+err.Error())
 	} else {
 		defer stop()

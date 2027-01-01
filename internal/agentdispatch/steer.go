@@ -220,9 +220,13 @@ func (run *dispatchRun) serveSteering(ctx context.Context, root string, conn net
 }
 
 // requestSteer asks the live worker to deliver prompt. Without a worker to ask,
-// the prompt is unavailable.
+// the prompt is unavailable. The socket is under the shared /tmp, so the prompt
+// is sent only through directories that no other user can replace or enter.
 func requestSteer(ctx context.Context, runDir, prompt string) (steerReply, error) {
-	dir, err := sessionruntime.Root.Dir(runDir)
+	dir, err := sessionruntime.Root.VerifyDir(runDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return steerReply{Outcome: steerUnavailable}, nil
+	}
 	if err != nil {
 		return steerReply{}, err
 	}

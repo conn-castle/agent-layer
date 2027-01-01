@@ -567,6 +567,14 @@ func TestACPSteeringAnswerOwnership(t *testing.T) {
 			final(s)
 			end(s, s.prompts[0], "end_turn")
 		}},
+		{"responses to no prompt", AgentGrok, "draft", "draft\n\nfinal", "", nil, 10, func(s exchange) {
+			for _, id := range []string{"0", "null", "99"} {
+				end(s, json.RawMessage(id), "end_turn")
+				reject(s, json.RawMessage(id))
+			}
+			final(s)
+			end(s, s.prompts[0], "end_turn")
+		}},
 		{"turn fails before accepting the prompt", AgentGrok, "draft", "", "busy", []steerOutcome{steerUnknown}, 0, func(s exchange) { reject(s, s.prompts[0]) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

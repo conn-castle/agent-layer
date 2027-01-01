@@ -669,6 +669,15 @@ func TestSteerRefusals(t *testing.T) {
 				return 1, answer, nil
 			})
 		}},
+		{"runtime directory open to other users", "want 0700", dispatchStateRunning, ExitConfig, nil, func(_ string, run *dispatchRun) {
+			run.steering.open(func(string) (int, <-chan steerReply, error) {
+				t.Error("prompt sent through a directory that is not private")
+				return 1, nil, nil
+			})
+			dir, err := sessionRuntime.Dir(run.Dir)
+			mustNoErr(t, err)
+			mustNoErr(t, os.Chmod(dir, 0o755)) // #nosec G302 -- the unsafe mode under test.
+		}},
 		{"termination not confirmed", "termination is not confirmed", dispatchStateCancelled, ExitTargetFailure, func(r *RunRecord) { r.ProviderLaunchIntent = true }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
