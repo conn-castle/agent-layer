@@ -591,7 +591,7 @@ func buildIsolatedProviderCommand(
 		command.Effort = resolveSetting(effort, agents.Codex.ReasoningEffort, !targetPinned)
 		launch.CodexInstructions = formatIsolatedSkillsInstructions(skills)
 		h.AllowedMCPServers = nil // Dynamic tools run entirely on the host.
-		h.ProviderArgs = []string{"app-server", stdioFlag}
+		h.ProviderArgs = []string{codexAppServerSubcommand, stdioFlag}
 		h.ExtraEnv = []string{"CODEX_HOME=" + isolatedbridge.HomeDir + "/" + isolatedCodexHome}
 		codexConfig := codexIsolatedConfigTOML
 		if useAPIKey {

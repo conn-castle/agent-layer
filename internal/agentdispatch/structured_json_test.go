@@ -1,9 +1,11 @@
 package agentdispatch
 
 import (
-	"io"
+	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // readTestStructuredLines drives the production structured-event reader over a
@@ -11,12 +13,14 @@ import (
 func readTestStructuredLines(t *testing.T, stream string) []providerEvent {
 	t.Helper()
 	var events []providerEvent
-	if err := readStructuredEventsWithLineage(strings.NewReader(stream), io.Discard, AgentClaude, "s", false, func(event providerEvent) error {
+	var raw bytes.Buffer
+	if err := readStructuredEventsWithLineage(strings.NewReader(stream), &raw, AgentClaude, "s", false, func(event providerEvent) error {
 		events = append(events, event)
 		return nil
 	}, nil); err != nil {
 		t.Fatalf("reading structured events failed: %v", err)
 	}
+	require.Equal(t, stream, raw.String())
 	return events
 }
 
@@ -27,7 +31,7 @@ func readTestStructuredLines(t *testing.T, stream string) []providerEvent {
 // delivered. A provider that emits one bad line must not cost the run its
 // remaining output.
 func TestMalformedStructuredEventsAreRejectedAndSkipped(t *testing.T) {
-	deepObject := strings.Repeat(`{"a":`, structuredJSONMaxDepth+2) + "1" + strings.Repeat("}", structuredJSONMaxDepth+2)
+	deepObject := strings.Repeat(`{"message":`, structuredJSONMaxDepth+9) + `"deep"` + strings.Repeat("}", structuredJSONMaxDepth+9)
 	deepArray := `{"a":` + strings.Repeat("[", structuredJSONMaxDepth+2) + strings.Repeat("]", structuredJSONMaxDepth+2) + "}"
 	oversizedMetadata := `{"session_id":"` + strings.Repeat("t", structuredJSONKeyBytes+1) + `"}`
 
@@ -36,6 +40,7 @@ func TestMalformedStructuredEventsAreRejectedAndSkipped(t *testing.T) {
 		record     string
 		wantReason string
 	}{
+		{"unstructured", "not-json", "must be a JSON object"},
 		{"top-level array", `["type"]`, "must be a JSON object"},
 		{"unquoted key", `{type:"turn.failed"}`, "object key must be a string"},
 		{"missing colon", `{"type" "turn.failed"}`, `must be followed by ':'`},
@@ -59,18 +64,12 @@ func TestMalformedStructuredEventsAreRejectedAndSkipped(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			events := readTestStructuredLines(t, test.record+"\n"+`{"type":"result","session_id":"s","is_error":false,"result":"recovered"}`+"\n")
-			if len(events) != 4 {
-				t.Fatalf("events = %#v, want one rejection followed by the recovered session, answer, and completion", events)
-			}
-			if events[0].Kind != eventProgress || events[0].Activity != invalidStructuredEvent {
-				t.Fatalf("rejection event = %#v", events[0])
-			}
-			if !strings.Contains(events[0].Reason, test.wantReason) {
-				t.Fatalf("rejection reason = %q, want it to explain %q", events[0].Reason, test.wantReason)
-			}
-			if events[2].Answer != "recovered" {
-				t.Fatalf("recovered event = %#v, want the following record to still be delivered", events[2])
-			}
+			require.Len(t, events, 4)
+			require.Equal(t, eventProgress, events[0].Kind)
+			require.Equal(t, invalidStructuredEvent, events[0].Activity)
+			require.Contains(t, events[0].Reason, test.wantReason)
+			require.Equal(t, "recovered", events[2].Answer)
+			require.Equal(t, eventComplete, events[3].Kind)
 		})
 	}
 }
@@ -85,30 +84,26 @@ func TestStructuredEventsAcceptFullJSONValueGrammar(t *testing.T) {
 		record string
 		want   string
 	}{
-		{"numeric fields", `{"type":"result","session_id":"s","is_error":false,"cost":-1.5e-3,"tokens":42,"result":"numbers parsed"}`, "numbers parsed"},
-		{"literal fields", `{"type":"result","session_id":"s","is_error":false,"done":true,"cached":false,"parent":null,"result":"literals parsed"}`, "literals parsed"},
-		{"literal multi-byte UTF-8", `{"type":"result","session_id":"s","is_error":false,"result":"café ✓"}`, "café ✓"},
-		{"unicode escapes", `{"type":"result","session_id":"s","is_error":false,"result":"caf\u00e9 \u2713"}`, "café ✓"},
-		{"uppercase unicode escape digits", `{"type":"result","session_id":"s","is_error":false,"result":"caf\u00E9"}`, "café"},
-		{"literal supplementary character", `{"type":"result","session_id":"s","is_error":false,"result":"castle: 🏰"}`, "castle: 🏰"},
-		{"escaped surrogate pair", `{"type":"result","session_id":"s","is_error":false,"result":"castle: \ud83c\udff0"}`, "castle: 🏰"},
-		{"uppercase escaped surrogate pair", `{"type":"result","session_id":"s","is_error":false,"result":"castle: \uD83C\uDFF0"}`, "castle: 🏰"},
-		{"unpaired surrogate escape", `{"type":"result","session_id":"s","is_error":false,"result":"half \ud83c"}`, "half \ufffd"},
-		{"escaped solidus", `{"type":"result","session_id":"s","is_error":false,"result":"a\/b"}`, "a/b"},
-		{"control escapes", `{"type":"result","session_id":"s","is_error":false,"result":"line\nbreak\ttab\\slash\"quote\""}`, "line\nbreak\ttab\\slash\"quote\""},
-		{"insignificant whitespace", "{ \"type\" : \"result\" ,\t\"session_id\":\"s\",\"is_error\":false,\"result\" :\r \"whitespace parsed\" }", "whitespace parsed"},
-		{"oversized hook fields", `{"type":"result","session_id":"s","is_error":false,"hook_event":"` + strings.Repeat("h", structuredJSONKeyBytes+1) + `","hook_event_name":"` + strings.Repeat("n", structuredJSONKeyBytes+1) + `","num_turns":"` + strings.Repeat("1", structuredJSONKeyBytes+1) + `","result":"ignored cleanly"}`, "ignored cleanly"},
+		{"numeric fields", `{"cost":-1.5e-3,"tokens":42,"result":"numbers parsed"}`, "numbers parsed"},
+		{"literal fields", `{"done":true,"cached":false,"parent":null,"result":"literals parsed"}`, "literals parsed"},
+		{"literal multi-byte UTF-8", `{"result":"café ✓"}`, "café ✓"},
+		{"unicode escapes", `{"result":"caf\u00e9 \u2713"}`, "café ✓"},
+		{"uppercase unicode escape digits", `{"result":"caf\u00E9"}`, "café"},
+		{"literal supplementary character", `{"result":"castle: 🏰"}`, "castle: 🏰"},
+		{"escaped surrogate pair", `{"result":"castle: \ud83c\udff0"}`, "castle: 🏰"},
+		{"uppercase escaped surrogate pair", `{"result":"castle: \uD83C\uDFF0"}`, "castle: 🏰"},
+		{"unpaired surrogate escape", `{"result":"half \ud83c"}`, "half \ufffd"},
+		{"escaped solidus", `{"result":"a\/b"}`, "a/b"},
+		{"control escapes", `{"result":"line\nbreak\ttab\\slash\"quote\""}`, "line\nbreak\ttab\\slash\"quote\""},
+		{"insignificant whitespace", "{ \t\"result\" :\r \"whitespace parsed\" }", "whitespace parsed"},
+		{"oversized hook fields", `{"hook_event":"` + strings.Repeat("h", structuredJSONKeyBytes+1) + `","hook_event_name":"` + strings.Repeat("n", structuredJSONKeyBytes+1) + `","num_turns":"` + strings.Repeat("1", structuredJSONKeyBytes+1) + `","result":"ignored cleanly"}`, "ignored cleanly"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			events := readTestStructuredLines(t, test.record+"\n")
-			if len(events) != 3 {
-				t.Fatalf("events = %#v, want a session, an answer, and completion", events)
-			}
-			if events[1].Kind != eventAnswer || events[1].Answer != test.want {
-				t.Fatalf("event = %#v, want answer %q", events[1], test.want)
-			}
+			record, err := parseStructuredEvent(t, test.record)
+			mustNoErr(t, err)
+			require.Equal(t, test.want, record.Fields[jsonResultKey])
 		})
 	}
 }

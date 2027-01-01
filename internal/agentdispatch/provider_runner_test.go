@@ -136,9 +136,8 @@ func TestProviderCommandResolvesModelAndEffort(t *testing.T) {
 					t.Fatalf("resolved model %q effort %q, want %q %q", command.Model, command.Effort, want.model, want.effort)
 				}
 				if agent == AgentCodex {
-					if got, _ := command.CodexThread["model"].(string); got != want.model {
-						t.Fatalf("thread settings %v do not match resolved model %q", command.CodexThread, want.model)
-					}
+					got, _ := command.CodexThread["model"].(string)
+					require.Equal(t, want.model, got)
 				} else if agent != AgentAntigravity && slices.Contains(command.Args, "--model") != (want.model != "") {
 					t.Fatalf("argv %q does not match resolved model %q", command.Args, want.model)
 				}
@@ -401,29 +400,7 @@ func TestStructuredEventsRejectChangedProviderContracts(t *testing.T) {
 	if err != nil || len(claudeEvents) != 1 || claudeEvents[0].Kind != eventFailure {
 		t.Fatalf("Claude events = %#v, %v", claudeEvents, err)
 	}
-	var raw bytes.Buffer
-	var recovered []providerEvent
-	invalidThenValid := "not-json\n" + `{"type":"result","session_id":"s","is_error":false,"result":"ok"}` + "\n"
-	if err := readStructuredEventsWithLineage(strings.NewReader(invalidThenValid), &raw, AgentClaude, "s", false, func(event providerEvent) error {
-		recovered = append(recovered, event)
-		return nil
-	}, nil); err != nil {
-		t.Fatalf("invalid provider JSON prevented later record recovery: %v", err)
-	}
-	if len(recovered) != 4 || recovered[0].Kind != eventProgress || recovered[0].Activity != "invalid_structured_event" || recovered[3].Kind != eventComplete {
-		t.Fatalf("recovered events = %#v", recovered)
-	}
-	if raw.String() != invalidThenValid {
-		t.Fatalf("raw evidence = %q", raw.String())
-	}
-	raw.Reset()
-	if err := readStructuredEventsWithLineage(strings.NewReader("\n  \n"), &raw, AgentClaude, "s", false, func(providerEvent) error { return nil }, nil); err != nil {
-		t.Fatalf("blank provider lines failed: %v", err)
-	}
-	if raw.String() != "\n  \n" {
-		t.Fatalf("blank raw evidence = %q", raw.String())
-	}
-	raw.Reset()
+	readTestStructuredLines(t, "\n  \n")
 	const skippedOutputBytes = 16 * 1024 * 1024
 	largeEvent := io.MultiReader(
 		strings.NewReader(`{"type":"user","tool_use_result":{"stdout":"`),
@@ -451,26 +428,6 @@ func TestStructuredEventsRejectChangedProviderContracts(t *testing.T) {
 	}
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 4*1024*1024 {
 		t.Fatalf("parsing %d skipped bytes allocated %d bytes; memory use must not scale with command output", skippedOutputBytes, allocated)
-	}
-}
-
-func TestStructuredProviderStreamBoundsNestingAndRecovers(t *testing.T) {
-	depth := structuredJSONMaxDepth + 8
-	tooDeep := `{"message":` + strings.Repeat(`{"message":`, depth) + `"deep"` + strings.Repeat(`}`, depth+1)
-	stream := tooDeep + "\n" + `{"type":"result","session_id":"s","is_error":false,"result":"ok"}` + "\n"
-	var raw bytes.Buffer
-	var events []providerEvent
-	if err := readStructuredEventsWithLineage(strings.NewReader(stream), &raw, AgentClaude, "s", false, func(event providerEvent) error {
-		events = append(events, event)
-		return nil
-	}, nil); err != nil {
-		t.Fatalf("read provider stream: %v", err)
-	}
-	if len(events) != 4 || events[0].Kind != eventProgress || events[0].Activity != "invalid_structured_event" || events[3].Kind != eventComplete {
-		t.Fatalf("bounded stream events = %#v", events)
-	}
-	if raw.String() != stream {
-		t.Fatalf("raw evidence = %q, want %q", raw.String(), stream)
 	}
 }
 

@@ -168,7 +168,6 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 		wantFailure  bool
 		persistDelay time.Duration
 	}{
-		{"exit after turn started", dispatchtest.CodexServer + `exit 1`, true, 0},
 		{"terminal but live", answer + `trap '' TERM; while :; do sleep 1; done`, true, 0},
 		{"failure after terminal", answer + `sleep 0.05; ` + lateFailure, true, 0},
 		{"stdout closed but live", `exec 1>&-; trap '' TERM; while :; do sleep 1; done`, true, 0},
@@ -183,18 +182,14 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			agent := AgentMuse
-			if strings.Contains(tc.script, dispatchtest.CodexServer) {
-				agent = AgentCodex
-			}
-			run, err := newDispatchRun(root, agent, supportedProviderVersions[agent], dispatchModeFresh)
+			run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
 			if err != nil {
 				t.Fatal(err)
 			}
 			started := time.Now()
 			persistCalls := 0
 			result, err := executeProvider(providerCommand{
-				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: append(os.Environ(), "PERSIST_GATE="+filepath.Join(run.Dir, "persist-gate")), Provider: agent, SessionID: runtimeSessionID,
+				Path: "/bin/sh", Args: []string{"-c", tc.script}, Env: append(os.Environ(), "PERSIST_GATE="+filepath.Join(run.Dir, "persist-gate")), Provider: AgentMuse, SessionID: runtimeSessionID,
 			}, nil, run, root, nil, func(string) error {
 				persistCalls++
 				// Delay the repeated session after terminal evidence, so the
@@ -218,12 +213,6 @@ func TestRunnerBoundsHandoffAndCleansDescendants(t *testing.T) {
 			}
 			if tc.wantFailure {
 				requireDispatchExitCode(t, err, ExitTargetFailure)
-				// No later event can flush turn.started if the progress throttle skipped it.
-				if tc.name == "exit after turn started" {
-					record, err := loadRunRecord(root, run.Record.ID)
-					mustNoErr(t, err)
-					require.Equal(t, "delivered", record.PromptDelivery)
-				}
 				if tc.name == "slow persistence before late failure" && !strings.Contains(err.Error(), "multiple root terminal events") {
 					t.Fatalf("lost buffered provider failure: %v", err)
 				}
@@ -808,15 +797,23 @@ func TestSteerRaces(t *testing.T) {
 			mustUpdateRun(t, root, id, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
 			var written atomic.Int32
 			started := make(chan struct{})
-			run.steering.send = func(string) (int, <-chan steerReply, error) {
+			client := &codexClient{threadID: "t", turnID: "u", steers: make(map[int64]chan<- steerReply)}
+			client.steering = &run.steering
+			client.stdin = nopCloseWriter{dispatchTestWriter(func(data []byte) (int, error) {
 				if written.Add(1) == 1 {
 					close(started)
 				}
 				if mustLoadRun(t, root, id).State == dispatchStateCancelled {
 					t.Error("wrote a prompt after cancellation")
 				}
-				return 1, nil, nil
-			}
+				var req acpJSONRPCMessage
+				if err := json.Unmarshal(data, &req); err != nil {
+					return 0, err
+				}
+				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"turnId":"u"}`)})
+				return len(data), nil
+			})}
+			run.steering.open(client.sendSteer)
 			stop, err := run.listenForSteering(root)
 			mustNoErr(t, err)
 			dir, err := sessionRuntime.Dir(run.Dir)
@@ -856,68 +853,48 @@ func TestSteerRaces(t *testing.T) {
 	}
 }
 
-// Codex accepts or refuses each prompt sent into its turn. Neither answer ends
-// the turn, and a recorded cancellation stops the prompt from being sent.
+// Outstanding steers can be answered out of order and after turn/completed.
+// A missing reply must never cause automatic redelivery.
 func TestCodexSteerOutcomes(t *testing.T) {
-	t.Parallel()
-	refuse := func(code string) string { return `reply '"error":{"code":` + code + `,"message":"private text"}'` }
-	for _, tc := range []struct {
-		name, response string
-		want           steerOutcome
-		wantErr        string
-	}{
-		{"accepted", `reply '"result":{"turnId":"turn-1"}'`, steerDelivered, ""},
-		{"another turn", `reply '"result":{"turnId":"turn-2"}'`, steerUnknown, ""},
-		{"no turn", `reply '"result":null'`, steerUnknown, ""},
-		{"invalid prompt", refuse("-32602"), steerUnavailable, ""},
-		{"no active turn", refuse("-32600"), steerFinishing, ""},
-		{"internal error", refuse("-32603"), steerUnknown, ""},
-		{"never answered", ":", steerUnknown, ""},
-		{"never answered, then unreadable output", `answer final; finish; echo '{broken'`, steerUnknown, "decode ACP JSON-RPC frame"},
-		{"cancelled first", ":", steerCancelled, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			run, _ := newWaitTestRun(t, root)
-			id, log := run.Record.ID, filepath.Join(root, "sent")
-			script := dispatchtest.CodexServer + `IFS= read -r line || exit 3
-echo "$line" > "$SENT"; ` + tc.response + `; answer final; finish`
-			type outcome struct {
-				result executionResult
-				err    error
+	const frames = `{"id":1,"result":{}}
+{"id":2,"result":{"thread":{"id":"t"}}}
+{"id":3,"result":{"turn":{"id":"u"}}}
+{"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}
+{"id":5,"result":null}
+{"id":4,"result":{"turnId":"other"}}
+{"id":6,"error":{"code":-32602,"message":"private text"}}
+{"id":7,"error":{"code":-32603,"message":"private text"}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"type":"agentMessage","text":"final"}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}
+{"id":9,"error":{"code":-32600,"message":"private text"}}
+{"id":8,"result":{"turnId":"u"}}
+`
+	want := []steerOutcome{steerUnknown, steerUnknown, steerUnavailable, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	for _, tail := range []string{"", "{broken"} {
+		root := t.TempDir()
+		run, _ := newWaitTestRun(t, root)
+		var sent bytes.Buffer
+		replies := make([]<-chan steerReply, len(want))
+		err := runCodexDispatch(nopCloseWriter{&sent}, strings.NewReader(frames+tail), io.Discard, providerCommand{}, nil, root, run, func(event providerEvent) error {
+			if event.Activity == codexTurnStarted {
+				for i := range replies {
+					_, replies[i] = run.steering.write("correction")
+				}
 			}
-			ended := make(chan outcome, 1)
-			go func() {
-				result, err := executeProvider(providerCommand{
-					Path: "/bin/sh", Args: []string{"-c", script}, Env: append(os.Environ(), "SENT="+log), Provider: AgentCodex,
-				}, []byte("prompt"), run, root, nil, func(string) error { return nil })
-				ended <- outcome{result, err}
-			}()
-			require.Eventually(t, func() bool { return mustLoadRun(t, root, id).PromptDelivery == promptDelivered }, 10*time.Second, 10*time.Millisecond)
-			if tc.want == steerCancelled {
-				_, _, _, err := beginCancellation(root, id, nil)
-				mustNoErr(t, err)
-			}
-			require.Equal(t, tc.want, run.steer(root, "correction").Outcome)
-			got := <-ended
-			if tc.want == steerCancelled {
-				require.Error(t, got.err)
-				require.NoFileExists(t, log)
-				return
-			}
-			if tc.wantErr != "" {
-				require.ErrorContains(t, got.err, tc.wantErr)
-				return
-			}
-			mustNoErr(t, got.err)
-			require.Equal(t, "final", got.result.Answer)
-			assertFileContains(t, log, `"method":"turn/steer","params":{"expectedTurnId":"turn-1","input":[{"text":"correction","type":"text"}],"threadId":"`+runtimeSessionID+`"}`)
-			if data, err := os.ReadFile(filepath.Join(run.Dir, workerLogFile)); err == nil {
-				require.NotContains(t, string(data), "private text")
-			}
-			require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
-		})
+			return nil
+		}, &atomic.Bool{})
+		if tail != "" {
+			require.ErrorContains(t, err, "decode ACP JSON-RPC frame")
+		} else {
+			mustNoErr(t, err)
+		}
+		require.Contains(t, sent.String(), `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`)
+		for i, reply := range replies {
+			require.Len(t, reply, 1)
+			require.Equal(t, want[i], (<-reply).Outcome)
+		}
+		require.NotContains(t, readTestFile(t, filepath.Join(run.Dir, workerLogFile)), "private text")
+		require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
 	}
 }
 

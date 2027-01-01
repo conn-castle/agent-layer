@@ -69,7 +69,7 @@ func runForkHost(req dispatchExecution, source *forkSource, isolatedImg isolated
 	}
 	hostArgs := []string{"serve"}
 	if req.Target.Name == AgentCodex {
-		hostArgs = []string{"app-server"}
+		hostArgs = []string{codexAppServerSubcommand}
 		env = codex.ConfigureEnvironmentForWorkspace(project.Root, project.EffectiveWorkspaceRoot(), env, project.Config.Agents.Codex, req.Stderr)
 		if err := codex.EnsureSelectedHome(project.Root, env, project.Config.Agents.Codex); err != nil {
 			return "", err

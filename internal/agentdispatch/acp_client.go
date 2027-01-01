@@ -153,7 +153,6 @@ type acpClient struct {
 	stdin            io.WriteCloser
 	writeMu          sync.Mutex
 	frames           <-chan acpIncomingFrame
-	readErr          error // the reader reports an error once, then closes frames
 	nextID           int64
 	model            string
 	provider         string
@@ -360,18 +359,27 @@ func readACPFrames(stdout io.Reader, rawWriter io.Writer, reduceOversized func(i
 	var lineBuf bytes.Buffer
 	for {
 		chunk, err := reader.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			oversized := lineBuf.Len()+len(chunk) > acpMaxFrameBytes
-			if oversized && reduceOversized == nil {
+		full := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !full && !errors.Is(err, io.EOF) {
+			// A forced close truncates the frame. Preserve the read error.
+			send(acpIncomingFrame{err: err})
+			return
+		}
+		if err == nil {
+			chunk = chunk[:len(chunk)-1] // newline
+			if len(chunk) > 0 {
+				chunk = bytes.TrimSuffix(chunk, []byte{'\r'})
+			} else if bytes.HasSuffix(lineBuf.Bytes(), []byte{'\r'}) {
+				lineBuf.Truncate(lineBuf.Len() - 1)
+			}
+		}
+		if lineBuf.Len()+len(chunk) > acpMaxFrameBytes {
+			if reduceOversized == nil {
 				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
 				return
 			}
-			lineBuf.Write(chunk)
-			if !oversized {
-				continue
-			}
-			rest := &structuredJSONLineReader{source: reader}
-			msg, reduceErr := reduceOversized(io.MultiReader(&lineBuf, rest))
+			rest := &structuredJSONLineReader{source: reader, ended: !full}
+			msg, reduceErr := reduceOversized(io.MultiReader(&lineBuf, bytes.NewReader(chunk), rest))
 			if rest.sourceErr != nil {
 				reduceErr = rest.sourceErr
 			}
@@ -381,30 +389,9 @@ func readACPFrames(stdout io.Reader, rawWriter io.Writer, reduceOversized func(i
 			lineBuf = bytes.Buffer{} // Release the large buffer.
 			continue
 		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			// A non-EOF read error (such as os.ErrClosed when the runner forcibly
-			// closes pipes during shutdown/abandon) truncated any buffered partial
-			// frame; surface the read error instead of a spurious JSON decode failure.
-			send(acpIncomingFrame{err: err})
-			return
-		}
-		if len(chunk) > 0 {
-			payload := chunk
-			if err == nil && payload[len(payload)-1] == '\n' {
-				payload = payload[:len(payload)-1]
-				if len(payload) > 0 && payload[len(payload)-1] == '\r' {
-					payload = payload[:len(payload)-1]
-				} else if len(payload) == 0 && lineBuf.Len() > 0 && lineBuf.Bytes()[lineBuf.Len()-1] == '\r' {
-					lineBuf.Truncate(lineBuf.Len() - 1)
-				}
-			}
-			// A last chunk just over the limit is already in memory, so only a
-			// reader that cannot reduce oversized lines rejects it.
-			if reduceOversized == nil && lineBuf.Len()+len(payload) > acpMaxFrameBytes {
-				send(acpIncomingFrame{err: fmt.Errorf("ACP JSON-RPC frame exceeded %d byte limit", acpMaxFrameBytes)})
-				return
-			}
-			lineBuf.Write(payload)
+		lineBuf.Write(chunk)
+		if full {
+			continue
 		}
 		if lineBuf.Len() > 0 {
 			trimmed := bytes.TrimSpace(lineBuf.Bytes())
@@ -540,7 +527,6 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 				return nil, fmt.Errorf("%s %w while awaiting %s response", protocol, errRPCStdoutClosed, method)
 			}
 			if frame.err != nil {
-				c.readErr = frame.err
 				return nil, frame.err
 			}
 			if matched, result, err := dispatch(frame.msg, id); matched || err != nil {

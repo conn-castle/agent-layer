@@ -918,8 +918,12 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	switch {
 	case command.UseACP:
 		return runACPDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
-	case command.usesRPC():
-		return runCodexDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+	case command.Provider == AgentCodex:
+		err := runCodexDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+		if errors.Is(err, errRPCStdoutClosed) {
+			return nil // Report the exit status and last diagnostic, or missing terminal evidence.
+		}
+		return err
 	default:
 		if command.Provider == AgentClaude {
 			// An isolated run cannot finish until this input closes.

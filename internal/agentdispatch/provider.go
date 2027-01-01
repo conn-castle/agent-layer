@@ -137,7 +137,7 @@ type providerCommand struct {
 	UseACP               bool
 	ACP                  *acpLaunchConfig
 	Isolated             *isolatedProviderLaunch
-	CodexThread          map[string]any // host thread settings; see openHostThread
+	CodexThread          map[string]any // host thread settings; see openThread
 	CodexAPIKey          string         // sent on stdin, because app-server ignores the variable
 }
 

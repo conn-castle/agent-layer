@@ -75,11 +75,8 @@ func writeDispatchProviderStub(t *testing.T, binDir, name, body string) {
 	t.Helper()
 	agent := map[string]string{"claude": AgentClaude, "codex": AgentCodex, "agy": AgentAntigravity, "grok": AgentGrok, "muse": AgentMuse}[name]
 	version := supportedProviderVersions[agent]
-	drain := "cat >/dev/null"
-	switch name {
-	case "agy", "grok", "muse", "codex":
-		drain = ""
-	case "claude":
+	var drain string
+	if name == "claude" {
 		drain = `if [ "$1" = --print ]; then` + dispatchtest.ClaudeHandshake + "fi"
 	}
 	script := fmt.Sprintf(`#!/bin/sh
