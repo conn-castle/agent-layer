@@ -860,9 +860,20 @@ func pruneDispatchEvidence(root string, now time.Time, retention time.Duration) 
 }
 
 func pruneDispatchEvidenceExcept(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns ...string) error {
-	return withPruneLock(root, func() error {
+	// Serialize retention outside the run directories it removes. Take this
+	// lock before any session or run lock.
+	dir := dispatchStatePath(root)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return wrapExitError(ExitConfig, "create dispatch state directory", err)
+	}
+	path := filepath.Join(dir, ".prune.lock")
+	acquired, err := flockAndRun(path, unix.LOCK_EX, "open dispatch prune lock", "lock dispatch prune", func() error {
 		return pruneDispatchEvidenceLocked(root, now, retention, preserveSession, preserveRuns)
 	})
+	if err == nil && !acquired {
+		return exitError(ExitConfig, "dispatch prune lock was not acquired")
+	}
+	return err
 }
 
 func pruneDispatchEvidenceLocked(root string, now time.Time, retention time.Duration, preserveSession string, preserveRuns []string) error {
@@ -1066,19 +1077,6 @@ func dispatchSessionActivity(root string, session Session) (active bool, retired
 	return false, time.Time{}, false
 }
 
-// withPruneLock serializes whole retention passes. Run locks cannot coordinate
-// two passes, because a run's lock file lives in the directory a pass removes.
-// Callers must not hold a session or run lock, because a pass acquires both.
-func withPruneLock(root string, fn func() error) error {
-	dir := dispatchStatePath(root)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return wrapExitError(ExitConfig, "create dispatch state directory", err)
-	}
-	// Dispatch names cannot contain a dot, so this never collides with a session lock.
-	_, err := flockAndRun(filepath.Join(dir, ".prune.lock"), unix.LOCK_EX, "open dispatch prune lock", "lock dispatch prune", fn)
-	return err
-}
-
 func withSessionLock(root string, name string, fn func() error) error {
 	acquired, err := withSessionLockMode(root, name, unix.LOCK_EX, fn)
 	if err != nil {
@@ -1181,9 +1179,8 @@ func tryWithRunLock(dir string, fn func() error) (bool, error) {
 	return withRunLockMode(dir, unix.LOCK_EX|unix.LOCK_NB, fn)
 }
 
-// withRunLockMode never creates dir: a command that resolved a run before
-// retention removed it must not bring the directory back.
 func withRunLockMode(dir string, how int, fn func() error) (bool, error) {
+	// A late reservation retry must not recreate a pruned directory.
 	return flockAndRun(filepath.Join(dir, ".record.lock"), how, "open dispatch run lock", "lock dispatch run record", fn)
 }
 

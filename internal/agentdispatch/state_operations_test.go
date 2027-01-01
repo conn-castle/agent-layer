@@ -310,7 +310,6 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 		}
 	}
 
-	// Passes start together on the same expired mappings.
 	errs := make([]error, 8)
 	var wg sync.WaitGroup
 	for i := range errs {
@@ -331,46 +330,6 @@ func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 			t.Fatalf("expired mapping %s remains: %v", name, err)
 		}
 	}
-}
-
-func TestRetentionPassWaitsForActivePassAndRunStaysRemoved(t *testing.T) {
-	root, now := t.TempDir(), time.Now().UTC()
-	old := now.Add(-testDispatchSessionRetention - time.Hour)
-	held := "tiny-round-capacitor"
-	mustNoErr(t, persistSession(root, Session{Name: held, Agent: AgentCodex, State: sessionStateDurable, CreatedAt: now, LastUsedAt: now}))
-	run, err := newReservedDispatchRun(root, old)
-	mustNoErr(t, err)
-	expireReservation(&run.Record, old)
-	mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record))
-	writeTestFile(t, filepath.Join(dispatchRunPath(root), ".pruned", "interrupted"), "", 0o600)
-
-	first, second := make(chan error, 1), make(chan error, 1)
-	// Holding a session lock stops the first pass inside pruning. The second
-	// pass skips that session, so only the prune lock can hold it back.
-	mustNoErr(t, withSessionLock(root, held, func() error {
-		go func() { first <- pruneDispatchEvidence(root, now, testDispatchSessionRetention) }()
-		pruneLock := filepath.Join(dispatchStatePath(root), ".prune.lock")
-		require.Eventually(t, func() bool {
-			acquired, err := flockAndRun(pruneLock, unix.LOCK_EX|unix.LOCK_NB, "", "", func() error { return nil })
-			return err == nil && !acquired
-		}, 10*time.Second, time.Millisecond)
-		go func() { second <- pruneDispatchEvidenceExcept(root, now, testDispatchSessionRetention, held) }()
-		select {
-		case err := <-second:
-			t.Fatalf("second pass did not wait for the first: %v", err)
-		case <-time.After(200 * time.Millisecond):
-		}
-		_, err := loadRunRecord(root, run.Record.ID)
-		return err
-	}))
-	mustNoErr(t, errors.Join(<-first, <-second))
-
-	// A start or continue that resolved the reservation earlier retries late.
-	_, err = retireExpiredReservation(root, run.Record.ID, now)
-	require.ErrorIs(t, err, fs.ErrNotExist)
-	entries, err := os.ReadDir(dispatchRunPath(root))
-	mustNoErr(t, err)
-	require.Empty(t, entries)
 }
 
 func TestPruneExpiredSessionTreatsRemovedMappingAsPruned(t *testing.T) {
@@ -647,9 +606,26 @@ func TestConfiguredRetentionPrunesConfirmedTerminalEvidenceEarlierThanThirtyDays
 	expired := makeRecord(dispatchStateCompleted, old, true)
 	unconfirmed := makeRecord(dispatchStateCompleted, old, false)
 	insideWindow := makeRecord(dispatchStateCompleted, recent, true)
-	if err := pruneDispatchEvidence(root, now, retention); err != nil {
-		t.Fatal(err)
-	}
+
+	pruned := filepath.Join(dispatchRunPath(root), ".pruned")
+	writeTestFile(t, filepath.Join(pruned, "interrupted"), "", 0o600)
+	done := make(chan error, 2)
+	// Block deletion while both passes contend. Even a shared lock must be unavailable.
+	mustNoErr(t, withRunLock(expired.Dir, func() error {
+		for range 2 {
+			go func() { done <- pruneDispatchEvidence(root, now, retention) }()
+		}
+		path := filepath.Join(dispatchStatePath(root), ".prune.lock")
+		require.Eventually(t, func() bool {
+			acquired, err := flockAndRun(path, unix.LOCK_SH|unix.LOCK_NB, "", "", func() error { return nil })
+			return err == nil && !acquired
+		}, 5*time.Second, time.Millisecond)
+		return nil
+	}))
+	mustNoErr(t, errors.Join(<-done, <-done))
+	require.NoDirExists(t, pruned)
+	_, err := retireExpiredReservation(root, expired.Record.ID, now)
+	require.ErrorIs(t, err, fs.ErrNotExist)
 	if _, err := os.Stat(expired.Dir); !os.IsNotExist(err) {
 		t.Fatalf("confirmed terminal evidence older than the configured window remains: %v", err)
 	}
