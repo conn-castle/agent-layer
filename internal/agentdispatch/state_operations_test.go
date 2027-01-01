@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -290,7 +293,7 @@ func TestDispatchSessionRetentionPrunesOnlyExpiredInactiveMappings(t *testing.T)
 	}
 }
 
-func TestConcurrentRetentionPassesShareExpiredState(t *testing.T) {
+func TestConcurrentRetentionPassesShareExpiredMappings(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-testDispatchSessionRetention - time.Hour)
@@ -307,17 +310,7 @@ func TestConcurrentRetentionPassesShareExpiredState(t *testing.T) {
 		}
 	}
 
-	var runIDs []string
-	for range 40 {
-		run, err := newDispatchRun(root, AgentCodex, supportedProviderVersions[AgentCodex], dispatchModeFresh)
-		mustNoErr(t, err)
-		run.Record.State, run.Record.RecoveryState, run.Record.CompletedAt = dispatchStateCompleted, recoveryResumeRequired, &old
-		run.Record.LaunchFenced, run.Record.TerminationConfirmed, run.Record.TerminationConfirmedAt = true, true, &old
-		mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record))
-		runIDs = append(runIDs, run.Record.ID)
-	}
-
-	// Every pass starts while the same expired mappings and runs still exist.
+	// Passes start together on the same expired mappings.
 	errs := make([]error, 8)
 	var wg sync.WaitGroup
 	for i := range errs {
@@ -326,20 +319,6 @@ func TestConcurrentRetentionPassesShareExpiredState(t *testing.T) {
 			defer wg.Done()
 			errs[i] = pruneDispatchEvidence(root, now, testDispatchSessionRetention)
 		}()
-	}
-	// Retried starts and continues keep locking their old reservation until it
-	// is gone, in the same name order as the passes, and must not fail a pass.
-	slices.Sort(runIDs)
-	for range 4 {
-		wg.Go(func() {
-			for _, id := range runIDs {
-				for range 1000 {
-					if _, err := retireExpiredReservation(root, id, now); err != nil {
-						break
-					}
-				}
-			}
-		})
 	}
 	wg.Wait()
 	for i, err := range errs {
@@ -352,11 +331,46 @@ func TestConcurrentRetentionPassesShareExpiredState(t *testing.T) {
 			t.Fatalf("expired mapping %s remains: %v", name, err)
 		}
 	}
-	for _, id := range runIDs {
-		if _, err := loadRunRecord(root, id); !errors.Is(err, errDispatchRunNotFound) {
-			t.Fatalf("expired run %s remains: %v", id, err)
+}
+
+func TestRetentionPassWaitsForActivePassAndRunStaysRemoved(t *testing.T) {
+	root, now := t.TempDir(), time.Now().UTC()
+	old := now.Add(-testDispatchSessionRetention - time.Hour)
+	held := "tiny-round-capacitor"
+	mustNoErr(t, persistSession(root, Session{Name: held, Agent: AgentCodex, State: sessionStateDurable, CreatedAt: now, LastUsedAt: now}))
+	run, err := newReservedDispatchRun(root, old)
+	mustNoErr(t, err)
+	expireReservation(&run.Record, old)
+	mustNoErr(t, writeJSONAtomic(filepath.Join(run.Dir, dispatchRunFile), run.Record))
+	writeTestFile(t, filepath.Join(dispatchRunPath(root), ".pruned", "interrupted"), "", 0o600)
+
+	first, second := make(chan error, 1), make(chan error, 1)
+	// Holding a session lock stops the first pass inside pruning. The second
+	// pass skips that session, so only the prune lock can hold it back.
+	mustNoErr(t, withSessionLock(root, held, func() error {
+		go func() { first <- pruneDispatchEvidence(root, now, testDispatchSessionRetention) }()
+		pruneLock := filepath.Join(dispatchStatePath(root), ".prune.lock")
+		require.Eventually(t, func() bool {
+			acquired, err := flockAndRun(pruneLock, unix.LOCK_EX|unix.LOCK_NB, "", "", func() error { return nil })
+			return err == nil && !acquired
+		}, 10*time.Second, time.Millisecond)
+		go func() { second <- pruneDispatchEvidenceExcept(root, now, testDispatchSessionRetention, held) }()
+		select {
+		case err := <-second:
+			t.Fatalf("second pass did not wait for the first: %v", err)
+		case <-time.After(200 * time.Millisecond):
 		}
-	}
+		_, err := loadRunRecord(root, run.Record.ID)
+		return err
+	}))
+	mustNoErr(t, errors.Join(<-first, <-second))
+
+	// A start or continue that resolved the reservation earlier retries late.
+	_, err = retireExpiredReservation(root, run.Record.ID, now)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	entries, err := os.ReadDir(dispatchRunPath(root))
+	mustNoErr(t, err)
+	require.Empty(t, entries)
 }
 
 func TestPruneExpiredSessionTreatsRemovedMappingAsPruned(t *testing.T) {

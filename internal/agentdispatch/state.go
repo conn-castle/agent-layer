@@ -923,6 +923,11 @@ func pruneDispatchEvidenceLocked(root string, now time.Time, retention time.Dura
 		if err != nil {
 			return wrapExitError(ExitConfig, "list dispatch evidence for retention", err)
 		}
+		// Finish a removal that an earlier pass did not complete.
+		pruned := filepath.Join(runsDir, ".pruned")
+		if err := os.RemoveAll(pruned); err != nil {
+			return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
+		}
 		for _, entry := range entries {
 			if !entry.IsDir() || dispatchcontract.ValidateUUID(entry.Name()) != nil {
 				continue
@@ -948,14 +953,12 @@ func pruneDispatchEvidenceLocked(root string, now time.Time, retention time.Dura
 			if err := os.Remove(filepath.Join(dir, forkCheckpointFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
-			// A start or continue retrying this old reservation may recreate the
-			// run's lock file during removal. Each such command can do so only
-			// once, because the record is already gone, so removing again settles.
-			err := os.RemoveAll(dir)
-			for retries := 0; errors.Is(err, unix.ENOTEMPTY) && retries < 10; retries++ {
-				err = os.RemoveAll(dir)
+			// Commands that already resolved this run may still create its lock
+			// file, so move the directory out of their reach before removing it.
+			if err := os.Rename(dir, pruned); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
-			if err != nil {
+			if err := os.RemoveAll(pruned); err != nil {
 				return wrapExitError(ExitConfig, "prune expired dispatch evidence", err)
 			}
 		}
@@ -1063,10 +1066,9 @@ func dispatchSessionActivity(root string, session Session) (active bool, retired
 	return false, time.Time{}, false
 }
 
-// withPruneLock serializes whole retention passes. A run's lock file lives in
-// the directory a pass removes, so run locks cannot coordinate two passes: one
-// would recreate the lock file while the other removes its directory. Callers
-// must not hold a session or run lock, because a pass acquires both.
+// withPruneLock serializes whole retention passes. Run locks cannot coordinate
+// two passes, because a run's lock file lives in the directory a pass removes.
+// Callers must not hold a session or run lock, because a pass acquires both.
 func withPruneLock(root string, fn func() error) error {
 	dir := dispatchStatePath(root)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -1179,10 +1181,9 @@ func tryWithRunLock(dir string, fn func() error) (bool, error) {
 	return withRunLockMode(dir, unix.LOCK_EX|unix.LOCK_NB, fn)
 }
 
+// withRunLockMode never creates dir: a command that resolved a run before
+// retention removed it must not bring the directory back.
 func withRunLockMode(dir string, how int, fn func() error) (bool, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, err
-	}
 	return flockAndRun(filepath.Join(dir, ".record.lock"), how, "open dispatch run lock", "lock dispatch run record", fn)
 }
 
