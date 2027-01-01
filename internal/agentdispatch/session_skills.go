@@ -611,7 +611,6 @@ func buildGrokMergedConfigTOML(canonicalPath string, scope resolvedSessionSkillS
 	// Without this, Grok queues a second prompt instead of adding it to the
 	// running turn. GROK_CONFIG cannot set it.
 	uiTable, _ := doc["ui"].(map[string]any)
-	uiTable = maps.Clone(uiTable)
 	if uiTable == nil {
 		uiTable = make(map[string]any)
 	}

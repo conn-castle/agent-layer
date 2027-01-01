@@ -135,15 +135,14 @@ func (w *acpForkCapture) Write(p []byte) (int, error) {
 type acpPrompt struct {
 	id       int64
 	promptID string // names the prompt in Grok's queue
-	answered bool
 	answer   chan steerReply
 }
 
 // report sends the first known outcome. Later ones add nothing.
 func (p *acpPrompt) report(reply steerReply) {
-	if !p.answered {
-		p.answered = true
+	if p.answer != nil {
 		p.answer <- reply
+		p.answer = nil
 	}
 }
 
@@ -176,7 +175,7 @@ type acpClient struct {
 	cancelled        bool
 	steering         *steerGate
 	prompts          []*acpPrompt // without a response, oldest first; guarded by steering
-	turnHandedOver   bool         // a prompt's turn ended and nothing from the next one has arrived
+	nextTurn         *acpPrompt   // confirmed by the first activity after a turn ends
 	usage            *Usage       // total across answered prompts
 }
 
@@ -549,135 +548,94 @@ func (c *acpClient) callPrompt(sessionID string, prompt string) (json.RawMessage
 				{"type": jsonTextKey, jsonTextKey: prompt},
 			},
 		}
-		sent := &acpPrompt{answer: make(chan steerReply, 1)}
-		var written int
-		var err error
+		sent := &acpPrompt{}
 		if c.provider == AgentGrok {
-			if sent.promptID, err = dispatchcontract.NewUUID(); err != nil {
+			promptID, err := dispatchcontract.NewUUID()
+			if err != nil {
 				return 0, nil, err
 			}
-			params["_meta"] = map[string]any{"promptId": sent.promptID}
+			sent.promptID = promptID
+			params["_meta"] = map[string]any{"promptId": promptID}
 		}
-		if sent.id, written, err = c.sendRequest(acpMethodSessionPrompt, params); err != nil {
+		id, written, err := c.sendRequest(acpMethodSessionPrompt, params)
+		if err != nil {
 			return written, nil, err
+		}
+		sent.id = id
+		if len(c.prompts) > 0 {
+			sent.answer = make(chan steerReply, 1)
 		}
 		c.prompts = append(c.prompts, sent)
 		return written, sent.answer, nil
 	}
-	if _, _, err := send(prompt); err != nil {
+	if _, err := c.steering.start(prompt, send); err != nil {
 		return nil, err
 	}
-	c.steering.open(send)
-	defer c.endSteering()
-	return c.awaitResponse("ACP", acpMethodSessionPrompt, 0, acpPromptTimeout, c.dispatchPromptFrame)
-}
-
-// endSteering refuses further prompts before the turn's input closes.
-func (c *acpClient) endSteering() {
-	c.steering.close(true)
-	for _, prompt := range c.prompts {
-		prompt.report(steerReply{Outcome: steerUnknown, Error: "the turn ended before the provider accepted the prompt"})
-	}
-}
-
-// dispatchPromptFrame ends the turn on the response that owns the final answer.
-// Each steering prompt is its own request:
-//   - Antigravity ends the running turn at once and answers in a new turn, so
-//     the newest request owns the answer.
-//   - Grok adds the prompt to the running turn and cancels its request, so the
-//     request left over owns the answer. That is the steering prompt itself if
-//     the turn ended first.
-func (c *acpClient) dispatchPromptFrame(msg acpJSONRPCMessage, _ int64) (bool, json.RawMessage, error) {
-	var id int64
-	if msg.Method == "" {
-		c.steering.mu.Lock()
-		if i := slices.IndexFunc(c.prompts, func(sent *acpPrompt) bool { return matchRPCID(msg.ID, sent.id) }); i >= 0 {
-			id = c.prompts[i].id
+	defer func() {
+		c.steering.close(true)
+		for _, prompt := range c.prompts {
+			prompt.report(steerReply{Outcome: steerUnknown, Error: "the turn ended before the provider accepted the prompt"})
 		}
-		c.steering.mu.Unlock()
-	}
-	matched, raw, err := c.dispatchFrame(msg, id)
-	if matched && err != nil && c.rejectPrompt(id, err) {
+	}()
+	return c.awaitResponse("ACP", acpMethodSessionPrompt, 0, acpPromptTimeout, c.dispatchFrame)
+}
+
+// answerPrompt matches and retires one request under the same lock that
+// admits new prompts. Only the final response ends awaitResponse.
+func (c *acpClient) answerPrompt(msg acpJSONRPCMessage) (final bool, intermediate *dispatchcontract.ACPPromptResult[json.RawMessage], err error) {
+	var id int64
+	if json.Unmarshal(msg.ID, &id) != nil || id == 0 {
 		return false, nil, nil
 	}
-	if !matched || err != nil {
-		return matched, raw, err
+	c.steering.mu.Lock()
+	defer c.steering.mu.Unlock()
+	i := slices.IndexFunc(c.prompts, func(p *acpPrompt) bool { return p.id == id })
+	if i < 0 {
+		return false, nil, nil
+	}
+	p := c.prompts[i]
+	if msg.Error != nil {
+		if i == 0 || p.answer == nil {
+			return false, nil, msg.Error
+		}
+		// A refused correction leaves the earlier turn running. Never log
+		// the provider's message here because it can contain secrets.
+		reason := fmt.Sprintf("%s rejected a steering prompt with RPC error %d", c.provider, msg.Error.Code)
+		appendWorkerLog(c.runDir, "dispatch: "+reason)
+		p.report(steerReply{Outcome: steerUnavailable, Error: reason})
+		c.prompts = slices.Delete(c.prompts, i, i+1)
+		return false, nil, nil
 	}
 	var resp dispatchcontract.ACPPromptResult[json.RawMessage]
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return true, nil, fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
+	if err := json.Unmarshal(msg.Result, &resp); err != nil {
+		return false, nil, fmt.Errorf("parse %s ACP session/prompt response: %w", c.provider, err)
 	}
-	if c.answerPrompt(id) {
-		return true, raw, nil
+	p.report(steerReply{Outcome: steerDelivered})
+	c.prompts = slices.Delete(c.prompts, i, i+1)
+	// Antigravity answers the newest request. Grok cancels absorbed
+	// corrections and leaves the request owning the answer outstanding.
+	if len(c.prompts) == 0 || (c.provider == AgentAntigravity && i == len(c.prompts)) {
+		c.steering.send, c.steering.finished = nil, true
+		return true, nil, nil
 	}
-	c.turnHandedOver = true
-	if err := c.recordPromptUsage(resp); err != nil {
-		return true, nil, err
+	if c.provider == AgentAntigravity {
+		c.prompts[i].report(steerReply{Outcome: steerDelivered})
 	}
 	if c.provider == AgentGrok && resp.StopReason == acpStopReasonCancelled {
-		c.sawToolSinceText = true // Separate the text before and after the prompt.
-		return false, nil, nil
+		c.sawToolSinceText = true // Separate text before and after the correction.
+	} else {
+		c.answer.Reset()
+		c.answerTruncated, c.sawToolSinceText = false, false
 	}
-	c.answer.Reset()
-	c.answerTruncated, c.sawToolSinceText = false, false
-	return false, nil, nil
+	c.nextTurn = c.prompts[0]
+	return false, &resp, nil
 }
 
-// rejectPrompt drops a steering prompt that the provider refused while an
-// earlier prompt still owns the turn, which goes on without it.
-func (c *acpClient) rejectPrompt(id int64, cause error) bool {
-	c.steering.mu.Lock()
-	defer c.steering.mu.Unlock()
-	i := slices.IndexFunc(c.prompts, func(sent *acpPrompt) bool { return sent.id == id })
-	if i <= 0 || c.prompts[i].answered {
-		return false
-	}
-	// The provider's message can hold secrets. Its redacted output keeps it.
-	reason := c.provider + " rejected a steering prompt"
-	var rpcErr *acpRPCError
-	if errors.As(cause, &rpcErr) {
-		reason += fmt.Sprintf(" with RPC error %d", rpcErr.Code)
-	}
-	appendWorkerLog(c.runDir, "dispatch: "+reason)
-	c.prompts[i].report(steerReply{Outcome: steerUnavailable, Error: reason})
-	c.prompts = slices.Delete(c.prompts, i, i+1)
-	return true
-}
-
-// answerPrompt reports whether the response to id ends the turn. If so, it stops
-// accepting steering prompts in the same step.
-func (c *acpClient) answerPrompt(id int64) bool {
-	c.steering.mu.Lock()
-	defer c.steering.mu.Unlock()
-	i := slices.IndexFunc(c.prompts, func(sent *acpPrompt) bool { return sent.id == id })
-	if i < 0 {
-		return false
-	}
-	c.prompts[i].report(steerReply{Outcome: steerDelivered})
-	newest := i == len(c.prompts)-1
-	if !newest && c.provider == AgentAntigravity {
-		// Antigravity ends a turn early only because it took the next prompt.
-		c.prompts[i+1].report(steerReply{Outcome: steerDelivered})
-	}
-	c.prompts = slices.Delete(c.prompts, i, i+1)
-	if len(c.prompts) > 0 && (c.provider != AgentAntigravity || !newest) {
-		return false
-	}
-	c.steering.send, c.steering.finished = nil, true
-	return true
-}
-
-// confirmTurn reports that the oldest prompt was taken, because its turn is
-// active after an earlier one ended.
+// Grok may finish the original turn before taking a correction.
 func (c *acpClient) confirmTurn() {
-	if !c.turnHandedOver {
-		return
-	}
-	c.turnHandedOver = false
-	c.steering.mu.Lock()
-	defer c.steering.mu.Unlock()
-	if len(c.prompts) > 0 {
-		c.prompts[0].report(steerReply{Outcome: steerDelivered})
+	if c.nextTurn != nil {
+		c.nextTurn.report(steerReply{Outcome: steerDelivered})
+		c.nextTurn = nil
 	}
 }
 
@@ -705,8 +663,14 @@ func (c *acpClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool,
 		}
 		return false, nil, nil
 	}
-	// Response matching our pending client request. IDs start at 1, so 0 means
-	// that nothing is pending.
+	if c.promptActive {
+		final, intermediate, err := c.answerPrompt(msg)
+		if intermediate != nil {
+			return false, nil, c.recordPromptUsage(*intermediate)
+		}
+		return final, msg.Result, err
+	}
+	// Request IDs start at 1. Zero means nothing is pending.
 	if pendingID != 0 && matchRPCID(msg.ID, pendingID) {
 		if msg.Error != nil {
 			return true, nil, msg.Error
@@ -1121,6 +1085,9 @@ func (c *acpClient) handleNotification(msg acpJSONRPCMessage) error {
 		}
 		return c.checkGrokMCPStatusError()
 	case acpGrokQueueMethod:
+		if c.provider != AgentGrok || !c.promptActive {
+			return nil
+		}
 		// Grok lists every prompt here at once. Its response can wait for a tool.
 		var queue struct {
 			Entries []struct {

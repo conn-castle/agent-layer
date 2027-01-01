@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/sessionmcp"
@@ -279,8 +280,7 @@ type acpFakeServer struct {
 	prompt       func(id json.RawMessage)
 
 	t                    *testing.T
-	methods              []string        // every request received, in order
-	params               json.RawMessage // of the last request
+	methods              []string // every request received, in order
 	requests             *json.Decoder
 	stdout, clientStdout *os.File
 }
@@ -330,7 +330,7 @@ func (s *acpFakeServer) serve() {
 		if err := s.requests.Decode(&msg); err != nil {
 			return
 		}
-		s.methods, s.params = append(s.methods, msg.Method), msg.Params
+		s.methods = append(s.methods, msg.Method)
 		switch msg.Method {
 		case acpMethodInitialize:
 			result := map[string]any{"protocolVersion": 1}
@@ -502,122 +502,96 @@ func TestACPDispatchGrokAndAntigravityLifecyclePermissionsAndFailClosed(t *testi
 // in which of the two responses carries the final answer.
 func TestACPSteeringAnswerOwnership(t *testing.T) {
 	t.Parallel()
-	type exchange struct {
-		*acpFakeServer
-		prompts []json.RawMessage // the original, then each correction
-		queued  string            // Grok's ID for the first correction
-		reply   chan steerReply
-	}
-	end := func(s exchange, id json.RawMessage, reason string) {
-		s.respond(id, map[string]any{"stopReason": reason, "usage": map[string]any{"outputTokens": 10}})
-	}
-	reject := func(s exchange, id json.RawMessage) {
-		s.send(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "busy"}})
-	}
-	final := func(s exchange) { s.chunk("fin"); s.chunk("al") }
-	queue := func(s exchange) {
-		s.send(map[string]any{"method": acpGrokQueueMethod, "params": map[string]any{"entries": []any{map[string]any{"id": s.queued}}}})
-	}
-	// A delivery is reported while its turn still runs.
-	replied := func(s exchange) { s.reply <- <-s.reply }
+	const combined = "draft\n\nfinal"
+	accepted := []steerOutcome{steerDelivered}
+	mixed := []steerOutcome{steerDelivered, steerUnavailable}
 	for _, tc := range []struct {
-		name, agent, draft, answer, wantErr string
-		outcomes                            []steerOutcome // one per identical correction
-		tokens                              int
-		respond                             func(s exchange)
+		name, agent, draft, firstReply, answer string
+		queue                                  bool
+		tokens                                 int
+		outcomes                               []steerOutcome
 	}{
-		{"antigravity supersedes the original", AgentAntigravity, "draft", "final", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
-			end(s, s.prompts[0], "end_turn")
-			final(s)
-			end(s, s.prompts[1], "end_turn")
-		}},
-		{"grok queues the prompt during a tool", AgentGrok, "draft", "draft\n\nfinal", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
-			queue(s)
-			replied(s)
-			end(s, s.prompts[1], "cancelled")
-			final(s)
-			end(s, s.prompts[0], "end_turn")
-		}},
-		{"grok absorbs the prompt before any text", AgentGrok, "", "final", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
-			end(s, s.prompts[1], "cancelled")
-			final(s)
-			end(s, s.prompts[0], "end_turn")
-		}},
-		{"grok turn ends before the prompt", AgentGrok, "draft", "final", "", []steerOutcome{steerDelivered}, 20, func(s exchange) {
-			end(s, s.prompts[0], "end_turn")
-			final(s)
-			replied(s)
-			end(s, s.prompts[1], "end_turn")
-		}},
-		{"antigravity rejects the second correction", AgentAntigravity, "draft", "final", "", []steerOutcome{steerDelivered, steerUnavailable}, 20, func(s exchange) {
-			end(s, s.prompts[0], "end_turn")
-			reject(s, s.prompts[2])
-			final(s)
-			end(s, s.prompts[1], "end_turn")
-		}},
-		{"grok rejects the second correction", AgentGrok, "draft", "draft\n\nfinal", "", []steerOutcome{steerDelivered, steerUnavailable}, 20, func(s exchange) {
-			queue(s)
-			reject(s, s.prompts[2])
-			end(s, s.prompts[1], "cancelled")
-			final(s)
-			end(s, s.prompts[0], "end_turn")
-		}},
-		{"rejected prompt", AgentAntigravity, "draft", "draft\n\nfinal", "", []steerOutcome{steerUnavailable}, 10, func(s exchange) {
-			reject(s, s.prompts[1])
-			final(s)
-			end(s, s.prompts[0], "end_turn")
-		}},
-		{"responses to no prompt", AgentGrok, "draft", "draft\n\nfinal", "", nil, 10, func(s exchange) {
-			for _, id := range []string{"0", "null", "99"} {
-				end(s, json.RawMessage(id), "end_turn")
-				reject(s, json.RawMessage(id))
-			}
-			final(s)
-			end(s, s.prompts[0], "end_turn")
-		}},
-		{"turn fails before accepting the prompt", AgentGrok, "draft", "", "busy", []steerOutcome{steerUnknown}, 0, func(s exchange) { reject(s, s.prompts[0]) }},
+		{"antigravity supersedes the original", AgentAntigravity, "draft", "end_turn", "final", false, 20, accepted},
+		{"grok queues during a tool", AgentGrok, "draft", "cancelled", combined, true, 20, accepted},
+		{"grok absorbs before any text", AgentGrok, "", "cancelled", "final", false, 20, accepted},
+		{"grok turn ends before the prompt", AgentGrok, "draft", "end_turn", "final", false, 20, accepted},
+		{"antigravity rejects the second correction", AgentAntigravity, "draft", "end_turn", "final", false, 20, mixed},
+		{"grok rejects the second correction", AgentGrok, "draft", "cancelled", combined, true, 20, mixed},
+		{"rejected prompt", AgentAntigravity, "draft", "reject", combined, false, 10, []steerOutcome{steerUnavailable}},
+		{"responses to no prompt", AgentGrok, "draft", "unmatched", combined, false, 10, nil},
+		{"turn fails before acceptance", AgentGrok, "draft", "fail", "", false, 0, []steerOutcome{steerUnknown}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			run := newSkillTestRun(t, root, tc.agent, dispatchModeFresh)
-			server := exchange{acpFakeServer: &acpFakeServer{}, reply: make(chan steerReply, len(tc.outcomes))}
-			server.prompt = func(id json.RawMessage) {
-				server.prompts = append(server.prompts, id)
-				switch len(server.prompts) {
-				case 1:
-					server.chunk(tc.draft)
-					server.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t"})
-					for range tc.outcomes {
-						go func() {
-							got := run.steer(root, "correction")
-							for ; got == (steerReply{Outcome: steerUnavailable}); got = run.steer(root, "correction") {
-								time.Sleep(time.Millisecond) // The prompt write has not returned yet.
-							}
-							server.reply <- got
-						}()
-					}
-				case 2:
+			var server acpFakeServer
+			replied := make([]chan struct{}, len(tc.outcomes))
+			end := func(id json.RawMessage, reason string) {
+				server.respond(id, map[string]any{"stopReason": reason, "usage": map[string]any{"outputTokens": 10}})
+			}
+			reject := func(id json.RawMessage) {
+				server.send(map[string]any{"id": id, "error": map[string]any{"code": -32603, "message": "busy"}})
+			}
+			server.prompt = func(original json.RawMessage) {
+				server.chunk(tc.draft)
+				server.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t"})
+				corrections := make([]acpJSONRPCMessage, len(tc.outcomes))
+				for i := range corrections {
+					replied[i] = make(chan struct{})
+					go func() {
+						defer close(replied[i])
+						assert.Equal(t, tc.outcomes[i], run.steer(root, "correction").Outcome)
+					}()
+					assert.NoError(t, server.requests.Decode(&corrections[i]))
+					assert.Equal(t, "session/prompt", corrections[i].Method)
+					assert.Contains(t, string(corrections[i].Params), "correction")
+				}
+				if tc.queue {
 					var params struct {
 						Meta struct{ PromptID string } `json:"_meta"`
 					}
-					mustNoErr(t, json.Unmarshal(server.params, &params))
-					server.queued = params.Meta.PromptID
+					assert.NoError(t, json.Unmarshal(corrections[0].Params, &params))
+					assert.NotEmpty(t, params.Meta.PromptID)
+					server.send(map[string]any{"method": acpGrokQueueMethod, "params": map[string]any{"entries": []map[string]string{{"id": params.Meta.PromptID}}}})
+					<-replied[0] // Must acknowledge before the tool ends.
 				}
-				if len(server.prompts) == 1+len(tc.outcomes) {
-					tc.respond(server)
+				owner := original
+				switch tc.firstReply {
+				case "end_turn":
+					end(original, "end_turn")
+					owner = corrections[0].ID
+				case "cancelled":
+					end(corrections[0].ID, "cancelled")
+				case "reject":
+					reject(corrections[0].ID)
+				case "fail":
+					reject(original)
+					return
+				case "unmatched":
+					for _, id := range []string{"0", "null", "99"} {
+						end(json.RawMessage(id), "end_turn")
+						reject(json.RawMessage(id))
+					}
 				}
+				if len(corrections) == 2 {
+					reject(corrections[1].ID)
+				}
+				server.chunk("fin")
+				server.chunk("al")
+				if tc.firstReply == "end_turn" {
+					<-replied[0] // Must acknowledge before the final response.
+				}
+				end(owner, "end_turn")
 			}
 			events, err := server.dispatch(t, root, run, providerCommand{Provider: tc.agent, ACP: &acpLaunchConfig{}})
-			var outcomes []steerOutcome
-			for range tc.outcomes {
-				outcomes = append(outcomes, (<-server.reply).Outcome)
+			for _, done := range replied {
+				<-done
 			}
-			require.ElementsMatch(t, tc.outcomes, outcomes)
 			require.Equal(t, steerFinishing, run.steer(root, "late").Outcome)
 			require.False(t, fileContains(filepath.Join(run.Dir, workerLogFile), "busy"), "the log holds the provider's raw message")
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
+			if tc.firstReply == "fail" {
+				require.ErrorContains(t, err, "busy")
 				return
 			}
 			require.NoError(t, err)

@@ -177,24 +177,49 @@ func Cancel(request CancelRequest) error {
 	return writeJSONResult(request.Stdout, result)
 }
 
+// resolve checks the caller's depth before allowing cancellation or steering.
+func (request CancelRequest) resolve() (RunRecord, error) {
+	depthState, err := checkDispatchOperationAllowed(request.Root, request.Env)
+	if err != nil {
+		return RunRecord{}, err
+	}
+	record, err := resolveInvocationSelector(request.Root, request.ID, request.Handle, request.InvocationID)
+	if err != nil {
+		return RunRecord{}, err
+	}
+	// Depth 0 is never blocked by a positive depth cap, so avoid letting a
+	// corrupt session mapping block top-level control; nested callers
+	// (depth > 0) must fail closed on unreadable session state so a stored cap
+	// cannot be bypassed.
+	if depthState.Depth > 0 && record.Name != "" {
+		if session, loadErr := loadSession(request.Root, record.Name); loadErr == nil {
+			if err := checkDispatchStateAllowed(request.Root, depthState, session.MaxDepth); err != nil {
+				return RunRecord{}, err
+			}
+		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
+			return RunRecord{}, loadErr
+		}
+	}
+	return record, nil
+}
+
 // CancelInvocation is Cancel returning its result. A non-nil result can
 // accompany an error when termination could not be confirmed.
 func CancelInvocation(request CancelRequest) (*Result, error) {
-	record, err := resolveControlledInvocation(request.Root, request.Env, request.ID, request.Handle, request.InvocationID)
+	record, err := request.resolve()
 	if err != nil {
 		return nil, err
 	}
-	var ownedGroup *ownedprocess.Group
-	var alreadyConfirmedCancelled bool
-	err = withSteerLock(filepathForRun(request.Root, record.ID), func() (err error) {
-		record, ownedGroup, alreadyConfirmedCancelled, err = beginCancellation(request.Root, record.ID, request.Env, request.runningOnly)
-		return err
-	})
+	return request.cancel(record.ID, false)
+}
+
+func (request CancelRequest) cancel(id string, forSteer bool) (*Result, error) {
+	runDir := filepathForRun(request.Root, id)
+	record, ownedGroup, alreadyConfirmedCancelled, err := beginCancellation(request.Root, id, request.Env, forSteer)
 	if err != nil {
 		return nil, err
 	}
 	if alreadyConfirmedCancelled {
-		runDir := filepathForRun(request.Root, record.ID)
 		_ = removeSessionMCPArtifacts(runDir)
 		_ = removeSessionMCPRuntimeDir(runDir)
 		if err := releaseIfConfirmed(request.Root, record); err != nil {
@@ -213,7 +238,6 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 			terminateErr = errors.Join(terminateErr, containerErr)
 		}
 	}
-	runDir := filepathForRun(request.Root, record.ID)
 	if sessionMCPErr := sessionruntime.Root.CloseAndTerminate(runDir, providerTerminationGrace); sessionMCPErr != nil {
 		terminateErr = errors.Join(terminateErr, sessionMCPErr)
 	}
@@ -251,43 +275,16 @@ func CancelInvocation(request CancelRequest) (*Result, error) {
 	return &result, nil
 }
 
-// resolveControlledInvocation selects one invocation and checks that the
-// caller's dispatch depth may change it.
-func resolveControlledInvocation(root string, env []string, id, handle, invocationID string) (RunRecord, error) {
-	depthState, err := checkDispatchOperationAllowed(root, env)
-	if err != nil {
-		return RunRecord{}, err
-	}
-	record, err := resolveInvocationSelector(root, id, handle, invocationID)
-	if err != nil {
-		return RunRecord{}, err
-	}
-	// Depth 0 is never blocked by a positive depth cap, so avoid letting a
-	// corrupt session mapping block top-level control; nested callers
-	// (depth > 0) must fail closed on unreadable session state so a stored cap
-	// cannot be bypassed.
-	if depthState.Depth > 0 && record.Name != "" {
-		if session, loadErr := loadSession(root, record.Name); loadErr == nil {
-			if err := checkDispatchStateAllowed(root, depthState, session.MaxDepth); err != nil {
-				return RunRecord{}, err
-			}
-		} else if !errors.Is(loadErr, errDispatchSessionNotFound) {
-			return RunRecord{}, loadErr
-		}
-	}
-	return record, nil
-}
-
 // beginCancellation publishes cancellation while holding the run lock. The
 // worker can update process identity at the same time as a caller cancels, so
 // a separate read followed by writeRunRecord would expose that routine race as
 // an unavailable dispatch command instead of a cancellation result.
-func beginCancellation(root string, id string, env []string, runningOnly bool) (RunRecord, *ownedprocess.Group, bool, error) {
+func beginCancellation(root string, id string, env []string, forSteer bool) (RunRecord, *ownedprocess.Group, bool, error) {
 	var record RunRecord
 	var ownedGroup *ownedprocess.Group
 	alreadyConfirmedCancelled := false
 	dir := filepathForRun(root, id)
-	err := withRunLock(dir, func() error {
+	cancel := func() error {
 		current, err := loadRunRecord(root, id)
 		if err != nil {
 			return err
@@ -308,8 +305,8 @@ func beginCancellation(root string, id string, env []string, runningOnly bool) (
 		}
 		record = current
 		if terminalDispatchState(current.State) {
-			if current.TerminationConfirmed || runningOnly {
-				if current.State == dispatchStateCancelled && !runningOnly {
+			if current.TerminationConfirmed || forSteer {
+				if current.State == dispatchStateCancelled && !forSteer {
 					alreadyConfirmedCancelled = true
 					return nil
 				}
@@ -357,6 +354,15 @@ func beginCancellation(root string, id string, env []string, runningOnly bool) (
 				return exitError(ExitUnavailable, fmt.Sprintf("dispatch conversation %q is already %s", current.Name, current.State))
 			}
 		}
+		// Check resumability under the same lock as the stop decision.
+		if forSteer {
+			if current.isEphemeralIsolatedCodex() {
+				return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s cannot be steered: %s; it is still running", id, isolatedCapabilities(current.Agent).Continue.Reason))
+			}
+			if current.promptDelivery() != promptDelivered || current.confirmedSessionID(root) == "" {
+				return exitError(ExitUnavailable, fmt.Sprintf("dispatch run %s has not confirmed its prompt and a resumable session yet; it is still running, so retry shortly", id))
+			}
+		}
 		switch {
 		case current.State == dispatchStateRunning && current.PID != 0:
 			group, groupErr := cancellationProcessGroup(dir, env, current)
@@ -401,7 +407,8 @@ func beginCancellation(root string, id string, env []string, runningOnly bool) (
 		}
 		record = current
 		return nil
-	})
+	}
+	err := withSteerLock(dir, func() error { return withRunLock(dir, cancel) })
 	return record, ownedGroup, alreadyConfirmedCancelled, err
 }
 

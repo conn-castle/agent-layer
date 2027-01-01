@@ -148,7 +148,7 @@ func (h *claudeHandoff) sendPrompt() error {
 	// Durably revoke non-delivery before writing any prompt bytes.
 	err := h.emit(providerEvent{Kind: eventHandoff})
 	if err == nil {
-		written, err = h.writeUser(string(h.prompt))
+		written, err = h.execution.run.steering.start(string(h.prompt), h.writeUser)
 		err = claudeInputError(err)
 	}
 	if written == 0 {
@@ -159,17 +159,14 @@ func (h *claudeHandoff) sendPrompt() error {
 		return err
 	}
 	h.request = ""
-	h.execution.run.steering.open(func(prompt string) (int, <-chan steerReply, error) {
-		written, err := h.writeUser(prompt)
-		return written, nil, err // Claude does not answer prompts.
-	})
 	return err
 }
 
-func (h *claudeHandoff) writeUser(prompt string) (int, error) {
-	return h.writeMessage(map[string]any{
+func (h *claudeHandoff) writeUser(prompt string) (int, <-chan steerReply, error) {
+	written, err := h.writeMessage(map[string]any{
 		jsonTypeKey: claudeUserEventType, jsonMessageKey: map[string]string{"role": claudeUserEventType, jsonContentKey: prompt},
 	})
+	return written, nil, err // Claude does not acknowledge individual prompts.
 }
 
 // consumeEvent closes Claude's input at the first result, because Claude waits

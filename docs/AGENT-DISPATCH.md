@@ -874,82 +874,43 @@ instead of repeating `continue`.
 
 ## Steering a running invocation
 
-`al dispatch steer` and MCP `dispatch_steer` give a running invocation another
-prompt, for example to correct its course. The call returns once the prompt is
-delivered; use `wait` for the result. The result has the usual invocation fields
-plus `delivery`:
+Use `al dispatch steer` or MCP `dispatch_steer` to redirect running work.
+The response keeps the `handle` and includes the usual `state` and
+`termination_confirmed` fields. Wait on the returned `invocation_id` for the
+answer. The JSON field `delivery` tells you which invocation received the prompt.
 
-```json
-{
-  "handle": "maple-river",
-  "invocation_id": "22222222-2222-4222-8222-222222222222",
-  "state": "running",
-  "termination_confirmed": false,
-  "prompt_delivery": "delivered",
-  "resumable_session_confirmed": true,
-  "delivery": "native"
-}
-```
+- `native` keeps the invocation ID. Claude accepts a write to the open turn.
+  Antigravity and Grok have up to 30 seconds to acknowledge the prompt.
+- `continuation` returns a new invocation ID. Dispatch cancels the old invocation,
+  waits up to 30 seconds for confirmed termination, then continues with the same
+  settings. Unfinished work stops and existing edits remain.
 
-- `native`: the running invocation took the prompt. The invocation ID is
-  unchanged, and its result answers the steered work.
-- `continuation`: the invocation was stopped, and the same conversation continued
-  with the prompt. `invocation_id` is the new invocation; the stopped one ends as
-  `cancelled`. Anything the stopped turn had not finished is lost, but edits it
-  made remain.
-
-| Provider | Delivery |
+| Provider | How steering works |
 | --- | --- |
-| Claude | `native`. Dispatch keeps Claude's input open for the turn and waits for Claude to exit before completing a steered run. While Claude is only waiting for background tasks, `continuation`, which stops those tasks |
-| Antigravity | `native`. Antigravity stops its current step and answers the newest prompt |
-| Grok | `native`. Grok adds the prompt to the running turn, so the answer can include text from before it. Dispatch sets `[ui] follow_up_behavior = "steer"` in the run's private Grok config |
-| Codex, Muse | `continuation` |
+| Claude | Native until only background tasks remain. Steering then stops those tasks and continues. A natively steered run completes when Claude exits. |
+| Antigravity | Native. The newest prompt owns the answer. |
+| Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
+| Codex, Muse | Continuation. Isolated Codex cannot resume. |
 
-Antigravity and Grok report that they took the prompt, and `native` waits up to 30
-seconds for that report. Claude sends none, so `native` means the prompt was
-written to its open turn. If the provider rejects the prompt or none of it could be
-written, the delivery is `continuation`.
+A rejected or unwritten prompt also uses a continuation. Dispatch stops a run
+only after confirming its original prompt and resumable session. It continues
+only the invocation it stopped. If another caller continued first, steering fails.
 
-A continuation starts only after `termination_confirmed` is true and keeps the
-conversation's settings, like `continue`. Steering waits up to 30 seconds after
-cancellation for that confirmation. It continues only the run that it stopped: if
-another request has already continued the conversation, steering fails.
-
-Steering fails, without changing the run, when:
-
-- the invocation has already ended, or is a reservation that has not started;
-- its turn has just finished: wait for the result, then use `continue`;
-- it was cancelled, even if that happened just after it took the prompt;
-- it needs a continuation but has not yet confirmed its prompt and session, which
-  is normal in the first seconds. Stopping it then could lose its original
-  prompt, so retry shortly;
-- it needs a continuation but is an isolated Codex run, which cannot be resumed.
-
-If the run was stopped but termination could not be confirmed or the continuation
-could not start, the command fails and says so. Nothing new was launched; once
-`termination_confirmed` is true, use `continue` with the prompt.
-
-| Exit code | Meaning |
+| CLI exit | Meaning and recovery |
 | --- | --- |
-| 64 | Invalid selector or prompt source |
-| 69 | The run cannot be steered now, or the delivery could not be confirmed. In the second case the prompt may have been delivered, so inspect the run before retrying |
-| 65 | The worker's runtime directory is not private to the current user, so the prompt was not sent and the run is unchanged |
-| 75 | The caller is at its dispatch depth cap |
-| 70 | The run was stopped, but its termination was not confirmed |
+| 64 | Supply one selector and one prompt source. |
+| 65 | The worker's socket directory or a runtime parent failed the ownership or `0700` check. Dispatch sent nothing. |
+| 69 | A reservation, finishing, cancelled, ended or non-resumable run cannot be steered. Retry shortly during startup. If delivery is uncertain, inspect the invocation before retrying. |
+| 70 | Termination was unconfirmed. Wait for `termination_confirmed` before using `continue`. |
+| 75 | The caller reached its dispatch depth cap. |
 
-If the continuation itself cannot start, `steer` uses the `continue` exit code.
-MCP returns the same code in `structuredContent.exit_code`.
+If the continuation fails to start, `steer` reports the `continue` exit code.
+MCP reports errors in `structuredContent.exit_code`. The worker removes its private
+Unix socket on exit. Cancellation waits for any prompt write in progress (up to
+30 seconds), so no write starts after cancellation is recorded.
 
-The worker accepts steering on a Unix socket that only its user can open, in the
-run's private runtime directory. The socket is removed when the worker exits.
-Before sending the prompt, steering checks that the current user owns that
-directory and the runtime directories above it, each with mode `0700`.
-No prompt is written after a cancellation is recorded, so `cancel` waits up to 30
-seconds for a prompt that is still being written.
-
-Do not steer runs inside a [benchmark](BENCHMARK.md) attempt. Its billing check
-expects one successful provider result per run, so a natively steered run can
-fail the attempt.
+Avoid steering a [benchmark](BENCHMARK.md) attempt. Its billing check expects
+one successful provider result per run.
 
 ## Reservations
 

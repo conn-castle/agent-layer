@@ -267,6 +267,7 @@ type Result struct {
 	ReservationExpiresAt   *time.Time `json:"reservation_expires_at,omitempty"`
 	Usage                  *Usage     `json:"usage,omitempty"`
 
+	Delivery                  string `json:"delivery,omitempty"` // steer only: native or continuation
 	PromptDelivery            string `json:"prompt_delivery"`
 	ResumableSessionConfirmed bool   `json:"resumable_session_confirmed"`
 }
@@ -340,9 +341,6 @@ type CancelRequest struct {
 	InvocationID string
 	Stdout       io.Writer
 	Env          []string
-	// runningOnly refuses an invocation that has already ended, so steering
-	// never continues one that another caller cancelled.
-	runningOnly bool
 }
 
 // OptionsRequest configures an Agent Dispatch options response.
