@@ -3,6 +3,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.15.0 - 2027-01-01
+
 ### Added
 - `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Codex, Antigravity, Grok, and host Muse take it in the running turn (`delivery: "native"`). Isolated Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
 - Set `agents.claude.disable_synced_plugins = true` to disable claude.ai plugin and skill sync while keeping marketplace plugins. Scripted `al wizard --answers` selections must include `claude.ai plugins and skills` to keep account sync enabled.
@@ -28,6 +30,12 @@ All notable changes to this project will be documented in this file.
 
 ### Documentation
 - `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.
+
+### Upgrade notes
+- `safe auto` from v1.14.3 with no migration operations. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers.
+- `needs review` for scripted `al wizard --answers` (must include `claude.ai plugins and skills` to keep account sync enabled), host Codex and Muse dispatch transport changes (`codex app-server --stdio` and `muse serve`), and downgrades after setting `agents.claude.disable_synced_plugins`.
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.15.0` (Go 1.27.5 or newer). The new binary changes treatment arm identities. Use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow applicable earlier upgrade and downgrade notes.
 
 ## v1.14.3 - 2026-12-28
 
