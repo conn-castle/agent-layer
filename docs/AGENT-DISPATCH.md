@@ -1426,7 +1426,7 @@ log and then follows it, so the answer, usage, approvals, steering and later
 continuations still work.
 
 Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
-refuses a longer one before it launches Muse.
+refuses a longer one before launching Muse, and before stopping a run to steer it.
 
 Isolated Muse runs `muse exec`, which takes no mid-turn prompts. The ownership
 rules below describe its event stream.

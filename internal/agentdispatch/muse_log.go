@@ -2,12 +2,12 @@ package agentdispatch
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -66,9 +66,9 @@ type museLogRecord struct {
 	} `json:"payload"`
 }
 
-// readMuseLog passes consume each complete record from offset on, and returns
-// where the next one will start.
-func readMuseLog(path string, offset int64, consume func(museLogRecord) error) (int64, error) {
+// readMuseLog passes consume each complete record from offset on until it is
+// done, and returns where the next one will start.
+func readMuseLog(path string, offset int64, consume func(museLogRecord) (done bool, err error)) (int64, error) {
 	file, err := os.Open(path) // #nosec G304 -- Muse names the log of its own session.
 	if err != nil {
 		return offset, err
@@ -108,7 +108,7 @@ func readMuseLog(path string, offset int64, consume func(museLogRecord) error) (
 		if err := errors.Join(parseErr, err); err != nil {
 			return offset, fmt.Errorf("decode a Muse session log record: %w", err)
 		}
-		if err := consume(record); err != nil {
+		if done, err := consume(record); done || err != nil {
 			return offset, err
 		}
 	}
@@ -118,11 +118,13 @@ func readMuseLog(path string, offset int64, consume func(museLogRecord) error) (
 func (c *museClient) loggedAnswer(id string) (string, error) {
 	var text strings.Builder
 	cut := false
-	_, err := readMuseLog(c.log.path, c.log.start, func(record museLogRecord) error {
-		if event := record.Payload.Event; event.Kind == "assistant_message_committed" && event.MessageID == id {
-			cut = appendRetainedText(&text, event.Text)
+	_, err := readMuseLog(c.log.path, c.log.start, func(record museLogRecord) (bool, error) {
+		event := record.Payload.Event
+		if event.Kind != "assistant_message_committed" || event.MessageID != id {
+			return false, nil
 		}
-		return nil
+		cut = appendRetainedText(&text, event.Text)
+		return true, nil
 	})
 	switch {
 	case err != nil:
@@ -136,7 +138,7 @@ func (c *museClient) loggedAnswer(id string) (string, error) {
 }
 
 // followLog replaces what Muse reported with what its log says from the start
-// of this invocation. From then on await reads the log for the rest.
+// of this invocation to the same point. From then on await reads the log.
 func (c *museClient) followLog() error {
 	if c.log.path == "" {
 		return errMuseViewLost
@@ -146,22 +148,28 @@ func (c *museClient) followLog() error {
 		return nil
 	}
 	c.steering.pause() // Steering reads turnID.
-	current := c.turnID
-	c.turnID, c.turnDone, c.turnErr = "", true, nil
+	known, current, ended := c.turnID != "", cmp.Or(c.turnID, c.commandID), c.turnDone
+	reached := func() bool { return c.turnID == current && c.turnDone == ended }
+	c.turnID, c.turnDone = "", true
 	c.usage, c.running = museRootUsage{}, make(map[string]struct{})
-	if err := c.readLog(); err != nil {
+	if err := c.readLog(reached); err != nil || reached() {
 		return err
 	}
-	if current != "" && !slices.Contains(c.usage.roots, current) {
+	if known {
 		return errMuseViewLost
 	}
+	c.turnID, c.turnDone = "", false // startTurn is waiting for this turn.
 	return nil
 }
 
-// readLog handles the records added since the last read.
-func (c *museClient) readLog() error {
+// readLog handles new records until done. Like a notification, one record can
+// change what the client does next, so it must not read past that one.
+func (c *museClient) readLog(done func() bool) error {
 	from := c.log.next
-	next, err := readMuseLog(c.log.path, from, c.handleLogRecord)
+	next, err := readMuseLog(c.log.path, from, func(record museLogRecord) (bool, error) {
+		err := c.handleLogRecord(record)
+		return done(), err
+	})
 	c.log.next = next
 	if err != nil || next == from {
 		return err

@@ -326,16 +326,13 @@ func (c *museClient) awaitFollowUp() (bool, error) {
 // await serves the session until done. Zero waits for as long as that takes.
 func (c *museClient) await(event string, wait time.Duration, done func() bool) error {
 	deadline := time.Now().Add(wait)
-	for {
+	for !done() {
 		slice, following := wait, c.log.following
 		if following {
-			if err := c.readLog(); err != nil {
+			if err := c.readLog(done); err != nil || done() {
 				return err
 			}
 			slice = museLogPollInterval
-		}
-		if done() {
-			return nil
 		}
 		if wait != 0 && !time.Now().Before(deadline) {
 			return errRPCTimeout
@@ -348,6 +345,7 @@ func (c *museClient) await(event string, wait time.Duration, done func() bool) e
 			return err
 		}
 	}
+	return nil
 }
 
 // followUpWait returns how long to wait for another turn after the completed

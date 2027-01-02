@@ -201,7 +201,9 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 		{name: "view lost with background work", script: logged + `record run started; record task proposed ',"task_id":"w","task_kind":"workflow.run.native"'; said waiting; over; ` + lose +
 			`sleep 1; record task completed ',"task_id":"w"'; turn=second; record run started; said final; printf '{"payload' >> "$0.log"; sleep 1; printf '_type":"other"}\n' >> "$0.log"; over`},
 		{name: "view lost before the prompt", mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: logged + `record run started; said final; over`},
-		{name: "view lost and login rejected", script: `record run started; record run run_fatal_error_classified ',"error_class":"auth_required"'; record run terminal ',"terminal":"failed","reason":"signed out"'; ` + lose + `sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
+		{name: "view lost and background turn fails", script: logged + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; said waiting; over; ` + lose +
+			`sleep 1; record task completed ',"task_id":"t"'; turn=second; record run started; said partial; record run run_fatal_error_classified ',"error_class":"auth_required"'
+record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
 		{name: "view lost and approval needed", script: `record run started; ` + lose + `echo '` + approval + `' >> "$0.log"; sleep 30`, wantErr: "waiting for human approval logged for tool bash"},
 		{name: "view lost and turn not in the log", script: lose + `sleep 30`, wantErr: errMuseViewLost.Error()},
 	} {
@@ -265,17 +267,20 @@ func TestMusePromptLength(t *testing.T) {
 		mustNoErr(t, runMuseDispatch(nopCloseWriter{&sent}, strings.NewReader(replies), io.Discard, providerCommand{SessionID: "t"}, prompt, root, run, func(providerEvent) error { return nil }, &atomic.Bool{}))
 		require.True(t, bytes.Contains(sent.Bytes(), prompt))
 	})
-	t.Run("refuses a longer line before launch", func(t *testing.T) {
+	t.Run("refuses a longer line without stopping the run", func(t *testing.T) {
 		root, bin, _ := claudeAuthFailureRepo(t)
-		writeDispatchProviderStub(t, bin, AgentMuse, `touch "$0.launched"`)
+		writeDispatchProviderStub(t, bin, AgentMuse, dispatchtest.MuseServer+`item started toolCall t; answer waiting; finish; exec sleep 60`)
 		launch, wait := trackWorktreeDispatchWorkers(t)
-		started := mustStart(t, StartOptions{Root: root, Agent: AgentMuse, Prompt: strings.Repeat("\x01", 2<<20), launchWorker: launch}) // JSON needs six bytes for each.
+		started := mustStart(t, StartOptions{Root: root, Agent: AgentMuse, Prompt: "first", launchWorker: launch})
+		events := filepath.Join(filepathForRun(root, started.InvocationID), "provider.events")
+		require.Eventually(t, func() bool { return fileContains(events, museWaitingForBackground) }, 15*time.Second, 10*time.Millisecond)
+		prompt := strings.Repeat(`"`, 6<<20) // JSON needs two bytes for each.
+		_, err := SteerInvocation(SteerOptions{ID: started.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: prompt, launchWorker: launch}})
+		requireDispatchExitCode(t, err, ExitUsage)
+		require.ErrorContains(t, err, errMuseInputTooLong.Error())
+		require.Equal(t, dispatchStateRunning, mustLoadRun(t, root, started.InvocationID).State)
+		mustNoErr(t, Cancel(CancelRequest{Root: root, InvocationID: started.InvocationID, Stdout: io.Discard}))
 		wait()
-		result, err := WaitInvocation(WaitRequest{Root: root, InvocationID: started.InvocationID})
-		mustNoErr(t, err)
-		require.Equal(t, promptNotDelivered, result.PromptDelivery)
-		require.Contains(t, result.Error, errMuseInputTooLong.Error())
-		require.NoFileExists(t, filepath.Join(bin, "muse.launched"))
 	})
 }
 
