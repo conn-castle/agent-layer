@@ -275,6 +275,11 @@ func (opts SteerOptions) steer(publish publishResult) error {
 	if err := checkSteerable(opts.Root, record); err != nil {
 		return err
 	}
+	// Muse cannot take it mid-turn or in a continuation. Refuse it before sending
+	// it to the worker, which can stall for most of a minute on a busy Mac.
+	if record.Agent == AgentMuse && museInputTooLong(opts.Prompt) {
+		return exitError(ExitUsage, fmt.Sprintf("dispatch run %s is still running and was not steered: %s", record.ID, errMuseInputTooLong))
+	}
 	reply, err := requestSteer(opts.Context, filepathForRun(opts.Root, record.ID), opts.Prompt)
 	if err != nil {
 		return err

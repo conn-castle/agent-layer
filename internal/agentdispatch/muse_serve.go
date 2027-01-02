@@ -252,8 +252,8 @@ func (c *museClient) startTurn(input []map[string]string) error {
 	return err
 }
 
-func museInputTooLong(input []map[string]string) bool {
-	encoded, err := encodeRPCLine(input)
+func museInputTooLong(prompt string) bool {
+	encoded, err := encodeRPCLine(textInput(prompt))
 	return err == nil && len(encoded) > museMaxInputBytes
 }
 

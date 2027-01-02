@@ -25,11 +25,6 @@ func (c *museClient) sendSteer(prompt string) (int, <-chan steerReply, error) {
 		return 0, nil, err
 	}
 	request := museTurnRequest{SessionID: c.session, CommandID: id, ExpectedTurnID: c.turnID, Input: textInput(prompt)}
-	if museInputTooLong(request.Input) {
-		answer := make(chan steerReply, 1)
-		answer <- steerReply{Outcome: steerRefused, Error: "the prompt is too long for " + museProtocol}
-		return 0, answer, nil
-	}
 	return c.writeSteer(request, func(msg acpJSONRPCMessage) steerReply {
 		return c.readSteerAnswer(request, msg)
 	})

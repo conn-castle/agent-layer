@@ -922,7 +922,7 @@ steering fails.
 
 | CLI exit | Meaning and recovery |
 | --- | --- |
-| 64 | Supply one selector and one prompt source. |
+| 64 | Supply one selector and one prompt source. Shorten a prompt that is over Muse's limit. |
 | 65 | The worker's socket directory or a runtime parent failed the ownership or `0700` check. Dispatch sent nothing. |
 | 69 | A reservation, finishing, cancelled, ended or non-resumable run cannot be steered. Retry shortly during startup. If delivery is uncertain, inspect the invocation before retrying. |
 | 70 | Termination was unconfirmed. Wait for `termination_confirmed` before using `continue`. |
@@ -1431,7 +1431,7 @@ continuations still work. Dispatch does the same if Muse reports that it dropped
 events.
 
 Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
-refuses a longer one before launching Muse, and before stopping a run to steer it.
+refuses a longer one before launching Muse or contacting a run to steer it.
 
 When a conversation outgrows the model's context, Muse summarizes it. `muse serve`
 writes that summary with Muse's default model instead of the configured one.

@@ -611,16 +611,6 @@ item started toolCall t; answer waiting; finish; ` + museLost + `exec sleep 60`,
 			}, 15*time.Second, 10*time.Millisecond)
 
 			opts := SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", launchWorker: launch}}
-			if tc.agent == AgentMuse && tc.ready == museWaitingForBackground {
-				// A continuation would exceed Muse's 10 MiB JSON line limit.
-				// Refuse it before stopping the run, then try a valid correction.
-				tooLong := opts
-				tooLong.Prompt = strings.Repeat(`"`, 6<<20)
-				_, err := SteerInvocation(tooLong)
-				requireDispatchExitCode(t, err, ExitUsage)
-				require.ErrorContains(t, err, errMuseInputTooLong.Error())
-				require.Equal(t, dispatchStateRunning, mustLoadRun(t, root, first.InvocationID).State)
-			}
 			if tc.delivery == "" {
 				_, err := SteerInvocation(opts)
 				require.ErrorContains(t, err, "finishing its turn")
@@ -707,12 +697,19 @@ func TestSteerRefusals(t *testing.T) {
 			answer <- steerReply{Outcome: steerRefused}
 			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, answer, nil }
 		}},
+		{"prompt too long for Muse", "at most 10 MiB", func(r *dispatchRun) {
+			r.Record.Agent = AgentMuse
+			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, nil } // delivered
+		}},
 		{"continuation blocked", "is still running", func(*dispatchRun) {}},
 		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run, opts, worker := newSteerTestRun(t, tc.change)
+			code := ExitUnavailable
 			switch tc.name {
+			case "prompt too long for Muse":
+				opts.Prompt, code = strings.Repeat(`"`, 6<<20), ExitUsage // 12 MiB once escaped
 			case "continuation blocked":
 				opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 			case "request ended before the stop":
@@ -722,7 +719,7 @@ func TestSteerRefusals(t *testing.T) {
 			}
 			_, err := SteerInvocation(opts)
 			require.ErrorContains(t, err, tc.want)
-			requireDispatchExitCode(t, err, ExitUnavailable)
+			requireDispatchExitCode(t, err, code)
 			require.Equal(t, run.Record.State, mustLoadRun(t, opts.Root, run.Record.ID).State)
 			require.Empty(t, worker.runID)
 			runs, err := os.ReadDir(dispatchRunPath(opts.Root))

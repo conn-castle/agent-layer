@@ -789,8 +789,7 @@ func prepareFresh(ctx context.Context, project *config.ProjectConfig, target tar
 	if err != nil {
 		return targetMeta{}, "", nil, err
 	}
-	// Steering relies on this check to refuse a prompt before it stops a run.
-	if target.Name == AgentMuse && museInputTooLong(textInput(string(prompt))) {
+	if target.Name == AgentMuse && museInputTooLong(string(prompt)) {
 		return targetMeta{}, "", nil, exitError(ExitUsage, errMuseInputTooLong.Error())
 	}
 	return target, version, prompt, nil
