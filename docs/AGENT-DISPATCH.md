@@ -1433,9 +1433,10 @@ events.
 Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
 refuses a longer one before launching Muse, and before stopping a run to steer it.
 
-When a conversation outgrows the model's context, Muse summarizes it. Under
-`muse serve`, Muse 1.3.0 and 1.5.5 write that summary with Muse's default model
-instead of the configured one, and offer no option to change it.
+When a conversation outgrows the model's context, Muse summarizes it. `muse serve`
+writes that summary with Muse's default model instead of the configured one.
+Muse 1.5.5 can change this with `serve --model`, but dispatch does not pass it
+because Muse 1.3.0 rejects it.
 
 Isolated Muse runs `muse exec`, which takes no mid-turn prompts. The ownership
 rules below describe its event stream.
