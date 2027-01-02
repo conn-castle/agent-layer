@@ -594,9 +594,9 @@ triggers provider termination. Host dispatch reads these requests from its own
 observer checks `approval/listPending` for it. Ordinary tool progress does not
 imply a blocked run.
 
-No one can answer a question from a dispatched run. Host Muse is not offered its
-`request_user_input` tool. Isolated Muse receives `--user-input-auto-resolve`,
-which cancels such a request and continues.
+No one can answer a question from a dispatched run, so Muse is not offered its
+`request_user_input` tool. Isolated Muse receives
+`--disable-request-user-input`.
 
 Only one invocation may run for a conversation at a time. Concurrent
 `continue` calls cannot start duplicate work: one may succeed and the others

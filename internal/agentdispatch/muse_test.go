@@ -241,12 +241,19 @@ record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wan
 			}
 			// The last turn is the one that recovery looks for.
 			require.NotEmpty(t, record.MuseRootID)
-			cursor := "cursor-" + record.MuseRootID
-			if strings.HasPrefix(tc.name, "view lost") {
-				cursor = "" // The log has none.
+			cursor, turns, background := "cursor-"+record.MuseRootID, 1, strings.Contains(tc.name, "background")
+			if background {
+				turns = 2
+				require.Equal(t, "second", record.MuseRootID)
+			}
+			if tc.name == "view lost with background work" || tc.name == "view lost before the prompt" {
+				cursor = "" // Only the log has the last turn, and it has no cursors.
 			}
 			require.Equal(t, []string{cursor, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
-			require.Equal(t, strings.Contains(tc.name, "background"), fileContains(run.Record.EventsPath, museWaitingForBackground))
+			require.Equal(t, background, fileContains(run.Record.EventsPath, museWaitingForBackground))
+			events, err := os.ReadFile(run.Record.EventsPath)
+			mustNoErr(t, err)
+			require.Equal(t, turns, strings.Count(string(events), `"Activity":"turn/started"`))
 		})
 	}
 }

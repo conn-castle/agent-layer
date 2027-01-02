@@ -72,6 +72,7 @@ type museClient struct {
 	stale     map[string]struct{} // human requests left by an earlier process
 	accepted  []map[string]any    // steering requests
 	absorbed  map[string]struct{} // command IDs of the messages Muse has read
+	announced map[string]struct{} // turns whose start was reported
 	log       museLog
 }
 
@@ -81,7 +82,7 @@ func runMuseDispatch(
 ) error {
 	client := &museClient{
 		running: make(map[string]struct{}), stale: make(map[string]struct{}), absorbed: make(map[string]struct{}),
-		log: museLog{queued: make(map[string]string)},
+		announced: make(map[string]struct{}), log: museLog{queued: make(map[string]string)},
 	}
 	client.turnClient = newTurnClient(museProtocol, stdin, command, root, run, func(event providerEvent) error {
 		if client.turnID != "" {
@@ -138,7 +139,9 @@ func (c *museClient) openSession(command providerCommand) (string, error) {
 		}
 	}
 	for _, request := range opened.PendingRequests {
-		c.stale[request.id()] = struct{}{}
+		if id := request.id(); id != "" {
+			c.stale[id] = struct{}{}
+		}
 	}
 	if resume {
 		if command.Model != "" {
@@ -412,10 +415,14 @@ func (c *museClient) checkHumanRequest(params json.RawMessage) error {
 	if err := json.Unmarshal(params, &request); err != nil {
 		return fmt.Errorf("decode Muse request for a human: %w", err)
 	}
+	id := request.id()
 	if c.commandID == "" {
-		c.stale[request.id()] = struct{}{}
+		if id != "" {
+			c.stale[id] = struct{}{}
+		}
+		return nil
 	}
-	if _, stale := c.stale[request.id()]; stale {
+	if _, stale := c.stale[id]; stale {
 		return nil
 	}
 	if request.ApprovalID == "" {
@@ -502,8 +509,7 @@ func (c *museClient) handleNotification(msg acpJSONRPCMessage) error {
 			if !c.turnStarted(params.TurnID, params.CommandID) {
 				return nil
 			}
-			event.Cursor, event.Sequence = params.ViewCursor, params.SourceRange.First.Sequence.String()
-			event.Usage = c.usage.total()
+			return c.announceTurn(params.ViewCursor, params.SourceRange.First.Sequence.String())
 		case rpcTurnCompleted:
 			if params.TurnID == c.turnID {
 				c.endTurn(params.Terminal, cmp.Or(params.Error.Message, params.Reason), params.Error.Kind == "authRequired")
@@ -524,8 +530,20 @@ func (c *museClient) turnStarted(id, commandID string) bool {
 	if id != c.turnID {
 		c.beginTurn(id)
 	}
-	c.steering.open(c.sendSteer)
+	if !c.log.replaying {
+		c.steering.open(c.sendSteer)
+	}
 	return true
+}
+
+// announceTurn reports the start of the current turn, unless Muse did so before
+// its log took over.
+func (c *museClient) announceTurn(cursor, sequence string) error {
+	if _, announced := c.announced[c.turnID]; announced {
+		return nil
+	}
+	c.announced[c.turnID] = struct{}{}
+	return c.emit(providerEvent{Kind: eventProgress, Activity: rpcTurnStarted, Cursor: cursor, Sequence: sequence, Usage: c.usage.total()})
 }
 
 // addUsage counts one model call. An earlier turn can still report one, so only

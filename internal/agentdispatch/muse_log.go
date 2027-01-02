@@ -28,6 +28,7 @@ type museLog struct {
 	start     int64 // where this invocation begins
 	next      int64
 	following bool              // Muse no longer reports the session
+	replaying bool              // catching up with what Muse had reported
 	turn      string            // the last one to start
 	signedOut bool              // what the running turn failed on
 	queued    map[string]string // steering prompts: queue entry to command ID
@@ -152,13 +153,21 @@ func (c *museClient) followLog() error {
 	reached := func() bool { return c.turnID == current && c.turnDone == ended }
 	c.turnID, c.turnDone = "", true
 	c.usage, c.running = museRootUsage{}, make(map[string]struct{})
-	if err := c.readLog(reached); err != nil || reached() {
+	c.log.replaying = true
+	err := c.readLog(reached)
+	c.log.replaying = false
+	switch {
+	case err != nil:
 		return err
-	}
-	if known {
+	case reached():
+		if !c.turnDone {
+			c.steering.open(c.sendSteer)
+		}
+	case known:
 		return errMuseViewLost
+	default:
+		c.turnID, c.turnDone = "", false // startTurn is waiting for this turn.
 	}
-	c.turnID, c.turnDone = "", false // startTurn is waiting for this turn.
 	return nil
 }
 
@@ -194,7 +203,7 @@ func (c *museClient) handleLogRecord(record museLogRecord) error {
 			return nil
 		}
 		c.log.turn, c.log.signedOut = run, false
-		return c.emit(providerEvent{Kind: eventProgress, Activity: rpcTurnStarted, Sequence: record.Sequence.String(), Usage: c.usage.total()})
+		return c.announceTurn("", record.Sequence.String())
 	case "run/model_completed":
 		c.addUsage(run, event.Model, pricing.StreamUsage{
 			InputTokens: event.Usage.InputTokens, OutputTokens: event.Usage.OutputTokens,

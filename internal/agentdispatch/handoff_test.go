@@ -569,12 +569,15 @@ correction=${line#*'"text":"'}; correction=${correction%%'"'*}
 `
 	const muse = dispatchtest.MuseServer + `[ "$prompt" = first ] || { answer "$prompt"; finish; exit; }
 `
-	const museSteered = muse + `receive
+	const museReceive = `receive
 case "$line" in *'"method":"turn/steer"'*'"expectedTurnId":"'"$turn"'"'*) ;; *) exit 3 ;; esac
 correction=$(field text); steer=$(field commandId)
 accept() { reply '"result":{"status":"accepted","turnId":"'"$turn"'"}'; }
 read_steer() { item completed userMessage u ',"commandId":"'"$steer"'"'; answer "$correction"; finish; cat >/dev/null; }
+log_steer() { cause=$steer; record run inbox_item_queued; record run inbox_item_drained ',"item_id":"q"'
+record run assistant_message_committed ',"text":"'"$correction"'"'; record run terminal ',"terminal":"completed"'; }
 `
+	const museSteered, museLost = muse + museReceive, `note session/viewHealthChanged '"health":"unavailable"'; `
 	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
 		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
@@ -586,11 +589,11 @@ read_steer() { item completed userMessage u ',"commandId":"'"$steer"'"'; answer 
 		{"muse same turn", AgentMuse, museSteered + `accept; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse next turn", AgentMuse, museSteered + `accept; answer superseded; finish; begin "$steer"; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse drops a prompt it accepted", AgentMuse, museSteered + `accept; answer superseded; finish; receive; take; answer "$prompt"; finish`, rpcTurnStarted, "native", "correction", ""},
-		{"muse reads the prompt after it loses its view", AgentMuse, museSteered + `accept; record run started; cause=$steer; record run inbox_item_queued; record run inbox_item_drained ',"item_id":"q"'
-record run assistant_message_committed ',"text":"'"$correction"'"'; record run terminal ',"terminal":"completed"'; note session/viewHealthChanged '"health":"unavailable"'; cat >/dev/null`, rpcTurnStarted, "native", "correction", ""},
+		{"muse reads the prompt after it loses its view", AgentMuse, museSteered + `accept; record run started; log_steer; ` + museLost + `cat >/dev/null`, rpcTurnStarted, "native", "correction", ""},
+		{"muse loses its view before the prompt", AgentMuse, muse + `record run started; ` + museLost + museReceive + `accept; log_steer; cat >/dev/null`, museLogActivity, "native", "correction", ""},
 		{"muse background task", AgentMuse, muse + `item started toolCall t; answer waiting; finish; exec sleep 60`, museWaitingForBackground, "continuation", "correction", ""},
 		{"muse background task loses its view", AgentMuse, muse + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; record run terminal ',"terminal":"completed"'
-item started toolCall t; answer waiting; finish; note session/viewHealthChanged '"health":"unavailable"'; exec sleep 60`, museLogActivity, "continuation", "correction", ""},
+item started toolCall t; answer waiting; finish; ` + museLost + `exec sleep 60`, museLogActivity, "continuation", "correction", ""},
 		{"muse turn just ended", AgentMuse, museSteered + `reply '"error":{"code":-32030,"message":"rejected","data":{"reason":"already_terminal"}}'; answer first; finish`, rpcTurnStarted, "", "first", ""},
 		{"muse cannot steer", AgentMuse, museSteered + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 	} {
