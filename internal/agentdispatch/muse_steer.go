@@ -41,7 +41,7 @@ func (c *museClient) readSteerAnswer(request museTurnRequest, msg acpJSONRPCMess
 		_ = json.Unmarshal(msg.Result, &ack) // A result it cannot read confirms nothing.
 		switch {
 		case ack.Status == museAccepted && ack.TurnID == request.ExpectedTurnID:
-			c.accepted = append(c.accepted, request)
+			c.accepted = append(c.accepted, request.CommandID)
 			return steerReply{Outcome: steerDelivered}
 		case ack.Status == "rejected":
 			return steerReply{Outcome: steerUnavailable, Error: "muse rejected a steering prompt"}
@@ -68,24 +68,7 @@ func (c *museClient) readSteerAnswer(request museTurnRequest, msg acpJSONRPCMess
 	return reply
 }
 
-// unread returns the accepted steering prompts that no turn has read.
-func (c *museClient) unread() []museTurnRequest {
-	return slices.DeleteFunc(slices.Clone(c.accepted), func(request museTurnRequest) bool {
-		return c.absorbed[request.CommandID]
-	})
-}
-
-// takeUnread removes the oldest unread prompts that fit in one request. Each
-// was accepted alone, so at least one fits.
-func (c *museClient) takeUnread() []map[string]string {
-	c.accepted = c.unread()
-	var input []map[string]string
-	for len(c.accepted) > 0 {
-		more := slices.Concat(input, c.accepted[0].Input)
-		if len(input) > 0 && museInputTooLong(more) {
-			break
-		}
-		input, c.accepted = more, c.accepted[1:]
-	}
-	return input
+// unread reports whether Muse has yet to read a steering prompt it accepted.
+func (c *museClient) unread() bool {
+	return slices.ContainsFunc(c.accepted, func(id string) bool { return !c.absorbed[id] })
 }

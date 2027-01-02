@@ -908,7 +908,7 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
 | Antigravity | Native. The newest prompt owns the answer. |
 | Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
 | Codex | Native on the host, through app-server `turn/steer`. Isolated Codex cannot be steered because it takes no mid-turn prompts and cannot resume. |
-| Muse | Native on the host, through `muse serve` `turn/steer`, until only background work remains. Steering then stops that work and continues. A prompt that arrives while Muse writes its answer runs as another turn, whose answer replaces the first. Isolated Muse always uses a continuation. |
+| Muse | Native on the host, through `muse serve` `turn/steer`, until only background work remains. Steering then stops that work and continues. A prompt that arrives while Muse writes its answer runs as another turn, whose answer replaces the first. A prompt that arrives after the answer, just before the turn ends, is reported as uncertain; Muse 1.3.0 and 1.5.5 do not read it. Isolated Muse always uses a continuation. |
 
 A prompt that the provider refuses as invalid, that Muse rejects, or that was
 never written, also uses a continuation. Codex and Muse refuse as invalid only a
@@ -1416,10 +1416,10 @@ input and output. Model, reasoning effort and approval mode are set on the sessi
 because a resumed session otherwise keeps its saved ones. Each `turn/started`
 event supplies the turn ID, view cursor and sequence that the invocation records.
 The invocation completes only when the last turn has ended and no tool, workflow,
-subagent or unanswered steering prompt can start another one. If Muse accepts a
-steering prompt but ends its turn without reading it, dispatch sends that prompt
-again as a new turn and says so in `worker.log`. Several such prompts share a turn
-if they fit in one request.
+subagent or steering prompt can start another one. If a turn starts while dispatch
+is still fetching a long answer, that turn's answer or failure replaces it. Muse
+reads each steering prompt it accepts for the running turn, in that turn or in the
+next one. The invocation fails if Muse does neither within five seconds.
 
 Muse reports at most 64 KiB of an answer in its events. Dispatch asks Muse 1.5.5
 for the rest. Muse 1.3.0 cannot supply it, and also stops reporting a session
@@ -1432,6 +1432,10 @@ events.
 
 Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
 refuses a longer one before launching Muse, and before stopping a run to steer it.
+
+When a conversation outgrows the model's context, Muse summarizes it. Under
+`muse serve`, Muse 1.3.0 and 1.5.5 write that summary with Muse's default model
+instead of the configured one, and offer no option to change it.
 
 Isolated Muse runs `muse exec`, which takes no mid-turn prompts. The ownership
 rules below describe its event stream.

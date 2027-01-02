@@ -76,13 +76,13 @@ type museClient struct {
 	*turnClient
 	commandID string // the last turn/start; empty until the prompt is sent
 	museRootUsage
-	answer    museItem          // the turn's last message since its last tool call
-	usedTools bool              // since this turn began
-	running   map[string]bool   // unfinished tools, workflows and subagents
-	stale     map[string]bool   // human requests left by an earlier process
-	accepted  []museTurnRequest // steering requests
-	absorbed  map[string]bool   // command IDs of the messages Muse has read
-	announced map[string]bool   // turns whose start was reported
+	answer    museItem        // the turn's last message since its last tool call
+	usedTools bool            // since this turn began
+	running   map[string]bool // unfinished tools, workflows and subagents
+	stale     map[string]bool // human requests left by an earlier process
+	accepted  []string        // command IDs of the steering prompts Muse took
+	absorbed  map[string]bool // command IDs of the messages Muse has read
+	announced map[string]bool // turns whose start was reported
 	log       museLog
 }
 
@@ -180,24 +180,24 @@ type museAck struct {
 }
 
 func (c *museClient) runTurn(_ providerCommand, prompt []byte) error {
-	input := textInput(string(prompt))
-	for len(input) > 0 {
-		if err := c.startTurn(input); err != nil {
-			return err
-		}
+	if err := c.startTurn(textInput(string(prompt))); err != nil {
+		return err
+	}
+	var answer string
+	// Muse can start another turn while its answer is fetched. That turn's
+	// answer or failure then replaces this one.
+	for turn := ""; turn != c.turnID; {
 		if err := c.awaitTurns(); err != nil {
 			return err
 		}
-		// Muse loses a prompt it accepts between its answer and the turn's end.
-		if input = c.takeUnread(); len(input) > 0 {
-			appendWorkerLog(c.runDir, "dispatch: muse ended its turn without reading an accepted steering prompt, so it was sent again as a new turn")
+		c.steering.pause()
+		turn = c.turnID
+		var err error
+		if answer, err = c.fullAnswer(); err != nil && turn == c.turnID {
+			return err
 		}
 	}
 	c.steering.close(true)
-	answer, err := c.fullAnswer()
-	if err != nil {
-		return err
-	}
 	if strings.TrimSpace(answer) == "" {
 		return errors.New("muse completed without a final answer")
 	}
@@ -207,23 +207,18 @@ func (c *museClient) runTurn(_ providerCommand, prompt []byte) error {
 	return c.emit(providerEvent{Kind: eventComplete, CompletionScope: "provider_turn"})
 }
 
-// startTurn sends input unless a cancellation is recorded first.
+// startTurn sends the prompt unless a cancellation is recorded first.
 func (c *museClient) startTurn(input []map[string]string) error {
 	commandID, err := newMuseID()
 	if err != nil {
 		return err
 	}
 	request := museTurnRequest{SessionID: c.session, CommandID: commandID, Input: input}
-	if museInputTooLong(input) {
-		return errMuseInputTooLong
+	// A new session has no log yet.
+	if info, err := os.Stat(c.log.path); err == nil {
+		c.log.start, c.log.next = info.Size(), info.Size()
 	}
-	if c.commandID == "" {
-		// A new session has no log yet.
-		if info, err := os.Stat(c.log.path); err == nil {
-			c.log.start, c.log.next = info.Size(), info.Size()
-		}
-	}
-	c.commandID, c.turnID, c.turnDone = commandID, "", false
+	c.commandID = commandID
 	var id int64
 	var sendErr error
 	err = withSteerLock(c.runDir, func() error {
@@ -302,6 +297,9 @@ func (c *museClient) awaitTurns() error {
 			return !c.turnDone || c.log.following != following || c.followUpWait() != wait
 		})
 		if errors.Is(err, errRPCTimeout) {
+			if c.unread() {
+				return errors.New("muse ended its turn without reading a steering prompt that it accepted")
+			}
 			return nil
 		}
 		if err != nil {
@@ -344,11 +342,13 @@ func (c *museClient) await(event string, wait time.Duration, done func() bool) e
 // one. Zero means for as long as background work runs.
 func (c *museClient) followUpWait() time.Duration {
 	switch {
+	case c.unread(): // Muse starts another turn to read it.
+		return providerShutdownGrace
 	case len(c.running) > 0:
 		return 0
 	case len(c.steers) > 0: // Steering is paused, so only this reader changes it.
 		return providerShutdownGrace
-	case c.usedTools || c.answer.Text == "" || len(c.unread()) > 0:
+	case c.usedTools || c.answer.Text == "":
 		return museFollowUpGrace
 	}
 	return museNoFollowUp

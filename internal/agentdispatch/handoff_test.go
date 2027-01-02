@@ -588,7 +588,8 @@ record run assistant_message_committed ',"text":"'"$correction"'"'; record run t
 		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 		{"muse same turn", AgentMuse, museSteered + `accept; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse next turn", AgentMuse, museSteered + `accept; answer superseded; finish; begin "$steer"; read_steer`, rpcTurnStarted, "native", "correction", ""},
-		{"muse drops a prompt it accepted", AgentMuse, museSteered + `accept; answer superseded; finish; receive; take; answer "$prompt"; finish`, rpcTurnStarted, "native", "correction", ""},
+		{"muse next turn with a command left open", AgentMuse, museSteered + `item started toolCall t; accept; answer superseded; finish; begin "$steer"; item completed toolCall t; read_steer`, rpcTurnStarted, "native", "correction", ""},
+		{"muse never reads the prompt", AgentMuse, museSteered + `item started toolCall t; accept; answer superseded; finish; exec sleep 60`, rpcTurnStarted, "native", "", "without reading a steering prompt"},
 		{"muse reads the prompt after it loses its view", AgentMuse, museSteered + `accept; record run started; log_steer; ` + museLost + `cat >/dev/null`, rpcTurnStarted, "native", "correction", ""},
 		{"muse loses its view before the prompt", AgentMuse, muse + `record run started; ` + museLost + museReceive + `accept; log_steer; cat >/dev/null`, museLogActivity, "native", "correction", ""},
 		{"muse background task", AgentMuse, muse + `item started toolCall t; answer waiting; finish; exec sleep 60`, museWaitingForBackground, "continuation", "correction", ""},
@@ -896,7 +897,7 @@ func TestSteerRaces(t *testing.T) {
 			stop()
 			require.Equal(t, late, run.steer(root, "late").Outcome)
 			if muse, ok := client.handler.(*museClient); ok && late == steerCancelled {
-				require.ErrorContains(t, muse.startTurn(muse.takeUnread()), "cancelled")
+				require.ErrorContains(t, muse.startTurn(textInput("late")), "cancelled")
 			}
 			require.Equal(t, atEnd, written.Load())
 			require.Equal(t, atEnd, delivered)
