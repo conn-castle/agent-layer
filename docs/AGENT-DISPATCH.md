@@ -393,7 +393,8 @@ even for a previously allowlisted skill that was later removed from the effectiv
 Codex receives compact per-invocation inline `-c` overrides for existing
 projections (failing with a configuration error if an oversized catalog exceeds
 the 64 KiB inline argument safety limit), Muse receives native per-invocation
-`-c` overrides, Claude receives a per-invocation `--settings` JSON file in the
+`-c` overrides (which Muse 1.3.0 does not accept, so session-scoped servers and
+skills fail there at launch), Claude receives a per-invocation `--settings` JSON file in the
 private runtime directory, and Antigravity and Grok receive private
 per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
 canonical home state store (`.agy/antigravity-cli/`,
@@ -906,9 +907,10 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
 | Codex | Native on the host, through app-server `turn/steer`. Isolated Codex cannot be steered because it takes no mid-turn prompts and cannot resume. |
 | Muse | Native on the host, through `muse serve` `turn/steer`, until only background work remains. Steering then stops that work and continues. A prompt that arrives while Muse writes its answer runs as another turn, whose answer replaces the first. Isolated Muse always uses a continuation. |
 
-A prompt that the provider refuses as invalid, or that was never written, also
-uses a continuation. Codex and Muse refuse only a prompt that is too long, which a
-continuation could not deliver either, so steering fails and the run keeps going.
+A prompt that the provider refuses as invalid, that Muse rejects, or that was
+never written, also uses a continuation. Codex and Muse refuse as invalid only a
+prompt that is too long, which a continuation could not deliver either, so
+steering fails and the run keeps going.
 After any other provider error, delivery is uncertain and the run is left alone.
 Dispatch stops a run only after confirming its original prompt
 and resumable session, and that the continuation passes its launch checks. It
@@ -1415,11 +1417,16 @@ subagent or unanswered steering prompt can start another one. If Muse accepts a
 steering prompt but ends its turn without reading it, dispatch sends that prompt
 again as a new turn and says so in `worker.log`.
 
-Muse reports at most 64 KiB of an answer in its events. Dispatch reads the rest
-from Muse 1.5.5. Muse 1.3.0 cannot supply it, so a longer answer fails the
-invocation; continue the conversation and ask for a shorter one. Muse 1.3.0 also
-stops reporting a session permanently after one command prints about 6 MB. The
-invocation then fails, and so does every continuation until Muse is updated.
+Muse reports at most 64 KiB of an answer in its events. Dispatch asks Muse 1.5.5
+for the rest. Muse 1.3.0 cannot supply it, and also stops reporting a session
+permanently after one command prints about 6 MB, although its turns still run. In
+both cases dispatch reads the session log whose path Muse returns when it opens
+the session. After Muse stops reporting, dispatch replays the invocation from that
+log and then follows it, so the answer, usage, approvals, steering and later
+continuations still work.
+
+Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
+refuses a longer one before it launches Muse.
 
 Isolated Muse runs `muse exec`, which takes no mid-turn prompts. The ownership
 rules below describe its event stream.

@@ -242,9 +242,11 @@ func TestDispatchACPUsageSurvivesMalformedTelemetryAndFailure(t *testing.T) {
 }
 
 func TestDispatchMuseUsageCountsOnlyInvocationRuns(t *testing.T) {
-	// Muse reports each model call. Another session's calls are not this run's.
+	// Muse reports each model call. Another session's calls are not this run's,
+	// and neither are an earlier turn's.
 	req, session := runUsageFixture(t, AgentMuse, "muse", `
 (session=other; usage muse-wonder-1.0 '{"inputTokens":900,"outputTokens":900}')
+(turn=earlier; usage muse-wonder-1.0 '{"inputTokens":900,"outputTokens":900}')
 usage muse-wonder-1.0 '{"inputTokens":60,"cachedTokens":30,"outputTokens":4,"reasoningTokens":1}'
 usage muse-wonder-1.0 '{"inputTokens":40,"cachedTokens":10,"outputTokens":8,"reasoningTokens":2}'
 answer done; finish

@@ -374,7 +374,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         else:
             frames.append({"type": "response.output_text.delta", "sequence_number": 2,
                            "output_index": 0, "item_id": "msg_fixture", "content_index": 0,
-                           "delta": "Fixture complete"})
+                           "delta": state.get("answer", "Fixture complete")})
         frames.append({"type": "response.completed", "sequence_number": 3,
                        "response": {**response, "status": "completed",
                                     "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
@@ -523,7 +523,7 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
         (source / "config.toml").write_text(project_config(api.server_port, starts))
         (source / ".env").write_text("AL_FIXTURE_SECRET=fixture-value\n")
         (source / "gitignore.block").write_bytes((ROOT / "internal/templates/gitignore.block").read_bytes())
-        (source / "commands.allow").write_text("printf NATIVE_MUSE_COMMAND_VERIFIED\n")
+        (source / "commands.allow").write_text("printf NATIVE_MUSE_COMMAND_VERIFIED\nprintf %09000000d\n")
         register_workspace(al, work, env)
         run([str(al), "sync"], work, env, case / "sync")
         generated = json.loads((work / ".mcp.json").read_text())
@@ -640,6 +640,17 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
             wait_for_dispatch(al, live, work, env, case, "steered")
         require((steer["delivery"], steer["invocation_id"]) == ("native", live), f"Steering was not native: {steer}")
         require("NATIVE_MUSE_CORRECTION" in state["model_inputs"][-1], "Steering prompt never reached the model")
+        # Muse 1.3.0 cuts an answer over 64 KiB in its events, and stops reporting
+        # a session for good after a command prints several megabytes.
+        state["answer"], usual = "x" * 100_000, "printf NATIVE_MUSE_COMMAND_VERIFIED"
+        for name, command in (("long-answer", usual), ("large-output", "printf %09000000d 0"), ("after-large-output", usual)):
+            state["requested"].clear()
+            state["command"] = command
+            large = json.loads(run([str(al), "dispatch", "continue", dispatched["handle"], "--prompt", name],
+                                   work, env, case / name))["invocation_id"]
+            wait_for_dispatch(al, large, work, env, case, name)
+            require((work / RUNS / large / "result.md").read_text().strip() == state["answer"], f"Dispatch lost part of the {name} answer")
+        del state["answer"], state["command"]
         for run_id in (invocation, continuation, live):
             run_dir = work / RUNS / run_id
             require((run_dir / "result.md").is_file(), "Dispatch answer missing")

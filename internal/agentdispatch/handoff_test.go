@@ -586,7 +586,11 @@ read_steer() { item completed userMessage u ',"commandId":"'"$steer"'"'; answer 
 		{"muse same turn", AgentMuse, museSteered + `accept; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse next turn", AgentMuse, museSteered + `accept; answer superseded; finish; begin "$steer"; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse drops a prompt it accepted", AgentMuse, museSteered + `accept; answer superseded; finish; receive; take; answer "$prompt"; finish`, rpcTurnStarted, "native", "correction", ""},
+		{"muse reads the prompt after it loses its view", AgentMuse, museSteered + `accept; record run started; cause=$steer; record run inbox_item_queued; record run inbox_item_drained ',"item_id":"q"'
+record run assistant_message_committed ',"text":"'"$correction"'"'; record run terminal ',"terminal":"completed"'; note session/viewHealthChanged '"health":"unavailable"'; cat >/dev/null`, rpcTurnStarted, "native", "correction", ""},
 		{"muse background task", AgentMuse, muse + `item started toolCall t; answer waiting; finish; exec sleep 60`, museWaitingForBackground, "continuation", "correction", ""},
+		{"muse background task loses its view", AgentMuse, muse + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; record run terminal ',"terminal":"completed"'
+item started toolCall t; answer waiting; finish; note session/viewHealthChanged '"health":"unavailable"'; exec sleep 60`, museLogActivity, "continuation", "correction", ""},
 		{"muse turn just ended", AgentMuse, museSteered + `reply '"error":{"code":-32030,"message":"rejected","data":{"reason":"already_terminal"}}'; answer first; finish`, rpcTurnStarted, "", "first", ""},
 		{"muse cannot steer", AgentMuse, museSteered + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 	} {
@@ -930,7 +934,9 @@ func TestNativeSteerOutcomes(t *testing.T) {
 {"id":9,"error":{"code":-32030,"message":"private text","data":{"reason":"already_terminal"}}}
 {"id":8,"result":{"status":"accepted","turnId":"u"}}
 `
-	want := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	codexWant := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	// Muse rejects a prompt only if no turn has it.
+	museWant := []steerOutcome{steerUnknown, steerUnavailable, steerRefused, steerUnavailable, steerDelivered, steerFinishing, steerUnknown}
 	uuidV7 := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
 	for _, tc := range []struct{ agent, frames, tail, wantErr string }{
 		{AgentCodex, codex, "", ""},
@@ -938,10 +944,10 @@ func TestNativeSteerOutcomes(t *testing.T) {
 		{AgentMuse, muse, "", errRPCStdoutClosed.Error()}, // while waiting for the turn that reads the prompt
 		{AgentMuse, muse, "{broken", "decode ACP JSON-RPC frame"},
 	} {
-		dispatch, command := runCodexDispatch, providerCommand{}
+		dispatch, command, want := runCodexDispatch, providerCommand{}, codexWant
 		sentSteer := `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`
 		if tc.agent == AgentMuse {
-			dispatch, command = runMuseDispatch, providerCommand{SessionID: "t"}
+			dispatch, command, want = runMuseDispatch, providerCommand{SessionID: "t"}, museWant
 			sentSteer = `"method":"turn/steer","params":{"commandId":"v7","expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"sessionId":"t"}`
 		}
 		root := t.TempDir()

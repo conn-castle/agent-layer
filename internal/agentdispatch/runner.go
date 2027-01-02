@@ -663,6 +663,11 @@ func prepareMuseRecoveryBaseline(command *providerCommand, run *dispatchRun, roo
 			return wrapExitError(ExitTargetFailure, "read Muse recovery baseline before launch", err)
 		}
 		baseline, err = resolveMuseRecoveryBaseline(root, run.Record.PreviousRunID, baseline)
+		// On the host, Muse names each turn it starts, so a session whose view it
+		// lost can still resume.
+		if err == nil && !command.UseMSP && baseline.RootID == "" && baseline.ViewCursor == "" {
+			err = errors.New("muse session has no authoritative root or view cursor baseline")
+		}
 		if err != nil {
 			return wrapExitError(ExitTargetFailure, "establish Muse recovery ownership before launch", err)
 		}

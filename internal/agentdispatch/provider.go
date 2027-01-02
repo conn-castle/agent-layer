@@ -350,6 +350,10 @@ func buildProviderCommandForSession(
 	case AgentGrok:
 		command, err = buildGrokCommand(command, target, project, effectiveWorkDir, model, effort, targetPinned, sessionID, overrides, run, policy.active, diagnostics)
 	case AgentMuse:
+		// Refuse the prompt while it is still certain that none of it was sent.
+		if museInputTooLong([]map[string]string{museInput(string(prompt))}) {
+			return providerCommand{}, exitError(ExitUsage, errMuseInputTooLong.Error())
+		}
 		command, err = buildMuseCommand(command, project, effectiveWorkDir, model, effort, targetPinned, mode, sessionID, overrides, run, diagnostics)
 	default:
 		return providerCommand{}, exitError(ExitUsage, fmt.Sprintf("unsupported dispatch provider %q", target.Name))

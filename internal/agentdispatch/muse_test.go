@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,11 +168,16 @@ head -c 17000000 /dev/zero | tr '\0' x; printf '"},"sessionId":"%s"}}\n' "$sessi
 page() { receive; case "$line" in *'"itemId":"a"'*'"offsetBytes":'"$1,"*) ;; *) exit 3 ;; esac
 reply "\"result\":{\"content\":\"$2\",\"byteLen\":5,\"eof\":$3}"; }
 `
+		lose   = `note session/viewHealthChanged '"health":"unavailable"'; `
+		logged = `said() { record run assistant_message_committed ',"message_id":"a","text":"'"$1"'"'; }
+over() { record run terminal ',"terminal":"completed"'; }
+`
+		approval = `{"payload_type":"approval_wait.effect.started","payload":{"record":{"pending_action_id":"logged","tool_name":"bash"}}}`
 	)
 	for _, tc := range []struct {
 		name, mode, opened, script string
 		wantAnswer, wantErr        string
-		wantKind, wantDelivery     string
+		wantKind                   string
 	}{
 		{name: "start", script: `answer final; finish`},
 		{name: "resume leaves earlier requests and turns alone", mode: dispatchModeResume, opened: `,"pendingRequests":[{"approvalId":"old"},{"userInputId":"question"}]`,
@@ -189,9 +195,15 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 		{name: "no answer", script: `finish`, wantErr: "muse completed without a final answer"},
 		{name: "exit before the turn ends", script: `answer partial; exit 1`, wantErr: "muse exited with code 1"},
 		{name: "long answer", script: long + `long ',"outputRef":{"id":"ref"}'; page 0 fi€ false; page 5 nal true`, wantAnswer: "fi€nal"},
-		{name: "long answer that Muse cannot return", script: long + `long`, wantErr: "longer than the 64 KiB"},
-		{name: "view lost during the turn", script: `note session/viewHealthChanged '"health":"unavailable"'; sleep 30`, wantErr: errMuseViewLost.Error()},
-		{name: "view lost before the prompt", mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: `answer final; finish`, wantErr: errMuseViewLost.Error(), wantDelivery: promptNotDelivered},
+		{name: "long answer only in the log", script: long + logged + `said fi€nal; long`, wantAnswer: "fi€nal"},
+		{name: "long answer missing from the log", script: long + `long`, wantErr: "does not have the full answer"},
+		{name: "view lost during the turn", script: logged + `answer stale; record run started; said final; over; ` + lose},
+		{name: "view lost with background work", script: logged + `record run started; record task proposed ',"task_id":"w","task_kind":"workflow.run.native"'; said waiting; over; ` + lose +
+			`sleep 1; record task completed ',"task_id":"w"'; turn=second; record run started; said final; printf '{"payload' >> "$0.log"; sleep 1; printf '_type":"other"}\n' >> "$0.log"; over`},
+		{name: "view lost before the prompt", mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: logged + `record run started; said final; over`},
+		{name: "view lost and login rejected", script: `record run started; record run run_fatal_error_classified ',"error_class":"auth_required"'; record run terminal ',"terminal":"failed","reason":"signed out"'; ` + lose + `sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
+		{name: "view lost and approval needed", script: `record run started; ` + lose + `echo '` + approval + `' >> "$0.log"; sleep 30`, wantErr: "waiting for human approval logged for tool bash"},
+		{name: "view lost and turn not in the log", script: lose + `sleep 30`, wantErr: errMuseViewLost.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -200,6 +212,7 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 			run := newSkillTestRun(t, root, AgentMuse, mode)
 			log := filepath.Join(root, "calls")
 			provider := filepath.Join(root, "fake-muse")
+			mustNoErr(t, os.WriteFile(provider+".log", []byte(approval+"\n"), 0o600)) // from an earlier turn
 			writeExecutable(t, provider, "#!/bin/sh\nopened='"+tc.opened+"'"+dispatchtest.MuseServer+tc.script+"\ncat >/dev/null")
 			result, err := executeProvider(providerCommand{
 				Path: provider, Env: append(os.Environ(), "AL_TEST_LOG="+log),
@@ -207,7 +220,7 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 				MuseWorkspace: "/workspace", MuseApprovalMode: "promptUnmatched", Model: "test-model", Effort: "high",
 			}, []byte("prompt"), run, root, nil, func(string) error { return nil })
 			record := mustLoadRun(t, root, run.Record.ID)
-			require.Equal(t, cmp.Or(tc.wantDelivery, promptDelivered), record.PromptDelivery)
+			require.Equal(t, promptDelivered, record.PromptDelivery)
 			if tc.wantErr != "" {
 				requireDispatchExitCode(t, err, ExitTargetFailure)
 				require.ErrorContains(t, err, tc.wantErr)
@@ -226,10 +239,44 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 			}
 			// The last turn is the one that recovery looks for.
 			require.NotEmpty(t, record.MuseRootID)
-			require.Equal(t, []string{"cursor-" + record.MuseRootID, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
-			require.Equal(t, tc.name == "background workflow", fileContains(run.Record.EventsPath, museWaitingForBackground))
+			cursor := "cursor-" + record.MuseRootID
+			if strings.HasPrefix(tc.name, "view lost") {
+				cursor = "" // The log has none.
+			}
+			require.Equal(t, []string{cursor, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
+			require.Equal(t, strings.Contains(tc.name, "background"), fileContains(run.Record.EventsPath, museWaitingForBackground))
 		})
 	}
+}
+
+// Muse limits the JSON line that carries the prompt to 10 MiB.
+func TestMusePromptLength(t *testing.T) {
+	t.Run("sends 2 MiB of a character that HTML escapes", func(t *testing.T) {
+		const replies = `{"id":1,"result":{"schema":{"version":1}}}
+{"id":2,"result":{"session":{"sessionId":"t"}}}
+{"id":3,"result":{"status":"accepted","turnId":"u"}}
+{"method":"item/completed","params":{"item":{"kind":"agentMessage","turnId":"u","text":"final"}}}
+{"method":"turn/completed","params":{"turnId":"u","terminal":"completed"}}
+`
+		root := t.TempDir()
+		run, _ := newWaitTestRun(t, root)
+		prompt := bytes.Repeat([]byte("&"), 2<<20)
+		var sent bytes.Buffer
+		mustNoErr(t, runMuseDispatch(nopCloseWriter{&sent}, strings.NewReader(replies), io.Discard, providerCommand{SessionID: "t"}, prompt, root, run, func(providerEvent) error { return nil }, &atomic.Bool{}))
+		require.True(t, bytes.Contains(sent.Bytes(), prompt))
+	})
+	t.Run("refuses a longer line before launch", func(t *testing.T) {
+		root, bin, _ := claudeAuthFailureRepo(t)
+		writeDispatchProviderStub(t, bin, AgentMuse, `touch "$0.launched"`)
+		launch, wait := trackWorktreeDispatchWorkers(t)
+		started := mustStart(t, StartOptions{Root: root, Agent: AgentMuse, Prompt: strings.Repeat("\x01", 2<<20), launchWorker: launch}) // JSON needs six bytes for each.
+		wait()
+		result, err := WaitInvocation(WaitRequest{Root: root, InvocationID: started.InvocationID})
+		mustNoErr(t, err)
+		require.Equal(t, promptNotDelivered, result.PromptDelivery)
+		require.Contains(t, result.Error, errMuseInputTooLong.Error())
+		require.NoFileExists(t, filepath.Join(bin, "muse.launched"))
+	})
 }
 
 func TestMuseObserverHandlesStartupAndHumanInput(t *testing.T) {

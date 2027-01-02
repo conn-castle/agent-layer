@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,18 +24,26 @@ const (
 	museViewUnavailable      = "projectionUnavailable"
 	museWaitingForBackground = "muse_waiting_for_background_answer"
 
+	museItemMessage  = "agentMessage"
+	museItemTool     = "toolCall"
+	museItemWorkflow = "workflow"
+	museItemSubagent = "subagent"
+
 	// Muse can start another turn on its own shortly after one completes, with
 	// nothing on the wire to announce it. Measured delays were under 250 ms.
 	museFollowUpGrace = time.Second
 	museNoFollowUp    = time.Duration(-1)
 	// Muse answers a line over 10 MiB without saying which request it refused.
-	// Leave room for the RPC envelope.
-	museMaxRequestBytes = 10<<20 - 1024
+	// Leave room for the rest of the request.
+	museMaxInputBytes = 10<<20 - 1024
 	// One page must fit in a frame even if JSON escapes most of its bytes.
 	museOutputPageBytes = 2 << 20
 )
 
-var errMuseViewLost = errors.New("muse can no longer report this session's progress or answer, which Muse 1.3.0 does after one command prints several megabytes; update Muse, then continue the conversation")
+var (
+	errMuseViewLost     = errors.New("muse stopped reporting this session's progress, and its session log does not have the running turn")
+	errMuseInputTooLong = errors.New("the prompt is too long: " + museProtocol + " accepts at most 10 MiB, including JSON escapes")
+)
 
 type museItem struct {
 	ID        string `json:"itemId"`
@@ -63,6 +72,7 @@ type museClient struct {
 	stale     map[string]struct{} // human requests left by an earlier process
 	accepted  []map[string]any    // steering requests
 	absorbed  map[string]struct{} // command IDs of the messages Muse has read
+	log       museLog
 }
 
 func runMuseDispatch(
@@ -71,6 +81,7 @@ func runMuseDispatch(
 ) error {
 	client := &museClient{
 		running: make(map[string]struct{}), stale: make(map[string]struct{}), absorbed: make(map[string]struct{}),
+		log: museLog{queued: make(map[string]string)},
 	}
 	client.turnClient = newTurnClient(museProtocol, stdin, command, root, run, func(event providerEvent) error {
 		if client.turnID != "" {
@@ -105,7 +116,8 @@ func (c *museClient) openSession(command providerCommand) (string, error) {
 	}
 	var opened struct {
 		Session struct {
-			ID string `json:"sessionId"`
+			ID   string `json:"sessionId"`
+			Path string `json:"path"` // the session's log
 		} `json:"session"`
 		History struct {
 			NoneReason string `json:"noneReason"`
@@ -119,8 +131,11 @@ func (c *museClient) openSession(command providerCommand) (string, error) {
 	if opened.Session.ID != c.session {
 		return "", fmt.Errorf("%s %s returned session %q instead of %q", museProtocol, method, opened.Session.ID, c.session)
 	}
+	c.log.path = opened.Session.Path
 	if opened.History.NoneReason == museViewUnavailable {
-		return "", errMuseViewLost
+		if err := c.followLog(); err != nil {
+			return "", err
+		}
 	}
 	for _, request := range opened.PendingRequests {
 		c.stale[request.id()] = struct{}{}
@@ -178,7 +193,7 @@ func (c *museClient) runTurn(_ providerCommand, prompt []byte) error {
 			return err
 		}
 		for again := true; again; {
-			if err := c.awaitTurn(); err != nil {
+			if err := c.await(rpcTurnCompleted, 0, func() bool { return c.turnDone }); err != nil {
 				return err
 			}
 			if c.turnErr != nil {
@@ -221,8 +236,14 @@ func (c *museClient) startTurn(input []map[string]string) error {
 		return err
 	}
 	request := map[string]any{jsonSessionIDCamelKey: c.session, museCommandIDKey: commandID, rpcInputKey: input}
-	if museRequestTooLong(request) {
-		return fmt.Errorf("the prompt is too long: %s accepts at most 10 MiB, including JSON escapes", museProtocol)
+	if museInputTooLong(input) {
+		return errMuseInputTooLong
+	}
+	if c.commandID == "" {
+		// A new session has no log yet.
+		if info, err := os.Stat(c.log.path); err == nil {
+			c.log.start, c.log.next = info.Size(), info.Size()
+		}
 	}
 	c.commandID, c.turnID, c.turnDone = commandID, "", false
 	var id int64
@@ -247,12 +268,20 @@ func (c *museClient) startTurn(input []map[string]string) error {
 	if c.turnID == "" {
 		c.beginTurn(ack.TurnID)
 	}
-	return nil
+	if !c.log.following {
+		return nil
+	}
+	// Without the turn in the log, nothing would ever report its end.
+	err = c.await(rpcTurnStarted, acpHandshakeTimeout, func() bool { return c.log.turn == ack.TurnID })
+	if errors.Is(err, errRPCTimeout) {
+		return errMuseViewLost
+	}
+	return err
 }
 
-func museRequestTooLong(request map[string]any) bool {
-	encoded, err := json.Marshal(request)
-	return err == nil && len(encoded) > museMaxRequestBytes
+func museInputTooLong(input []map[string]string) bool {
+	encoded, err := encodeRPCLine(input)
+	return err == nil && len(encoded) > museMaxInputBytes
 }
 
 func (c *museClient) beginTurn(id string) {
@@ -265,7 +294,7 @@ func (c *museClient) beginTurn(id string) {
 // completes: to report background work, or to read a late steering prompt.
 func (c *museClient) awaitFollowUp() (bool, error) {
 	for {
-		wait := c.followUpWait()
+		wait, following := c.followUpWait(), c.log.following
 		switch wait {
 		case museNoFollowUp:
 			return false, nil
@@ -278,10 +307,10 @@ func (c *museClient) awaitFollowUp() (bool, error) {
 		default:
 			c.steering.pause()
 		}
-		_, err := c.awaitResponse(c.protocol, "follow-up turn", 0, wait, func(msg acpJSONRPCMessage, _ int64) (bool, json.RawMessage, error) {
-			_, _, err := c.dispatchFrame(msg, 0)
-			// A new turn reopens steering, so check for one first.
-			return !c.turnDone || c.followUpWait() != wait, nil, err
+		// A new turn reopens steering, so check for one first. Following the log
+		// replays earlier turns, which also changes steering.
+		err := c.await("follow-up turn", wait, func() bool {
+			return !c.turnDone || c.followUpWait() != wait || c.log.following != following
 		})
 		switch {
 		case errors.Is(err, errRPCTimeout):
@@ -290,6 +319,33 @@ func (c *museClient) awaitFollowUp() (bool, error) {
 			return false, err
 		case !c.turnDone:
 			return true, nil
+		}
+	}
+}
+
+// await serves the session until done. Zero waits for as long as that takes.
+func (c *museClient) await(event string, wait time.Duration, done func() bool) error {
+	deadline := time.Now().Add(wait)
+	for {
+		slice, following := wait, c.log.following
+		if following {
+			if err := c.readLog(); err != nil {
+				return err
+			}
+			slice = museLogPollInterval
+		}
+		if done() {
+			return nil
+		}
+		if wait != 0 && !time.Now().Before(deadline) {
+			return errRPCTimeout
+		}
+		_, err := c.awaitResponse(c.protocol, event, 0, slice, func(msg acpJSONRPCMessage, _ int64) (bool, json.RawMessage, error) {
+			_, _, err := c.dispatchFrame(msg, 0)
+			return done() || c.log.following != following, nil, err
+		})
+		if err != nil && !errors.Is(err, errRPCTimeout) {
+			return err
 		}
 	}
 }
@@ -314,7 +370,7 @@ func (c *museClient) fullAnswer() (string, error) {
 		return c.answer.Text, nil
 	}
 	if c.answer.OutputRef.ID == "" {
-		return "", errors.New("the final answer is longer than the 64 KiB that this version of Muse reports; update Muse, or continue the conversation and ask for a shorter answer")
+		return c.loggedAnswer(c.answer.ID)
 	}
 	var text strings.Builder
 	for offset := int64(0); ; {
@@ -416,14 +472,14 @@ func (c *museClient) handleNotification(msg acpJSONRPCMessage) error {
 		}
 	}
 	// A subagent otherwise reports on its own session.
-	if params.SessionID != "" && params.SessionID != c.session {
+	if c.log.following || (params.SessionID != "" && params.SessionID != c.session) {
 		return nil
 	}
 	event := providerEvent{Kind: eventProgress, Activity: msg.Method}
 	switch msg.Method {
 	case "session/viewHealthChanged":
 		if params.Health == "unavailable" {
-			return errMuseViewLost
+			return c.followLog()
 		}
 	case "view/gap":
 		return errors.New("muse serve dropped progress events, so the dispatch cannot tell how the turn ended")
@@ -431,11 +487,10 @@ func (c *museClient) handleNotification(msg acpJSONRPCMessage) error {
 		if c.commandID == "" || params.TurnID == "" {
 			break
 		}
-		c.usage.addRoot(params.TurnID)
-		c.usage.set(params.TurnID, addUsage(c.usage.runs[params.TurnID], museModelUsage(params.ModelID, pricing.StreamUsage{
+		c.addUsage(params.TurnID, params.ModelID, pricing.StreamUsage{
 			InputTokens: params.Usage.InputTokens, OutputTokens: params.Usage.OutputTokens,
 			CacheReadInputTokens: params.Usage.CachedTokens, ReasoningTokens: params.Usage.ReasoningTokens,
-		})))
+		})
 		event.Usage = c.usage.total()
 	case rpcTurnStarted, rpcItemStarted, rpcItemCompleted, rpcTurnCompleted:
 		if err != nil {
@@ -446,19 +501,14 @@ func (c *museClient) handleNotification(msg acpJSONRPCMessage) error {
 		}
 		switch msg.Method {
 		case rpcTurnStarted:
-			// Another turn is Muse's own follow-up only once the last one ends.
-			if params.CommandID != c.commandID && params.TurnID != c.turnID && !c.turnDone {
+			if !c.turnStarted(params.TurnID, params.CommandID) {
 				return nil
 			}
-			if params.TurnID != c.turnID {
-				c.beginTurn(params.TurnID)
-			}
-			c.steering.open(c.sendSteer)
 			event.Cursor, event.Sequence = params.ViewCursor, params.SourceRange.First.Sequence.String()
 			event.Usage = c.usage.total()
 		case rpcTurnCompleted:
 			if params.TurnID == c.turnID {
-				c.endTurn(params.Terminal, cmp.Or(params.Error.Message, params.Reason), params.Error.Kind)
+				c.endTurn(params.Terminal, cmp.Or(params.Error.Message, params.Reason), params.Error.Kind == "authRequired")
 			}
 		default:
 			c.recordItem(params.Item, msg.Method == rpcItemCompleted)
@@ -467,15 +517,34 @@ func (c *museClient) handleNotification(msg acpJSONRPCMessage) error {
 	return c.emit(event)
 }
 
+// turnStarted reports whether the turn is part of this invocation.
+func (c *museClient) turnStarted(id, commandID string) bool {
+	// Another turn is Muse's own follow-up only once the last one ends.
+	if commandID != c.commandID && id != c.turnID && !c.turnDone {
+		return false
+	}
+	if id != c.turnID {
+		c.beginTurn(id)
+	}
+	c.steering.open(c.sendSteer)
+	return true
+}
+
+// addUsage counts one model call. An earlier turn can still report one, so only
+// beginTurn decides which turns this invocation pays for.
+func (c *museClient) addUsage(turnID, model string, tokens pricing.StreamUsage) {
+	c.usage.set(turnID, addUsage(c.usage.runs[turnID], museModelUsage(model, tokens)))
+}
+
 func (c *museClient) recordItem(item museItem, completed bool) {
 	switch item.Kind {
 	case "userMessage":
 		c.absorbed[item.CommandID] = struct{}{}
-	case "agentMessage":
+	case museItemMessage:
 		if completed && item.TurnID == c.turnID && strings.TrimSpace(item.Text) != "" {
 			c.answer = item
 		}
-	case "toolCall", "workflow", "subagent":
+	case museItemTool, museItemWorkflow, museItemSubagent:
 		c.usedTools = true
 		if completed {
 			delete(c.running, item.ID)
@@ -486,7 +555,7 @@ func (c *museClient) recordItem(item museItem, completed bool) {
 	}
 }
 
-func (c *museClient) endTurn(terminal, reason, errorKind string) {
+func (c *museClient) endTurn(terminal, reason string, signedOut bool) {
 	c.turnDone = true
 	if terminal == dispatchStateCompleted {
 		c.steering.pause()
@@ -494,7 +563,7 @@ func (c *museClient) endTurn(terminal, reason, errorKind string) {
 	}
 	c.steering.close(true)
 	c.turnErr = errors.New(cmp.Or(strings.TrimSpace(reason), fmt.Sprintf("Muse reported terminal state %q", terminal)))
-	if errorKind == "authRequired" {
+	if signedOut {
 		c.turnErr = withFailureKind(c.turnErr, FailureKindAuthRequired)
 	}
 }

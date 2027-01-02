@@ -501,9 +501,6 @@ func resolveMuseRecoveryBaseline(root, previousID string, baseline *museRecovery
 			}
 		}
 	}
-	if baseline.RootID == "" && baseline.ViewCursor == "" {
-		return nil, errors.New("muse session has no authoritative root or view cursor baseline")
-	}
 	return baseline, nil
 }
 
