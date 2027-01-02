@@ -17,25 +17,24 @@ const (
 	rpcTurnCompleted = "turn/completed"
 	rpcItemStarted   = "item/started"
 	rpcItemCompleted = "item/completed"
-	rpcInputKey      = "input"
 	rpcItemKey       = "item"
-	rpcExpectedTurn  = "expectedTurnId"
 
 	steerTooLong = "; the prompt is probably too long"
 )
 
+func textInput(text string) []map[string]string {
+	return []map[string]string{{jsonTypeKey: jsonTextKey, jsonTextKey: text}}
+}
+
 // turnHandler is the part of a turnClient session that differs by provider.
 type turnHandler interface {
-	// openSession does everything that must precede the prompt and returns the
-	// provider's session ID.
-	openSession(command providerCommand) (string, error)
+	// openSession establishes the session before prompt delivery.
+	openSession(command providerCommand) error
 	// runTurn sends the prompt and serves the session until its final answer.
 	runTurn(command providerCommand, prompt []byte) error
+	sendSteer(prompt string) (int, <-chan steerReply, error)
 	handleServerRequest(msg acpJSONRPCMessage) error
 	handleNotification(msg acpJSONRPCMessage) error
-	// readSteerAnswer classifies the response to one turn/steer request. Its
-	// error text must not quote the provider, whose own text can hold secrets.
-	readSteerAnswer(request map[string]any, msg acpJSONRPCMessage) steerReply
 }
 
 // turnClient drives a provider whose JSON-RPC host takes turn/start and
@@ -45,31 +44,59 @@ type turnClient struct {
 	acpClient
 	handler  turnHandler
 	protocol string // names the host in errors
+	session  string // Codex thread ID or Muse session ID
+	turnID   string // steering reads this while its gate is open
 	turnDone bool
 	turnErr  error
 	steers   map[int64]pendingSteer // unanswered; guarded by steering
 }
 
 type pendingSteer struct {
-	request map[string]any
-	answer  chan<- steerReply
+	classify func(acpJSONRPCMessage) steerReply
+	answer   chan<- steerReply
 }
 
-func newTurnClient(
-	protocol string, stdin io.WriteCloser, command providerCommand, root string, run *dispatchRun, consume func(providerEvent) error,
-) turnClient {
-	return turnClient{
+func newTurnClient(stdin io.WriteCloser, command providerCommand, root string, run *dispatchRun, consume func(providerEvent) error) *turnClient {
+	c := &turnClient{
 		acpClient: acpClient{
 			stdin: stdin, root: root, runID: run.Record.ID, runDir: run.Dir,
 			consume: consume, model: command.Model, steering: &run.steering,
 		},
-		protocol: protocol,
-		steers:   make(map[int64]pendingSteer),
+		steers: make(map[int64]pendingSteer),
 	}
+	if command.UseMSP {
+		c.protocol, c.session = museProtocol, command.SessionID
+		c.handler = &museClient{
+			turnClient:    c,
+			museRootUsage: museRootUsage{usageByRun: make(map[string]*Usage)},
+			running:       make(map[string]bool),
+			stale:         make(map[string]bool),
+			absorbed:      make(map[string]bool),
+			announced:     make(map[string]bool),
+			log:           museLog{queued: make(map[string]string)},
+		}
+		c.consume = func(event providerEvent) error {
+			if c.turnID != "" {
+				event.RootID, event.LineageSource = c.turnID, rpcTurnStarted
+			}
+			return consume(event)
+		}
+	} else {
+		c.protocol = codexProtocol
+		c.handler = &codexClient{turnClient: c, isolated: command.Isolated != nil, usage: newCodexUsageAccumulator(nil)}
+	}
+	return c
 }
 
-// dispatch runs one invocation over the provider's stdin and stdout.
-func (c *turnClient) dispatch(stdout io.Reader, rawWriter io.Writer, command providerCommand, prompt []byte, pipesForceClosed *atomic.Bool) error {
+// runTurnDispatch runs one invocation over the provider's stdin and stdout.
+func runTurnDispatch(
+	stdin io.WriteCloser, stdout io.Reader, rawWriter io.Writer, command providerCommand,
+	prompt []byte, root string, run *dispatchRun, consume func(providerEvent) error, pipesForceClosed *atomic.Bool,
+) error {
+	c := newTurnClient(stdin, command, root, run, consume)
+	if codex, ok := c.handler.(*codexClient); ok {
+		defer codex.tools.Close()
+	}
 	frames := make(chan acpIncomingFrame, 64)
 	c.frames = frames
 	stopReader := make(chan struct{})
@@ -79,18 +106,19 @@ func (c *turnClient) dispatch(stdout io.Reader, rawWriter io.Writer, command pro
 		_ = c.stdin.Close()
 		close(stopReader)
 	}()
-	sessionID, err := c.handler.openSession(command)
-	if err != nil {
+	if err := c.handler.openSession(command); err != nil {
 		return err
 	}
 	if c.checkCancelled() {
 		return errors.New("dispatch was cancelled")
 	}
 	// As with ACP, the session event fences prompt delivery before turn/start.
-	if err := c.emit(providerEvent{Kind: eventSession, SessionID: sessionID}); err != nil {
+	if err := c.emit(providerEvent{Kind: eventSession, SessionID: c.session}); err != nil {
 		return err
 	}
-	if err := c.handler.runTurn(command, prompt); err != nil {
+	err := c.handler.runTurn(command, prompt)
+	c.endSteering()
+	if err != nil {
 		if !c.cancelled && !errors.Is(err, errRPCStdoutClosed) && !isForcedPipeClose(err, pipesForceClosed) {
 			_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error(), failureKind: failureKindFromError(err)})
 		}
@@ -120,15 +148,6 @@ func (c *turnClient) awaitCall(method string, id int64, err error, timeout time.
 	return nil
 }
 
-// awaitTurn serves the session until the active turn ends.
-func (c *turnClient) awaitTurn() error {
-	if c.turnDone {
-		return nil
-	}
-	_, err := c.awaitResponse(c.protocol, rpcTurnCompleted, 0, 0, c.dispatchFrame)
-	return err
-}
-
 // dispatchFrame handles one frame. After turn/start the terminal frame is a
 // notification, so no response ID is pending.
 func (c *turnClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool, json.RawMessage, error) {
@@ -149,13 +168,13 @@ func (c *turnClient) dispatchFrame(msg acpJSONRPCMessage, pendingID int64) (bool
 }
 
 // writeSteer writes one turn/steer request. The gate's lock must be held.
-func (c *turnClient) writeSteer(request map[string]any) (int, <-chan steerReply, error) {
+func (c *turnClient) writeSteer(request any, classify func(acpJSONRPCMessage) steerReply) (int, <-chan steerReply, error) {
 	id, written, err := c.sendRequest(rpcTurnSteer, request)
 	if err != nil {
 		return written, nil, err
 	}
 	answer := make(chan steerReply, 1)
-	c.steers[id] = pendingSteer{request: request, answer: answer}
+	c.steers[id] = pendingSteer{classify: classify, answer: answer}
 	return written, answer, nil
 }
 
@@ -166,12 +185,14 @@ func (c *turnClient) answerSteer(msg acpJSONRPCMessage) {
 	}
 	c.steering.mu.Lock()
 	steer, pending := c.steers[id]
-	delete(c.steers, id)
-	c.steering.mu.Unlock()
 	if !pending {
+		c.steering.mu.Unlock()
 		return
 	}
-	reply := c.handler.readSteerAnswer(steer.request, msg)
+	delete(c.steers, id)
+	// Classify without quoting provider text, which can contain secrets.
+	reply := steer.classify(msg)
+	c.steering.mu.Unlock()
 	if reply.Error != "" {
 		appendWorkerLog(c.runDir, "dispatch: "+reply.Error)
 	}

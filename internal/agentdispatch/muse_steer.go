@@ -3,40 +3,43 @@ package agentdispatch
 import (
 	"encoding/json"
 	"fmt"
-
-	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 )
 
 const (
-	museCommandIDKey     = "commandId"
 	museRPCInputTooLarge = -32002
 	museRPCRejected      = -32030
 )
 
+type museTurnRequest struct {
+	CommandID      string              `json:"commandId"`
+	ExpectedTurnID string              `json:"expectedTurnId,omitempty"`
+	Input          []map[string]string `json:"input"`
+	SessionID      string              `json:"sessionId"`
+}
+
 // sendSteer writes one steering prompt. The gate calls it with its lock held.
 func (c *museClient) sendSteer(prompt string) (int, <-chan steerReply, error) {
-	commandID, err := dispatchcontract.NewUUIDv7()
+	id, err := newMuseID()
 	if err != nil {
 		return 0, nil, err
 	}
-	input := []map[string]string{museInput(prompt)}
-	request := map[string]any{
-		jsonSessionIDCamelKey: c.session, museCommandIDKey: commandID, rpcExpectedTurn: c.turnID, rpcInputKey: input,
-	}
-	if museInputTooLong(input) {
+	request := museTurnRequest{SessionID: c.session, CommandID: id, ExpectedTurnID: c.turnID, Input: textInput(prompt)}
+	if museInputTooLong(request.Input) {
 		answer := make(chan steerReply, 1)
 		answer <- steerReply{Outcome: steerRefused, Error: "the prompt is too long for " + museProtocol}
 		return 0, answer, nil
 	}
-	return c.writeSteer(request)
+	return c.writeSteer(request, func(msg acpJSONRPCMessage) steerReply {
+		return c.readSteerAnswer(request, msg)
+	})
 }
 
-func (c *museClient) readSteerAnswer(request map[string]any, msg acpJSONRPCMessage) steerReply {
+func (c *museClient) readSteerAnswer(request museTurnRequest, msg acpJSONRPCMessage) steerReply {
 	if msg.Error == nil {
 		var ack museAck
 		_ = json.Unmarshal(msg.Result, &ack) // A result it cannot read confirms nothing.
 		switch {
-		case ack.Status == museAccepted && ack.TurnID == request[rpcExpectedTurn]:
+		case ack.Status == museAccepted && ack.TurnID == request.ExpectedTurnID:
 			c.accepted = append(c.accepted, request)
 			return steerReply{Outcome: steerDelivered}
 		case ack.Status == "rejected":
@@ -68,9 +71,8 @@ func (c *museClient) readSteerAnswer(request map[string]any, msg acpJSONRPCMessa
 func (c *museClient) unabsorbedInput() []map[string]string {
 	var input []map[string]string
 	for _, request := range c.accepted {
-		id, _ := request[museCommandIDKey].(string)
-		if _, read := c.absorbed[id]; !read {
-			input = append(input, request[rpcInputKey].([]map[string]string)...)
+		if !c.absorbed[request.CommandID] {
+			input = append(input, request.Input...)
 		}
 	}
 	return input

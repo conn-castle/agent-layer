@@ -786,7 +786,7 @@ func retainedStructuredPath(path []string) bool {
 		return true
 	}
 	if len(path) == 3 && path[0] == jsonPayloadKey && (path[1] == jsonEventKey || path[1] == "record") {
-		switch path[2] { // museLogRecord
+		switch path[2] { // Muse session log
 		case jsonKindKey, jsonTaskIDKey, "task_kind", "item_id", "message_id", jsonTextKey, "terminal", jsonReasonKey, "error_class", modelParameter, "pending_action_id", "tool_name":
 			return true
 		}

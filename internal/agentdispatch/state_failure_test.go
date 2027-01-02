@@ -91,7 +91,7 @@ func TestStateStorageReportsCorruptionAndFilesystemFailures(t *testing.T) {
 }
 
 func TestStateHelpersDescribeSafeNameFacts(t *testing.T) {
-	for version, generate := range map[byte]func() (string, error){'4': dispatchcontract.NewUUID, '7': dispatchcontract.NewUUIDv7} {
+	for version, generate := range map[byte]func() (string, error){'4': dispatchcontract.NewUUID, '7': newMuseID} {
 		if id, err := generate(); err != nil || id[14] != version {
 			t.Fatalf("version %c UUID = %q, %v", version, id, err)
 		} else if err := dispatchcontract.ValidateUUID(id); err != nil {

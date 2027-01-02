@@ -8,11 +8,11 @@ import (
 // sendSteer writes one steering prompt. The gate calls it with its lock held.
 func (c *codexClient) sendSteer(prompt string) (int, <-chan steerReply, error) {
 	params := c.turnParams(prompt)
-	params[rpcExpectedTurn] = c.turnID
-	return c.writeSteer(params)
+	params["expectedTurnId"] = c.turnID
+	return c.writeSteer(params, c.readSteerAnswer)
 }
 
-func (c *codexClient) readSteerAnswer(_ map[string]any, msg acpJSONRPCMessage) steerReply {
+func (c *codexClient) readSteerAnswer(msg acpJSONRPCMessage) steerReply {
 	if msg.Error == nil {
 		var accepted struct {
 			TurnID string `json:"turnId"`

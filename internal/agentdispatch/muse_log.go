@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"github.com/conn-castle/agent-layer/internal/pricing"
 )
 
 const (
@@ -29,47 +27,13 @@ type museLog struct {
 	next      int64
 	following bool              // Muse no longer reports the session
 	replaying bool              // catching up with what Muse had reported
-	turn      string            // the last one to start
 	signedOut bool              // what the running turn failed on
 	queued    map[string]string // steering prompts: queue entry to command ID
 }
 
-type museLogRecord struct {
-	Type        string      `json:"payload_type"`
-	Sequence    json.Number `json:"sequence"`
-	CausationID string      `json:"causation_id"`
-	Payload     struct {
-		Kind     string `json:"kind"`
-		RunID    string `json:"run_id"`
-		SourceID string `json:"source_run_record_id"`
-		Record   struct {
-			ActionID string `json:"pending_action_id"`
-			ToolName string `json:"tool_name"`
-		} `json:"record"`
-		Event struct {
-			Kind       string `json:"kind"`
-			TaskID     string `json:"task_id"`
-			TaskKind   string `json:"task_kind"`
-			ItemID     string `json:"item_id"`
-			MessageID  string `json:"message_id"`
-			Text       string `json:"text"`
-			Terminal   string `json:"terminal"`
-			Reason     string `json:"reason"`
-			ErrorClass string `json:"error_class"`
-			Model      string `json:"model"`
-			Usage      struct {
-				InputTokens     *int `json:"input_tokens"`
-				OutputTokens    *int `json:"output_tokens"`
-				CachedTokens    *int `json:"cached_tokens"`
-				ReasoningTokens *int `json:"reasoning_tokens"`
-			} `json:"usage"`
-		} `json:"event"`
-	} `json:"payload"`
-}
-
 // readMuseLog passes consume each complete record from offset on until it is
 // done, and returns where the next one will start.
-func readMuseLog(path string, offset int64, consume func(museLogRecord) (done bool, err error)) (int64, error) {
+func readMuseLog(path string, offset int64, consume func(map[string]any) (done bool, err error)) (int64, error) {
 	file, err := os.Open(path) // #nosec G304 -- Muse names the log of its own session.
 	if err != nil {
 		return offset, err
@@ -101,41 +65,34 @@ func readMuseLog(path string, offset int64, consume func(museLogRecord) (done bo
 			return offset, err
 		}
 		offset = end - int64(source.Buffered())
-		var record museLogRecord
-		raw, err := json.Marshal(parsed.Fields)
-		if err == nil {
-			err = json.Unmarshal(raw, &record)
+		if parseErr != nil {
+			return offset, fmt.Errorf("decode a Muse session log record: %w", parseErr)
 		}
-		if err := errors.Join(parseErr, err); err != nil {
-			return offset, fmt.Errorf("decode a Muse session log record: %w", err)
-		}
-		if done, err := consume(record); done || err != nil {
+		if done, err := consume(parsed.Fields); done || err != nil {
 			return offset, err
 		}
 	}
 }
 
-// loggedAnswer reads the whole text of a message that Muse cut in its event.
+// loggedAnswer uses the same bounded text the structured event reader retains.
 func (c *museClient) loggedAnswer(id string) (string, error) {
-	var text strings.Builder
-	cut := false
-	_, err := readMuseLog(c.log.path, c.log.start, func(record museLogRecord) (bool, error) {
-		event := record.Payload.Event
-		if event.Kind != "assistant_message_committed" || event.MessageID != id {
+	var text string
+	_, err := readMuseLog(c.log.path, c.log.start, func(record map[string]any) (bool, error) {
+		payload, _ := mapValue(record, jsonPayloadKey)
+		event, _ := mapValue(payload, jsonEventKey)
+		if event[jsonKindKey] != "assistant_message_committed" || event["message_id"] != id {
 			return false, nil
 		}
-		cut = appendRetainedText(&text, event.Text)
+		text = firstString(event, jsonTextKey)
 		return true, nil
 	})
-	switch {
-	case err != nil:
+	if err != nil {
 		return "", fmt.Errorf("read the full answer from the Muse session log: %w", err)
-	case text.Len() == 0:
-		return "", errors.New("the Muse session log does not have the full answer")
-	case cut:
-		return text.String() + truncatedAnswerNotice, nil
 	}
-	return text.String(), nil
+	if text == "" {
+		return "", errors.New("the Muse session log does not have the full answer")
+	}
+	return text, nil
 }
 
 // followLog replaces what Muse reported with what its log says from the start
@@ -152,7 +109,9 @@ func (c *museClient) followLog() error {
 	known, current, ended := c.turnID != "", cmp.Or(c.turnID, c.commandID), c.turnDone
 	reached := func() bool { return c.turnID == current && c.turnDone == ended }
 	c.turnID, c.turnDone = "", true
-	c.usage, c.running = museRootUsage{}, make(map[string]struct{})
+	c.rootRuns = nil
+	clear(c.usageByRun)
+	clear(c.running)
 	c.log.replaying = true
 	err := c.readLog(reached)
 	c.log.replaying = false
@@ -175,7 +134,7 @@ func (c *museClient) followLog() error {
 // change what the client does next, so it must not read past that one.
 func (c *museClient) readLog(done func() bool) error {
 	from := c.log.next
-	next, err := readMuseLog(c.log.path, from, func(record museLogRecord) (bool, error) {
+	next, err := readMuseLog(c.log.path, from, func(record map[string]any) (bool, error) {
 		err := c.handleLogRecord(record)
 		return done(), err
 	})
@@ -183,55 +142,54 @@ func (c *museClient) readLog(done func() bool) error {
 	if err != nil || next == from {
 		return err
 	}
-	return c.emit(providerEvent{Kind: eventProgress, Activity: museLogActivity, Usage: c.usage.total()})
+	return c.emit(providerEvent{Kind: eventProgress, Activity: museLogActivity, Usage: c.usage()})
 }
 
 // handleLogRecord gives a record the effect of the notification it replaces.
-func (c *museClient) handleLogRecord(record museLogRecord) error {
-	run, event := record.Payload.RunID, record.Payload.Event
-	switch record.Type {
+func (c *museClient) handleLogRecord(record map[string]any) error {
+	payload, _ := mapValue(record, jsonPayloadKey)
+	switch record["payload_type"] {
 	case "approval_wait.effect.started":
-		return museApprovalError(record.Payload.Record.ActionID, record.Payload.Record.ToolName)
+		request, _ := mapValue(payload, "record")
+		return museApprovalError(firstString(request, "pending_action_id"), firstString(request, "tool_name"))
 	case "runtime.session":
 	default:
 		return nil
 	}
-	switch record.Payload.Kind + "/" + event.Kind {
+	run := firstString(payload, "run_id")
+	event, _ := mapValue(payload, jsonEventKey)
+	task := firstString(event, jsonTaskIDKey)
+	switch firstString(payload, jsonKindKey) + "/" + firstString(event, jsonKindKey) {
 	case "run/started":
 		// A turn that turn/start began has the ID of that command.
-		if !c.turnStarted(run, run) {
-			return nil
-		}
-		c.log.turn, c.log.signedOut = run, false
-		return c.announceTurn("", record.Sequence.String())
+		sequence, _ := record["sequence"].(json.Number)
+		return c.turnStarted(run, run, "", sequence.String())
 	case "run/model_completed":
-		c.addUsage(run, event.Model, pricing.StreamUsage{
-			InputTokens: event.Usage.InputTokens, OutputTokens: event.Usage.OutputTokens,
-			CacheReadInputTokens: event.Usage.CachedTokens, ReasoningTokens: event.Usage.ReasoningTokens,
-		})
+		usage, _ := mapValue(event, jsonUsageKey)
+		c.addUsage(run, firstString(event, modelParameter), museTokens(usage))
 	case "run/assistant_message_committed":
-		c.recordItem(museItem{ID: event.MessageID, Kind: museItemMessage, TurnID: run, Text: event.Text}, true)
+		c.recordItem(museItem{Kind: museItemMessage, TurnID: run, Text: firstString(event, jsonTextKey)}, true)
 	case "task/proposed":
 		// The other tasks are model calls and Muse's own reminders.
-		switch kind, _, _ := strings.Cut(event.TaskKind, "."); kind {
+		switch kind, _, _ := strings.Cut(firstString(event, "task_kind"), "."); kind {
 		case "tool", museItemWorkflow, museItemSubagent:
-			c.recordItem(museItem{ID: event.TaskID, Kind: museItemTool, TurnID: run}, false)
+			c.recordItem(museItem{ID: task, Kind: museItemTool, TurnID: run}, false)
 		}
 	case "task/completed", "task/failed", "task/cancelled", "task/rejected":
-		if _, running := c.running[event.TaskID]; running {
-			c.recordItem(museItem{ID: event.TaskID, Kind: museItemTool, TurnID: run}, true)
+		if c.running[task] {
+			c.recordItem(museItem{ID: task, Kind: museItemTool, TurnID: run}, true)
 		}
 	case "run/inbox_item_queued":
-		c.log.queued[record.Payload.SourceID] = record.CausationID
+		c.log.queued[firstString(payload, "source_run_record_id")] = firstString(record, "causation_id")
 	case "run/inbox_item_drained":
-		c.absorbed[c.log.queued[event.ItemID]] = struct{}{}
+		c.absorbed[c.log.queued[firstString(event, "item_id")]] = true
 	case "run/user_input_prompt_requested":
 		return errors.New("muse dispatch is waiting for human input")
 	case "run/run_fatal_error_classified":
-		c.log.signedOut = run == c.turnID && event.ErrorClass == FailureKindAuthRequired
+		c.log.signedOut = run == c.turnID && event["error_class"] == FailureKindAuthRequired
 	case "run/terminal":
 		if run == c.turnID {
-			c.endTurn(event.Terminal, event.Reason, c.log.signedOut)
+			c.endTurn(firstString(event, "terminal"), firstString(event, jsonReasonKey), c.log.signedOut)
 		}
 	}
 	return nil

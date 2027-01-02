@@ -926,11 +926,7 @@ func (e *providerExecution) readProviderEvents(prompt []byte) error {
 	case command.UseACP:
 		return runACPDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 	case command.Provider == AgentCodex, command.UseMSP:
-		dispatch := runCodexDispatch
-		if command.UseMSP {
-			dispatch = runMuseDispatch
-		}
-		err := dispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
+		err := runTurnDispatch(e.pipes.acpWrite, stdoutPipe, e.stdout, command, prompt, e.root, e.run, e.consumeProviderEvent, &e.pipesForceClosed)
 		if errors.Is(err, errRPCStdoutClosed) {
 			return nil // Report the exit status and last diagnostic, or missing terminal evidence.
 		}

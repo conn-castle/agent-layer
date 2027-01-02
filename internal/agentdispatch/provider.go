@@ -1105,12 +1105,38 @@ type museReducer struct {
 	recovery           *museRecoveryBaseline
 	lineageSource      string
 	candidateRunID     string
-	usage              museRootUsage // from the latest run.usage of each run
+	museRootUsage
 }
 
 func (m *museReducer) setRoot(runID string) {
 	m.rootRunID = runID
-	m.usage.addRoot(runID)
+	m.addRoot(runID)
+}
+
+// Both Muse transports can report usage for a run outside this invocation.
+type museRootUsage struct {
+	rootRuns   []string
+	usageByRun map[string]*Usage
+}
+
+func (m *museRootUsage) addRoot(runID string) {
+	if !slices.Contains(m.rootRuns, runID) {
+		m.rootRuns = append(m.rootRuns, runID)
+	}
+}
+
+// usage totals the invocation's root runs. A run without telemetry leaves
+// the totals unknown, which an empty Usage reports.
+func (m *museRootUsage) usage() *Usage {
+	var total *Usage
+	for _, id := range m.rootRuns {
+		run := m.usageByRun[id]
+		if run == nil {
+			return &Usage{}
+		}
+		total = addUsage(total, run)
+	}
+	return total
 }
 
 func (m *museReducer) reduce(value map[string]any) []providerEvent {
@@ -1130,8 +1156,11 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	runKind, _ := runStream[jsonKindKey].(string)
 	runID, _ := runStream["id"].(string)
 	if payloadType == "run.usage" && streamID == m.expectedSession && runKind == museRunStreamKind && runID != "" && runID == commandID {
-		m.usage.set(runID, museUsage(payload))
-		return []providerEvent{{Kind: eventProgress, Activity: payloadType, Usage: m.usage.total()}}
+		if m.usageByRun == nil {
+			m.usageByRun = make(map[string]*Usage)
+		}
+		m.usageByRun[runID] = museUsage(payload)
+		return []providerEvent{{Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
 	}
 	// A text-bearing terminal closes a provider turn, but an authenticated
 	// background command can still continue the workflow in this invocation.
@@ -1162,7 +1191,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 		}
 		m.setRoot(runID)
 		m.lineageSource = museRootLinked
-		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType, Usage: m.usage.total()}}
+		return []providerEvent{{Kind: eventSession, SessionID: streamID}, {Kind: eventProgress, Activity: payloadType, Usage: m.usage()}}
 	}
 	if payloadType == "task.stream.linked" && m.rootRunID == "" && m.candidateRunID == "" && streamKind == eventSession && streamID == m.expectedSession && commandID != "" && commandID == runID && runKind == museRunStreamKind {
 		m.candidateRunID = runID
@@ -1200,7 +1229,7 @@ func (m *museReducer) reduce(value map[string]any) []providerEvent {
 	if m.lineageSource == museRecoveredRoot && terminal != m.recovery.TerminalState {
 		return []providerEvent{{Kind: eventFailure, Reason: "Muse terminal conflicts with authoritative recovered state"}}
 	}
-	usage := m.usage.total()
+	usage := m.usage()
 	if payloadType != "run.terminal.completed" || terminal != "completed" {
 		reason, _ := payload[jsonReasonKey].(string)
 		if reason == "" {

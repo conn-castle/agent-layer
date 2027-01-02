@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/codextools"
@@ -57,33 +55,17 @@ type codexAppServerTokens struct {
 
 // codexClient drives one turn of a Codex app-server.
 type codexClient struct {
-	turnClient
+	*turnClient
 	isolated bool
 	tools    codextools.Set        // serves isolated dynamic tools
 	usage    codexUsageAccumulator // isolated threads keep no rollout to read
-	threadID string
-	turnID   string
 	turnSent bool
 	neverAsk bool // no one can answer this turn's approval requests
 }
 
-func runCodexDispatch(
-	stdin io.WriteCloser, stdout io.Reader, rawWriter io.Writer, command providerCommand,
-	prompt []byte, root string, run *dispatchRun, consume func(providerEvent) error, pipesForceClosed *atomic.Bool,
-) error {
-	client := &codexClient{
-		turnClient: newTurnClient(codexProtocol, stdin, command, root, run, consume),
-		isolated:   command.Isolated != nil,
-		usage:      newCodexUsageAccumulator(nil),
-	}
-	client.handler = client
-	defer client.tools.Close()
-	return client.dispatch(stdout, rawWriter, command, prompt, pipesForceClosed)
-}
-
 // openSession applies host settings on the RPC because resume otherwise
 // restores the saved settings. Isolated threads must have no built-in tools.
-func (c *codexClient) openSession(command providerCommand) (string, error) {
+func (c *codexClient) openSession(command providerCommand) error {
 	method, thread := "thread/start", command.CodexThread
 	// Host MCP servers have their own startup timeouts.
 	var timeout time.Duration
@@ -91,7 +73,7 @@ func (c *codexClient) openSession(command providerCommand) (string, error) {
 		dynamicTools, err := c.tools.Connect(command.Isolated.mcpCommand, command.SessionMCPServers)
 		if err != nil {
 			_ = c.emit(providerEvent{Kind: eventFailure, Reason: err.Error()})
-			return "", err
+			return err
 		}
 		timeout = acpHandshakeTimeout
 		thread = map[string]any{
@@ -119,14 +101,14 @@ func (c *codexClient) openSession(command providerCommand) (string, error) {
 		},
 	}
 	if err := c.call(acpMethodInitialize, initialize, acpHandshakeTimeout, nil); err != nil {
-		return "", err
+		return err
 	}
 	if err := c.sendNotification(rpcInitializedMethod, struct{}{}); err != nil {
-		return "", fmt.Errorf("%s initialized notification failed: %w", codexProtocol, err)
+		return fmt.Errorf("%s initialized notification failed: %w", codexProtocol, err)
 	}
 	if command.CodexAPIKey != "" {
 		if err := c.call(codexLogin, codexAPIKeyLogin(command.CodexAPIKey), acpHandshakeTimeout, nil); err != nil {
-			return "", err
+			return err
 		}
 	}
 	var started struct {
@@ -139,16 +121,16 @@ func (c *codexClient) openSession(command providerCommand) (string, error) {
 		} `json:"thread"`
 	}
 	if err := c.call(method, thread, timeout, &started); err != nil {
-		return "", err
+		return err
 	}
 	if c.isolated && (!started.IsolatedDynamicTools || !started.Thread.Ephemeral || started.Thread.ID == "") {
-		return "", errors.New("codex app-server did not acknowledge an ephemeral isolatedDynamicTools thread (upgrade Codex CLI to a version supporting isolatedDynamicTools); refusing to send prompt")
+		return errors.New("codex app-server did not acknowledge an ephemeral isolatedDynamicTools thread (upgrade Codex CLI to a version supporting isolatedDynamicTools); refusing to send prompt")
 	}
-	c.threadID = started.Thread.ID
+	c.session = started.Thread.ID
 	c.model = cmp.Or(started.Model, c.model)
 	// Codex's own reviewer can answer approval requests without a human.
 	c.neverAsk = command.CodexNeverAsk && started.ApprovalsReviewer != "auto_review"
-	return c.threadID, nil
+	return nil
 }
 
 // codexAPIKeyLogin signs in for the life of the app-server process.
@@ -158,8 +140,8 @@ func codexAPIKeyLogin(apiKey string) map[string]string {
 
 func (c *codexClient) turnParams(prompt string) map[string]any {
 	return map[string]any{
-		jsonThreadIDKey: c.threadID,
-		rpcInputKey:     []map[string]string{{jsonTypeKey: jsonTextKey, jsonTextKey: prompt}},
+		jsonThreadIDKey: c.session,
+		"input":         textInput(prompt),
 	}
 }
 
@@ -183,16 +165,17 @@ func (c *codexClient) runTurn(command providerCommand, prompt []byte) error {
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	defer c.endSteering()
 	c.turnSent = true
 	if err := c.call(rpcTurnStart, turn, acpHandshakeTimeout, &started); err != nil {
 		return err
 	}
-	if !c.authorizedTurn(c.threadID, started.Turn.ID) {
+	if !c.authorizedTurn(c.session, started.Turn.ID) {
 		return fmt.Errorf("%s %s returned turn id %q, which is empty or not the turn already reported", codexProtocol, rpcTurnStart, started.Turn.ID)
 	}
-	if err := c.awaitTurn(); err != nil {
-		return err
+	if !c.turnDone {
+		if _, err := c.awaitResponse(c.protocol, rpcTurnCompleted, 0, 0, c.dispatchFrame); err != nil {
+			return err
+		}
 	}
 	readErr := c.settleSteers()
 	if err := cmp.Or(c.turnErr, readErr); err != nil {
@@ -205,7 +188,7 @@ func (c *codexClient) runTurn(command providerCommand, prompt []byte) error {
 // started. Codex can report that turn before answering turn/start, so the
 // first turn ID seen on the thread after the request binds it.
 func (c *codexClient) authorizedTurn(threadID, turnID string) bool {
-	if !c.turnSent || threadID != c.threadID || turnID == "" {
+	if !c.turnSent || threadID != c.session || turnID == "" {
 		return false
 	}
 	if c.turnID == "" {
@@ -297,7 +280,7 @@ func (c *codexClient) handleNotification(msg acpJSONRPCMessage) error {
 		} `json:"error"`
 	}
 	err := json.Unmarshal(msg.Params, &params)
-	foreign := params.ThreadID != "" && params.ThreadID != c.threadID
+	foreign := params.ThreadID != "" && params.ThreadID != c.session
 	switch msg.Method {
 	case rpcTurnStarted, rpcItemCompleted, rpcTurnCompleted:
 		if err != nil {

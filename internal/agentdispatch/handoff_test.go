@@ -598,7 +598,7 @@ item started toolCall t; answer waiting; finish; ` + museLost + `exec sleep 60`,
 		{"muse cannot steer", AgentMuse, museSteered + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, bin, _ := claudeAuthFailureRepo(t)
+			root, bin, _ := workerTestRepo(t, tc.agent)
 			writeDispatchProviderStub(t, bin, tc.agent, tc.body)
 			launch, wait := trackWorktreeDispatchWorkers(t)
 			workDir := filepath.Join(root, "sub")
@@ -610,6 +610,16 @@ item started toolCall t; answer waiting; finish; ` + museLost + `exec sleep 60`,
 			}, 15*time.Second, 10*time.Millisecond)
 
 			opts := SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", launchWorker: launch}}
+			if tc.agent == AgentMuse && tc.ready == museWaitingForBackground {
+				// A continuation would exceed Muse's 10 MiB JSON line limit.
+				// Refuse it before stopping the run, then try a valid correction.
+				tooLong := opts
+				tooLong.Prompt = strings.Repeat(`"`, 6<<20)
+				_, err := SteerInvocation(tooLong)
+				requireDispatchExitCode(t, err, ExitUsage)
+				require.ErrorContains(t, err, errMuseInputTooLong.Error())
+				require.Equal(t, dispatchStateRunning, mustLoadRun(t, root, first.InvocationID).State)
+			}
 			if tc.delivery == "" {
 				_, err := SteerInvocation(opts)
 				require.ErrorContains(t, err, "finishing its turn")
@@ -836,22 +846,8 @@ func TestSteerRaces(t *testing.T) {
 			mustUpdateRun(t, root, id, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
 			var written atomic.Int32
 			started := make(chan struct{})
-			codex, muse := &codexClient{threadID: "t", turnID: "u"}, &museClient{session: "t", turnID: "u"}
-			client, send := &codex.turnClient, codex.sendSteer
-			codex.turnClient = newTurnClient("test", nil, providerCommand{}, root, run, nil)
-			client.handler = codex
-			if tc.agent == AgentMuse {
-				client, send = &muse.turnClient, muse.sendSteer
-				muse.turnClient = newTurnClient("test", nil, providerCommand{}, root, run, nil)
-				client.handler = muse
-			}
-			answers := make(chan acpJSONRPCMessage, 32)
-			defer close(answers)
-			go func() { // One reader handles every answer, as in a dispatch.
-				for answer := range answers {
-					client.answerSteer(answer)
-				}
-			}()
+			client := newTurnClient(nil, providerCommand{UseMSP: tc.agent == AgentMuse}, root, run, nil)
+			client.session, client.turnID = "t", "u"
 			client.stdin = nopCloseWriter{dispatchTestWriter(func(data []byte) (int, error) {
 				if written.Add(1) == 1 {
 					close(started)
@@ -863,10 +859,10 @@ func TestSteerRaces(t *testing.T) {
 				if err := json.Unmarshal(data, &req); err != nil {
 					return 0, err
 				}
-				answers <- acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"status":"accepted","turnId":"u"}`)}
+				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"status":"accepted","turnId":"u"}`)})
 				return len(data), nil
 			})}
-			run.steering.open(send)
+			run.steering.open(client.handler.sendSteer)
 			stop, err := run.listenForSteering(root)
 			mustNoErr(t, err)
 			dir, err := sessionRuntime.Dir(run.Dir)
@@ -899,7 +895,7 @@ func TestSteerRaces(t *testing.T) {
 			}
 			stop()
 			require.Equal(t, late, run.steer(root, "late").Outcome)
-			if tc.agent == AgentMuse && late == steerCancelled {
+			if muse, ok := client.handler.(*museClient); ok && late == steerCancelled {
 				require.ErrorContains(t, muse.startTurn(muse.unabsorbedInput()), "cancelled")
 			}
 			require.Equal(t, atEnd, written.Load())
@@ -947,17 +943,17 @@ func TestNativeSteerOutcomes(t *testing.T) {
 		{AgentMuse, muse, "", errRPCStdoutClosed.Error()}, // while waiting for the turn that reads the prompt
 		{AgentMuse, muse, "{broken", "decode ACP JSON-RPC frame"},
 	} {
-		dispatch, command, want := runCodexDispatch, providerCommand{}, codexWant
+		command, want := providerCommand{}, codexWant
 		sentSteer := `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`
 		if tc.agent == AgentMuse {
-			dispatch, command, want = runMuseDispatch, providerCommand{SessionID: "t"}, museWant
+			command, want = providerCommand{UseMSP: true, SessionID: "t"}, museWant
 			sentSteer = `"method":"turn/steer","params":{"commandId":"v7","expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"sessionId":"t"}`
 		}
 		root := t.TempDir()
 		run, _ := newWaitTestRun(t, root)
 		var sent bytes.Buffer
 		replies := make([]<-chan steerReply, len(want))
-		err := dispatch(nopCloseWriter{&sent}, strings.NewReader(tc.frames+tc.tail), io.Discard, command, nil, root, run, func(event providerEvent) error {
+		err := runTurnDispatch(nopCloseWriter{&sent}, strings.NewReader(tc.frames+tc.tail), io.Discard, command, nil, root, run, func(event providerEvent) error {
 			if event.Activity == rpcTurnStarted {
 				for i := range replies {
 					_, replies[i] = run.steering.write("correction")
@@ -1012,7 +1008,7 @@ case "$line" in *'"subtype":"mcp_status"'*) ;; *) echo "$line" >> "$AL_TEST_LOG"
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.IsolateUserCacheDir(t)
-			root, bin, log := claudeAuthFailureRepo(t)
+			root, bin, log := workerTestRepo(t, AgentClaude)
 			stub := func(startup string) {
 				writeExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
 if [ "$1" = --version ]; then echo `+claudeTestedVersion+`; exit; fi
@@ -1139,9 +1135,8 @@ printf '{"type":"assistant","error":"authentication_failed","is_api_error_messag
 printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"%s","num_turns":1,"duration_ms":65,"total_cost_usd":0,"permission_denials":[],"modelUsage":{},"model_usage_since_last_result":{},"usage":{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard","fallback_credit":null}}\n' "$session"
 exit 1`
 
-// claudeAuthFailureRepo prepares a repository whose existing Claude login file
-// makes the fresh-login check defer to the stubbed claude.
-func claudeAuthFailureRepo(t *testing.T) (root, bin, logPath string) {
+// workerTestRepo gives the stubbed provider an existing login.
+func workerTestRepo(t *testing.T, agent string) (root, bin, logPath string) {
 	t.Helper()
 	root = writeDispatchRepo(t, dispatchRepoConfig{})
 	bin = t.TempDir()
@@ -1149,9 +1144,12 @@ func claudeAuthFailureRepo(t *testing.T) (root, bin, logPath string) {
 	t.Setenv("PATH", testPath(bin))
 	t.Setenv("AL_TEST_LOG", logPath)
 	t.Setenv("HOME", root)
-	t.Setenv("XDG_CONFIG_HOME", root)
-	writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
-	replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+	if agent == AgentMuse {
+		t.Setenv("XDG_CONFIG_HOME", root)
+		writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
+		replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+		return root, bin, logPath
+	}
 	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		t.Setenv(key, "")
 	}
@@ -1205,7 +1203,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 		{"provider killed by signal after auth failure", initEvent + authFailed + oneTurnEvent + "kill -KILL $$", statusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, bin, logPath := claudeAuthFailureRepo(t)
+			root, bin, logPath := workerTestRepo(t, AgentClaude)
 			writeDispatchProviderStub(t, bin, "claude", stubClaudeSession+tc.script)
 			launch, wait := trackWorktreeDispatchWorkers(t)
 
@@ -1255,7 +1253,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 }
 
 func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
-	root, bin, logPath := claudeAuthFailureRepo(t)
+	root, bin, logPath := workerTestRepo(t, AgentClaude)
 	writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
 	launch, wait := trackWorktreeDispatchWorkers(t)
 

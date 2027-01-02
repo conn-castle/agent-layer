@@ -76,14 +76,8 @@ const sessionCleanupError = "remove staged session artifact"
 func TestPublicDispatchReportsSessionCleanupFailure(t *testing.T) {
 	for _, script := range []string{`answer ok; finish`, `exit 11`} {
 		t.Run(script, func(t *testing.T) {
-			root := writeDispatchRepo(t, dispatchRepoConfig{})
-			replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
-			binDir := t.TempDir()
-			writeDispatchStub(t, binDir, "muse", script)
-			t.Setenv("PATH", testPath(binDir))
-			t.Setenv("AL_TEST_LOG", filepath.Join(t.TempDir(), "provider.log"))
-			t.Setenv("XDG_CONFIG_HOME", root)
-			writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
+			root, binDir, _ := workerTestRepo(t, AgentMuse)
+			writeDispatchStub(t, binDir, AgentMuse, script)
 			var worker capturedWorker
 			result := mustStart(t, StartOptions{
 				Root: root, WorkDir: root, Agent: AgentMuse, Prompt: "private prompt", Env: os.Environ(),
@@ -108,8 +102,7 @@ func TestPublicDispatchReportsSessionCleanupFailure(t *testing.T) {
 func TestPreLaunchFailurePersistsSessionCleanupError(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project := loadApprovalsTestProject(t, root)
-	run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
-	mustNoErr(t, err)
+	run := newSkillTestRun(t, root, AgentMuse, dispatchModeFresh)
 	session, err := reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
 	target, _ := lookupTarget(AgentMuse)
@@ -127,8 +120,7 @@ func TestPreLaunchFailurePersistsSessionCleanupError(t *testing.T) {
 func TestCancelledSessionCleanupFailureReleasesConversation(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project := loadApprovalsTestProject(t, root)
-	run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
-	mustNoErr(t, err)
+	run := newSkillTestRun(t, root, AgentMuse, dispatchModeFresh)
 	session, err := reserveSession(root, run, testDispatchSessionRetention)
 	mustNoErr(t, err)
 	target, _ := lookupTarget(AgentMuse)

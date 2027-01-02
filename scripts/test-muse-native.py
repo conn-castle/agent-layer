@@ -614,31 +614,25 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
                                     work, env, case / "dispatch-start"))
         invocation = dispatched["invocation_id"]
         wait_for_dispatch(al, invocation, work, env, case, "dispatch")
-        # Native continuation must use the same caller-assigned session and
-        # retain conversation context, not merely produce another terminal event.
+        # Steer the continuation while the fixture holds the model's next
+        # tool call open. Its following request must include the correction.
         state["requested"].clear()
+        ready, steered = threading.Event(), threading.Event()
+        def hold_command():
+            ready.set()
+            steered.wait(60)
+        state["before_command"] = hold_command
         continued = json.loads(run([str(al), "dispatch", "continue", dispatched["handle"],
                                     "--prompt", "Continue the fixture"], work, env, case / "continue"))
         continuation = continued["invocation_id"]
-        wait_for_dispatch(al, continuation, work, env, case, "continue")
-        # Steer while the model request for the next tool is held open. The
-        # prompt must join that turn and reach the model's following request.
-        state["requested"].clear()
-        steered = threading.Event()
-        state["before_command"] = lambda: steered.wait(60)
-        live = json.loads(run([str(al), "dispatch", "continue", dispatched["handle"],
-                               "--prompt", "Steer the fixture"], work, env, case / "steered"))["invocation_id"]
         try:
-            deadline = time.monotonic() + 30
-            while json.loads((work / RUNS / live / "dispatch.json").read_text()).get("prompt_delivery") != "delivered":
-                require(time.monotonic() < deadline, "Muse never confirmed the prompt to steer")
-                time.sleep(0.1)
-            steer = json.loads(run([str(al), "dispatch", "steer", live, "--prompt", "NATIVE_MUSE_CORRECTION"],
+            require(ready.wait(30), "Muse never reached the command to steer")
+            steer = json.loads(run([str(al), "dispatch", "steer", continuation, "--prompt", "NATIVE_MUSE_CORRECTION"],
                                    work, env, case / "steer"))
         finally:
             steered.set()
-            wait_for_dispatch(al, live, work, env, case, "steered")
-        require((steer["delivery"], steer["invocation_id"]) == ("native", live), f"Steering was not native: {steer}")
+            wait_for_dispatch(al, continuation, work, env, case, "continue")
+        require((steer["delivery"], steer["invocation_id"]) == ("native", continuation), f"Steering was not native: {steer}")
         require("NATIVE_MUSE_CORRECTION" in state["model_inputs"][-1], "Steering prompt never reached the model")
         # Muse 1.3.0 cuts an answer over 64 KiB in its events, and stops reporting
         # a session for good after a command prints several megabytes.
@@ -651,7 +645,7 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
             wait_for_dispatch(al, large, work, env, case, name)
             require((work / RUNS / large / "result.md").read_text().strip() == state["answer"], f"Dispatch lost part of the {name} answer")
         del state["answer"], state["command"]
-        for run_id in (invocation, continuation, live):
+        for run_id in (invocation, continuation):
             run_dir = work / RUNS / run_id
             require((run_dir / "result.md").is_file(), "Dispatch answer missing")
             require(not (run_dir / "prompt.txt").exists(), "Private dispatch prompt was retained")

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"math"
-	"slices"
 
 	"github.com/conn-castle/agent-layer/internal/pricing"
 )
@@ -191,39 +190,6 @@ func countDelta(before, after *int) *int {
 	return new(*after - *before)
 }
 
-// museRootUsage totals the turns that answer one Muse invocation.
-type museRootUsage struct {
-	roots []string
-	runs  map[string]*Usage // also holds runs that are not roots
-}
-
-func (u *museRootUsage) addRoot(id string) {
-	if !slices.Contains(u.roots, id) {
-		u.roots = append(u.roots, id)
-	}
-}
-
-func (u *museRootUsage) set(id string, usage *Usage) {
-	if u.runs == nil {
-		u.runs = make(map[string]*Usage)
-	}
-	u.runs[id] = usage
-}
-
-// total covers every root. A root without telemetry leaves the totals unknown,
-// which an empty Usage reports.
-func (u *museRootUsage) total() *Usage {
-	var total *Usage
-	for _, id := range u.roots {
-		run := u.runs[id]
-		if run == nil {
-			return &Usage{}
-		}
-		total = addUsage(total, run)
-	}
-	return total
-}
-
 // museModelUsage reads the counters of one model. Muse reports inclusive input
 // without a cache-write count.
 func museModelUsage(model string, tokens pricing.StreamUsage) *Usage {
@@ -232,6 +198,16 @@ func museModelUsage(model string, tokens pricing.StreamUsage) *Usage {
 		return usage
 	}
 	return &Usage{Model: model}
+}
+
+// museTokens reads the counters shared by exec and the session log.
+func museTokens(raw map[string]any) pricing.StreamUsage {
+	return pricing.StreamUsage{
+		InputTokens:          usageInteger(raw, usageInputTokenKey),
+		OutputTokens:         usageInteger(raw, usageOutputTokenKey),
+		CacheReadInputTokens: usageInteger(raw, "cached_tokens"),
+		ReasoningTokens:      usageInteger(raw, "reasoning_tokens"),
+	}
 }
 
 // museUsage totals the per-model counters in one Muse run.usage payload.
@@ -246,13 +222,9 @@ func museUsage(payload map[string]any) *Usage {
 		raw, _ := mapValue(item, jsonPayloadKey)
 		raw, _ = mapValue(raw, museModelsKey)
 		model, _ := raw[modelParameter].(string)
-		total = addUsage(total, museModelUsage(model, pricing.StreamUsage{
-			InputTokens:          usageInteger(raw, usageInputTokenKey),
-			OutputTokens:         usageInteger(raw, usageOutputTokenKey),
-			CacheReadInputTokens: usageInteger(raw, "cached_tokens"),
-			ReasoningTokens:      usageInteger(raw, "reasoning_tokens"),
-			Aggregated:           aggregated,
-		}))
+		tokens := museTokens(raw)
+		tokens.Aggregated = aggregated
+		total = addUsage(total, museModelUsage(model, tokens))
 	}
 	return total
 }
