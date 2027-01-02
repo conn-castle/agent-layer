@@ -3,8 +3,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v1.15.0 - 2027-01-01
+
 ### Added
-- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Codex, Antigravity, Grok, and host Muse take it in the running turn (`delivery: "native"`). Isolated Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
+- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, host Codex, Antigravity, Grok, and host Muse take it in the running turn (`delivery: "native"`). Isolated Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`). Isolated Codex does not support steering and fails with exit 69.
 - Set `agents.claude.disable_synced_plugins = true` to disable claude.ai plugin and skill sync while keeping marketplace plugins. Scripted `al wizard --answers` selections must include `claude.ai plugins and skills` to keep account sync enabled.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
@@ -25,9 +27,16 @@ All notable changes to this project will be documented in this file.
 - `al upgrade` readiness checks now recognize generated files by the same ownership rules as `al sync`, so user files that only mention an Agent Layer marker are no longer reported as stale.
 - `al sync` no longer makes a private `.vscode/settings.json` readable by other accounts. It keeps the group and other permissions of the existing file, or of the file it links to, instead of resetting the mode to `0644`. A file that an earlier sync widened stays that way until you run `chmod 600 .vscode/settings.json`.
 - Parallel `al dispatch reserve`, `start`, and `continue` calls no longer fail with `prune expired dispatch evidence: ... directory not empty` when they remove the same expired invocations. Only one call at a time removes them, and the others continue without waiting.
+- Benchmark study validation now rejects literal credentials across disabled MCP servers, unused transport fields, launcher arguments, and URLs in any MCP field before staging (#870).
 
 ### Documentation
 - `al dispatch options` can suggest `muse-wonder-full-1.0`, but it remains unpriced because [Meta offers Wonder Full only by subscription](https://dev.meta.ai/docs/muse-wonder) and publishes no per-token API rates for it.
+
+### Upgrade notes
+- `safe auto` from v1.14.3 with no migration operations. In the main checkout, run `al upgrade plan` then `al upgrade` and reconnect Agent Layer MCP servers.
+- `needs review` for scripted `al wizard --answers` (must include `claude.ai plugins and skills` to keep account sync enabled), host Codex and Muse dispatch transport changes (`codex app-server --stdio` and `muse serve`), and downgrades after setting `agents.claude.disable_synced_plugins` (unset it and run `al sync` while still on v1.15.0 before downgrading so `.claude/settings.local.json` removes `syncClaudeAiPlugins` and `syncClaudeAiSkills`).
+- `needs review` for benchmark users. Install the matching companion with `go install github.com/conn-castle/agent-layer/cmd/al-benchmark@v1.15.0` (Go 1.27.5 or newer). The updated shared Pier adapter changes all arm identities, including bare and baseline arms; use `--recover-only` for compatible reports and evidence-backed terminal verifier timeouts to avoid repeat paid runs. Replace any literal MCP credentials (including in disabled servers, unused transport fields, launcher arguments, or URLs) with `${NAME}` placeholders.
+- `breaking/manual` for projects below v1.0.0 or provider CLIs below the v1.5.0 minimums. Follow applicable earlier upgrade and downgrade notes.
 
 ## v1.14.3 - 2026-12-28
 
