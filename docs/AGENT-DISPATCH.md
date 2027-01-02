@@ -397,8 +397,7 @@ even for a previously allowlisted skill that was later removed from the effectiv
 Codex receives compact per-invocation inline `-c` overrides for existing
 projections (failing with a configuration error if an oversized catalog exceeds
 the 64 KiB inline argument safety limit), Muse receives native per-invocation
-`-c` overrides (which Muse 1.3.0 does not accept, so session-scoped servers and
-skills fail there at launch), Claude receives a per-invocation `--settings` JSON file in the
+`-c` overrides for skills and servers, Claude receives a per-invocation `--settings` JSON file in the
 private runtime directory, and Antigravity and Grok receive private
 per-invocation overlays (`--gemini_dir` and `GROK_HOME`) that symlink every
 canonical home state store (`.agy/antigravity-cli/`,
@@ -912,10 +911,10 @@ answer. The JSON field `delivery` tells you which invocation received the prompt
 | Antigravity | Native. The newest prompt owns the answer. |
 | Grok | Native. The private config sets `[ui] follow_up_behavior = "steer"`. The answer can include earlier text from the same turn. |
 | Codex | Native on the host, through app-server `turn/steer`. Isolated Codex cannot be steered because it takes no mid-turn prompts and cannot resume. |
-| Muse | Native on the host, through `muse serve` `turn/steer`, until only background work remains. Steering then stops that work and continues. A prompt that arrives while Muse writes its answer runs as another turn, whose answer replaces the first. A prompt that arrives after the answer, just before the turn ends, is reported as uncertain; Muse 1.3.0 and 1.5.5 do not read it. Isolated Muse always uses a continuation. |
+| Muse | Native on the host, through `muse serve` `turn/steer`, until only background work remains. Steering then stops that work and continues. A prompt that arrives while Muse writes its answer runs as another turn, whose answer replaces the first. A prompt that arrives after the answer, just before the turn ends, is reported as uncertain; Muse 1.5.5 does not read it. Isolated Muse always uses a continuation. |
 
 A prompt that the provider refuses as invalid, that Muse rejects, or that was
-never written, also uses a continuation. Codex and Muse refuse as invalid only a
+never written, also uses a continuation. Codex and host Muse refuse as invalid only a
 prompt that is too long, which a continuation could not deliver either, so
 steering fails and the run keeps going.
 After any other provider error, delivery is uncertain and the run is left alone.
@@ -926,7 +925,7 @@ steering fails.
 
 | CLI exit | Meaning and recovery |
 | --- | --- |
-| 64 | Supply one selector and one prompt source. Shorten a prompt that is over Muse's limit. |
+| 64 | Supply one selector and one prompt source. Shorten a prompt that is over the host Muse limit. |
 | 65 | The worker's socket directory or a runtime parent failed the ownership or `0700` check. Dispatch sent nothing. |
 | 69 | A reservation, finishing, cancelled, ended or non-resumable run cannot be steered. Retry shortly during startup. If delivery is uncertain, inspect the invocation before retrying. |
 | 70 | Termination was unconfirmed. Wait for `termination_confirmed` before using `continue`. |
@@ -1425,22 +1424,15 @@ is still fetching a long answer, that turn's answer or failure replaces it. Muse
 reads each steering prompt it accepts for the running turn, in that turn or in the
 next one. The invocation fails if Muse does neither within five seconds.
 
-Muse reports at most 64 KiB of an answer in its events. Dispatch asks Muse 1.5.5
-for the rest. Muse 1.3.0 cannot supply it, and also stops reporting a session
-permanently after one command prints about 6 MB, although its turns still run. In
-both cases dispatch reads the session log whose path Muse returns when it opens
-the session. After Muse stops reporting, dispatch replays the invocation from that
-log and then follows it, so the answer, usage, approvals, steering and later
-continuations still work. Dispatch does the same if Muse reports that it dropped
-events.
+Host dispatch requires Muse 1.5.5 or later. When a model is selected, dispatch
+also passes it to `muse serve --model` so Muse uses it to summarize conversations
+that outgrow the context window. For answers longer than 64 KiB, dispatch reads
+the remaining pages with `item/readOutput`. If Muse drops events during a turn
+or loses the session view, dispatch reports a failure.
 
-Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
-refuses a longer one before launching Muse or contacting a run to steer it.
-
-When a conversation outgrows the model's context, Muse summarizes it. `muse serve`
-writes that summary with Muse's default model instead of the configured one.
-Muse 1.5.5 can change this with `serve --model`, but dispatch does not pass it
-because Muse 1.3.0 rejects it.
+Host Muse accepts at most 10 MiB per JSON line, including prompt escapes.
+Dispatch refuses an oversized prompt before launch or steering. Isolated Muse
+receives prompts through `--prompt-file`, so only the source size limit applies.
 
 Isolated Muse runs `muse exec`, which takes no mid-turn prompts. The ownership
 rules below describe its event stream.

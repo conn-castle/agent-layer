@@ -574,10 +574,8 @@ case "$line" in *'"method":"turn/steer"'*'"expectedTurnId":"'"$turn"'"'*) ;; *) 
 correction=$(field text); steer=$(field commandId)
 accept() { reply '"result":{"status":"accepted","turnId":"'"$turn"'"}'; }
 read_steer() { item completed userMessage u ',"commandId":"'"$steer"'"'; answer "$correction"; finish; cat >/dev/null; }
-log_steer() { cause=$steer; record run inbox_item_queued; record run inbox_item_drained ',"item_id":"q"'
-record run assistant_message_committed ',"text":"'"$correction"'"'; record run terminal ',"terminal":"completed"'; }
 `
-	const museSteered, museLost = muse + museReceive, `note session/viewHealthChanged '"health":"unavailable"'; `
+	const museSteered = muse + museReceive
 	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
 		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
@@ -590,11 +588,7 @@ record run assistant_message_committed ',"text":"'"$correction"'"'; record run t
 		{"muse next turn", AgentMuse, museSteered + `accept; answer superseded; finish; begin "$steer"; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse next turn with a command left open", AgentMuse, museSteered + `item started toolCall t; accept; answer superseded; finish; begin "$steer"; item completed toolCall t; read_steer`, rpcTurnStarted, "native", "correction", ""},
 		{"muse never reads the prompt", AgentMuse, museSteered + `item started toolCall t; accept; answer superseded; finish; exec sleep 60`, rpcTurnStarted, "native", "", "without reading a steering prompt"},
-		{"muse reads the prompt after it loses its view", AgentMuse, museSteered + `accept; record run started; log_steer; ` + museLost + `cat >/dev/null`, rpcTurnStarted, "native", "correction", ""},
-		{"muse loses its view before the prompt", AgentMuse, muse + `record run started; ` + museLost + museReceive + `accept; log_steer; cat >/dev/null`, museLogActivity, "native", "correction", ""},
 		{"muse background task", AgentMuse, muse + `item started toolCall t; answer waiting; finish; exec sleep 60`, museWaitingForBackground, "continuation", "correction", ""},
-		{"muse background task loses its view", AgentMuse, muse + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; record run terminal ',"terminal":"completed"'
-item started toolCall t; answer waiting; finish; ` + museLost + `exec sleep 60`, museLogActivity, "continuation", "correction", ""},
 		{"muse turn just ended", AgentMuse, museSteered + `reply '"error":{"code":-32030,"message":"rejected","data":{"reason":"already_terminal"}}'; answer first; finish`, rpcTurnStarted, "", "first", ""},
 		{"muse cannot steer", AgentMuse, museSteered + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 	} {
@@ -701,6 +695,10 @@ func TestSteerRefusals(t *testing.T) {
 			r.Record.Agent = AgentMuse
 			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, nil } // delivered
 		}},
+		{"large isolated Muse prompt", "finishing its turn", func(r *dispatchRun) {
+			r.Record.Agent, r.Record.Sandbox = AgentMuse, SandboxIsolated
+			r.steering.close(true) // The prompt must reach the worker.
+		}},
 		{"continuation blocked", "is still running", func(*dispatchRun) {}},
 		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
 	} {
@@ -710,6 +708,8 @@ func TestSteerRefusals(t *testing.T) {
 			switch tc.name {
 			case "prompt too long for Muse":
 				opts.Prompt, code = strings.Repeat(`"`, 6<<20), ExitUsage // 12 MiB once escaped
+			case "large isolated Muse prompt":
+				opts.Prompt = strings.Repeat(`"`, 6<<20)
 			case "continuation blocked":
 				opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 			case "request ended before the stop":

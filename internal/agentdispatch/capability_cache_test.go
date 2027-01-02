@@ -36,13 +36,13 @@ func TestCapabilityCacheReprobesDelegatedBinaryAfterMaxAge(t *testing.T) {
 		return version
 	}
 
-	writeDelegate("1.4.0")
-	if got := resolve(); got != "1.4.0" {
-		t.Fatalf("first version = %q, want 1.4.0", got)
+	writeDelegate("1.5.5")
+	if got := resolve(); got != "1.5.5" {
+		t.Fatalf("first version = %q, want 1.5.5", got)
 	}
-	writeDelegate("1.4.3")
-	if got := resolve(); got != "1.4.0" {
-		t.Fatalf("version within max age = %q, want cached 1.4.0", got)
+	writeDelegate("1.5.6")
+	if got := resolve(); got != "1.5.5" {
+		t.Fatalf("version within max age = %q, want cached 1.5.5", got)
 	}
 
 	var cache capabilityCache
@@ -55,8 +55,8 @@ func TestCapabilityCacheReprobesDelegatedBinaryAfterMaxAge(t *testing.T) {
 	if err := writeJSONAtomic(capabilityCachePath(root), cache); err != nil {
 		t.Fatalf("write cache: %v", err)
 	}
-	if got := resolve(); got != "1.4.3" {
-		t.Fatalf("version after max age = %q, want re-probed 1.4.3", got)
+	if got := resolve(); got != "1.5.6" {
+		t.Fatalf("version after max age = %q, want re-probed 1.5.6", got)
 	}
 }
 
