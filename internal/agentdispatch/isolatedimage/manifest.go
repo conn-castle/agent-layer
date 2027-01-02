@@ -71,14 +71,14 @@ var isolatedManifest = map[isolatedArtifactKey]isolatedArtifact{
 		SHA256:  "a6ca2d0d93579b4f035037e791e0c2079929a4c905ce61a6fe037ce82636f07c",
 	},
 	{"muse", isolatedArchAMD64}: {
-		Version: "1.5.1-R11278.1",
-		URL:     "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.1-R11278.1&file=muse-x86-linux",
-		SHA256:  "2b1058e2aff3ed9e5d80c07a9e293ba90f27409efae0b1d9dff728c32197fbec",
+		Version: "1.5.5-R11585.1",
+		URL:     "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux",
+		SHA256:  "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af",
 	},
 	{"muse", isolatedArchARM64}: {
-		Version: "1.5.1-R11278.1",
-		URL:     "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.1-R11278.1&file=muse-aarch64-linux",
-		SHA256:  "132420aa4fc4fc53adfea24443274bc62fe5648a44987854096803fc47e9f0de",
+		Version: "1.5.5-R11585.1",
+		URL:     "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-linux",
+		SHA256:  "ca1f71034563d1542d8a0d3a78cf1f2ecc1aa9342fa2976de66de3f04e102a13",
 	},
 }
 

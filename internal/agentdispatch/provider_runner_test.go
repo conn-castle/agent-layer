@@ -33,7 +33,7 @@ func TestProviderCommandArgv(t *testing.T) {
 		AgentCodex:       "app-server --stdio -c web_search=live",
 		AgentAntigravity: "acp --stdio --gemini_dir=ROOT/.agy --dangerously-skip-permissions",
 		AgentGrok:        "--no-auto-update agent --no-leader --model argv-model --reasoning-effort argv-effort --always-approve stdio",
-		AgentMuse:        "serve --trust-workspace --disable-sandbox",
+		AgentMuse:        "serve --trust-workspace --disable-sandbox --model argv-model",
 	}
 	for agent, template := range templates {
 		for _, mode := range []string{dispatchModeFresh, dispatchModeResume} {
@@ -141,7 +141,7 @@ func TestProviderCommandResolvesModelAndEffort(t *testing.T) {
 				if agent == AgentCodex {
 					got, _ := command.CodexThread["model"].(string)
 					require.Equal(t, want.model, got)
-				} else if agent != AgentAntigravity && agent != AgentMuse && slices.Contains(command.Args, "--model") != (want.model != "") {
+				} else if agent != AgentAntigravity && slices.Contains(command.Args, "--model") != (want.model != "") {
 					t.Fatalf("argv %q does not match resolved model %q", command.Args, want.model)
 				}
 			})

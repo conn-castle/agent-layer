@@ -200,7 +200,7 @@ func museModelUsage(model string, tokens pricing.StreamUsage) *Usage {
 	return &Usage{Model: model}
 }
 
-// museTokens reads the counters shared by exec and the session log.
+// museTokens reads the counters reported by muse exec.
 func museTokens(raw map[string]any) pricing.StreamUsage {
 	return pricing.StreamUsage{
 		InputTokens:          usageInteger(raw, usageInputTokenKey),

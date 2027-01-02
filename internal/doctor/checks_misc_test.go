@@ -342,9 +342,9 @@ func TestCheckMuseBinary(t *testing.T) {
 	stubCLI(t, func(file string) (string, error) {
 		require.Equal(t, "muse", file)
 		return "/test/bin/muse", nil
-	}, func(context.Context, string, ...string) ([]byte, error) { return []byte("muse 1.3.0-R3401.1\n"), nil })
+	}, func(context.Context, string, ...string) ([]byte, error) { return []byte("muse 1.5.5-R11585.1\n"), nil })
 	result := requireSingleResult(t, CheckMuseBinary(t.Context()), StatusOK)
-	require.Contains(t, result.Message, "Muse 1.3.0")
+	require.Contains(t, result.Message, "Muse 1.5.5")
 }
 
 // TestCheckBinaries_OverflowingVersionSegment pins the exact results each

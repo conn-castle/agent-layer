@@ -72,8 +72,6 @@ func newTurnClient(stdin io.WriteCloser, command providerCommand, root string, r
 			running:       make(map[string]bool),
 			stale:         make(map[string]bool),
 			absorbed:      make(map[string]bool),
-			announced:     make(map[string]bool),
-			log:           museLog{queued: make(map[string]string)},
 		}
 		c.consume = func(event providerEvent) error {
 			if c.turnID != "" {

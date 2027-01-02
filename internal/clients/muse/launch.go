@@ -31,7 +31,7 @@ const (
 	// ExecutableName is the Muse Code CLI binary.
 	ExecutableName = "muse"
 	// SupportedVersion is the Muse Code version covered by integration evidence.
-	SupportedVersion = "1.3.0"
+	SupportedVersion = "1.5.5"
 	// EnvAPIKey is Muse Code's native API-key environment variable.
 	EnvAPIKey = "META_API_KEY" // #nosec G101 -- environment variable name, not a credential.
 	// EnvSessionsDir selects the directory holding Muse's sessions; Muse keeps

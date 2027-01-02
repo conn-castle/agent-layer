@@ -3,6 +3,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Changed
+- Muse dispatch requires Muse Code 1.5.5 or later. Update host installations before dispatching. The isolated image now pins 1.5.5-R11585.1.
+
+### Fixed
+- Host Muse accepts session-scoped MCP servers and skills and uses the selected model for context summaries.
+- Isolated Muse steering accepts prompts within the 10 MiB source limit even when JSON escaping would exceed the host limit.
+
 ## v1.15.0 - 2027-01-01
 
 ### Added

@@ -760,14 +760,13 @@ func (p *selectiveJSONReader) readNonSpace() (byte, error) {
 
 // retainedStructuredPath is the allowlist for fields consumed by the Claude
 // and Muse reducers in provider.go and event_helpers.go, for oversized Codex
-// and Muse items, whose fields each handleNotification reads, and for the Muse
-// session log. Reducer contract samples in
+// and Muse items, whose fields each handleNotification reads. Reducer contract samples in
 // TestStructuredEventsRejectChangedProviderContracts exercise this parser
 // boundary so a missing retained path fails with a behavior-level test.
 func retainedStructuredPath(path []string) bool {
 	if len(path) == 1 {
 		switch path[0] {
-		case "sequence", "causation_id", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "id", jsonMethodKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "is_error", "isApiErrorMessage", "subtype", jsonStatusKey:
+		case "sequence", modelParameter, jsonTypeKey, jsonEventKey, "schema_version", "payload_type", "uuid", "id", jsonMethodKey, jsonReasonKey, jsonErrorKey, jsonResultKey, "session_id", jsonSessionIDCamelKey, "is_error", "isApiErrorMessage", "subtype", jsonStatusKey:
 			return true
 		}
 	}
@@ -775,7 +774,7 @@ func retainedStructuredPath(path []string) bool {
 		return (path[0] == jsonMessageKey && path[1] == modelParameter) ||
 			(path[0] == "patch" && path[1] == jsonStatusKey) ||
 			(path[0] == "stream" && (path[1] == jsonKindKey || path[1] == "id")) ||
-			(path[0] == jsonPayloadKey && (path[1] == "run_id" || path[1] == "source_run_record_id" || path[1] == jsonKindKey || path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
+			(path[0] == jsonPayloadKey && (path[1] == "command_id" || path[1] == "client_id" || path[1] == "command_kind" || path[1] == "terminal" || path[1] == jsonTextKey || path[1] == jsonReasonKey)) ||
 			(path[0] == jsonUsageKey && (path[1] == usageInputTokenKey || path[1] == usageOutputTokenKey || path[1] == "cache_read_input_tokens" || path[1] == "cache_creation_input_tokens" || path[1] == "reasoning_tokens")) ||
 			(path[0] == jsonEventKey && path[1] == jsonTypeKey) ||
 			(path[0] == jsonParamsKey && (path[1] == jsonThreadIDKey || path[1] == jsonSessionIDCamelKey || path[1] == "turnId")) ||
@@ -784,12 +783,6 @@ func retainedStructuredPath(path []string) bool {
 	}
 	if len(path) == 3 && path[0] == jsonPayloadKey && path[1] == museModelsKey && path[2] == modelParameter {
 		return true
-	}
-	if len(path) == 3 && path[0] == jsonPayloadKey && (path[1] == jsonEventKey || path[1] == "record") {
-		switch path[2] { // Muse session log
-		case jsonKindKey, jsonTaskIDKey, "task_kind", "item_id", "message_id", jsonTextKey, "terminal", jsonReasonKey, "error_class", modelParameter, "pending_action_id", "tool_name":
-			return true
-		}
 	}
 	return (len(path) == 3 && path[0] == jsonParamsKey && path[1] == rpcItemKey && (path[2] == jsonTypeKey || path[2] == jsonTextKey || path[2] == jsonKindKey || path[2] == "itemId" || path[2] == "turnId")) ||
 		(len(path) == 3 && path[0] == jsonPayloadKey && path[1] == "run_stream" && (path[2] == jsonKindKey || path[2] == "id")) ||
@@ -800,9 +793,6 @@ func retainedStructuredPath(path []string) bool {
 // counters. They are retained only as numbers, so a value of another type is
 // neither stored nor able to fail the event.
 func retainedUsageNumberPath(path []string, depth int) bool {
-	if len(path) == 4 && path[0] == jsonPayloadKey && path[1] == jsonEventKey && path[2] == jsonUsageKey {
-		path = []string{jsonPayloadKey, museModelsKey, path[3]} // The session log uses the same counters.
-	}
 	if len(path) == 2 {
 		// Array elements share their parent's path. Only accept a scalar count.
 		return depth == 3 && path[0] == jsonPayloadKey && path[1] == "calls"

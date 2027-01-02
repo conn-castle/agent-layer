@@ -168,17 +168,12 @@ head -c 17000000 /dev/zero | tr '\0' x; printf '"},"sessionId":"%s"}}\n' "$sessi
 page() { receive; case "$line" in *'"itemId":"a"'*'"offsetBytes":'"$1,"*) ;; *) exit 3 ;; esac
 reply "\"result\":{\"content\":\"$2\",\"byteLen\":5,\"eof\":$3}"; }
 `
-		lose   = `note session/viewHealthChanged '"health":"unavailable"'; `
-		logged = `said() { record run assistant_message_committed ',"message_id":"a","text":"'"$1"'"'; }
-over() { record run terminal ',"terminal":"completed"'; }
-`
-		approval = `{"payload_type":"approval_wait.effect.started","payload":{"record":{"pending_action_id":"logged","tool_name":"bash"}}}`
 	)
 	for _, tc := range []struct {
 		name, mode, opened, script string
 		wantAnswer, wantErr        string
 		wantKind                   string
-		background, logOnly        bool
+		background                 bool
 	}{
 		{name: "start", script: `answer final; finish`},
 		{name: "resume leaves earlier requests and turns alone", mode: dispatchModeResume, opened: `,"pendingRequests":[{"approvalId":"old"},{"userInputId":"question"}]`,
@@ -196,21 +191,11 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 		{name: "no answer", script: `finish`, wantErr: "muse completed without a final answer"},
 		{name: "exit before the turn ends", script: `answer partial; exit 1`, wantErr: "muse exited with code 1"},
 		{name: "long answer", script: long + `long ',"outputRef":{"id":"ref"}'; page 0 fi€ false; page 5 nal true`, wantAnswer: "fi€nal"},
-		{name: "long answer only in the log", script: long + logged + `said fi€nal; long`, wantAnswer: "fi€nal"},
-		{name: "long answer missing from the log", script: long + `long`, wantErr: "does not have the full answer"},
+		{name: "missing output reference", script: long + `long`, wantErr: "without an output reference"},
 		{name: "another turn starts while a long answer is read", script: long + `long ',"outputRef":{"id":"ref"}'; begin second; page 0 fi€ false; page 5 nal true; sleep 0.2; answer final; finish`},
 		{name: "another turn fails while a long answer is read", script: long + `long ',"outputRef":{"id":"ref"}'; begin second; page 0 fi€ false; fail '{"message":"second failed"}'; page 5 nal true; sleep 30`, wantErr: "second failed"},
-		{name: "events dropped before the prompt", logOnly: true, opened: "}}\n" + `{"jsonrpc":"2.0","method":"view/gap","params":{"after":"a"`, script: logged + `record run started; said final; over`},
-		{name: "events dropped during the turn", script: logged + `answer stale; record run started; said final; over; note view/gap '"after":"a","next":"b"'`},
-		{name: "view lost during the turn", script: logged + `answer stale; record run started; said final; over; ` + lose},
-		{name: "view lost with background work", background: true, logOnly: true, script: logged + `record run started; record task proposed ',"task_id":"w","task_kind":"workflow.run.native"'; said waiting; over; ` + lose +
-			`sleep 1; record task completed ',"task_id":"w"'; turn=second; record run started; said final; printf '{"payload' >> "$0.log"; sleep 1; printf '_type":"other"}\n' >> "$0.log"; over`},
-		{name: "view lost before the prompt", logOnly: true, mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: logged + `record run started; said final; over`},
-		{name: "view lost and background turn fails", script: logged + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; said waiting; over; ` + lose +
-			`sleep 1; record task completed ',"task_id":"t"'; turn=second; record run started; said partial; record run run_fatal_error_classified ',"error_class":"auth_required"'
-turn=other; record run run_fatal_error_classified ',"error_class":"other"'; turn=second; record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
-		{name: "view lost and approval needed", script: `record run started; ` + lose + `echo '` + approval + `' >> "$0.log"; sleep 30`, wantErr: "waiting for human approval logged for tool bash"},
-		{name: "view lost and turn not in the log", script: lose + `sleep 30`, wantErr: errMuseViewLost.Error()},
+		{name: "events dropped", script: `answer stale; note view/gap '"after":"a","next":"b"'`, wantErr: errMuseViewLost.Error()},
+		{name: "view lost", script: `note session/viewHealthChanged '"health":"unavailable"'`, wantErr: errMuseViewLost.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -219,7 +204,6 @@ turn=other; record run run_fatal_error_classified ',"error_class":"other"'; turn
 			run := newSkillTestRun(t, root, AgentMuse, mode)
 			log := filepath.Join(root, "calls")
 			provider := filepath.Join(root, "fake-muse")
-			mustNoErr(t, os.WriteFile(provider+".log", []byte(approval+"\n"), 0o600)) // from an earlier turn
 			writeExecutable(t, provider, "#!/bin/sh\nopened='"+tc.opened+"'"+dispatchtest.MuseServer+tc.script+"\ncat >/dev/null")
 			result, err := executeProvider(providerCommand{
 				Path: provider, Env: append(os.Environ(), "AL_TEST_LOG="+log),
@@ -250,9 +234,6 @@ turn=other; record run run_fatal_error_classified ',"error_class":"other"'; turn
 			if strings.Contains(tc.script, "second") {
 				turns = 2
 				require.Equal(t, "second", record.MuseRootID)
-			}
-			if tc.logOnly {
-				cursor = "" // Only the log has the last turn, and it has no cursors.
 			}
 			require.Equal(t, []string{cursor, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
 			events := readTestFile(t, run.Record.EventsPath)

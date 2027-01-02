@@ -117,6 +117,8 @@ def fixture_binary(binary, output):
                        "export TBH_CREDENTIAL_BACKEND=file\n"
                        "export META_API_KEY=local-fixture-not-a-real-key\n"
                        "export TBH_DISABLE_TELEMETRY=1\n"
+                       # The fixture tests approvals with fixed local commands. CI may forbid user namespaces.
+                       'case "$1" in exec|serve) set -- "$@" --disable-sandbox;; esac\n'
                        "exec " + shlex.quote(str(binary)) + ' "$@"\n')
     wrapper.chmod(0o700)
     return wrapper
@@ -310,9 +312,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         # Muse's model discovery, not a request to any external provider.
-        self.send(json.dumps({"object": "list", "data": [{"id": "fixture-model", "object": "model",
+        self.send(json.dumps({"object": "list", "data": [{"id": model, "object": "model",
                   "metadata": {"muse-code": {"release_date": "2026-01-01", "is_hidden": False,
-                                             "limit": {"context": 1000000, "output": 1024}}}}]}))
+                                             "limit": {"context": 1000000, "output": 1024}}}}
+                  for model in ("fixture-model", "other-model")]}))
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
@@ -336,7 +339,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 state["http_calls"] += 1
             self.send(json.dumps(rpc_response(request, "http")))
             return
-        state.setdefault("model_inputs", []).append(json.dumps(request))
+        raw = json.dumps(request)
+        state.setdefault("model_inputs", []).append(raw)
+        if "<summary-request>" in raw:
+            state.setdefault("summary_models", set()).add(request["model"])
+            self.send(json.dumps({"id": "resp_summary", "object": "response", "status": "completed",
+                                  "model": request["model"], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                                  "output": [{"id": "msg_summary", "type": "message", "role": "assistant", "status": "completed",
+                                  "content": [{"type": "output_text", "text": "Fixture summary"}]}]}))
+            return
         definitions = [(tool, outer.get("name", "")) for outer in request.get("tools", [])
                        for tool in (outer.get("tools", []) if outer.get("type") == "namespace" else [outer])]
         state["catalog"].update((tool.get("name", ""), namespace) for tool, namespace in definitions)
@@ -518,8 +529,10 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
         source = work / ".agent-layer"
         (source / "instructions").mkdir(parents=True)
         (source / "instructions/fixture.md").write_text("NATIVE_MUSE_PROJECT_GUIDANCE\n")
-        (source / "skills/native-fixture").mkdir(parents=True)
-        (source / "skills/native-fixture/SKILL.md").write_text("---\nname: native-fixture\ndescription: Native fixture skill selection probe\n---\nFixture skill body.\n")
+        for skill in ("native-fixture", "excluded-fixture"):
+            directory = source / "skills" / skill
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: Probe for {skill}\n---\nFixture skill body.\n")
         (source / "config.toml").write_text(project_config(api.server_port, starts))
         (source / ".env").write_text("AL_FIXTURE_SECRET=fixture-value\n")
         (source / "gitignore.block").write_bytes((ROOT / "internal/templates/gitignore.block").read_bytes())
@@ -634,8 +647,7 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
             wait_for_dispatch(al, continuation, work, env, case, "continue")
         require((steer["delivery"], steer["invocation_id"]) == ("native", continuation), f"Steering was not native: {steer}")
         require("NATIVE_MUSE_CORRECTION" in state["model_inputs"][-1], "Steering prompt never reached the model")
-        # Muse 1.3.0 cuts an answer over 64 KiB in its events, and stops reporting
-        # a session for good after a command prints several megabytes.
+        # Exercise paged answers, large command output and the next resume.
         state["answer"], usual = "x" * 100_000, "printf NATIVE_MUSE_COMMAND_VERIFIED"
         for name, command in (("long-answer", usual), ("large-output", "printf %09000000d 0"), ("after-large-output", usual)):
             state["requested"].clear()
@@ -645,6 +657,32 @@ def exercise(al, muse, output, version, custom_xdg, claude=None):
             wait_for_dispatch(al, large, work, env, case, name)
             require((work / RUNS / large / "result.md").read_text().strip() == state["answer"], f"Dispatch lost part of the {name} answer")
         del state["answer"], state["command"]
+        # Scope a server and skill to one conversation. Force compaction on
+        # resume with a second model available as the server default.
+        scoped = case / "scoped.json"
+        scoped.write_text(json.dumps({"mcpServers": {"scoped": {"command": sys.executable,
+            "args": [str(Path(__file__).resolve()), "--stdio", str(starts), "scoped"]}}}))
+        prompt = case / "large-prompt"
+        prompt.write_text("a" * (1 << 20))
+        start = [str(al), "dispatch", "start", "--agent", "muse", "--model", "fixture-model"]
+        for name, flags in (("scoped", ["--allow-skill", "native-fixture", "--mcp-config", str(scoped)]),
+                            ("no-skills", ["--no-skills"])):
+            state["catalog"].clear()
+            state["model_inputs"].clear()
+            result = json.loads(run(start + flags + ["--prompt-file", str(prompt)], work, env, case / name))
+            wait_for_dispatch(al, result["invocation_id"], work, env, case, name)
+            require(any(tool == "probe_scoped" for tool, _ in state["catalog"]) == (name == "scoped"),
+                    f"Unexpected session MCP scope for {name}")
+            skills_seen = {skill for skill in ("native-fixture", "excluded-fixture")
+                           if any(f"Probe for {skill}" in raw for raw in state["model_inputs"])}
+            require(skills_seen == ({"native-fixture"} if name == "scoped" else set()),
+                    f"Unexpected skill scope for {name}: {skills_seen}")
+            if name == "scoped":
+                resumed = json.loads(run([str(al), "dispatch", "continue", result["handle"], "--prompt-file", str(prompt)],
+                                         work, env, case / "compact"))
+                wait_for_dispatch(al, resumed["invocation_id"], work, env, case, "compact")
+                models = state.get("summary_models")
+                require(models == {"fixture-model"}, f"Unexpected context summary models: {models}")
         for run_id in (invocation, continuation):
             run_dir = work / RUNS / run_id
             require((run_dir / "result.md").is_file(), "Dispatch answer missing")

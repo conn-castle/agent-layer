@@ -197,8 +197,9 @@ def policy_lock(args, muse):
     native = home / ".config/muse"
     native.mkdir(parents=True)
     work.mkdir()
+    # Keep the approval pending for approval/decide instead of automated review.
     env = {"HOME": str(home), "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "TBH_DISABLE_TELEMETRY": "1",
-           "TBH_CREDENTIAL_BACKEND": "file", "META_API_KEY": "synthetic"}
+           "TBH_CREDENTIAL_BACKEND": "file", "META_API_KEY": "synthetic", "MUSE_DISABLE_APPROVAL_JUDGE": "1"}
     api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), f.Fixture)
     api.state = {"requested": set(), "catalog": set(), "headers": [], "http_calls": 0,
                  "command": "printf native_policy_lock_probe"}

@@ -755,9 +755,13 @@ func buildMuseCommand(command providerCommand, project *config.ProjectConfig, wo
 		}
 		args = append(args, "-c", cfgArg)
 	}
+	command.Model = resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
+	if command.Model != "" {
+		// Muse uses the server default for context summaries, even after session/setModel.
+		args = append(args, "--model", command.Model)
+	}
 	command.Args = args
 	command.SessionID = sessionID
-	command.Model = resolveSetting(model, project.Config.Agents.Muse.Model, !targetPinned)
 	command.Effort = resolveSetting(effort, project.Config.Agents.Muse.ReasoningEffort, !targetPinned)
 	return command, nil
 }
