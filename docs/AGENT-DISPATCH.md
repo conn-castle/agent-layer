@@ -841,6 +841,9 @@ still running, then start another turn to report the result. Dispatch waits for
 that turn in the same session and takes its answer. An empty final answer fails
 the invocation. Muse does not announce the next turn, so host dispatch also waits
 up to one second after a turn that used tools or ended without an answer.
+Host dispatch waits for background work without a limit: a command that never
+ends, such as a dev server, keeps the invocation running until it is steered or
+cancelled. Meanwhile the `events` output has the answer that Muse already gave.
 
 Claude can report a successful result while a task it started, such as a
 background command or subagent, is still running. Dispatch records that answer
@@ -1415,7 +1418,8 @@ event supplies the turn ID, view cursor and sequence that the invocation records
 The invocation completes only when the last turn has ended and no tool, workflow,
 subagent or unanswered steering prompt can start another one. If Muse accepts a
 steering prompt but ends its turn without reading it, dispatch sends that prompt
-again as a new turn and says so in `worker.log`.
+again as a new turn and says so in `worker.log`. Several such prompts share a turn
+if they fit in one request.
 
 Muse reports at most 64 KiB of an answer in its events. Dispatch asks Muse 1.5.5
 for the rest. Muse 1.3.0 cannot supply it, and also stops reporting a session
@@ -1423,7 +1427,8 @@ permanently after one command prints about 6 MB, although its turns still run. I
 both cases dispatch reads the session log whose path Muse returns when it opens
 the session. After Muse stops reporting, dispatch replays the invocation from that
 log and then follows it, so the answer, usage, approvals, steering and later
-continuations still work.
+continuations still work. Dispatch does the same if Muse reports that it dropped
+events.
 
 Muse accepts at most 10 MiB for a prompt, including JSON escapes. Dispatch
 refuses a longer one before launching Muse, and before stopping a run to steer it.

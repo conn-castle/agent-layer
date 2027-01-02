@@ -3,6 +3,7 @@ package agentdispatch
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -67,13 +68,24 @@ func (c *museClient) readSteerAnswer(request museTurnRequest, msg acpJSONRPCMess
 	return reply
 }
 
-// unabsorbedInput returns the accepted steering prompts that no turn has read.
-func (c *museClient) unabsorbedInput() []map[string]string {
+// unread returns the accepted steering prompts that no turn has read.
+func (c *museClient) unread() []museTurnRequest {
+	return slices.DeleteFunc(slices.Clone(c.accepted), func(request museTurnRequest) bool {
+		return c.absorbed[request.CommandID]
+	})
+}
+
+// takeUnread removes the oldest unread prompts that fit in one request. Each
+// was accepted alone, so at least one fits.
+func (c *museClient) takeUnread() []map[string]string {
+	c.accepted = c.unread()
 	var input []map[string]string
-	for _, request := range c.accepted {
-		if !c.absorbed[request.CommandID] {
-			input = append(input, request.Input...)
+	for len(c.accepted) > 0 {
+		more := slices.Concat(input, c.accepted[0].Input)
+		if len(input) > 0 && museInputTooLong(more) {
+			break
 		}
+		input, c.accepted = more, c.accepted[1:]
 	}
 	return input
 }

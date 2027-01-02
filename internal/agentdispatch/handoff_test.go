@@ -896,7 +896,7 @@ func TestSteerRaces(t *testing.T) {
 			stop()
 			require.Equal(t, late, run.steer(root, "late").Outcome)
 			if muse, ok := client.handler.(*museClient); ok && late == steerCancelled {
-				require.ErrorContains(t, muse.startTurn(muse.unabsorbedInput()), "cancelled")
+				require.ErrorContains(t, muse.startTurn(muse.takeUnread()), "cancelled")
 			}
 			require.Equal(t, atEnd, written.Load())
 			require.Equal(t, atEnd, delivered)

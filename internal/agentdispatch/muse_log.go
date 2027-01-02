@@ -25,7 +25,7 @@ type museLog struct {
 	path      string
 	start     int64 // where this invocation begins
 	next      int64
-	following bool              // Muse no longer reports the session
+	following bool              // Muse stopped reporting the session, or skipped events
 	replaying bool              // catching up with what Muse had reported
 	signedOut bool              // what the running turn failed on
 	queued    map[string]string // steering prompts: queue entry to command ID
@@ -186,7 +186,9 @@ func (c *museClient) handleLogRecord(record map[string]any) error {
 	case "run/user_input_prompt_requested":
 		return errors.New("muse dispatch is waiting for human input")
 	case "run/run_fatal_error_classified":
-		c.log.signedOut = run == c.turnID && event["error_class"] == FailureKindAuthRequired
+		if run == c.turnID {
+			c.log.signedOut = event["error_class"] == FailureKindAuthRequired
+		}
 	case "run/terminal":
 		if run == c.turnID {
 			c.endTurn(firstString(event, "terminal"), firstString(event, jsonReasonKey), c.log.signedOut)

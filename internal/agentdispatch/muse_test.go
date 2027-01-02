@@ -198,13 +198,16 @@ note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/r
 		{name: "long answer", script: long + `long ',"outputRef":{"id":"ref"}'; page 0 fi€ false; page 5 nal true`, wantAnswer: "fi€nal"},
 		{name: "long answer only in the log", script: long + logged + `said fi€nal; long`, wantAnswer: "fi€nal"},
 		{name: "long answer missing from the log", script: long + `long`, wantErr: "does not have the full answer"},
+		{name: "another turn starts while a long answer is read", script: long + `long ',"outputRef":{"id":"ref"}'; begin second; page 0 fi€ false; page 5 nal true`, wantAnswer: "fi€nal"},
+		{name: "events dropped before the prompt", logOnly: true, opened: "}}\n" + `{"jsonrpc":"2.0","method":"view/gap","params":{"after":"a"`, script: logged + `record run started; said final; over`},
+		{name: "events dropped during the turn", script: logged + `answer stale; record run started; said final; over; note view/gap '"after":"a","next":"b"'`},
 		{name: "view lost during the turn", script: logged + `answer stale; record run started; said final; over; ` + lose},
 		{name: "view lost with background work", background: true, logOnly: true, script: logged + `record run started; record task proposed ',"task_id":"w","task_kind":"workflow.run.native"'; said waiting; over; ` + lose +
 			`sleep 1; record task completed ',"task_id":"w"'; turn=second; record run started; said final; printf '{"payload' >> "$0.log"; sleep 1; printf '_type":"other"}\n' >> "$0.log"; over`},
 		{name: "view lost before the prompt", logOnly: true, mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: logged + `record run started; said final; over`},
 		{name: "view lost and background turn fails", script: logged + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; said waiting; over; ` + lose +
 			`sleep 1; record task completed ',"task_id":"t"'; turn=second; record run started; said partial; record run run_fatal_error_classified ',"error_class":"auth_required"'
-record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
+turn=other; record run run_fatal_error_classified ',"error_class":"other"'; turn=second; record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
 		{name: "view lost and approval needed", script: `record run started; ` + lose + `echo '` + approval + `' >> "$0.log"; sleep 30`, wantErr: "waiting for human approval logged for tool bash"},
 		{name: "view lost and turn not in the log", script: lose + `sleep 30`, wantErr: errMuseViewLost.Error()},
 	} {
@@ -243,7 +246,7 @@ record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wan
 			// The last turn is the one that recovery looks for.
 			require.NotEmpty(t, record.MuseRootID)
 			cursor, turns := "cursor-"+record.MuseRootID, 1
-			if tc.background {
+			if strings.Contains(tc.script, "second") {
 				turns = 2
 				require.Equal(t, "second", record.MuseRootID)
 			}
@@ -253,6 +256,7 @@ record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wan
 			require.Equal(t, []string{cursor, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
 			events := readTestFile(t, run.Record.EventsPath)
 			require.Equal(t, tc.background, strings.Contains(events, museWaitingForBackground))
+			require.Equal(t, tc.background, strings.Contains(events, `"Answer":"waiting"`)) // readable during the wait
 			require.Equal(t, turns, strings.Count(events, `"Activity":"turn/started"`))
 		})
 	}
@@ -272,6 +276,18 @@ func TestMusePromptLength(t *testing.T) {
 	var sent bytes.Buffer
 	mustNoErr(t, runTurnDispatch(nopCloseWriter{&sent}, strings.NewReader(replies), io.Discard, providerCommand{UseMSP: true, SessionID: "t"}, prompt, root, run, func(providerEvent) error { return nil }, &atomic.Bool{}))
 	require.True(t, bytes.Contains(sent.Bytes(), prompt))
+
+	// Steering prompts that each fit can be too long to send again together.
+	client := museClient{absorbed: map[string]bool{"read": true}}
+	for _, steer := range []struct {
+		id   string
+		size int
+	}{{"read", 1}, {"small", 1}, {"large", 6 << 20}, {"larger", 7 << 20}} {
+		client.accepted = append(client.accepted, museTurnRequest{CommandID: steer.id, Input: textInput(strings.Repeat("x", steer.size))})
+	}
+	require.Len(t, client.takeUnread(), 2)
+	require.Len(t, client.takeUnread(), 1)
+	require.Empty(t, client.takeUnread())
 }
 
 func TestMuseObserverHandlesStartupAndHumanInput(t *testing.T) {

@@ -189,10 +189,9 @@ func (c *museClient) runTurn(_ providerCommand, prompt []byte) error {
 			return err
 		}
 		// Muse loses a prompt it accepts between its answer and the turn's end.
-		if input = c.unabsorbedInput(); len(input) > 0 {
+		if input = c.takeUnread(); len(input) > 0 {
 			appendWorkerLog(c.runDir, "dispatch: muse ended its turn without reading an accepted steering prompt, so it was sent again as a new turn")
 		}
-		c.accepted = nil
 	}
 	c.steering.close(true)
 	answer, err := c.fullAnswer()
@@ -287,6 +286,12 @@ func (c *museClient) awaitTurns() error {
 		case 0:
 			// Only a continuation can reach Muse while background work runs.
 			c.steering.close(false)
+			// The work may never end, so keep what Muse has answered in the events.
+			if c.answer.Text != "" {
+				if err := c.emit(providerEvent{Kind: eventAnswer, Answer: c.answer.Text}); err != nil {
+					return err
+				}
+			}
 			if err := c.emit(providerEvent{Kind: eventProgress, Activity: museWaitingForBackground}); err != nil {
 				return err
 			}
@@ -309,15 +314,20 @@ func (c *museClient) awaitTurns() error {
 func (c *museClient) await(event string, wait time.Duration, done func() bool) error {
 	deadline := time.Now().Add(wait)
 	for !done() {
-		slice, following := wait, c.log.following
+		following := c.log.following
 		if following {
 			if err := c.readLog(done); err != nil || done() {
 				return err
 			}
-			slice = museLogPollInterval
 		}
-		if wait != 0 && !time.Now().Before(deadline) {
-			return errRPCTimeout
+		slice := time.Duration(0)
+		if wait != 0 {
+			if slice = time.Until(deadline); slice <= 0 {
+				return errRPCTimeout
+			}
+		}
+		if following && (slice == 0 || slice > museLogPollInterval) {
+			slice = museLogPollInterval
 		}
 		_, err := c.awaitResponse(c.protocol, event, 0, slice, func(msg acpJSONRPCMessage, _ int64) (bool, json.RawMessage, error) {
 			_, _, err := c.dispatchFrame(msg, 0)
@@ -338,7 +348,7 @@ func (c *museClient) followUpWait() time.Duration {
 		return 0
 	case len(c.steers) > 0: // Steering is paused, so only this reader changes it.
 		return providerShutdownGrace
-	case c.usedTools || c.answer.Text == "" || len(c.unabsorbedInput()) > 0:
+	case c.usedTools || c.answer.Text == "" || len(c.unread()) > 0:
 		return museFollowUpGrace
 	}
 	return museNoFollowUp
@@ -346,11 +356,12 @@ func (c *museClient) followUpWait() time.Duration {
 
 // fullAnswer fetches the rest of an answer that Muse cut in its item.
 func (c *museClient) fullAnswer() (string, error) {
-	if !c.answer.Truncated {
-		return c.answer.Text, nil
+	answer := c.answer // A turn that starts during a call clears it.
+	if !answer.Truncated {
+		return answer.Text, nil
 	}
-	if c.answer.OutputRef.ID == "" {
-		return c.loggedAnswer(c.answer.ID)
+	if answer.OutputRef.ID == "" {
+		return c.loggedAnswer(answer.ID)
 	}
 	var text strings.Builder
 	for offset := int64(0); ; {
@@ -360,7 +371,7 @@ func (c *museClient) fullAnswer() (string, error) {
 			EOF     bool   `json:"eof"`
 		}
 		if err := c.call("item/readOutput", map[string]any{
-			jsonSessionIDCamelKey: c.session, "itemId": c.answer.ID, "outputRef": c.answer.OutputRef.ID,
+			jsonSessionIDCamelKey: c.session, "itemId": answer.ID, "outputRef": answer.OutputRef.ID,
 			"offsetBytes": offset, "lengthBytes": museOutputPageBytes,
 		}, acpHandshakeTimeout, &page); err != nil {
 			return "", err
@@ -460,8 +471,10 @@ func (c *museClient) handleNotification(msg acpJSONRPCMessage) error {
 		if params.Health == "unavailable" {
 			return c.followLog()
 		}
-	case "view/gap":
-		return errors.New("muse serve dropped progress events, so the dispatch cannot tell how the turn ended")
+	case "view/gap": // Muse dropped some events.
+		if c.commandID != "" {
+			return c.followLog()
+		}
 	case "session/tokenUsage":
 		if c.commandID == "" || params.TurnID == "" {
 			break
