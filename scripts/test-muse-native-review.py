@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned loopback regressions for Muse MCP child selectors and native user input.
+"""Pinned loopback regressions for Muse MCP child selectors and withheld user input.
 
 Uses only isolated synthetic homes and credentials. Run alongside test-muse-native.py.
 """
@@ -173,22 +173,10 @@ def exercise(args, muse, label):
             f.require(normalize(shared) == normalize(baseline), f"Claude child behavior changed: {shared} vs {baseline}")
             (source / "config.toml").write_text(config_text)
             f.run([str(args.al), "sync"], work, env, case / "sync-restored")
-        # Real headless dispatch: native cancellation reaches the next model turn.
-        question = state["tool_definitions"].get("request_user_input")
-        f.require(question is not None, "Native request_user_input missing")
-        (case / "user-input-schema.json").write_text(json.dumps(question, indent=2))
-        state["next_call"] = ("request_user_input", {"questions": [{"id": "fixture", "header": "Fixture", "question": "Choose", "options": [{"label": "One", "description": "First"}, {"label": "Two", "description": "Second"}]}]})
-        started = json.loads(f.run([str(args.al), "dispatch", "start", "--agent", "muse", "--model", "fixture-model", "--prompt", "Ask fixture question"], work, env, case / "input-start"))
-        invocation = started["invocation_id"]
-        f.wait_for_dispatch(args.al, invocation, work, env, case, "input")
-        (case / "model-inputs.json").write_text(json.dumps(state["model_inputs"], indent=2))
-        outputs = [item.get("output") for raw in state["model_inputs"] for item in json.loads(raw).get("input", [])
-                   if isinstance(item, dict) and item.get("type") == "function_call_output"]
-        expected = {"status": "cancelled", "answers": [], "reason": "headless_auto_resolve"}
-        f.require(any(isinstance(output, str) and output.startswith("{") and json.loads(output) == expected for output in outputs),
-                  "Native cancelled user-input result never reached model")
+        # No one could answer a question from the dispatches above.
+        f.require("request_user_input" not in state["tool_definitions"], "Dispatch offered a tool that asks the user questions")
         f.verify_credential_backends(data)
-        (case / "result.json").write_text(json.dumps({"case": label, "child_selectors": True, "nested_dispatch": True, "builtin_dispatch": True, "gh_fallback": True, "claude_equivalent": bool(args.claude), "native_user_input_cancelled": True}, indent=2))
+        (case / "result.json").write_text(json.dumps({"case": label, "child_selectors": True, "nested_dispatch": True, "builtin_dispatch": True, "gh_fallback": True, "claude_equivalent": bool(args.claude), "user_input_withheld": True}, indent=2))
         print(f"PASS {label}: {case}", flush=True)
     finally:
         api.shutdown()

@@ -63,6 +63,40 @@ reply '"result":{"turn":{"id":"turn-1"}}'
 note turn/started '"turn":{"id":"turn-1"}'
 `
 
+// MuseServer answers muse serve requests until the prompt arrives, reads
+// $prompt, and defines functions that report the rest of the turn. begin starts
+// another turn. record writes to the session's log, where $cause is the command
+// behind the record. Set $opened first to add fields to the session's replies.
+const MuseServer = `
+field() { value=${line#*'"'"$1"'":"'}; value=${value%%'"'*}; printf %s "$value"; }
+reply() { id=${line#*'"id":'}; printf '{"jsonrpc":"2.0","id":%s,%s}\n' "${id%%,*}" "$1"; }
+note() { printf '{"jsonrpc":"2.0","method":"%s","params":{"sessionId":"%s","turnId":"%s",%s}}\n' "$1" "$session" "$turn" "$2"; }
+item() { note "item/$1" "\"item\":{\"turnId\":\"$turn\",\"itemId\":\"$3\",\"kind\":\"$2\"$4}"; }
+answer() { item completed agentMessage a ",\"text\":\"$1\""; }
+usage() { note session/tokenUsage "\"modelId\":\"$1\",\"usage\":$2"; }
+finish() { note turn/completed '"terminal":"completed"'; }
+fail() { note turn/completed "\"terminal\":\"failed\",\"error\":$1"; }
+begin() { turn=$1; note turn/started '"commandId":"'"$1"'","viewCursor":"cursor-'"$1"'","sourceRange":{"first":{"sequence":7}}'; }
+record() { printf '{"payload_type":"runtime.session","causation_id":"%s","sequence":7,"payload":{"kind":"%s","run_id":"%s","source_run_record_id":"q","event":{"kind":"%s"%s}}}\n' "${cause:-}" "$1" "$turn" "$2" "${3:-}" >> "$0.log"; }
+receive() {
+  IFS= read -r line || exit 3
+  [ -z "${AL_TEST_LOG:-}" ] || printf 'RPC=%s\n' "$line" >> "$AL_TEST_LOG"
+}
+while receive; do
+  session=$(field sessionId)
+  case "$line" in
+    *'"method":"initialized"'*) continue ;;
+    *'"method":"turn/start"'*) break ;;
+  esac
+  reply '"result":{"schema":{"version":1},"status":"accepted","viewCursor":"cursor","session":{"sessionId":"'"$session"'","path":"'"$0.log"'"}'"${opened:-}"'}'
+done
+take() {
+  prompt=${line#*'"text":"'}; prompt=$(printf '%b' "${prompt%%'","type"'*}"); turn=$(field commandId)
+  reply '"result":{"status":"accepted","turnId":"'"$turn"'"}'; begin "$turn"
+}
+take
+`
+
 // RepoConfig selects the config values a fixture repository varies.
 type RepoConfig struct {
 	AntigravityModel             string

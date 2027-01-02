@@ -63,6 +63,7 @@ type steerGate struct {
 	mu       sync.Mutex
 	send     steerSend // set while the turn accepts input
 	sent     bool
+	paused   bool // between turns, where another turn can still open it
 	finished bool
 }
 
@@ -83,8 +84,15 @@ func (g *steerGate) open(send steerSend) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.finished {
-		g.send = send
+		g.send, g.paused = send, false
 	}
+}
+
+// pause refuses prompts as finishing until the provider starts another turn.
+func (g *steerGate) pause() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.send, g.paused = nil, true
 }
 
 // close stops further steering and reports whether any prompt was sent. An
@@ -92,7 +100,7 @@ func (g *steerGate) open(send steerSend) {
 func (g *steerGate) close(finished bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.send, g.finished = nil, finished
+	g.send, g.paused, g.finished = nil, false, finished
 	return g.sent
 }
 
@@ -101,7 +109,7 @@ func (g *steerGate) write(prompt string) (steerReply, <-chan steerReply) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
-	case g.finished:
+	case g.finished || g.paused:
 		return steerReply{Outcome: steerFinishing}, nil
 	case g.send == nil:
 		return steerReply{Outcome: steerUnavailable}, nil
@@ -266,6 +274,11 @@ func (opts SteerOptions) steer(publish publishResult) error {
 	}
 	if err := checkSteerable(opts.Root, record); err != nil {
 		return err
+	}
+	// Muse cannot take it mid-turn or in a continuation. Refuse it before sending
+	// it to the worker, which can stall for most of a minute on a busy Mac.
+	if record.Agent == AgentMuse && museInputTooLong(opts.Prompt) {
+		return exitError(ExitUsage, fmt.Sprintf("dispatch run %s is still running and was not steered: %s", record.ID, errMuseInputTooLong))
 	}
 	reply, err := requestSteer(opts.Context, filepathForRun(opts.Root, record.ID), opts.Prompt)
 	if err != nil {

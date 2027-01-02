@@ -188,12 +188,10 @@ func forkMuse(stdin io.Writer, stdout io.Reader, source *forkSource, run RunReco
 	if err != nil {
 		return "", err
 	}
-	// MSP requires a UUIDv7 idempotency key. Keep the invocation's random
-	// suffix and variant, and use its durable creation time for the prefix.
-	stamp := run.StartedAt.UnixMilli()
-	commandID := fmt.Sprintf("%08x-%04x-7%s", stamp>>16, stamp&0xffff, run.ID[15:])
+	// Reuse the invocation's randomness and durable creation time on retries.
+	commandID := museUUIDv7(run.ID, run.StartedAt)
 	params := map[string]any{
-		"sessionId": source.SessionID, "commandId": commandID, "excludeItems": true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
+		"sessionId": source.SessionID, "commandId": commandID, museExcludeItems: true, "cutPoint": map[string]string{"lastTurnId": source.Checkpoint},
 	}
 	frame, err := callMuseRPC(client, "session/fork", params)
 	var rejection *museRPCError

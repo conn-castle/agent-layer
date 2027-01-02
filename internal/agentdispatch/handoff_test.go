@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -566,17 +567,39 @@ IFS= read -r line || exit 3
 case "$line" in *'"expectedTurnId":"turn-1"'*) ;; *) exit 3 ;; esac
 correction=${line#*'"text":"'}; correction=${correction%%'"'*}
 `
+	const muse = dispatchtest.MuseServer + `[ "$prompt" = first ] || { answer "$prompt"; finish; exit; }
+`
+	const museReceive = `receive
+case "$line" in *'"method":"turn/steer"'*'"expectedTurnId":"'"$turn"'"'*) ;; *) exit 3 ;; esac
+correction=$(field text); steer=$(field commandId)
+accept() { reply '"result":{"status":"accepted","turnId":"'"$turn"'"}'; }
+read_steer() { item completed userMessage u ',"commandId":"'"$steer"'"'; answer "$correction"; finish; cat >/dev/null; }
+log_steer() { cause=$steer; record run inbox_item_queued; record run inbox_item_drained ',"item_id":"q"'
+record run assistant_message_committed ',"text":"'"$correction"'"'; record run terminal ',"terminal":"completed"'; }
+`
+	const museSteered, museLost = muse + museReceive, `note session/viewHealthChanged '"health":"unavailable"'; `
 	for _, tc := range []struct{ name, agent, body, ready, delivery, answer, failure string }{
 		{"claude same turn", AgentClaude, claude + `steered; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn", AgentClaude, claude + `steered; result superseded; init; result "$line"; cat >/dev/null`, `"Activity":"assistant"`, "native", "correction", ""},
 		{"claude next turn without a result", AgentClaude, claude + `steered; result superseded; init; cat >/dev/null`, `"Activity":"assistant"`, "native", "", "without required terminal result"},
 		{"claude stays open after its answer", AgentClaude, claude + `steered; result "$line"; exec sleep 60`, `"Activity":"assistant"`, "native", "", "did not exit and close output streams"},
 		{"claude background task", AgentClaude, claude + claudeTask, claudeWaitingForTasks, "continuation", "correction", ""},
-		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, codexTurnStarted, "native", "correction", ""},
-		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, codexTurnStarted, "continuation", "correction", ""},
+		{"codex same turn", AgentCodex, codex + `reply '"result":{"turnId":"turn-1"}'; answer "$correction"; finish`, rpcTurnStarted, "native", "correction", ""},
+		{"codex cannot steer", AgentCodex, codex + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
+		{"muse same turn", AgentMuse, museSteered + `accept; read_steer`, rpcTurnStarted, "native", "correction", ""},
+		{"muse next turn", AgentMuse, museSteered + `accept; answer superseded; finish; begin "$steer"; read_steer`, rpcTurnStarted, "native", "correction", ""},
+		{"muse next turn with a command left open", AgentMuse, museSteered + `item started toolCall t; accept; answer superseded; finish; begin "$steer"; item completed toolCall t; read_steer`, rpcTurnStarted, "native", "correction", ""},
+		{"muse never reads the prompt", AgentMuse, museSteered + `item started toolCall t; accept; answer superseded; finish; exec sleep 60`, rpcTurnStarted, "native", "", "without reading a steering prompt"},
+		{"muse reads the prompt after it loses its view", AgentMuse, museSteered + `accept; record run started; log_steer; ` + museLost + `cat >/dev/null`, rpcTurnStarted, "native", "correction", ""},
+		{"muse loses its view before the prompt", AgentMuse, muse + `record run started; ` + museLost + museReceive + `accept; log_steer; cat >/dev/null`, museLogActivity, "native", "correction", ""},
+		{"muse background task", AgentMuse, muse + `item started toolCall t; answer waiting; finish; exec sleep 60`, museWaitingForBackground, "continuation", "correction", ""},
+		{"muse background task loses its view", AgentMuse, muse + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; record run terminal ',"terminal":"completed"'
+item started toolCall t; answer waiting; finish; ` + museLost + `exec sleep 60`, museLogActivity, "continuation", "correction", ""},
+		{"muse turn just ended", AgentMuse, museSteered + `reply '"error":{"code":-32030,"message":"rejected","data":{"reason":"already_terminal"}}'; answer first; finish`, rpcTurnStarted, "", "first", ""},
+		{"muse cannot steer", AgentMuse, museSteered + `reply '"error":{"code":-32601,"message":"unknown method"}'; exec sleep 60`, rpcTurnStarted, "continuation", "correction", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, bin, _ := claudeAuthFailureRepo(t)
+			root, bin, _ := workerTestRepo(t, tc.agent)
 			writeDispatchProviderStub(t, bin, tc.agent, tc.body)
 			launch, wait := trackWorktreeDispatchWorkers(t)
 			workDir := filepath.Join(root, "sub")
@@ -587,8 +610,17 @@ correction=${line#*'"text":"'}; correction=${correction%%'"'*}
 				return fileContains(events, tc.ready) && mustLoadRun(t, root, first.InvocationID).PromptDelivery == promptDelivered
 			}, 15*time.Second, 10*time.Millisecond)
 
+			opts := SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", launchWorker: launch}}
+			if tc.delivery == "" {
+				_, err := SteerInvocation(opts)
+				require.ErrorContains(t, err, "finishing its turn")
+				wait()
+				assertFileContains(t, mustWait(t, WaitRequest{Root: root, InvocationID: first.InvocationID}).ResultPath, tc.answer)
+				return
+			}
 			steered := mustDispatch[Result](t, func(w io.Writer) error {
-				return Steer(SteerOptions{ID: first.Handle, ContinueOptions: ContinueOptions{Root: root, WorkDir: root, Prompt: "correction", Stdout: w, launchWorker: launch}})
+				opts.Stdout = w
+				return Steer(opts)
 			})
 			require.Equal(t, tc.delivery, steered.Delivery)
 			require.Equal(t, first.Handle, steered.Handle)
@@ -665,12 +697,19 @@ func TestSteerRefusals(t *testing.T) {
 			answer <- steerReply{Outcome: steerRefused}
 			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, answer, nil }
 		}},
+		{"prompt too long for Muse", "at most 10 MiB", func(r *dispatchRun) {
+			r.Record.Agent = AgentMuse
+			r.steering.send = func(string) (int, <-chan steerReply, error) { return 1, nil, nil } // delivered
+		}},
 		{"continuation blocked", "is still running", func(*dispatchRun) {}},
 		{"request ended before the stop", "is still running", func(*dispatchRun) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run, opts, worker := newSteerTestRun(t, tc.change)
+			code := ExitUnavailable
 			switch tc.name {
+			case "prompt too long for Muse":
+				opts.Prompt, code = strings.Repeat(`"`, 6<<20), ExitUsage // 12 MiB once escaped
 			case "continuation blocked":
 				opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 			case "request ended before the stop":
@@ -680,7 +719,7 @@ func TestSteerRefusals(t *testing.T) {
 			}
 			_, err := SteerInvocation(opts)
 			require.ErrorContains(t, err, tc.want)
-			requireDispatchExitCode(t, err, ExitUnavailable)
+			requireDispatchExitCode(t, err, code)
 			require.Equal(t, run.Record.State, mustLoadRun(t, opts.Root, run.Record.ID).State)
 			require.Empty(t, worker.runID)
 			runs, err := os.ReadDir(dispatchRunPath(opts.Root))
@@ -794,16 +833,19 @@ func TestSteerPrivateSocket(t *testing.T) {
 // the turn closes or cancellation has been recorded.
 func TestSteerRaces(t *testing.T) {
 	t.Parallel()
-	for _, late := range []steerOutcome{steerFinishing, steerCancelled} {
-		t.Run(string(late), func(t *testing.T) {
-			root := t.TempDir()
+	for _, tc := range []struct {
+		agent string
+		late  steerOutcome
+	}{{AgentCodex, steerFinishing}, {AgentCodex, steerCancelled}, {AgentMuse, steerFinishing}, {AgentMuse, steerCancelled}} {
+		t.Run(tc.agent+" "+string(tc.late), func(t *testing.T) {
+			late, root := tc.late, t.TempDir()
 			run, _ := newWaitTestRun(t, root)
 			id := run.Record.ID
 			mustUpdateRun(t, root, id, func(r *RunRecord) { r.State = dispatchStateRunning; r.SupervisorPID = os.Getpid() })
 			var written atomic.Int32
 			started := make(chan struct{})
-			client := &codexClient{threadID: "t", turnID: "u", steers: make(map[int64]chan<- steerReply)}
-			client.steering = &run.steering
+			client := newTurnClient(nil, providerCommand{UseMSP: tc.agent == AgentMuse}, root, run, nil)
+			client.session, client.turnID = "t", "u"
 			client.stdin = nopCloseWriter{dispatchTestWriter(func(data []byte) (int, error) {
 				if written.Add(1) == 1 {
 					close(started)
@@ -815,10 +857,10 @@ func TestSteerRaces(t *testing.T) {
 				if err := json.Unmarshal(data, &req); err != nil {
 					return 0, err
 				}
-				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"turnId":"u"}`)})
+				go client.answerSteer(acpJSONRPCMessage{ID: req.ID, Result: json.RawMessage(`{"status":"accepted","turnId":"u"}`)})
 				return len(data), nil
 			})}
-			run.steering.open(client.sendSteer)
+			run.steering.open(client.handler.sendSteer)
 			stop, err := run.listenForSteering(root)
 			mustNoErr(t, err)
 			dir, err := sessionRuntime.Dir(run.Dir)
@@ -851,6 +893,9 @@ func TestSteerRaces(t *testing.T) {
 			}
 			stop()
 			require.Equal(t, late, run.steer(root, "late").Outcome)
+			if muse, ok := client.handler.(*museClient); ok && late == steerCancelled {
+				require.ErrorContains(t, muse.startTurn(textInput("late")), "cancelled")
+			}
 			require.Equal(t, atEnd, written.Load())
 			require.Equal(t, atEnd, delivered)
 			require.NoDirExists(t, dir)
@@ -860,8 +905,8 @@ func TestSteerRaces(t *testing.T) {
 
 // Outstanding steers can be answered out of order and after turn/completed.
 // A missing reply must never cause automatic redelivery.
-func TestCodexSteerOutcomes(t *testing.T) {
-	const frames = `{"id":1,"result":{}}
+func TestNativeSteerOutcomes(t *testing.T) {
+	const codex = `{"id":1,"result":{}}
 {"id":2,"result":{"thread":{"id":"t"}}}
 {"id":3,"result":{"turn":{"id":"u"}}}
 {"method":"turn/started","params":{"threadId":"t","turn":{"id":"u"}}}
@@ -874,26 +919,52 @@ func TestCodexSteerOutcomes(t *testing.T) {
 {"id":9,"error":{"code":-32600,"message":"private text"}}
 {"id":8,"result":{"turnId":"u"}}
 `
-	want := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
-	for _, tail := range []string{"", "{broken"} {
+	const muse = `{"id":1,"result":{"schema":{"version":1}}}
+{"id":2,"result":{"session":{"sessionId":"t"}}}
+{"id":3,"result":{"status":"accepted","turnId":"u"}}
+{"method":"turn/started","params":{"sessionId":"t","turnId":"u"}}
+{"id":5,"result":{"status":"rejected","turnId":"u"}}
+{"id":4,"result":{"status":"accepted","turnId":"other"}}
+{"id":6,"error":{"code":-32602,"message":"private text"}}
+{"id":7,"error":{"code":-32030,"message":"private text","data":{"reason":"private text"}}}
+{"method":"turn/completed","params":{"sessionId":"t","turnId":"u","terminal":"completed"}}
+{"id":9,"error":{"code":-32030,"message":"private text","data":{"reason":"already_terminal"}}}
+{"id":8,"result":{"status":"accepted","turnId":"u"}}
+`
+	codexWant := []steerOutcome{steerUnknown, steerUnknown, steerRefused, steerUnknown, steerDelivered, steerFinishing, steerUnknown}
+	// Muse rejects a prompt only if no turn has it.
+	museWant := []steerOutcome{steerUnknown, steerUnavailable, steerRefused, steerUnavailable, steerDelivered, steerFinishing, steerUnknown}
+	uuidV7 := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
+	for _, tc := range []struct{ agent, frames, tail, wantErr string }{
+		{AgentCodex, codex, "", ""},
+		{AgentCodex, codex, "{broken", "decode ACP JSON-RPC frame"},
+		{AgentMuse, muse, "", errRPCStdoutClosed.Error()}, // while waiting for the turn that reads the prompt
+		{AgentMuse, muse, "{broken", "decode ACP JSON-RPC frame"},
+	} {
+		command, want := providerCommand{}, codexWant
+		sentSteer := `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`
+		if tc.agent == AgentMuse {
+			command, want = providerCommand{UseMSP: true, SessionID: "t"}, museWant
+			sentSteer = `"method":"turn/steer","params":{"commandId":"v7","expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"sessionId":"t"}`
+		}
 		root := t.TempDir()
 		run, _ := newWaitTestRun(t, root)
 		var sent bytes.Buffer
 		replies := make([]<-chan steerReply, len(want))
-		err := runCodexDispatch(nopCloseWriter{&sent}, strings.NewReader(frames+tail), io.Discard, providerCommand{}, nil, root, run, func(event providerEvent) error {
-			if event.Activity == codexTurnStarted {
+		err := runTurnDispatch(nopCloseWriter{&sent}, strings.NewReader(tc.frames+tc.tail), io.Discard, command, nil, root, run, func(event providerEvent) error {
+			if event.Activity == rpcTurnStarted {
 				for i := range replies {
 					_, replies[i] = run.steering.write("correction")
 				}
 			}
 			return nil
 		}, &atomic.Bool{})
-		if tail != "" {
-			require.ErrorContains(t, err, "decode ACP JSON-RPC frame")
-		} else {
+		if tc.wantErr == "" {
 			mustNoErr(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.wantErr)
 		}
-		require.Contains(t, sent.String(), `"method":"turn/steer","params":{"expectedTurnId":"u","input":[{"text":"correction","type":"text"}],"threadId":"t"}`)
+		require.Contains(t, uuidV7.ReplaceAllString(sent.String(), "v7"), sentSteer)
 		for i, reply := range replies {
 			require.Len(t, reply, 1)
 			require.Equal(t, want[i], (<-reply).Outcome)
@@ -935,7 +1006,7 @@ case "$line" in *'"subtype":"mcp_status"'*) ;; *) echo "$line" >> "$AL_TEST_LOG"
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.IsolateUserCacheDir(t)
-			root, bin, log := claudeAuthFailureRepo(t)
+			root, bin, log := workerTestRepo(t, AgentClaude)
 			stub := func(startup string) {
 				writeExecutable(t, filepath.Join(bin, "claude"), `#!/bin/sh
 if [ "$1" = --version ]; then echo `+claudeTestedVersion+`; exit; fi
@@ -1062,9 +1133,8 @@ printf '{"type":"assistant","error":"authentication_failed","is_api_error_messag
 printf '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed","session_id":"%s","num_turns":1,"duration_ms":65,"total_cost_usd":0,"permission_denials":[],"modelUsage":{},"model_usage_since_last_result":{},"usage":{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard","fallback_credit":null}}\n' "$session"
 exit 1`
 
-// claudeAuthFailureRepo prepares a repository whose existing Claude login file
-// makes the fresh-login check defer to the stubbed claude.
-func claudeAuthFailureRepo(t *testing.T) (root, bin, logPath string) {
+// workerTestRepo gives the stubbed provider an existing login.
+func workerTestRepo(t *testing.T, agent string) (root, bin, logPath string) {
 	t.Helper()
 	root = writeDispatchRepo(t, dispatchRepoConfig{})
 	bin = t.TempDir()
@@ -1072,6 +1142,12 @@ func claudeAuthFailureRepo(t *testing.T) (root, bin, logPath string) {
 	t.Setenv("PATH", testPath(bin))
 	t.Setenv("AL_TEST_LOG", logPath)
 	t.Setenv("HOME", root)
+	if agent == AgentMuse {
+		t.Setenv("XDG_CONFIG_HOME", root)
+		writeTestFile(t, filepath.Join(root, "muse", "auth.json"), "{}", 0o600)
+		replaceDispatchConfigText(t, root, "[agents.muse]\nenabled = false", "[agents.muse]\nenabled = true")
+		return root, bin, logPath
+	}
 	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		t.Setenv(key, "")
 	}
@@ -1125,7 +1201,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 		{"provider killed by signal after auth failure", initEvent + authFailed + oneTurnEvent + "kill -KILL $$", statusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, bin, logPath := claudeAuthFailureRepo(t)
+			root, bin, logPath := workerTestRepo(t, AgentClaude)
 			writeDispatchProviderStub(t, bin, "claude", stubClaudeSession+tc.script)
 			launch, wait := trackWorktreeDispatchWorkers(t)
 
@@ -1175,7 +1251,7 @@ func TestClaudePreExecutionAuthFailureRecovery(t *testing.T) {
 }
 
 func TestClaudeContinuationAuthFailurePreservesSession(t *testing.T) {
-	root, bin, logPath := claudeAuthFailureRepo(t)
+	root, bin, logPath := workerTestRepo(t, AgentClaude)
 	writeDispatchProviderStub(t, bin, "claude", stubClaudeOK)
 	launch, wait := trackWorktreeDispatchWorkers(t)
 

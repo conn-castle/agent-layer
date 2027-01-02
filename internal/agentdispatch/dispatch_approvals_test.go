@@ -102,18 +102,10 @@ func TestDispatchGrantsWriteCapabilityOnlyWhenCommandsAreApproved(t *testing.T) 
 				t.Errorf("Grok %s/%s passed --always-approve outside yolo: %v", testCase.mode, dispatchMode, grokCmd.Args)
 			}
 
-			museArgs := dispatchArgsForMode(t, AgentMuse, testCase.mode, dispatchMode)
-			if !strings.Contains(museArgs, "--approval-judge off") {
-				t.Errorf("Muse %s/%s args %q did not preserve human approval policy", testCase.mode, dispatchMode, museArgs)
-			}
-			if !strings.Contains(museArgs, "--user-input-auto-resolve") {
-				t.Errorf("Muse %s/%s args %q did not bound request_user_input", testCase.mode, dispatchMode, museArgs)
-			}
-			for _, forbidden := range []string{"--yolo", "--disable-approval", "--disable-sandbox"} {
-				if strings.Contains(museArgs, forbidden) {
-					t.Errorf("Muse %s/%s args %q contained %s", testCase.mode, dispatchMode, museArgs, forbidden)
-				}
-			}
+			muse := dispatchCommandForMode(t, AgentMuse, testCase.mode, dispatchMode)
+			require.Equal(t, "promptUnmatched", muse.MuseApprovalMode, "Muse %s/%s", testCase.mode, dispatchMode)
+			require.Contains(t, muse.Env, "MUSE_DISABLE_APPROVAL_JUDGE=1", "Muse %s/%s", testCase.mode, dispatchMode)
+			require.NotContains(t, muse.Args, "--disable-sandbox", "Muse %s/%s", testCase.mode, dispatchMode)
 		}
 	}
 }
@@ -146,50 +138,10 @@ func TestYOLODispatchKeepsFullBypassWithoutSandboxDowngrade(t *testing.T) {
 			t.Errorf("Grok yolo/%s set GROK_SANDBOX=%q", dispatchMode, gotSandbox)
 		}
 
-		museArgs := dispatchArgsForMode(t, AgentMuse, config.ApprovalModeYOLO, dispatchMode)
-		if !strings.Contains(museArgs, "--yolo") || strings.Contains(museArgs, "--approval-judge") {
-			t.Errorf("Muse yolo/%s args %q did not use only native yolo", dispatchMode, museArgs)
-		}
-		if !strings.Contains(museArgs, "--user-input-auto-resolve") {
-			t.Errorf("Muse yolo/%s args %q did not bound request_user_input", dispatchMode, museArgs)
-		}
-	}
-}
-
-func TestMuseDispatchObservesApprovalsOnlyOutsideYOLO(t *testing.T) {
-	t.Parallel()
-	root := writeDispatchRepo(t, dispatchRepoConfig{})
-	project := loadApprovalsTestProject(t, root)
-	target, ok := lookupTarget(AgentMuse)
-	if !ok {
-		t.Fatal("Muse target missing from registry")
-	}
-	for _, testCase := range []struct {
-		mode string
-		want bool
-	}{
-		{mode: config.ApprovalModeNone, want: true},
-		{mode: config.ApprovalModeMCP, want: true},
-		{mode: config.ApprovalModeCommands, want: true},
-		{mode: config.ApprovalModeAll, want: true},
-		{mode: config.ApprovalModeYOLO, want: false},
-	} {
-		project.Config.Approvals.Mode = testCase.mode
-		run, err := newDispatchRun(root, AgentMuse, supportedProviderVersions[AgentMuse], dispatchModeFresh)
-		if err != nil {
-			t.Fatalf("new %s run: %v", testCase.mode, err)
-		}
-		env := []string{"XDG_CONFIG_HOME=/native/config", "XDG_DATA_HOME=/native/data"}
-		command, err := buildProviderCommand(target, project, env, []byte("prompt"), "", "", false, dispatchModeFresh, runtimeSessionID, run, io.Discard)
-		if err != nil {
-			t.Fatalf("build %s Muse command: %v", testCase.mode, err)
-		}
-		if strings.Join(command.Env, "\n") != strings.Join(env, "\n") {
-			t.Fatalf("Muse changed caller environment: %v", command.Env)
-		}
-		if command.ObserveMuseApprovals != testCase.want {
-			t.Errorf("Muse %s approval observer = %t, want %t", testCase.mode, command.ObserveMuseApprovals, testCase.want)
-		}
+		muse := dispatchCommandForMode(t, AgentMuse, config.ApprovalModeYOLO, dispatchMode)
+		require.Equal(t, "allowAll", muse.MuseApprovalMode)
+		require.Contains(t, muse.Args, "--disable-sandbox")
+		require.NotContains(t, muse.Env, "MUSE_DISABLE_APPROVAL_JUDGE=1")
 	}
 }
 

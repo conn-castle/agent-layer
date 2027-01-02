@@ -111,7 +111,10 @@ type acpConfigError struct{ *ExitError }
 
 func (e *acpConfigError) Unwrap() error { return e.ExitError }
 
-var errRPCStdoutClosed = errors.New("stdout closed")
+var (
+	errRPCStdoutClosed = errors.New("stdout closed")
+	errRPCTimeout      = errors.New("timed out")
+)
 
 type acpIncomingFrame struct {
 	msg acpJSONRPCMessage
@@ -418,13 +421,22 @@ func (c *acpClient) sendMessage(payload any) error {
 	return err
 }
 
+// encodeRPCLine leaves <, > and & as they are. Escaping them for HTML would
+// make a prompt up to six times longer, and providers limit the line.
+func encodeRPCLine(payload any) ([]byte, error) {
+	var line bytes.Buffer
+	encoder := json.NewEncoder(&line)
+	encoder.SetEscapeHTML(false)
+	err := encoder.Encode(payload) // Ends the line.
+	return line.Bytes(), err
+}
+
 // writeMessage reports how many bytes were written, including on failure.
 func (c *acpClient) writeMessage(payload any) (int, error) {
-	encoded, err := json.Marshal(payload)
+	encoded, err := encodeRPCLine(payload)
 	if err != nil {
 		return 0, err
 	}
-	encoded = append(encoded, '\n')
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if deadliner, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
@@ -501,7 +513,7 @@ func (c *acpClient) call(method string, params any, timeout time.Duration) (json
 	return c.awaitResponse("ACP", method, id, timeout, c.dispatchFrame)
 }
 
-// ACP and Codex app-server share framing, deadlines, and cancellation, but
+// ACP, Codex app-server and Muse serve share framing, deadlines, and cancellation, but
 // differ in message validation and how they signal turn completion.
 func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout time.Duration, dispatch func(acpJSONRPCMessage, int64) (bool, json.RawMessage, error)) (json.RawMessage, error) {
 	var deadline <-chan time.Time
@@ -530,7 +542,7 @@ func (c *acpClient) awaitResponse(protocol, method string, id int64, timeout tim
 				return nil, errors.New("dispatch was cancelled")
 			}
 		case <-deadline:
-			return nil, fmt.Errorf("timed out waiting for %s response after %s", method, timeout)
+			return nil, fmt.Errorf("%w waiting for %s response after %s", errRPCTimeout, method, timeout)
 		}
 	}
 }

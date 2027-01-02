@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,9 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/conn-castle/agent-layer/internal/agentdispatch/dispatchtest"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -151,6 +156,127 @@ while :; do sleep 1; done
 	if !ownedprocess.GroupDead(run.Record.ProcessGroupID) {
 		t.Fatalf("provider process group %d remained live after approval failure", run.Record.ProcessGroupID)
 	}
+}
+
+func TestMuseServeDispatch(t *testing.T) {
+	t.Parallel()
+	const (
+		oversized = `printf '{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"kind":"toolCall","itemId":"t","turnId":"%s","output":"' "$turn"
+head -c 17000000 /dev/zero | tr '\0' x; printf '"},"sessionId":"%s"}}\n' "$session"; `
+		workflow = `item started workflow w; answer waiting; finish; `
+		long     = `long() { item completed agentMessage a ",\"text\":\"fi\",\"truncated\":true$1"; finish; }
+page() { receive; case "$line" in *'"itemId":"a"'*'"offsetBytes":'"$1,"*) ;; *) exit 3 ;; esac
+reply "\"result\":{\"content\":\"$2\",\"byteLen\":5,\"eof\":$3}"; }
+`
+		lose   = `note session/viewHealthChanged '"health":"unavailable"'; `
+		logged = `said() { record run assistant_message_committed ',"message_id":"a","text":"'"$1"'"'; }
+over() { record run terminal ',"terminal":"completed"'; }
+`
+		approval = `{"payload_type":"approval_wait.effect.started","payload":{"record":{"pending_action_id":"logged","tool_name":"bash"}}}`
+	)
+	for _, tc := range []struct {
+		name, mode, opened, script string
+		wantAnswer, wantErr        string
+		wantKind                   string
+		background, logOnly        bool
+	}{
+		{name: "start", script: `answer final; finish`},
+		{name: "resume leaves earlier requests and turns alone", mode: dispatchModeResume, opened: `,"pendingRequests":[{"approvalId":"old"},{"userInputId":"question"}]`,
+			script: `mine=$turn; turn=earlier; fail '{"message":"stale"}'; turn=$mine
+note approval/requested '"approvalId":"old","toolName":"bash"'; note userInput/requested '"userInputId":"question"'; answer final; finish`},
+		{name: "subagent on its own session", script: `main=$session; session=child; answer nested; fail '{}'; session=$main; answer final; finish`},
+		{name: "progress before the answer", script: `answer progress; item started toolCall t; item completed toolCall t; answer final; finish`},
+		{name: "approval notification", script: `note approval/requested '"approvalId":"new","toolName":"write"'; sleep 30`, wantErr: "waiting for human approval new for tool write"},
+		{name: "subagent approval request", script: `echo '{"jsonrpc":"2.0","id":9,"method":"approval/request","params":{"sessionId":"child","approvalId":"new","toolName":"bash"}}'; sleep 30`, wantErr: "waiting for human approval new for tool bash"},
+		{name: "question for the user", script: `note userInput/requested '"userInputId":"question"'; sleep 30`, wantErr: "waiting for human input question"},
+		{name: "rejected login", script: `fail '{"kind":"authRequired","message":"signed out"}'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
+		{name: "oversized item", script: oversized + `answer final; finish`},
+		{name: "background workflow", background: true, script: workflow + `item completed workflow w; begin second; answer final; finish`},
+		{name: "background turn fails", script: workflow + `begin second; fail '{"message":"workflow failed"}'`, wantErr: "workflow failed"},
+		{name: "no answer", script: `finish`, wantErr: "muse completed without a final answer"},
+		{name: "exit before the turn ends", script: `answer partial; exit 1`, wantErr: "muse exited with code 1"},
+		{name: "long answer", script: long + `long ',"outputRef":{"id":"ref"}'; page 0 fi€ false; page 5 nal true`, wantAnswer: "fi€nal"},
+		{name: "long answer only in the log", script: long + logged + `said fi€nal; long`, wantAnswer: "fi€nal"},
+		{name: "long answer missing from the log", script: long + `long`, wantErr: "does not have the full answer"},
+		{name: "another turn starts while a long answer is read", script: long + `long ',"outputRef":{"id":"ref"}'; begin second; page 0 fi€ false; page 5 nal true; sleep 0.2; answer final; finish`},
+		{name: "another turn fails while a long answer is read", script: long + `long ',"outputRef":{"id":"ref"}'; begin second; page 0 fi€ false; fail '{"message":"second failed"}'; page 5 nal true; sleep 30`, wantErr: "second failed"},
+		{name: "events dropped before the prompt", logOnly: true, opened: "}}\n" + `{"jsonrpc":"2.0","method":"view/gap","params":{"after":"a"`, script: logged + `record run started; said final; over`},
+		{name: "events dropped during the turn", script: logged + `answer stale; record run started; said final; over; note view/gap '"after":"a","next":"b"'`},
+		{name: "view lost during the turn", script: logged + `answer stale; record run started; said final; over; ` + lose},
+		{name: "view lost with background work", background: true, logOnly: true, script: logged + `record run started; record task proposed ',"task_id":"w","task_kind":"workflow.run.native"'; said waiting; over; ` + lose +
+			`sleep 1; record task completed ',"task_id":"w"'; turn=second; record run started; said final; printf '{"payload' >> "$0.log"; sleep 1; printf '_type":"other"}\n' >> "$0.log"; over`},
+		{name: "view lost before the prompt", logOnly: true, mode: dispatchModeResume, opened: `,"history":{"noneReason":"projectionUnavailable"}`, script: logged + `record run started; said final; over`},
+		{name: "view lost and background turn fails", script: logged + `record run started; record task proposed ',"task_id":"t","task_kind":"tool.bash"'; said waiting; over; ` + lose +
+			`sleep 1; record task completed ',"task_id":"t"'; turn=second; record run started; said partial; record run run_fatal_error_classified ',"error_class":"auth_required"'
+turn=other; record run run_fatal_error_classified ',"error_class":"other"'; turn=second; record run terminal ',"terminal":"failed","reason":"signed out"'; sleep 30`, wantErr: "signed out", wantKind: FailureKindAuthRequired},
+		{name: "view lost and approval needed", script: `record run started; ` + lose + `echo '` + approval + `' >> "$0.log"; sleep 30`, wantErr: "waiting for human approval logged for tool bash"},
+		{name: "view lost and turn not in the log", script: lose + `sleep 30`, wantErr: errMuseViewLost.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			mode := cmp.Or(tc.mode, dispatchModeFresh)
+			run := newSkillTestRun(t, root, AgentMuse, mode)
+			log := filepath.Join(root, "calls")
+			provider := filepath.Join(root, "fake-muse")
+			mustNoErr(t, os.WriteFile(provider+".log", []byte(approval+"\n"), 0o600)) // from an earlier turn
+			writeExecutable(t, provider, "#!/bin/sh\nopened='"+tc.opened+"'"+dispatchtest.MuseServer+tc.script+"\ncat >/dev/null")
+			result, err := executeProvider(providerCommand{
+				Path: provider, Env: append(os.Environ(), "AL_TEST_LOG="+log),
+				Provider: AgentMuse, UseMSP: true, SessionID: runtimeSessionID, RunMode: mode,
+				MuseWorkspace: "/workspace", MuseApprovalMode: "promptUnmatched", Model: "test-model", Effort: "high",
+			}, []byte("prompt"), run, root, nil, func(string) error { return nil })
+			record := mustLoadRun(t, root, run.Record.ID)
+			require.Equal(t, promptDelivered, record.PromptDelivery)
+			if tc.wantErr != "" {
+				requireDispatchExitCode(t, err, ExitTargetFailure)
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.wantKind, failureKindFromError(err))
+				require.True(t, ownedprocess.GroupDead(run.Record.ProcessGroupID))
+				return
+			}
+			mustNoErr(t, err)
+			require.Equal(t, cmp.Or(tc.wantAnswer, "final"), result.Answer)
+			calls := []string{`"approvalMode":"promptUnmatched",`, `"modelId":"test-model"`, `"workspaceRoot":"/workspace"`, `"reasoningEffort":"high"`}
+			if mode == dispatchModeResume {
+				calls = []string{`"method":"session/resume"`, `"mode":"promptUnmatched"`, `"model":{"modelId":"test-model"}`, `"reasoningEffort":"high"`}
+			}
+			for _, call := range calls {
+				assertFileContains(t, log, call)
+			}
+			// The last turn is the one that recovery looks for.
+			require.NotEmpty(t, record.MuseRootID)
+			cursor, turns := "cursor-"+record.MuseRootID, 1
+			if strings.Contains(tc.script, "second") {
+				turns = 2
+				require.Equal(t, "second", record.MuseRootID)
+			}
+			if tc.logOnly {
+				cursor = "" // Only the log has the last turn, and it has no cursors.
+			}
+			require.Equal(t, []string{cursor, "7"}, []string{record.MuseRootCursor, record.MuseRootSequence})
+			events := readTestFile(t, run.Record.EventsPath)
+			require.Equal(t, tc.background, strings.Contains(events, museWaitingForBackground))
+			require.Equal(t, tc.background, strings.Contains(events, `"Answer":"waiting"`)) // readable during the wait
+			require.Equal(t, turns, strings.Count(events, `"Activity":"turn/started"`))
+		})
+	}
+}
+
+// HTML escaping would push this 2 MiB prompt over Muse's 10 MiB line limit.
+func TestMusePromptLength(t *testing.T) {
+	const replies = `{"id":1,"result":{"schema":{"version":1}}}
+{"id":2,"result":{"session":{"sessionId":"t"}}}
+{"id":3,"result":{"status":"accepted","turnId":"u"}}
+{"method":"item/completed","params":{"item":{"kind":"agentMessage","turnId":"u","text":"final"}}}
+{"method":"turn/completed","params":{"turnId":"u","terminal":"completed"}}
+`
+	root := t.TempDir()
+	run, _ := newWaitTestRun(t, root)
+	prompt := bytes.Repeat([]byte("&"), 2<<20)
+	var sent bytes.Buffer
+	mustNoErr(t, runTurnDispatch(nopCloseWriter{&sent}, strings.NewReader(replies), io.Discard, providerCommand{UseMSP: true, SessionID: "t"}, prompt, root, run, func(providerEvent) error { return nil }, &atomic.Bool{}))
+	require.True(t, bytes.Contains(sent.Bytes(), prompt))
 }
 
 func TestMuseObserverHandlesStartupAndHumanInput(t *testing.T) {
@@ -330,7 +456,7 @@ func TestMuseApprovalPollDelayBounds(t *testing.T) {
 	}
 }
 
-func TestMuseDispatchPreStartFailureRemovesStagedPrompt(t *testing.T) {
+func TestMuseDispatchCreatesHerdrBoundary(t *testing.T) {
 	root := writeDispatchRepo(t, dispatchRepoConfig{})
 	project := loadApprovalsTestProject(t, root)
 	project.Config.Approvals.Mode = config.ApprovalModeYOLO
@@ -343,19 +469,11 @@ func TestMuseDispatchPreStartFailureRemovesStagedPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, _ := lookupTarget(AgentMuse)
-	promptPath := filepath.Join(run.Dir, "prompt.txt")
 	err = executeDispatch(dispatchExecution{Root: root, Project: project, Target: target, Version: supportedProviderVersions[AgentMuse], Mode: dispatchModeFresh, Run: run, Session: session, Prompt: []byte("private prompt"), Stdout: io.Discard, Stderr: io.Discard, NewCommand: func(string, ...string) *exec.Cmd {
-		data, err := os.ReadFile(promptPath) // #nosec G304 -- path is contained in this test-owned temporary fixture.
-		if err != nil || string(data) != "private prompt" {
-			t.Fatalf("prompt not staged: %q %v", data, err)
-		}
 		return exec.Command(filepath.Join(root, "missing-provider"))
 	}})
 	if err == nil {
 		t.Fatal("expected pre-start failure")
-	}
-	if _, err := os.Stat(promptPath); !os.IsNotExist(err) {
-		t.Fatalf("staged prompt survived: %v", err)
 	}
 	entries, err := os.ReadDir(run.Dir)
 	if err != nil {

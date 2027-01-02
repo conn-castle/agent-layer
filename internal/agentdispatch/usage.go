@@ -190,6 +190,26 @@ func countDelta(before, after *int) *int {
 	return new(*after - *before)
 }
 
+// museModelUsage reads the counters of one model. Muse reports inclusive input
+// without a cache-write count.
+func museModelUsage(model string, tokens pricing.StreamUsage) *Usage {
+	tokens.InputIncludesCacheRead = true
+	if usage := streamUsage(AgentMuse, model, tokens, nil); usage != nil {
+		return usage
+	}
+	return &Usage{Model: model}
+}
+
+// museTokens reads the counters shared by exec and the session log.
+func museTokens(raw map[string]any) pricing.StreamUsage {
+	return pricing.StreamUsage{
+		InputTokens:          usageInteger(raw, usageInputTokenKey),
+		OutputTokens:         usageInteger(raw, usageOutputTokenKey),
+		CacheReadInputTokens: usageInteger(raw, "cached_tokens"),
+		ReasoningTokens:      usageInteger(raw, "reasoning_tokens"),
+	}
+}
+
 // museUsage totals the per-model counters in one Muse run.usage payload.
 func museUsage(payload map[string]any) *Usage {
 	models, _ := payload[museModelsKey].([]map[string]any)
@@ -202,19 +222,9 @@ func museUsage(payload map[string]any) *Usage {
 		raw, _ := mapValue(item, jsonPayloadKey)
 		raw, _ = mapValue(raw, museModelsKey)
 		model, _ := raw[modelParameter].(string)
-		// Muse run.usage reports inclusive input without a cache-write count.
-		usage := streamUsage(AgentMuse, model, pricing.StreamUsage{
-			InputTokens:            usageInteger(raw, usageInputTokenKey),
-			OutputTokens:           usageInteger(raw, usageOutputTokenKey),
-			CacheReadInputTokens:   usageInteger(raw, "cached_tokens"),
-			ReasoningTokens:        usageInteger(raw, "reasoning_tokens"),
-			InputIncludesCacheRead: true,
-			Aggregated:             aggregated,
-		}, nil)
-		if usage == nil {
-			usage = &Usage{Model: model}
-		}
-		total = addUsage(total, usage)
+		tokens := museTokens(raw)
+		tokens.Aggregated = aggregated
+		total = addUsage(total, museModelUsage(model, tokens))
 	}
 	return total
 }

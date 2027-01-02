@@ -4,12 +4,13 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Added
-- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Codex, Antigravity, and Grok take it in the running turn (`delivery: "native"`). Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
+- `al dispatch steer` and MCP `dispatch_steer` give a running invocation another prompt. Claude, Codex, Antigravity, Grok, and host Muse take it in the running turn (`delivery: "native"`). Isolated Muse runs are stopped, then the conversation continues with the prompt once termination is confirmed (`delivery: "continuation"`).
 - Set `agents.claude.disable_synced_plugins = true` to disable claude.ai plugin and skill sync while keeping marketplace plugins. Scripted `al wizard --answers` selections must include `claude.ai plugins and skills` to keep account sync enabled.
 - Dispatch and benchmark cost estimates now cover all four Gemini Helium thinking levels on Antigravity.
 
 ### Changed
 - Host Codex dispatch now runs `codex app-server --stdio` instead of `codex exec`. Existing conversations still continue and fork. A turn that Codex reports as unauthorized now sets `failure_kind: "auth_required"`. Codex dispatch still needs a Git repository, and now says so before it starts a run. New dispatched sessions have the source `vscode` instead of `exec`, so they can appear in the interactive Codex resume list.
+- Host Muse dispatch now runs `muse serve` instead of `muse exec`. Existing conversations still continue and fork. Muse is no longer offered its tool for asking the user questions; before, each question was cancelled automatically. A run that leaves a command running in the background now waits for it; before, the run failed if the command was still running five seconds after the answer. A turn that Muse reports as needing sign-in now sets `failure_kind: "auth_required"`. A conversation in which one command printed about 6 MB can now continue on Muse 1.3.0; before, the next `continue` failed.
 
 ### Fixed
 - Host Codex dispatch now always applies `sandbox_mode`, `approval_policy`, and `approvals_reviewer` from `agents.codex.agent_specific`. Before, a continued conversation could keep its saved permissions instead, and Codex ignored these settings in a project it does not trust.

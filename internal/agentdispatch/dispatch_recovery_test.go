@@ -360,9 +360,9 @@ func TestMuseRecoveryRetainsOwnedRootAcrossMissingViewFold(t *testing.T) {
 	frames := strings.Split(strings.TrimSpace(raw), "\n")
 	const linkedBackground = "01a132d6-69c2-7b51-bf05-e8b24f9711f3"
 	for _, test := range []struct {
-		name                                   string
-		legacy, foreign, unconfirmed, conflict bool
-		invalidTail                            string
+		name                                          string
+		legacy, foreign, unconfirmed, conflict, serve bool
+		invalidTail                                   string
 	}{
 		{name: "recorded root"},
 		{name: "legacy captured linkage", legacy: true},
@@ -373,6 +373,7 @@ func TestMuseRecoveryRetainsOwnedRootAcrossMissingViewFold(t *testing.T) {
 		{name: "foreign prior session", foreign: true},
 		{name: "unconfirmed prior termination", unconfirmed: true},
 		{name: "conflicting live turn", conflict: true},
+		{name: "serve capture without a turn", legacy: true, serve: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -398,10 +399,15 @@ func TestMuseRecoveryRetainsOwnedRootAcrossMissingViewFold(t *testing.T) {
 				previous.Record.ProviderSessionID = "foreign"
 			}
 			mustNoErr(t, writeRunRecord(previous.Dir, &previous.Record))
-			if err := os.WriteFile(previous.Record.StdoutPath, []byte(raw+test.invalidTail), 0o600); err != nil {
+			capture := raw + test.invalidTail
+			baseline := &museRecoveryBaseline{SessionID: capturedMuseSession, ObservedAt: now}
+			if test.serve {
+				capture = `{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"
+				baseline.RootID = linkedBackground
+			}
+			if err := os.WriteFile(previous.Record.StdoutPath, []byte(capture), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			baseline := &museRecoveryBaseline{SessionID: capturedMuseSession, ObservedAt: now}
 			if test.conflict {
 				baseline.ActiveAtRead = true
 				baseline.RootID = "foreign-active"
@@ -416,6 +422,13 @@ func TestMuseRecoveryRetainsOwnedRootAcrossMissingViewFold(t *testing.T) {
 			if test.foreign || test.unconfirmed || test.conflict {
 				if err == nil {
 					t.Fatal("unsafe root baseline accepted")
+				}
+				return
+			}
+			if test.serve {
+				mustNoErr(t, err)
+				if baseline.PreviousRunID != "" {
+					t.Fatalf("serve run without a turn supplied recovery evidence: %#v", baseline)
 				}
 				return
 			}

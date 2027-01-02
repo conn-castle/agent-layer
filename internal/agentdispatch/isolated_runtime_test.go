@@ -915,7 +915,7 @@ done
 		var answer string
 		var usage *Usage
 		input := strings.NewReader(fmt.Sprintf(frames, tc.thread))
-		err := runCodexDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+		err := runTurnDispatch(nopCloseWriter{&sent}, input, io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 			if event.Kind == eventAnswer {
 				answer = event.Answer
 				require.Equal(t, steerUnavailable, run.steer(root, "correction").Outcome)
@@ -955,7 +955,7 @@ done
 	now := time.Now().UTC()
 	run.Record.State, run.Record.CompletedAt, run.Record.TerminalReason = dispatchStateCancelled, &now, terminalReasonCancelledByCaller
 	time.AfterFunc(500*time.Millisecond, func() { _ = writeRunRecord(run.Dir, &run.Record) })
-	err = runCodexDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
+	err = runTurnDispatch(nopCloseWriter{io.Discard}, strings.NewReader(slow), io.Discard, cmd, []byte("prompt"), root, run, discard, &atomic.Bool{})
 	require.ErrorContains(t, err, "dispatch was cancelled")
 	require.Less(t, time.Since(now), 2*time.Second)
 
@@ -964,7 +964,7 @@ done
 	mustNoErr(t, err)
 	cmd.Isolated = &isolatedProviderLaunch{StagedMCP: staged, RunDir: run.Dir}
 	var failure string
-	err = runCodexDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
+	err = runTurnDispatch(nopCloseWriter{io.Discard}, strings.NewReader(""), io.Discard, cmd, []byte("prompt"), root, run, func(event providerEvent) error {
 		failure += event.Reason
 		return nil
 	}, &atomic.Bool{})
@@ -1392,10 +1392,10 @@ esac
 		mustNoErr(t, err)
 		cmd.ObserveMuseApprovals = false
 		cmd.Isolated.Handshake.ProviderPath = filepath.Join(fakeDir, "muse-file")
-		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n[ \"$(wc -c)\" -eq 0 ] || exit 42\n"+stubMuseOK)
+		writeExecutable(t, cmd.Isolated.Handshake.ProviderPath, "#!/bin/sh\n[ \"$(wc -c)\" -eq 0 ] || exit 42\ncat <<'EOF'\n"+museLinked+"\n"+museAnswered+"\nEOF\n")
 		result, err := executeProvider(cmd, prompt, run, root, nil, func(string) error { return nil })
 		mustNoErr(t, err)
-		require.Equal(t, "ok", result.Answer)
+		require.Equal(t, "final", result.Answer)
 	})
 
 	// Continue rejects mismatched SandboxHost and succeeds inheriting SandboxIsolated.

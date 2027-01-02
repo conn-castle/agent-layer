@@ -362,7 +362,7 @@ func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID stri
 	if err != nil {
 		return nil, &museBaselineStepError{step: acpMethodInitialize, err: err}
 	}
-	frame, err := callMuseRPC(client, museSessionRead, map[string]any{jsonSessionIDCamelKey: sessionID, "excludeItems": true})
+	frame, err := callMuseRPC(client, museSessionRead, map[string]any{jsonSessionIDCamelKey: sessionID, museExcludeItems: true})
 	if err != nil {
 		return nil, &museBaselineStepError{step: museSessionRead, err: err}
 	}
@@ -395,13 +395,30 @@ func queryMuseRecoveryBaseline(stdin io.Writer, stdout io.Reader, sessionID stri
 	return &museRecoveryBaseline{SessionID: sessionID, RootID: id, ViewCursor: result.ViewCursor, ObservedAt: time.Now().UTC(), Source: museSessionRead, ActiveAtRead: result.Session.ActiveTurnID != "", TerminalRootID: result.LastTurn.TurnID, TerminalState: result.LastTurn.Terminal}, nil
 }
 
+// museInitializeParams withholds the tool that asks the user questions, which
+// no one could answer.
+func museInitializeParams() map[string]any {
+	return map[string]any{
+		jsonClientInfoKey: map[string]any{jsonNameKey: "agent_layer", jsonVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false},
+	}
+}
+
+func museSchemaSupported(initialized json.RawMessage) bool {
+	var result struct {
+		Schema struct {
+			Version int `json:"version"`
+		} `json:"schema"`
+	}
+	return json.Unmarshal(initialized, &result) == nil && result.Schema.Version == 1
+}
+
 // newMuseRPCClient completes the MSP handshake. Fork and recovery hosts reject
 // unknown server requests as unsupported. An observer only watches a session
 // that `muse exec` is running, so it leaves unknown requests unanswered.
 func newMuseRPCClient(stdin io.Writer, stdout io.Reader, observer bool) (*museRPCClient, error) {
 	client := stdiorpc.New[museRPCError](stdout, stdin, jsonRPCVersion)
 	client.Handle = func(_ string, frame museRPCFrame) error {
-		if frame.Method != "approval/request" && frame.Method != "userInput/request" {
+		if frame.Method != museApprovalRequest && frame.Method != museUserInputRequest {
 			if !observer && frame.Method != "" && len(frame.ID) > 0 {
 				return client.Reply(frame.ID, nil, &stdiorpc.Error{Code: acpRPCMethodNotFound, Message: "Method not found"})
 			}
@@ -412,26 +429,19 @@ func newMuseRPCClient(stdin io.Writer, stdout io.Reader, observer bool) (*museRP
 				return err
 			}
 		}
-		if frame.Method == "userInput/request" {
+		if frame.Method == museUserInputRequest {
 			return nil
 		}
 		return fmt.Errorf("muse dispatch is waiting for a human: %s", frame.Method)
 	}
-	frame, err := callMuseRPC(client, acpMethodInitialize, map[string]any{
-		jsonClientInfoKey: map[string]any{jsonNameKey: "agent_layer", jsonVersionKey: "1"}, "capabilities": map[string]any{"userInputDialogs": false},
-	})
+	frame, err := callMuseRPC(client, acpMethodInitialize, museInitializeParams())
 	if _, ok := errors.AsType[*stdiorpc.SendError](err); ok {
 		return nil, fmt.Errorf("initialize Muse session observer: %w", err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	var initialized struct {
-		Schema struct {
-			Version int `json:"version"`
-		} `json:"schema"`
-	}
-	if err := json.Unmarshal(frame.Result, &initialized); err != nil || initialized.Schema.Version != 1 {
+	if !museSchemaSupported(frame.Result) {
 		return nil, errors.New("initialize Muse session observer: unsupported protocol response")
 	}
 	if err := client.Notify(rpcInitializedMethod, map[string]any{}); err != nil {
@@ -464,15 +474,18 @@ func resolveMuseRecoveryBaseline(root, previousID string, baseline *museRecovery
 				if err != nil {
 					return nil, err
 				}
-				replayErr := readStructuredEventsWithLineage(file, io.Discard, AgentMuse, baseline.SessionID, false, func(event providerEvent) error {
-					if event.Kind == eventSession && event.RootID != "" {
-						id, cursor, sequence = event.RootID, event.Cursor, event.Sequence
-					}
-					if event.Kind == eventFailure {
-						return errors.New("retained Muse stream ended at rejection")
-					}
-					return nil
-				}, nil)
+				var replayErr error
+				if !isMuseServeCapture(file) { // A serve run records each turn as it starts.
+					replayErr = readStructuredEventsWithLineage(file, io.Discard, AgentMuse, baseline.SessionID, false, func(event providerEvent) error {
+						if event.Kind == eventSession && event.RootID != "" {
+							id, cursor, sequence = event.RootID, event.Cursor, event.Sequence
+						}
+						if event.Kind == eventFailure {
+							return errors.New("retained Muse stream ended at rejection")
+						}
+						return nil
+					}, nil)
+				}
 				_ = file.Close()
 				if replayErr != nil {
 					return nil, fmt.Errorf("replay retained Muse stream: %w", replayErr)
@@ -488,10 +501,17 @@ func resolveMuseRecoveryBaseline(root, previousID string, baseline *museRecovery
 			}
 		}
 	}
-	if baseline.RootID == "" && baseline.ViewCursor == "" {
-		return nil, errors.New("muse session has no authoritative root or view cursor baseline")
-	}
 	return baseline, nil
+}
+
+// isMuseServeCapture reads the first record and rewinds.
+func isMuseServeCapture(file *os.File) bool {
+	var first struct {
+		JSONRPC string `json:"jsonrpc"`
+	}
+	err := json.NewDecoder(file).Decode(&first)
+	_, seekErr := file.Seek(0, io.SeekStart)
+	return err == nil && seekErr == nil && first.JSONRPC != ""
 }
 
 // A resumed exec can submit a new turn yet omit command/root announcements on
