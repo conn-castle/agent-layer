@@ -786,11 +786,8 @@ func (e *providerExecution) consume(event providerEvent) error {
 	// Muse serve names its session before the prompt, and each turn as it starts.
 	if e.command.Provider == AgentMuse && event.RootID != "" && (event.Kind == eventSession || event.Activity == rpcTurnStarted) {
 		run.Record.PromptDelivery = promptDelivered
-		// Muse's log has no cursors, so it cannot replace one for the same turn.
-		if event.Cursor != "" || event.RootID != run.Record.MuseRootID {
-			run.Record.MuseRootCursor = event.Cursor
-		}
 		run.Record.MuseRootID = event.RootID
+		run.Record.MuseRootCursor = event.Cursor
 		run.Record.MuseRootSequence = event.Sequence
 		if event.Recovery != nil {
 			run.Record.MuseRecovery = event.Recovery

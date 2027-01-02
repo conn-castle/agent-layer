@@ -33,7 +33,6 @@ import (
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedimage"
 	"github.com/conn-castle/agent-layer/internal/agentdispatch/isolatedsession"
 	"github.com/conn-castle/agent-layer/internal/alenv"
-	"github.com/conn-castle/agent-layer/internal/clients/muse"
 	"github.com/conn-castle/agent-layer/internal/config"
 	"github.com/conn-castle/agent-layer/internal/dispatchcontract"
 	"github.com/conn-castle/agent-layer/internal/ownedprocess"
@@ -46,7 +45,7 @@ func TestIsolatedPinnedProviderVersion(t *testing.T) {
 		version, err := isolatedPinnedProviderVersion(target.Name)
 		require.NoError(t, err, target.Name)
 		if target.Name == AgentMuse {
-			require.Equal(t, muse.SupportedVersion, version)
+			require.Equal(t, "1.5.5", version)
 		}
 	}
 	for _, bad := range []string{"", "latest", "0.0.1"} {
@@ -740,7 +739,7 @@ esac
 	// An isolated Muse fork runs in an offline helper container that is removed before the child prompt.
 	museTarget, _ := lookupTarget(AgentMuse)
 	fork := func() (*dispatchRun, func() (string, error)) {
-		run, rerr := newDispatchRun(root, AgentMuse, muse.SupportedVersion, dispatchModeFork)
+		run, rerr := newDispatchRun(root, AgentMuse, "1.5.5", dispatchModeFork)
 		mustNoErr(t, rerr)
 		homeID, uerr := dispatchcontract.NewUUID()
 		mustNoErr(t, uerr)
@@ -852,7 +851,7 @@ esac
 	mustNoErr(t, err)
 	var credStderr bytes.Buffer
 	require.Error(t, executeDispatch(dispatchExecution{
-		Root: root, WorkDir: root, Project: project, Target: museTarget, Version: muse.SupportedVersion, ALVersion: "dev",
+		Root: root, WorkDir: root, Project: project, Target: museTarget, Version: "1.5.5", ALVersion: "dev",
 		Prompt: []byte("p"), Mode: dispatchModeFork, Run: credRun, Session: credSess,
 		Stdout: io.Discard, Stderr: &credStderr, Env: os.Environ(),
 	}))
@@ -1382,7 +1381,7 @@ esac
 	})
 
 	t.Run("Muse prompt file leaves stdin empty", func(t *testing.T) {
-		run, err := newDispatchRun(root, AgentMuse, muse.SupportedVersion, dispatchModeFresh)
+		run, err := newDispatchRun(root, AgentMuse, "1.5.5", dispatchModeFresh)
 		mustNoErr(t, err)
 		t.Cleanup(func() { _ = removeSessionMCPRuntimeDir(run.Dir) })
 		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, run.Record.ID
@@ -1599,7 +1598,7 @@ esac
 	cancel(t, orphan.ID)
 
 	t.Run("Muse continuation create failure", func(t *testing.T) {
-		run, err := newDispatchRun(root, AgentMuse, muse.SupportedVersion, dispatchModeResume)
+		run, err := newDispatchRun(root, AgentMuse, "1.5.5", dispatchModeResume)
 		mustNoErr(t, err)
 		run.Record.Sandbox, run.Record.IsolatedHomeID = SandboxIsolated, run.Record.ID
 		mustNoErr(t, writeRunRecord(run.Dir, &run.Record))

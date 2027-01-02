@@ -81,7 +81,6 @@ type museClient struct {
 	stale     map[string]bool // human requests left by an earlier process
 	accepted  []string        // command IDs of the steering prompts Muse took
 	absorbed  map[string]bool // command IDs of the messages Muse has read
-	announced map[string]bool // turns whose start was reported
 }
 
 // openSession applies the approval mode, model and effort on the RPC because
@@ -478,10 +477,6 @@ func (c *museClient) turnStarted(id, commandID, cursor, sequence string) error {
 		c.beginTurn(id)
 	}
 	c.steering.open(c.sendSteer)
-	if c.announced[id] {
-		return nil
-	}
-	c.announced[id] = true
 	return c.emit(providerEvent{Kind: eventProgress, Activity: rpcTurnStarted, Cursor: cursor, Sequence: sequence, Usage: c.usage()})
 }
 
